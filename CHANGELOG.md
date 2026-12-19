@@ -18,3 +18,4 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - What a browser keeps for reading offline is now encrypted, leaves out private contacts' details and full serial numbers, and can be read for three days without a connection.
 - A new invitation for someone who already signs in now asks first, tells them, and is logged, as is its use.
 - Someone guessing a password from one address can no longer lock the account. Signed-in people no longer share a limit for confirming who they are with everyone on their network.
+- PDFs open in Chrome again. A change that fails no longer leaves its file behind, or loses a contact's old photo.

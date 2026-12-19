@@ -7,7 +7,7 @@ import { action, asksToShare, byId, date, given, id, like, name, page, text } fr
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
-import { db, elevate, today } from '../db/db.ts';
+import { db, elevate, onRollback, today } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
 import { FOLDER_COLUMN, ensureFolder, isPrivateFolder } from '../services/folders.ts';
@@ -36,8 +36,9 @@ export async function addDocument(ctx: Ctx, i: { name: string; bytes: Buffer; ki
   if (folderId && i.folderId && (await getFolder(folderId)).root) throw invalid('Open an item, or one of your own folders, to add a file there.');
   const { bytes, mime } = await prepareUpload(i.bytes);
   const documentId = randomUUID(), { storageKey, key } = await store(bytes);
+  onRollback(() => discard(storageKey));
   await db().insertInto('documents').values({ id: documentId, folderId, identityDocumentId: i.identityDocumentId ?? null, name: i.name, kind: i.kind ?? 'other', mime, sizeBytes: bytes.length, storageKey, keySealed: seal(key, `documents.key:${documentId}`),
-    expiresOn: i.expiresOn ?? null, visibility: i.kind === 'id' ? 'person_and_adults' : i.visibility ?? 'everyone' }).execute().catch(async (error: unknown) => { await discard(storageKey); throw error; });
+    expiresOn: i.expiresOn ?? null, visibility: i.kind === 'id' ? 'person_and_adults' : i.visibility ?? 'everyone' }).execute();
   return { id: documentId };
 }
 export async function readDocument(ctx: Ctx, documentId: string): Promise<{ name: string; mime: string; bytes: Buffer }> {

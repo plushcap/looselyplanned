@@ -293,6 +293,20 @@ describe('uploads and devices', () => {
     await refused(run(teen, 'documents.upload', file('no.pdf', { visibility: 'adults' })));
     expect(await count()).toBe(before);
   });
+  it('leave nothing on disk when the change rolls back, and keep a photo until its change is saved', async () => {
+    const count = async () => (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length, before = await count();
+    const { addDocument } = await import('../actions/library.ts');
+    await expect(as(owner, async () => { await addDocument(owner, { name: 'gone.pdf', bytes: Buffer.from('%PDF-1.7 gone') }); throw new Error('later step failed'); })).rejects.toThrow('later step failed');
+    expect(await count()).toBe(before);
+    const png = (await sharp({ create: { width: 40, height: 40, channels: 3, background: 'red' } }).png().toBuffer()).toString('base64');
+    const c = await run(owner, 'contacts.create', { name: 'Pictured' });
+    await run(owner, 'contacts.set_photo', { id: c.id, imageBase64: png });
+    const withPhoto = await count();
+    await expect(as(owner, async () => { await registry['contacts.set_photo']!.run(owner, { id: c.id, imageBase64: null } as never); throw new Error('later step failed'); })).rejects.toThrow('later step failed');
+    expect(await count()).toBe(withPhoto);
+    await run(owner, 'contacts.set_photo', { id: c.id, imageBase64: null });
+    expect(await count()).toBe(withPhoto - 1);
+  });
   it('take many pictures at once', async () => {
     const png = (await sharp({ create: { width: 60, height: 60, channels: 3, background: 'blue' } }).png().toBuffer()).toString('base64');
     expect(await Promise.all(Array.from({ length: 6 }, (_, i) => run(owner, 'documents.upload', { name: `p${i}.png`, contentBase64: png })))).toHaveLength(6);
