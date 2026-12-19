@@ -1,0 +1,6 @@
+# Written by kysely-codegen: `npm run db:types -w server` writes it again.
+server/src/db/schema.generated.ts
+node_modules/
+dist/
+coverage/
+e2e/results/

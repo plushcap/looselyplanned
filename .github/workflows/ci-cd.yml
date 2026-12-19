@@ -28,6 +28,8 @@ jobs:
       - run: npm run type-check
       - run: npm run lint
         if: ${{ !cancelled() }}
+      - run: npm run format:check
+        if: ${{ !cancelled() }}
       - name: Start the test database
         run: scripts/test-db.sh
       - name: The generated database types match the schema
