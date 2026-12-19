@@ -184,3 +184,22 @@ test('a file moves to another folder, and an old link to approvals still leads s
   await page.goto('/approvals');
   await expect(page.getByRole('heading', { name: 'Notifications', level: 1 })).toBeVisible();
 });
+test('a contact’s photo is cropped to the square chosen, by keyboard', async ({ page }) => {
+  const sharp = createRequire(new URL('../server/package.json', import.meta.url))('sharp') as typeof import('sharp');
+  const half = (r: number, b: number) => ({ create: { width: 200, height: 200, channels: 3 as const, background: { r, g: 0, b } } });
+  // Red on the left, blue on the right: the middle square is half of each.
+  const picture = await sharp({ create: { width: 400, height: 200, channels: 3, background: { r: 0, g: 0, b: 255 } } }).composite([{ input: await sharp(half(255, 0)).png().toBuffer(), left: 0, top: 0 }]).png().toBuffer();
+  await page.goto('/contacts');
+  const { id } = await act(page, 'contacts.create', { name: 'Cropped Carol' }) as { id: string };
+  await page.goto(`/contacts/${id}`);
+  await page.locator('input[type=file][accept^="image"]').setInputFiles({ name: 'carol.png', mimeType: 'image/png', buffer: picture });
+  const square = page.getByRole('button', { name: /The square to keep/ });
+  await square.focus();
+  for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowLeft');
+  await page.getByRole('button', { name: 'Save photo' }).click();
+  await expect(page.getByText('Photo saved')).toBeVisible();
+  const saved = await page.request.get(`/api/contacts/${id}/photo`);
+  const { channels } = await sharp(await saved.body()).stats();
+  expect(channels[0]!.mean).toBeGreaterThan(200);
+  expect(channels[2]!.mean).toBeLessThan(50);
+});
