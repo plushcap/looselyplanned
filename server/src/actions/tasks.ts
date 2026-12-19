@@ -32,7 +32,13 @@ const hiddenTask = async (taskId: string): Promise<boolean> => {
 const own = { ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id), consent: async (ctx: Ctx, i: { id: string }) => (ctx.access.agent === 'asks' && !(await isOwn(ctx, i.id)) && await hiddenTask(i.id) ? 'person' as const : null) };
 const endRank = async (): Promise<string> => {
   await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
-  return generateKeyBetween((await db().selectFrom('tasks').select((eb) => eb.fn.max('rank').as('r')).executeTakeFirst())?.r ?? null, null);
+  // After every task and every place in every list, the ones this person can't see included, so a new task comes last in
+  // each and never ties with a place. Only the key is used.
+  const last = await elevate('system', async () => {
+    const [t, r] = await Promise.all([db().selectFrom('tasks').select((eb) => eb.fn.max('rank').as('r')).executeTakeFirst(), db().selectFrom('taskRanks').select((eb) => eb.fn.max('rank').as('r')).executeTakeFirst()]);
+    return [t?.r, r?.r].filter((x): x is string => !!x).sort().at(-1) ?? null;
+  });
+  return generateKeyBetween(last, null);
 };
 export interface NewTask { title: string; notes?: string | undefined; categoryId?: string | undefined; priority?: (typeof PRIORITIES)[number] | undefined; dueOn?: string | null | undefined; assigneeId?: string | null | undefined; sourceKey?: string }
 export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}): Promise<string> {
@@ -43,6 +49,9 @@ export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}
   return row.id;
 }
 const isLinkedTo = (ref: z.infer<typeof linkRef>) => sql<boolean>`exists (select 1 from ${sql.table(TASK_LINKS[ref.type].table.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`))} l where l.task_id = t.id and l.${sql.ref({ projectId: 'project_id', tripId: 'trip_id', contactId: 'contact_id', memberId: 'member_id', purchaseId: 'purchase_id' }[TASK_LINKS[ref.type].column])} = ${ref.id}::uuid)`;
+
+/** The list a view's order belongs to: this person's Mine, or Everyone. */
+const listOf = (ctx: Ctx, view: 'mine' | 'everyone' | 'done') => view === 'mine' ? sql<boolean>`r.member_id = ${ctx.memberId}::uuid` : sql<boolean>`r.member_id is null`;
 
 export async function listTasks(ctx: Ctx, i: { view: 'mine' | 'everyone' | 'done'; categoryId?: string | undefined; search?: string | undefined; sort: 'rank' | 'priority' | 'due'; linkedTo?: z.infer<typeof linkRef> | undefined; limit: number; offset: number }) {
   let q = db().selectFrom('tasks as t').innerJoin('taskCategories as c', 'c.id', 't.categoryId').leftJoin('members as a', 'a.id', 't.assigneeId').where('t.deletedAt', 'is', null);
@@ -58,7 +67,8 @@ export async function listTasks(ctx: Ctx, i: { view: 'mine' | 'everyone' | 'done
   else if (i.linkedTo) rows = rows.orderBy((eb) => eb('t.completedAt', 'is not', null));
   if (i.sort === 'priority') rows = rows.orderBy('t.priority', 'desc');
   if (i.sort === 'due') rows = rows.orderBy('t.dueOn', (o) => o.asc().nullsLast());
-  const tasks = await rows.orderBy('t.rank').orderBy('t.id').limit(i.limit).offset(i.offset).execute();
+  // Mine and Everyone each keep their own order: a task's place in the list, else its own rank.
+  const tasks = await rows.orderBy(sql`coalesce((select r.rank from task_ranks r where r.task_id = t.id and ${listOf(ctx, i.view)}), t.rank)`).orderBy('t.id').limit(i.limit).offset(i.offset).execute();
   const chips = await chipsFor(tasks.map((t) => t.id));
   return { total: Number(n), tasks: tasks.map((t) => ({ ...t, repeatRule: t.repeatRule as RepeatRule | null, links: chips.get(t.id) ?? [] })) };
 }
@@ -134,6 +144,8 @@ export const tasks = {
       await elevate('system', async () => {
         for (const [table, column] of [['task_projects', 'project_id'], ['task_trips', 'trip_id'], ['task_contacts', 'contact_id'], ['task_people', 'member_id'], ['task_purchases', 'purchase_id']] as const)
           await sql`insert into ${sql.table(table)} (task_id, ${sql.ref(column)}) select ${next.id}::uuid, ${sql.ref(column)} from ${sql.table(table)} where task_id = ${t.id}`.execute(db());
+        // It keeps its place in every list, each person's Mine included.
+        await sql`insert into task_ranks (task_id, member_id, rank) select ${next.id}::uuid, member_id, rank from task_ranks where task_id = ${t.id}`.execute(db());
       });
       return { nextId: next.id, nextDueOn: dueOn };
     },
@@ -147,17 +159,23 @@ export const tasks = {
     },
   }),
   'tasks.rank': action({
-    summary: 'Move a task to just after, or just before, another', area: 'tasks', effect: 'write', mcp: 'open', ...own,
-    input: z.strictObject({ id, after: id.optional(), before: id.optional() }),
-    run: async (_ctx, i) => {
+    summary: 'Move a task to just after, or just before, another, in one list: Mine or Everyone. Each keeps its own order', area: 'tasks', effect: 'write', mcp: 'open', ...own,
+    input: z.strictObject({ id, after: id.optional(), before: id.optional(), list: z.enum(['mine', 'everyone']).default('mine') }),
+    run: async (ctx, i) => {
       if (!i.after === !i.before) throw invalid('Give the task it goes after, or the one it goes before.');
       await getTask(i.id);
       await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
-      const { rank } = await getTask((i.after ?? i.before)!);
-      const q = db().selectFrom('tasks').select('rank').where('id', '!=', i.id);
-      const beyond = i.after ? await q.where('rank', '>', rank).orderBy('rank').limit(1).executeTakeFirst() : await q.where('rank', '<', rank).orderBy('rank', 'desc').limit(1).executeTakeFirst();
+      await getTask((i.after ?? i.before)!);
+      const memberId = i.list === 'mine' ? ctx.memberId : null;
+      const places = db().selectFrom('tasks as t').leftJoin('taskRanks as r', (j) => j.onRef('r.taskId', '=', 't.id').on(listOf(ctx, i.list)))
+        .select(sql<string>`coalesce(r.rank, t.rank)`.as('rank')).where('t.deletedAt', 'is', null).where('t.completedAt', 'is', null);
+      const target = await places.where('t.id', '=', (i.after ?? i.before)!).executeTakeFirst();
+      if (!target) throw invalid('That task is done: move it next to one still open.');
+      const { rank } = target;
+      const rest = places.where('t.id', '!=', i.id);
+      const beyond = i.after ? await rest.where(sql`coalesce(r.rank, t.rank)`, '>', rank).orderBy('rank').limit(1).executeTakeFirst() : await rest.where(sql`coalesce(r.rank, t.rank)`, '<', rank).orderBy('rank', 'desc').limit(1).executeTakeFirst();
       const next = i.after ? generateKeyBetween(rank, beyond?.rank ?? null) : generateKeyBetween(beyond?.rank ?? null, rank);
-      await db().updateTable('tasks').set({ rank: next }).where('id', '=', i.id).execute();
+      await db().insertInto('taskRanks').values({ taskId: i.id, memberId, rank: next }).onConflict((oc) => oc.columns(['taskId', 'memberId']).doUpdateSet({ rank: next })).execute();
     },
   }),
   'tasks.link': action({

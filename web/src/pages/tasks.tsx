@@ -39,12 +39,12 @@ function RepeatEditor({ t, save }: { t: ActionOutput<'tasks.get'>; save: (i: Omi
       <fieldset><legend className="muted">Next due date counts from</legend>{([['due', 'The due date, on schedule'], ['done', 'The day it is marked done']] as const).map(([v, text]) => <label className="tick" key={v}><input type="radio" name="anchor" checked={t.repeatAnchor === v} onChange={() => save({ repeatAnchor: v })} />{text}</label>)}</fieldset>
       {t.nextDates.length > 0 && <div className="note"><div>Next: <span className="strong">{t.nextDates.map((d) => shortDate(d, today)).join(', ')}</span>. Checking it off creates the next one.</div></div>}</>}</div>;
 }
-function TaskPanel({ id, order }: { id: string; order: string[] }) {
+function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mine' | 'everyone' }) {
   const { data: t, error } = useAction('tasks.get', { id }), me = useMe(), go = useDo(), nav = useNavigate(), complete = useComplete(), people = usePeople(), categories = useAction('categories.list', {}).data ?? [];
   const mine = t?.id === id ? t : undefined, [title, setTitle] = useDraft(mine?.title), [notes, setNotes] = useDraft(mine?.notes), [open, setOpen] = useState<'link' | 'delete' | null>(null);
   if (!t || t.id !== id) return error ? <div className="stack"><Back to="/tasks">Tasks</Back><Problem error={error} /></div> : <Loading />;
   const save = (i: Omit<ActionInput<'tasks.update'>, 'id'>) => void go('tasks.update', { id, ...i }), at = order.indexOf(id), readOnly = me.access.tasks === 'view';
-  const move = (by: -1 | 1) => void go('tasks.rank', by < 0 ? { id, before: order[at - 1]! } : { id, after: order[at + 1]! });
+  const move = (by: -1 | 1) => void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
   return <div className="stack"><div className="row between"><Back to="/tasks">Tasks</Back></div><section className="card clip" aria-label={t.title}><div className="stack" style={{ padding: 20 }}>
     <div className="row between"><span className="meta">Task{at >= 0 ? ` · rank ${at + 1} of ${order.length}` : t.completedAt ? ` · done ${moment(t.completedAt)}` : ''}</span><div className="row">{at >= 0 && !readOnly && <><button type="button" className="icon-btn" aria-label="Move up" disabled={at === 0} onClick={() => move(-1)}><ArrowUp aria-hidden /></button><button type="button" className="icon-btn" aria-label="Move down" disabled={at === order.length - 1} onClick={() => move(1)}><ArrowDown aria-hidden /></button></>}<button type="button" className="btn" disabled={readOnly} onClick={() => void complete(t)}>{t.completedAt ? 'Reopen' : <><Check aria-hidden />Done</>}</button></div></div>
     <input className="input bare h" aria-label="Title" value={title} maxLength={200} disabled={readOnly} onChange={(e) => setTitle(e.target.value)} onBlur={() => { const next = title.trim() || t.title; setTitle(next); if (next !== t.title) save({ title: next }); }} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} /></div>
@@ -75,10 +75,10 @@ export function Tasks() {
       <SearchBox label="Search tasks" value={q} onChange={setQ} />
       {error && <Problem error={error} />}{!data && !error && <Loading />}
       {data && <div className="card">{!tasks.length ? <Empty icon={SquareCheck} title={search || categoryId ? 'No tasks match' : view === 'done' ? 'Nothing done yet' : 'Nothing to do'}>{view === 'mine' && !search && !categoryId && 'Tasks for you show here.'}</Empty>
-        : ranked ? <Ranked items={tasks} name={(t) => t.title} move={(tid, to) => void go('tasks.rank', { id: tid, ...to })}>{(t, handle, cls) => <TaskRow key={t.id} task={t} on={t.id === id} handle={handle} className={cls} />}</Ranked>
+        : ranked ? <Ranked items={tasks} name={(t) => t.title} move={(tid, to) => void go('tasks.rank', { id: tid, list: view === 'everyone' ? 'everyone' : 'mine', ...to })}>{(t, handle, cls) => <TaskRow key={t.id} task={t} on={t.id === id} handle={handle} className={cls} />}</Ranked>
           : <div className="list">{tasks.map((t) => <TaskRow key={t.id} task={t} on={t.id === id} />)}</div>}</div>}
       <ShowMore more={more} /></div>
-      {id && <TaskPanel key={id} id={id} order={ranked ? tasks.map((t) => t.id) : []} />}</div>
+      {id && <TaskPanel key={id} id={id} list={view === 'everyone' ? 'everyone' : 'mine'} order={ranked ? tasks.map((t) => t.id) : []} />}</div>
     {adding && <AddTask onClose={() => setAdding(false)} />}</>;
 }
 /** The tasks linked to a project, trip, contact, person or purchase. */

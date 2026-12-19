@@ -563,6 +563,14 @@ export interface TaskPurchases {
   taskId: string;
 }
 
+export interface TaskRanks {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string | null;
+  rank: string;
+  taskId: string;
+}
+
 export interface Tasks {
   assigneeId: string | null;
   categoryId: string;
@@ -684,6 +692,7 @@ export interface DB {
   taskPeople: TaskPeople;
   taskProjects: TaskProjects;
   taskPurchases: TaskPurchases;
+  taskRanks: TaskRanks;
   tasks: Tasks;
   taskTrips: TaskTrips;
   tripContacts: TripContacts;
