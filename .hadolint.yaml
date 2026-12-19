@@ -1,0 +1,6 @@
+# Read by deploy-lint in .github/workflows/ci-cd.yml.
+failure-threshold: warning
+ignored:
+  # Versions in apk add. The base image is pinned by digest, but Alpine's repositories drop a package's
+  # version once the next one ships, so a pinned one would break builds after each security update.
+  - DL3018

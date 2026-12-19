@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Start the production stack under a name of its own, check it from outside, and take it down.
+# The checks are text that check() runs, so nothing in them expands here.
+# shellcheck disable=SC2016,SC2034
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)

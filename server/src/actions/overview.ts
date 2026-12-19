@@ -12,7 +12,7 @@ import { listTasks } from './tasks.ts';
 
 export const CALENDAR_KINDS = ['task', 'trip', 'date', 'expiry', 'project'] as const;
 export interface CalendarItem { on: string; kind: (typeof CALENDAR_KINDS)[number]; title: string; done: boolean; type: 'task' | 'trip' | 'contact' | 'person' | 'purchase' | 'document' | 'project'; id: string; time: string | null; until: string | null }
-/** CAL-1: every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
+/** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
 export async function calendarItems(from: string, to: string, kinds: readonly string[] = CALENDAR_KINDS): Promise<CalendarItem[]> {
   const { rows } = await sql<CalendarItem>`
     with range as (select ${from}::date as a, ${to}::date as b)

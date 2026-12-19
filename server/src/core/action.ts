@@ -9,7 +9,7 @@ import { AppError, conflict, forbidden, invalid, reauthRequired } from './errors
 
 /**
  * One thing a person can do. Defined once, served twice: POST /api/actions/<name> for the web
- * app and a tool for MCP (MCP-0). `mcp: 'app_only'` is for MCP-P4's list and nothing else.
+ * app and a tool for MCP. `mcp: 'app_only'` is for what agents must never do, and nothing else.
  */
 export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown> {
   summary: string;
@@ -29,7 +29,7 @@ export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown> {
 export const action = <I extends z.ZodObject, O>(a: Action<I, O>): Action<I, O> => a;
 
 /**
- * Never in an answer to an agent, wherever it appears (SEC-9). The queries already leave these
+ * Never in an answer to an agent, wherever it appears. The queries already leave these
  * out for agents; this is the second lock. Not a setting: nothing can open it.
  */
 export const MCP_BLOCKED_KEYS = new Set(['number', 'numberLast4', 'numberSealed', 'fields', 'fieldsSealed', 'birthPlace', 'placeOfBirth', 'ssn', 'keySealed', 'storageKey', 'photoKey', 'passwordHash', 'pinHash', 'tokenHash', 'subscriptionSealed']);

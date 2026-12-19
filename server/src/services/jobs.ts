@@ -15,7 +15,7 @@ import { notify } from './notify.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> => withScope({ kind: 'system', householdId }, fn);
 
-/** OPS-3: approvals nobody answered in 24 hours. */
+/** Approvals nobody answered in 24 hours. */
 export const expireApprovals = (householdId: string): Promise<number> => inSystem(householdId, async () => {
   const gone = await db().updateTable('approvals').set({ status: 'expired' }).where('status', '=', 'pending').where('expiresAt', '<', new Date()).returning('agentActivityId').execute();
   if (gone.length) await db().updateTable('agentActivity').set({ outcome: 'expired' }).where('id', 'in', gone.map((g) => g.agentActivityId)).execute();
@@ -59,7 +59,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
           if (task) await db().insertInto('taskContacts').values({ taskId: task.id, contactId: d.contactId }).execute();
         }
       }
-      // CON-5: a card task nobody did closes itself three days after the date.
+      // A card task nobody did closes itself three days after the date.
       const thisYear = dateIn(Number(now.slice(0, 4)), d.month, d.day), last = thisYear <= now ? thisYear : dateIn(Number(now.slice(0, 4)) - 1, d.month, d.day);
       if (daysBetween(last, now) >= 3) await db().updateTable('tasks').set({ completedAt: new Date() }).where('sourceKey', '=', `date:${d.id}:${last.slice(0, 4)}`).where('completedAt', 'is', null).execute();
     });

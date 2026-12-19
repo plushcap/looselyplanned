@@ -17,7 +17,7 @@ await mkdir(config().BACKUPS_PATH, { recursive: true, mode: 0o700 });
 const applied = await migrate();
 if (applied.length) logger.info({ applied }, 'Migrations applied');
 await assertServingRole(pool);
-const server = createApp().listen(config().PORT, () => logger.info({ port: config().PORT }, 'Loosely Planned is up'));
+const server = createApp().listen(config().PORT, () => logger.info({ port: config().PORT, version: config().APP_VERSION }, 'Loosely Planned is up'));
 server.requestTimeout = 300_000;
 if (await needsSetup()) logger.info('No household yet. Run the setup-code script on this server, then open the app to set it up.');
 const stopJobs = startJobs();

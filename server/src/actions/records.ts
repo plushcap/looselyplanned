@@ -14,7 +14,7 @@ import { allTasksOf, files } from './plans.ts';
 const purchaseFields = { item: name(160), type: text(40), store: text(120), location: text(120), purchasedOn: date, priceCents: cents.nullable(), orderNo: text(100), model: text(100), serial: text(100), notes: text() };
 const warrantyFields = { name: name(), lengthMonths: z.number().int().min(1).max(1200).nullable(), coveredUntil: date, provider: text(120), planNo: text(100), claimContactId: id.nullable() };
 const coverage = (until: string | null, now: string) => !until ? 'none' as const : until < now ? 'ended' as const : daysBetween(now, until) <= 90 ? 'ends_soon' as const : 'covered' as const;
-/** SEC-5: lists never show more than the last four of a policy or serial number. */
+/** Lists never show more than the last four of a policy or serial number. */
 const last4 = (s: string): string => (s.length > 4 ? `•••• ${s.slice(-4)}` : s);
 const getPurchase = async (pid: string) => await db().selectFrom('purchases').selectAll().where('id', '=', pid).where('deletedAt', 'is', null).executeTakeFirst() ?? (() => { throw notFound('purchase'); })();
 export const purchases = {
@@ -156,7 +156,7 @@ export const contacts = {
   'contacts.update': action({
     summary: 'Change a contact', area: null, effect: 'write', mcp: 'open', input: z.strictObject({ id, ...z.strictObject(contactFields).partial().shape }),
     ownOnly: async (_ctx, i) => (await visible.contact(i.id)).visibility === 'only_me' && i.visibility !== 'everyone',
-    // MCP-4: sharing a private item needs the person's yes.
+    // Sharing a private item needs the person's yes.
     consent: async (ctx, i) => (asksToShare(ctx) && i.visibility === 'everyone' && (await visible.contact(i.id)).visibility === 'only_me' ? 'person' : null),
     run: async (ctx, { id: cid, ...i }) => {
       const c = await visible.contact(cid);
@@ -198,7 +198,7 @@ export const contacts = {
       mayChange(ctx, c);
       await assertMembers([...i.remindMemberIds ?? [], i.taskAssigneeId]);
       if (i.kind !== 'custom' && await db().selectFrom('contactDates').select('id').where('contactId', '=', c.id).where('kind', '=', i.kind).executeTakeFirst()) throw conflict(`This contact already has ${i.kind === 'birthday' ? 'a birthday' : 'an anniversary'}.`);
-      // CON-5: on by default for Family and Friends.
+      // On by default for Family and Friends.
       const dayOfNudge = i.dayOfNudge ?? /^(family|friends?)$/i.test(c.category);
       return db().insertInto('contactDates').values({ ...given(i), contactId: c.id, kind: i.kind, month: i.month, day: i.day, dayOfNudge }).returning('id').executeTakeFirstOrThrow();
     },
