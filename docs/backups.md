@@ -30,11 +30,36 @@ file, without changing anything.
 
 The app asks for permission to your files, to stay connected, and to read your name and address. It writes only in its own folder.
 
-## Restore in the app
+## Who holds what
 
-Settings › Backups › **Restore**, then give your private key. It stays in your browser, which sends the server only the
-key of that one backup. The backup is checked and loaded next to the live data, and swapped in only if all of it works.
-Everyone then has to sign in again.
+The app itself never has the database owner's password, so nothing that reaches it from the web can replace the
+database. Three services have jobs here:
+
+- **migrate** applies the database changes of a new version, then stops. The app won't start until it has.
+- **worker** makes the nightly backup, makes or checks one when you ask in Settings › Backups, and copies them to OneDrive.
+  It answers only the app. With migrate, it is the only service with the owner's password.
+- **app** serves the household, and never has that password.
+
+## Restore on this server
+
+Restoring replaces everything, so it is a command on the server rather than a button. Copy the private key in, check the
+backup, then restore it:
+
+```bash
+docker compose exec -T worker sh -c 'umask 077; cat > /tmp/key.txt' < backup-key.txt
+```
+```bash
+docker compose exec worker node server/dist/scripts/restore.js /data/backups/looselyplanned_backup_….tar.age --identity-file /tmp/key.txt --verify
+```
+```bash
+docker compose exec worker node server/dist/scripts/restore.js /data/backups/looselyplanned_backup_….tar.age --identity-file /tmp/key.txt --yes
+```
+```bash
+docker compose exec worker rm /tmp/key.txt && docker compose restart worker app
+```
+
+The backup is checked and loaded next to the live data, and swapped in only if all of it works. Everyone then has to sign in
+again. The key stays in the worker's memory and its `/tmp`, which goes when it restarts.
 
 ## Restore on a new server
 
@@ -42,13 +67,13 @@ Everyone then has to sign in again.
 2. Copy the backup and the private key in, and restore:
 
 ```bash
-docker compose cp looselyplanned_backup_….tar.age app:/data/backups/
+docker compose cp looselyplanned_backup_….tar.age worker:/data/backups/
 ```
 ```bash
-docker compose exec -T app sh -c 'umask 077; cat > /tmp/key.txt' < backup-key.txt
+docker compose exec -T worker sh -c 'umask 077; cat > /tmp/key.txt' < backup-key.txt
 ```
 ```bash
-docker compose exec app node server/dist/scripts/restore.js /data/backups/looselyplanned_backup_….tar.age --identity-file /tmp/key.txt --verify
+docker compose exec worker node server/dist/scripts/restore.js /data/backups/looselyplanned_backup_….tar.age --identity-file /tmp/key.txt --verify
 ```
 
 A new server doesn't know the old one's signature. If the old `data_encryption_key` is in place it does, since the signing
@@ -57,7 +82,7 @@ key comes from it. Otherwise the message names the signer, and you can accept it
 3. Run it again with `--yes` in place of `--verify`, then remove the key and restart:
 
 ```bash
-docker compose exec app rm /tmp/key.txt && docker compose restart app
+docker compose exec worker rm /tmp/key.txt && docker compose restart worker app
 ```
 
 The data that was replaced stays in a second database, which the restore names.

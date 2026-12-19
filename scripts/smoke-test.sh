@@ -33,10 +33,13 @@ check "is not signed in" 'get $APP_URL/api/session | grep -q "\"needsSetup\":tru
 check "gives a setup code" '[ -n "$(compose exec -T app node server/dist/scripts/setup-code.js)" ]'
 check "runs as an ordinary user on a read-only disk" '[ "$(compose exec -T app id -u)" != 0 ] && ! compose exec -T app touch /app/x 2>/dev/null'
 check "can write its files and backups" 'compose exec -T app sh -c "touch /data/files/x /data/backups/x && rm /data/files/x /data/backups/x"'
-check "has no secret in its environment" '! compose exec -T app env | grep -qf <(cat "$SECRETS_DIR"/* | fold -w 64)'
-check "has pg_dump of the database’s version" 'compose exec -T app pg_dump --version | grep -q " 19\."'
+check "has no secret in its environment" '! compose exec -T app env | grep -qf <(cat "$SECRETS_DIR"/* | fold -w 64) && ! compose exec -T worker env | grep -qf <(cat "$SECRETS_DIR"/* | fold -w 64)'
+check "never gives the app the owner password" '! compose exec -T app test -e /run/secrets/db_owner_password'
+check "has migrated and stopped migrate" '[ "$(compose ps -a --format "{{.State}} {{.ExitCode}}" migrate)" = "exited 0" ]'
+check "answers the worker only with the key" '[ "$(compose exec -T app node -e "fetch(\"http://worker:8081/backups\", { method: \"POST\" }).then((r) => console.log(r.status))")" = 401 ]'
+check "has pg_dump of the database’s version in the worker" 'compose exec -T worker pg_dump --version | grep -q " 19\."'
 check "serves as a role that row-level security holds" '[ "$(compose exec -T -e PGPASSWORD="$(cat $SECRETS_DIR/db_owner_password)" db psql -h localhost -U lp_owner -d looselyplanned -XAtc "select rolsuper or rolbypassrls from pg_roles where rolname = '"'lp_app'"'")" = f ]'
 check "keeps the database off the host" '[ -z "$(compose port db 5432 2>/dev/null | grep -v ":0$")" ]'
-compose restart app >/dev/null 2>&1; compose up -d --wait --no-build >/dev/null 2>&1
+compose restart worker app >/dev/null 2>&1; compose up -d --wait --no-build >/dev/null 2>&1
 check "comes back after a restart" '[ "$(get $APP_URL/health)" = "{\"status\":\"ok\"}" ]'
 echo "The stack works."

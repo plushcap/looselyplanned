@@ -12,7 +12,7 @@ the areas its connection was given. The app connects as a role that can't bypass
 
 **Signing in.** Passkeys, or a password with an authenticator app. Owners and Adults must have a second factor.
 Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved. Sensitive
-steps, such as showing an ID number or restoring a backup, ask again who you are.
+steps, such as showing an ID number or downloading a backup, ask again who you are.
 
 **Encryption at rest.** Every file has its own AES-256-GCM key. Those keys, ID numbers, and stored credentials are
 sealed with a key derived from the `data_encryption_key` secret, and tied to the row they belong to. Other fields,
@@ -22,6 +22,11 @@ such as task titles and contact details, aren't encrypted one by one: use an enc
 encrypted. The database can't be reached from the host or reach the internet.
 
 **Secrets.** They are Docker secret files. In production the server refuses to read one from the environment.
+
+**The database owner.** The app that serves the web never has the owner's password, only the serving role's. Migrations run
+in their own short-lived container, and backups in a worker that answers only the app, with a key derived from
+`data_encryption_key`. Restoring a backup is a command run on the server, not something the app can be asked to do. So a flaw
+in the app can't swap the database, read past row-level security through a dump, or change the schema.
 
 **Agents.** OAuth 2.1 with PKCE, one connection for each client, limited to the areas a person ticks. An agent never
 sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.

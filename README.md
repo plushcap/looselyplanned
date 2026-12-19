@@ -71,7 +71,7 @@ git pull && docker compose up -d --build
 
 With a published image, check out the newer tag and use its compose file instead.
 
-Database changes apply by themselves at startup. Make a backup first.
+Database changes apply by themselves at startup, in the `migrate` service, before the app starts. Make a backup first.
 
 ## Connect an agent
 

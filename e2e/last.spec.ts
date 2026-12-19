@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { act } from './seed.ts';
 
 test.use({ storageState: 'e2e/results/state.json', viewport: { width: 1440, height: 900 } });
 test('a long list goes on past the first hundred', async ({ page }) => {
@@ -15,7 +14,7 @@ test('a long list goes on past the first hundred', async ({ page }) => {
   await expect.poll(() => page.locator('tbody tr').count()).toBeGreaterThan(104);
   await expect(page.getByRole('button', { name: 'Show more' })).toHaveCount(0);
 });
-test('a backup is made, checked and restored with a key the server never sees', async ({ page }) => {
+test('a backup is made by the worker and checked with a key the server never sees', async ({ page }) => {
   const sent: string[] = [];
   page.on('request', (r) => { const b = r.postData(); if (b) sent.push(b); });
   await page.goto('/settings/backups');
@@ -30,11 +29,7 @@ test('a backup is made, checked and restored with a key the server never sees', 
   await page.getByLabel('Private key file').setInputFiles(keyFile);
   await page.getByRole('button', { name: 'Check it' }).click();
   await expect(page.getByText(/This backup is good/)).toBeVisible({ timeout: 60_000 });
-  await act(page, 'tasks.create', { title: 'Made after the backup' });
-  await page.getByRole('button', { name: 'Restore', exact: true }).click();
-  await page.getByLabel('Private key file').setInputFiles(keyFile);
-  await page.getByLabel('Type RESTORE to confirm').fill('RESTORE');
-  await page.getByRole('button', { name: 'Replace everything with this backup' }).click();
-  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 60_000 });
+  // Restoring is a command on the server, never a button: the app doesn't hold the owner's password.
+  await expect(page.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0);
   expect(sent.some((b) => b.includes(key))).toBe(false);
 });
