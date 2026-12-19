@@ -23,12 +23,13 @@ export const purchases = {
     input: z.strictObject({ status: z.enum(['all', 'covered', 'ends_soon', 'ended', 'no_receipt']).default('all'), type: text(40).optional(), search: text(200).optional(), ...page }),
     run: async (_ctx, i) => {
       const now = await today();
-      // Whole, so a receipt someone can't open still counts as there. Purchases themselves are all or nothing, checked above.
-      const rows = await elevate('system', () => db().selectFrom('purchases as p').leftJoin('members as m', 'm.id', 'p.createdBy').select(['p.id', 'p.item', 'p.type', 'p.store', 'p.location', 'p.purchasedOn', 'p.priceCents', 'p.serial', 'p.model', 'p.orderNo', 'm.name as addedBy',
-        (eb) => eb.selectFrom('warranties as w').select((e) => e.fn.max('w.coveredUntil').as('u')).whereRef('w.purchaseId', '=', 'p.id').as('coveredUntil'),
-        (eb) => eb.exists(eb.selectFrom('documents as d').innerJoin('folders as f', 'f.id', 'd.folderId').select('d.id').whereRef('f.purchaseId', '=', 'p.id').where('d.kind', '=', 'receipt').where('d.deletedAt', 'is', null)).as('hasReceipt')])
-        .where('p.deletedAt', 'is', null).orderBy('p.purchasedOn', 'desc').orderBy('p.id').execute());
-      const all = rows.map((r) => ({ ...r, hasReceipt: !!r.hasReceipt, coverage: coverage(r.coveredUntil, now), daysLeft: r.coveredUntil ? daysBetween(now, r.coveredUntil) : null }));
+      const rows = await db().selectFrom('purchases as p').leftJoin('members as m', 'm.id', 'p.createdBy').select(['p.id', 'p.item', 'p.type', 'p.store', 'p.location', 'p.purchasedOn', 'p.priceCents', 'p.serial', 'p.model', 'p.orderNo', 'm.name as addedBy',
+        (eb) => eb.selectFrom('warranties as w').select((e) => e.fn.max('w.coveredUntil').as('u')).whereRef('w.purchaseId', '=', 'p.id').as('coveredUntil')])
+        .where('p.deletedAt', 'is', null).orderBy('p.purchasedOn', 'desc').orderBy('p.id').execute();
+      // Only whether there is a receipt, read whole so one someone can't open still counts as there.
+      const ids = rows.map((r) => r.id), withReceipt = new Set(ids.length ? await elevate('system', async () => (await db().selectFrom('documents as d').innerJoin('folders as f', 'f.id', 'd.folderId')
+        .select('f.purchaseId').distinct().where('f.purchaseId', 'in', ids).where('d.kind', '=', 'receipt').where('d.deletedAt', 'is', null).execute()).map((d) => d.purchaseId)) : []);
+      const all = rows.map((r) => ({ ...r, hasReceipt: withReceipt.has(r.id), coverage: coverage(r.coveredUntil, now), daysLeft: r.coveredUntil ? daysBetween(now, r.coveredUntil) : null }));
       const q = i.search?.toLowerCase();
       const found = all.filter((p) => (i.status === 'all' || (i.status === 'no_receipt' ? !p.hasReceipt : i.status === 'covered' ? p.coverage === 'covered' || p.coverage === 'ends_soon' : p.coverage === i.status))
         && (!i.type || p.type === i.type) && (!q || [p.item, p.store, p.location, p.serial, p.model, p.orderNo].some((v) => v.toLowerCase().includes(q))));

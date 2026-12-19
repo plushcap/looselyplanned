@@ -70,6 +70,32 @@ describe('a Kid on a trip', () => {
   });
 });
 
+describe('the database, not only the code,', () => {
+  const asAgent = <T>(a: Ctx, fn: () => Promise<T>): Promise<T> => withScope({ kind: 'member', householdId: a.householdId, memberId: a.memberId, agentScopes: a.agent!.scopes }, fn);
+  it('keeps an agent from deciding approvals, or changing its own setup', async () => {
+    const who = await fresh(teen), agent = await agentFor(who), t = await run(owner, 'trips.create', { name: 'Asked' });
+    const asked = await run(agent, 'trips.delete', { id: t.id });
+    const decide = (fn: <T>(f: () => Promise<T>) => Promise<T>) => fn(() => db().updateTable('approvals').set({ status: 'approved' }).where('id', '=', asked.approvalId).returning('id').execute());
+    expect(await decide((f) => asAgent(agent, f))).toEqual([]);
+    expect(await decide((f) => as(who, f))).toEqual([]);
+    expect(await asAgent(agent, () => db().updateTable('agentActivity').set({ outcome: 'approved' }).where('memberId', '=', who.memberId).returning('id').execute())).toEqual([]);
+    const reader = await agentFor(who, ['tasks:read']);
+    expect(await asAgent(reader, () => db().updateTable('mcpClients').set({ scopes: ['settings:write'] }).where('id', '=', reader.agent!.clientId).returning('id').execute())).toEqual([]);
+    expect(await asAgent(reader, () => db().updateTable('agents').set({ name: 'Renamed' }).where('memberId', '=', who.memberId).returning('id').execute())).toEqual([]);
+    expect(await asAgent(reader, () => db().updateTable('members').set({ name: 'Renamed' }).where('id', '=', who.memberId).returning('id').execute())).toEqual([]);
+    expect(await as(who, () => db().updateTable('members').set({ name: 'Tam' }).where('id', '=', who.memberId).returning('id').execute())).toHaveLength(1);
+    expect(await as(owner, () => db().updateTable('approvals').set({ status: 'declined' }).where('id', '=', asked.approvalId).returning('id').execute())).toHaveLength(1);
+  });
+  it('keeps categories to who the household lets edit them, and a hidden one to whoever added it', async () => {
+    const hidden = await run(owner, 'categories.create', { name: 'Gifts', visibility: 'owner' });
+    await expect(as(adult, () => db().updateTable('taskCategories').set({ visibility: 'everyone' }).where('id', '=', hidden.id).execute())).rejects.toThrow(/Only the person/);
+    expect(await as(adult, () => db().updateTable('taskCategories').set({ icon: 'gift' }).where('id', '=', hidden.id).returning('id').execute())).toHaveLength(1);
+    expect(await as(teen, () => db().updateTable('taskCategories').set({ icon: 'star' }).where('id', '=', hidden.id).returning('id').execute())).toEqual([]);
+    await expect(asAgent(await agentFor(adult, ['tasks:write']), () => db().insertInto('taskCategories').values({ name: 'Agent made', rank: 'zz' }).execute())).rejects.toThrow(/row-level security/);
+    await run(owner, 'categories.update', { id: hidden.id, visibility: 'everyone' });
+  });
+});
+
 describe('deleting an item with its files', () => {
   it('takes what the person may delete, keeps the rest, and never stops retention', async () => {
     const trip = await run(owner, 'trips.create', { name: 'Coast' }), project = await run(owner, 'projects.create', { name: 'Deck' });
