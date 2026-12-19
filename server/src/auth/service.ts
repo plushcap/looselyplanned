@@ -35,6 +35,7 @@ const rpId = (): string => new URL(config().APP_URL).hostname;
 const PASSKEY_ALGORITHMS = [-50, -49, -8, -7, -257];
 const WRONG = (): AppError => unauthorized("That didn't match. Check your details and try again.", 'SIGN_IN_FAILED');
 export type Method = 'password' | 'passkey' | 'pin' | 'invite';
+/** A new session. Its token goes to the browser only through `sessionCookie`, sealed. */
 export interface NewSession {
   token: string;
   csrf: string;
@@ -155,7 +156,7 @@ export const csrfToken = (sessionId: string): string =>
   createHmac('sha256', secret('token_hash_key')).update(`csrf:${sessionId}`).digest('base64url');
 /** The browser keeps the session token sealed, so a cookie read off a device is useless to any server but this one. */
 export const sessionCookie = (token: string): string => seal(token, 'cookie:lp_session');
-export function tokenFromCookie(value: string): string | null {
+function tokenFromCookie(value: string): string | null {
   try {
     return openSealed(value, 'cookie:lp_session').toString();
   } catch {
@@ -185,7 +186,10 @@ export async function loadCtx(memberId: string): Promise<Ctx | null> {
     settings: { ...DEFAULT_SETTINGS, ...(row.settings as Partial<HouseholdSettings>) },
   };
 }
-export function ctxForSession(token: string): Promise<{ ctx: Ctx; mfaSetupRequired: boolean; method: string } | null> {
+/** The session a cookie names. One the server can't open is no session. */
+export function ctxForSession(cookie: string): Promise<{ ctx: Ctx; mfaSetupRequired: boolean; method: string } | null> {
+  const token = tokenFromCookie(cookie);
+  if (!token) return Promise.resolve(null);
   return withAuth(async () => {
     const s = await db()
       .selectFrom('sessions')

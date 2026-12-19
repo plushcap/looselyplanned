@@ -199,9 +199,8 @@ export function createApp(): express.Express {
     next();
   });
   api.use(async (req, _res, next) => {
-    const cookie = readCookie(req, 'lp_session'),
-      token = cookie ? auth.tokenFromCookie(cookie) : null;
-    const found = token ? await auth.ctxForSession(token) : null;
+    const cookie = readCookie(req, 'lp_session');
+    const found = cookie ? await auth.ctxForSession(cookie) : null;
     if (found) {
       req.ctx = found.ctx;
       req.sessionId = found.ctx.session!.id;
@@ -504,8 +503,10 @@ export function createApp(): express.Express {
         }),
         r.query,
       );
-      if (!Buffer.isBuffer(r.body)) throw invalid('That file is empty.');
-      const bytes = r.body;
+      // express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out.
+      const body: unknown = r.body;
+      if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
+      const bytes = Buffer.from(body);
       return member(r, (ctx) =>
         addDocument(ctx, { ...q, bytes, for: q.forType && q.forId ? { type: q.forType, id: q.forId } : undefined }),
       );

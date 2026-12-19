@@ -9,6 +9,7 @@ import {
   changePassword,
   confirmTotp,
   ctxForSession,
+  sessionCookie,
   invite,
   kidsOnDevice,
   needsSetup,
@@ -46,13 +47,13 @@ describe('sign-in', () => {
     await expect(signIn(undefined, 'wrong password here')).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
     await expect(signIn()).rejects.toMatchObject({ code: 'CODE_REQUIRED' });
     await expect(signIn(totp.generate())).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
-    expect((await signIn(recovery[0])).token).toMatch(/^lps_/);
+    expect(await ctxForSession(sessionCookie((await signIn(recovery[0])).token))).not.toBeNull();
     await expect(signIn(recovery[0])).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
   });
   it('ends other sign-ins when the password changes', async () => {
     const other = await signIn(recovery[1]);
     await changePassword(owner, 'a different long password');
-    expect(await ctxForSession(other.token)).toBeNull();
+    expect(await ctxForSession(sessionCookie(other.token))).toBeNull();
     expect(await ctxForSession(token)).not.toBeNull();
   });
   it('locks an account after repeated guesses, even sent together', async () => {
@@ -99,6 +100,8 @@ describe('sign-in', () => {
     const device = await approveDevice(owner, 'Kitchen tablet');
     expect(await kidsOnDevice(device)).toHaveLength(1);
     await expect(signInWithPin(device, kid.memberId, '402918')).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
-    expect((await ctxForSession((await signInWithPin(device, kid.memberId, '402917')).token))!.ctx.role).toBe('kid');
+    expect(
+      (await ctxForSession(sessionCookie((await signInWithPin(device, kid.memberId, '402917')).token)))!.ctx.role,
+    ).toBe('kid');
   });
 });

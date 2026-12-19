@@ -10,7 +10,7 @@ import { actions, registry } from '../actions/registry.ts';
 import { MCP_BLOCKED_KEYS, runAction } from '../core/action.ts';
 import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
-import { ctxForSession, sessionCookie } from '../auth/service.ts';
+import { ctxForSession } from '../auth/service.ts';
 import { db, pool, withAuth, withScope } from '../db/db.ts';
 import { assertServingRole, ownerClient } from '../db/migrate.ts';
 import { createApp } from '../http/app.ts';
@@ -277,7 +277,7 @@ const call = (path: string, init: RequestInit = {}, cookie = token, proof = csrf
     ...init,
     headers: {
       'content-type': 'application/json',
-      cookie: `lp_session=${sessionCookie(cookie)}`,
+      cookie: `lp_session=${cookie}`,
       origin: 'http://localhost:8080',
       'x-csrf-token': proof,
       ...init.headers,
@@ -339,11 +339,11 @@ describe('the web API', () => {
       403,
     );
     expect((await call('/api/actions/home.get', body, token, 'nope')).status).toBe(403);
-    // The cookie holds the token sealed: the bare token, or anything the server can't open, is no session at all.
+    // The cookie holds the token sealed: a bare token, or anything the server can't open, is no session at all.
     for (const cookie of [
-      token,
+      'lps_bareTokenOfTheOldFormat',
       'junk',
-      sessionCookie(token).replace(/\.(.)/, (_m, c: string) => `.${c === 'A' ? 'B' : 'A'}`),
+      token.replace(/\.(.)/, (_m, c: string) => `.${c === 'A' ? 'B' : 'A'}`),
     ]) {
       const r = await fetch(`${base}/api/session`, { headers: { cookie: `lp_session=${cookie}` } });
       expect(r.status).toBe(200);

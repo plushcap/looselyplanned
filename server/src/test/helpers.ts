@@ -1,6 +1,6 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { config } from '../core/config.ts';
-import { csrfToken, ctxForSession, loadCtx, setup, setupCode } from '../auth/service.ts';
+import { csrfToken, ctxForSession, loadCtx, sessionCookie, setup, setupCode } from '../auth/service.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
 import { ownerClient } from '../db/migrate.ts';
@@ -22,7 +22,7 @@ export async function freshHousehold(): Promise<{ owner: Ctx; token: string; csr
     await rm(dir, { recursive: true, force: true });
     await mkdir(dir, { recursive: true });
   }
-  const { token } = await setup({
+  const { token: raw } = await setup({
     code: setupCode(),
     household: 'Test',
     timeZone: 'America/New_York',
@@ -30,7 +30,9 @@ export async function freshHousehold(): Promise<{ owner: Ctx; token: string; csr
     username: 'olive',
     password: PASSWORD,
   });
-  const owner = (await ctxForSession(token))!.ctx;
+  // What the browser holds: the token sealed into the session cookie.
+  const token = sessionCookie(raw),
+    owner = (await ctxForSession(token))!.ctx;
   return { owner, token, csrf: csrfToken(owner.session!.id) };
 }
 export async function addMember(owner: Ctx, name: string, role: Exclude<Role, 'owner'>): Promise<Ctx> {
