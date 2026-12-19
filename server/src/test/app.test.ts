@@ -159,6 +159,17 @@ describe('the web API', () => {
     owner = (await ctxForSession(token))!.ctx;
     expect((await run(owner, 'audit.list')).some((l: { event: string }) => l.event === 'id.revealed')).toBe(true);
   });
+  it('asks again who you are before opening an ID scan', async () => {
+    const iid = (await run(owner, 'ids.create', { memberId: owner.memberId, type: 'state_id', number: 'S1234567', fields: {}, expiresOn: '2030-01-01' })).id;
+    const res = await call(`/api/files?name=scan.pdf&kind=id&identityDocumentId=${iid}`, { method: 'POST', body: '%PDF-1.7 SCAN', headers: { 'content-type': 'application/pdf' } });
+    const sid = (await res.json() as { id: string }).id;
+    await withAuth(() => db().updateTable('sessions').set({ reauthenticatedAt: new Date(Date.now() - 301_000) }).where('id', '=', owner.session!.id).execute());
+    const late = await call(`/api/files/${sid}?view`);
+    expect([late.status, (await late.json() as { code: string }).code]).toEqual([403, 'REAUTH_REQUIRED']);
+    await withAuth(() => db().updateTable('sessions').set({ reauthenticatedAt: new Date() }).where('id', '=', owner.session!.id).execute());
+    expect((await call(`/api/files/${sid}?view`)).status).toBe(200);
+    owner = (await ctxForSession(token))!.ctx;
+  });
 });
 
 describe('OAuth and MCP', () => {
