@@ -20,6 +20,7 @@ import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, ping, today, withScope } from '../db/db.ts';
+import { audit } from '../services/audit.ts';
 import * as oauth from '../mcp/oauth.ts';
 import { bearer, mcpHandler, metadataRouter } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
@@ -196,7 +197,11 @@ export function createApp(): express.Express {
   b.post('/onedrive/copy', ok((r) => onedrive.copyMissing(ctxOf(r).householdId)));
   b.delete('/onedrive', recent, ok((r) => onedrive.disconnect(ctxOf(r))));
   b.get('/:file/header', ok(async (r) => ({ header: (await readAgeHeader(file(r))).toString('base64') })));
-  b.get('/:file/download', recent, (req, res, next) => { res.download(file(req), (err) => { if (err && !res.headersSent) next(notFound('backup')); }); });
+  b.get('/:file/download', recent, async (req, res, next) => {
+    const path = file(req), ctx = ctxOf(req);
+    await withScope({ kind: 'system', householdId: ctx.householdId }, () => audit('backup.downloaded', ctx, { fileName: String(req.params['file']) }));
+    res.download(path, (err) => { if (err && !res.headersSent) next(notFound('backup')); });
+  });
   b.post('/:file/verify', small, ok((r) => { file(r); return checkBackup(ctxOf(r), String(r.params['file']), fileKey(r)); }));
   // A restore is a command on the server (docs/backups.md): it needs the owner's password, which this process never has.
   b.delete('/:file', recent, ok((r) => backups.deleteBackup(ctxOf(r), String(r.params['file']))));

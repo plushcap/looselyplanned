@@ -58,6 +58,8 @@ async function approver(ctx: Ctx, a: Action, input: never): Promise<'person' | '
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
 export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';
 
+/** Deletes that log an event of their own, with more to say. */
+const AUDITS_ITSELF = new Set(['documents.delete', 'ids.delete']);
 export async function runAction(registry: Record<string, Action>, ctx: Ctx, name: string, raw: unknown): Promise<unknown> {
   const a = Object.hasOwn(registry, name) ? registry[name] : undefined;
   if (!a) throw new AppError(404, 'UNKNOWN_ACTION', 'There is no such action.');
@@ -85,7 +87,10 @@ export async function runAction(registry: Record<string, Action>, ctx: Ctx, name
       // Roles and items change while a request waits, and with them who may say yes.
       if (audience && !(audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId)) throw conflict('Someone else has to approve this now. Have the agent ask again.');
       const result = await a.run(ctx, input);
-      if (!ctx.agent) return result ?? { ok: true };
+      if (!ctx.agent) {
+        if (name.endsWith('.delete') && !AUDITS_ITSELF.has(name)) await audit('item.deleted', ctx, { action: name, id: (input as { id?: unknown }).id ?? null });
+        return result ?? { ok: true };
+      }
       await logActivity(ctx, name, a, input, 'done');
       if (a.effect === 'delete') await audit('agent.deleted', ctx, { action: name });
       return scrub(result ?? { ok: true });
