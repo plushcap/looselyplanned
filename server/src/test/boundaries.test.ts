@@ -27,6 +27,29 @@ beforeAll(async () => {
   [adult, teen, kid] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tam', 'teen'), await addMember(owner, 'Kit', 'kid')];
 });
 
+describe('an ID kept to “only me”', () => {
+  it('means the person it belongs to, whoever adds it', async () => {
+    await refused(run(adult, 'ids.create', { memberId: teen.memberId, type: 'state_id', visibility: 'only_me' }), 400);
+    const mine = await run(teen, 'ids.create', { memberId: teen.memberId, type: 'other', fields: { label: 'Library card' }, visibility: 'only_me' });
+    expect((await run(teen, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).toContain(mine.id);
+    expect((await run(owner, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).not.toContain(mine.id);
+    const shared = await run(adult, 'ids.create', { memberId: teen.memberId, type: 'other', fields: { label: 'Bus pass' } });
+    await refused(run(adult, 'ids.update', { id: shared.id, visibility: 'only_me' }), 400);
+  });
+});
+
+describe('an agent without Family', () => {
+  it('gets only names from the household list, and none of its person’s approval notices', async () => {
+    const agent = await agentFor(adult, ['tasks:read']);
+    const people = await run(agent, 'family.list');
+    expect(people.every((p: { role: unknown; agentName: unknown }) => p.role === null && p.agentName === null)).toBe(true);
+    expect(people.map((p: { name: string }) => p.name)).toContain('Ash');
+    await system(() => db().insertInto('notifications').values({ memberId: adult.memberId, kind: 'approval', title: 'An agent is asking XQ' }).execute());
+    expect(JSON.stringify(await run(agent, 'notifications.list'))).not.toContain('XQ');
+    expect(JSON.stringify(await run(adult, 'notifications.list'))).toContain('XQ');
+  });
+});
+
 describe('a private contact', () => {
   it('keeps its folder and files to its owner, and after it is deleted too', async () => {
     const c = await run(owner, 'contacts.create', { name: 'Hidden Oncologist', visibility: 'only_me' });
