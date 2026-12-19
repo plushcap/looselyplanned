@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { recentlyReauthenticated } from '../auth/service.ts';
 import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
-import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
+import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
@@ -42,6 +43,8 @@ export async function readDocument(ctx: Ctx, documentId: string): Promise<{ name
   const d = await getDocument(documentId);
   if (d.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
+    // A scan shows the whole number, so it asks again who you are, as showing the number does.
+    if (!recentlyReauthenticated(ctx)) throw reauthRequired();
     await audit('id.scan_opened', ctx, { documentId });
   }
   return { name: d.name, mime: d.mime, bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)) };
