@@ -88,6 +88,21 @@ describe('roles', () => {
 });
 
 describe('tasks', () => {
+  it('keep one order per list: Mine, each person’s own, and Everyone', async () => {
+    const mk = (title: string) => run(owner, 'tasks.create', { title, assigneeId: owner.memberId });
+    const [x, y, z] = [await mk('X'), await mk('Y'), await mk('Z')];
+    const order = async (who: Ctx, view: 'mine' | 'everyone') => (await run(who, 'tasks.list', { view, limit: 200 })).tasks.map((t: any) => t.title).filter((t: string) => ['X', 'Y', 'Z', 'W'].includes(t)).join('');
+    await run(owner, 'tasks.rank', { id: z.id, before: x.id, list: 'mine' });
+    expect([await order(owner, 'mine'), await order(owner, 'everyone')]).toEqual(['ZXY', 'XYZ']);
+    await run(adult, 'tasks.rank', { id: x.id, after: z.id, list: 'everyone' });
+    expect([await order(owner, 'mine'), await order(owner, 'everyone'), await order(adult, 'everyone')]).toEqual(['ZXY', 'YZX', 'YZX']);
+    await run(owner, 'tasks.rank', { id: x.id, after: y.id, list: 'mine' });
+    await mk('W');
+    expect([await order(owner, 'mine'), await order(owner, 'everyone')]).toEqual(['ZYXW', 'YZXW']);
+    // Someone else's Mine is theirs: it can't be read or written.
+    await expect(as(adult, () => db().insertInto('taskRanks').values({ taskId: y.id, memberId: owner.memberId, rank: 'a0' }).execute())).rejects.toThrow(/row-level security/);
+    expect(await as(adult, () => db().selectFrom('taskRanks').select('id').where('memberId', '=', owner.memberId).execute())).toEqual([]);
+  });
   it('rank by hand, link, and repeat once per completion', async () => {
     const mk = (title: string, more = {}) => run(owner, 'tasks.create', { title, ...more });
     const [a, b, c] = [await mk('A'), await mk('B'), await mk('C')];

@@ -5,5 +5,6 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Tasks keep one order per list. Moving a task in Mine no longer moves it in Everyone, or in anyone else's Mine.
 - The first version: tasks, projects, trips, purchases and warranties, contacts and important dates, documents, the
   family's IDs, an MCP server for agents, and encrypted backups with copies to OneDrive.
