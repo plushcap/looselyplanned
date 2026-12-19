@@ -1,0 +1,3 @@
+# Whole-tree reformats, for git blame --ignore-revs-file (GitHub uses this file on its own).
+# Run Prettier over the code
+5c6987845a23ebdccce0b9a817f191a3ac097a67bee6222d4222fc40d92eb1a3
