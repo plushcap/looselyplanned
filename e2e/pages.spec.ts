@@ -1,0 +1,22 @@
+import { readFileSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
+
+test.use({ storageState: 'e2e/results/state.json' });
+const list = (ids: Record<string, string>): [string, string][] => [['home', '/'], ['calendar', '/calendar'], ['tasks', '/tasks'], ['task', `/tasks/${ids['first']}`], ['projects', '/projects'], ['project', `/projects/${ids['project']}`], ['trips', '/trips'], ['trip', `/trips/${ids['trip']}`], ['purchases', '/purchases'], ['purchase', `/purchases/${ids['purchase']}`], ['contacts', '/contacts'], ['contact', `/contacts/${ids['gran']}`], ['documents', '/documents'], ['family', '/family'],
+  ['roles', '/settings/roles'], ['mcp', '/settings/mcp'], ['categories', '/settings/categories'], ['notifications', '/settings/notifications'], ['account', '/settings/account'], ['backups', '/settings/backups'], ['security', '/settings/security'], ['search', '/search?q=lake']];
+for (const [size, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) for (const colorScheme of ['light', 'dark'] as const) for (const part of [0, 1, 2]) {
+  test(`every page loads and fits: ${size}, ${colorScheme}, part ${part + 1}`, async ({ page }) => {
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(`${page.url()}: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`); });
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    for (const [name, path] of list(JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>).filter((_, i) => i % 3 === part)) {
+      await page.goto(path, { waitUntil: 'networkidle' });
+      await expect(page.locator('main h1').first()).toBeVisible();
+      await page.screenshot({ path: `e2e/shots/${name}-${size}-${colorScheme}.png`, fullPage: true });
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) problems.push(`${name} scrolls sideways`);
+    }
+    expect(problems).toEqual([]);
+  });
+}

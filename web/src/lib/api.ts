@@ -1,0 +1,92 @@
+import type { ActionInput, ActionName, ActionOutput } from '@lp/server/api';
+import type { AccessLevel, Area, Role } from '@lp/shared';
+import { QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
+import { toast } from '../ui.tsx';
+import { forget, openSaved } from './offline.ts';
+
+export class ApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+  constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
+}
+export const errorText = (e: unknown): string => e instanceof Error ? e.message : 'Something went wrong. Try again.';
+export const queryClient = new QueryClient({ defaultOptions: { queries: { networkMode: 'always', staleTime: 15_000, gcTime: 3_600_000, retry: (n, e) => n < 2 && !(e instanceof ApiError && e.status < 500) } } });
+
+let csrf = '';
+/** Asks who you are again; settles once you answer. The app puts its dialog here. */
+export const reauth: { ask: () => Promise<void> } = { ask: () => Promise.reject(new Error('Sign in again.')) };
+export interface SendOptions { body?: unknown; raw?: Blob; retried?: boolean; /** Changes nothing, so a failure lost nothing. */ read?: boolean }
+export async function send<T = unknown>(method: string, path: string, o: SendOptions = {}): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, { method, headers: { ...(csrf ? { 'x-csrf-token': csrf } : {}), ...(o.raw ? { 'content-type': 'application/octet-stream' } : o.body === undefined ? {} : { 'content-type': 'application/json' }) }, body: o.raw ?? (o.body === undefined ? null : JSON.stringify(o.body)) });
+  } catch { throw new ApiError(0, 'OFFLINE', o.read ? 'You seem to be offline, and this wasn’t opened here before.' : 'You seem to be offline. Nothing was saved.'); }
+  const data = await response.json().catch(() => null) as { error?: string; code?: string; csrf?: string } | null;
+  if (response.ok) { if (data?.csrf) csrf = data.csrf; return data as T; }
+  const error = new ApiError(response.status, data?.code ?? 'UNKNOWN', data?.error ?? 'Something went wrong. Try again.');
+  if (!o.retried && error.code === 'REAUTH_REQUIRED') { await reauth.ask(); return send(method, path, { ...o, retried: true }); }
+  if (!o.retried && error.code === 'CSRF') { await queryClient.refetchQueries({ queryKey: ['session'] }); return send(method, path, { ...o, retried: true }); }
+  if (error.code === 'SIGN_IN_REQUIRED') void queryClient.invalidateQueries({ queryKey: ['session'] });
+  throw error;
+}
+export const call = <K extends ActionName>(name: K, input: ActionInput<K>, read = false): Promise<ActionOutput<K>> => send('POST', `/actions/${name}`, { body: input, read });
+
+export function useAction<K extends ActionName>(name: K, input: ActionInput<K>, enabled = true) {
+  return useQuery({ queryKey: [name, input], queryFn: () => call(name, input, true), enabled, placeholderData: (old) => old });
+}
+const PAGE = 100;
+/** A long list, a hundred at a time: `more` gets the next ones, and is there while there are any. */
+export function useActionPages<K extends 'tasks.list' | 'purchases.list' | 'contacts.list' | 'projects.list'>(name: K, input: Omit<ActionInput<K>, 'limit' | 'offset'>, count: (page: ActionOutput<K>) => number, enabled = true) {
+  const q = useInfiniteQuery({ queryKey: [name, input, 'pages'], queryFn: ({ pageParam }) => call(name, { ...input, limit: PAGE, offset: pageParam } as ActionInput<K>, true), initialPageParam: 0,
+    getNextPageParam: (last: ActionOutput<K>, all) => count(last) < PAGE ? undefined : all.length * PAGE, enabled, placeholderData: (old) => old });
+  return { pages: q.data?.pages, error: q.error, more: q.hasNextPage ? () => { if (!q.isFetchingNextPage) void q.fetchNextPage(); } : undefined };
+}
+// These change what the session answers: a name, the household's day, what a role may do.
+const CHANGES_SESSION = /^(family\.update_profile|settings\.|members\.)/;
+/** Make a change, then refresh what is on screen. Throws, for a form to show. */
+export function useAct() {
+  const client = useQueryClient();
+  return useCallback(async <K extends ActionName>(name: K, input: ActionInput<K>): Promise<ActionOutput<K>> => {
+    const result = await call(name, input);
+    await client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'session' || CHANGES_SESSION.test(name) });
+    return result;
+  }, [client]);
+}
+/** The same, with any problem shown as a notice. */
+export function useDo() {
+  const act = useAct();
+  return useCallback(async <K extends ActionName>(name: K, input: ActionInput<K>, done?: string): Promise<ActionOutput<K> | undefined> => {
+    try { const r = await act(name, input); if (done) toast(done); return r; } catch (e) { toast(errorText(e), { bad: true }); return undefined; }
+  }, [act]);
+}
+export type OwnerRef = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person'; id: string };
+export function uploadFile(file: File, o: { kind?: string; for?: OwnerRef; folderId?: string; identityDocumentId?: string }): Promise<{ id: string }> {
+  const q = new URLSearchParams({ name: file.name.slice(0, 200) });
+  if (o.kind) q.set('kind', o.kind);
+  if (o.for) { q.set('forType', o.for.type); q.set('forId', o.for.id); }
+  if (o.folderId) q.set('folderId', o.folderId);
+  if (o.identityDocumentId) q.set('identityDocumentId', o.identityDocumentId);
+  return send('POST', `/files?${q}`, { raw: file });
+}
+
+export interface SignedIn { signedIn: true; csrf: string; mfaSetupRequired: boolean; today: string; household: string; mcpUrl: string; member: { id: string; name: string; role: Role; tint: number; theme: 'light' | 'dark' | 'system' }; access: Record<Area, AccessLevel>; /** When this was saved, if there is no connection and it is what was kept for that. */ savedAt?: number }
+export interface SignedOut { signedIn: false; needsSetup: boolean; kids: { id: string; name: string; tint: number }[] }
+export const useSessionQuery = () => useQuery({ queryKey: ['session'], staleTime: 60_000, refetchOnReconnect: 'always', queryFn: async (): Promise<SignedIn | SignedOut> => {
+  try {
+    const now = await send<SignedIn | SignedOut>('GET', '/session', { read: true });
+    if (!now.signedIn) await forget();
+    return now;
+  } catch (error) {
+    const saved = error instanceof ApiError && error.code === 'OFFLINE' ? await openSaved() : null;
+    if (!saved) throw error;
+    return saved;
+  }
+} });
+export const isAdult = (me: SignedIn): boolean => me.member.role === 'owner' || me.member.role === 'adult';
+/** Inside the signed-in app only. */
+export function useMe(): SignedIn {
+  const { data } = useSessionQuery();
+  if (!data?.signedIn) throw new Error('Not signed in');
+  return data;
+}

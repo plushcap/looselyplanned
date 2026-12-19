@@ -1,0 +1,54 @@
+# Security
+
+## Report a problem
+
+Please report a vulnerability privately, through **Security › Report a vulnerability** on the GitHub repository,
+not in a public issue. Say what an attacker could do and how to reproduce it. Never include real personal data.
+
+## How it protects a household
+
+**Access.** PostgreSQL row-level security decides who sees each row, by household, role, person and, for an agent,
+the areas its connection was given. The app connects as a role that can't bypass it, and won't start as one that can.
+
+**Signing in.** Passkeys, or a password with an authenticator app. Owners and Adults must have a second factor.
+Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved. Sensitive
+steps, such as showing an ID number or restoring a backup, ask again who you are.
+
+**Encryption at rest.** Every file has its own AES-256-GCM key. Those keys, ID numbers, and stored credentials are
+sealed with a key derived from the `data_encryption_key` secret, and tied to the row they belong to. Other fields,
+such as task titles and contact details, aren't encrypted one by one: use an encrypted disk on the server.
+
+**In transit.** Caddy accepts TLS 1.3 only. Between the containers, traffic stays on Docker's private networks and isn't
+encrypted. The database can't be reached from the host or reach the internet.
+
+**Secrets.** They are Docker secret files. In production the server refuses to read one from the environment.
+
+**Agents.** OAuth 2.1 with PKCE, one connection for each client, limited to the areas a person ticks. An agent never
+sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.
+Deletes and sharing something private wait for a person's approval, unless the Owner turns that off. What agents do is recorded for 90 days.
+
+**Photos.** JPEG, PNG and WebP files are saved again without their metadata, so no photo says where it was taken. HEIC files
+and PDFs are kept as they come, whatever is in them.
+
+**On your devices.** The lists and items last opened are kept in the browser, so they can be read offline. ID numbers, files,
+family details, settings and backups never are. Signing out deletes them.
+
+**The browser.** A strict Content-Security-Policy with no inline script and no other origins, `__Host-` cookies, and an
+origin check plus a token on every change.
+
+## Post-quantum cryptography
+
+| Where | What |
+|---|---|
+| Browser to server | X25519MLKEM768 key exchange, with X25519 for clients that lack it |
+| Backups | age with a hybrid ML-KEM-768 and X25519 recipient |
+| Backup signatures | ML-DSA-65 |
+| Passkeys | ML-DSA offered first; authenticators that lack it use a classic algorithm |
+| Data at rest, tokens | 256-bit symmetric keys and HMAC, which quantum computers don't break |
+
+Not post-quantum yet: web certificates, and the third parties the server talks to (browser push services and Microsoft).
+
+## What it doesn't protect against
+
+Someone with root on the server can read the secrets, and so the data. Someone who has both a backup's private key and
+the `data_encryption_key` can read everything in that backup.

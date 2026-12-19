@@ -1,0 +1,13 @@
+**
+!package.json
+!package-lock.json
+!.npmrc
+!tsconfig.base.json
+!LICENSE
+!shared/**
+!server/**
+!web/**
+**/node_modules
+**/dist
+**/.env*
+**/data

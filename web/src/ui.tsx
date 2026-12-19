@@ -1,0 +1,201 @@
+import type { ActionOutput, Chip as ChipData } from '@lp/server/api';
+import { describeRepeat } from '@lp/shared';
+import { useQuery } from '@tanstack/react-query';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUp, CircleAlert, Equal, FileText, Folder, GripVertical, Layers, Map as MapIcon, Receipt, Repeat, Search, SquareCheck, User, X, type LucideIcon } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Link } from 'react-router';
+import { call, errorText, useDo, useMe } from './lib/api.ts';
+import { dueText, fromCents, initials, toCents } from './lib/format.ts';
+
+// ── Notices ──────────────────────────────────────────────────────────────────────────
+interface Notice { id: number; text: string; bad?: boolean | undefined; undo?: (() => void) | undefined }
+let notices: Notice[] = [], nextId = 1;
+const watchers = new Set<() => void>();
+const setNotices = (n: Notice[]): void => { notices = n; watchers.forEach((w) => w()); };
+export function toast(text: string, o: { bad?: boolean; undo?: () => void } = {}): void {
+  const n = { id: nextId++, text, ...o };
+  setNotices([...notices.slice(-2), n]);
+  setTimeout(() => setNotices(notices.filter((x) => x.id !== n.id)), o.bad || o.undo ? 8000 : 4000);
+}
+export function Toasts() {
+  const list = useSyncExternalStore((w) => { watchers.add(w); return () => watchers.delete(w); }, () => notices);
+  return <div className="toasts" role="status">{list.map((n) => <div className="toast" key={n.id}>{n.bad && <CircleAlert aria-hidden />}<span>{n.text}</span>{n.undo && <button type="button" onClick={() => { n.undo!(); setNotices(notices.filter((x) => x.id !== n.id)); }}>Undo</button>}</div>)}</div>;
+}
+
+// ── Small parts ──────────────────────────────────────────────────────────────────────
+export const TINTS = ['plum', 'rose', 'amber', 'green', 'coral'] as const;
+export type Tint = (typeof TINTS)[number] | 'quiet';
+export const tintOf = (name: string): number => [...name].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 5;
+export function Avatar({ name, tint, photo, size = '' }: { name: string; tint?: number | null | undefined; photo?: string | number | false | undefined; size?: '' | 'md' | 'lg' }) {
+  return <span className={`avatar ${size} t-${TINTS[tint ?? tintOf(name)] ?? 'plum'}`} title={name}>{photo ? <img src={`/api/contacts/${photo}/photo${size === 'lg' ? '' : '?size=small'}`} alt="" /> : <span aria-hidden>{size ? initials(name) : initials(name)[0]}</span>}<span className="sr">{name}</span></span>;
+}
+export const Avatars = ({ people }: { people: { id: string; name: string; tint: number }[] }) => <span className="avatars">{people.map((p) => <Avatar key={p.id} {...p} />)}</span>;
+export const Badge = ({ tint = 'quiet', icon: I, children }: { tint?: Tint; icon?: LucideIcon; children: ReactNode }) => <span className={`badge t-${tint}`}>{I && <I aria-hidden />}{children}</span>;
+export const Tile = ({ icon: I, tint = 'quiet', big }: { icon: LucideIcon; tint?: Tint; big?: boolean }) => <span className={`tile t-${tint} ${big ? 'lg' : ''}`}><I aria-hidden /></span>;
+export const Loading = () => <p className="muted" role="status">Loading…</p>;
+export const Problem = ({ error }: { error: unknown }) => <div className="note t-rose" role="alert"><CircleAlert aria-hidden /><div>{errorText(error)}</div></div>;
+export const Empty = ({ icon, title, children }: { icon: LucideIcon; title: string; children?: ReactNode }) => <div className="empty"><Tile icon={icon} /><p className="strong">{title}</p>{children && <div className="muted">{children}</div>}</div>;
+export const Back = ({ to, children }: { to: string; children: ReactNode }) => <Link className="back" to={to}><ChevronLeft aria-hidden />{children}</Link>;
+export function PageHead({ title, sub, big, children }: { title: string; sub?: ReactNode; big?: boolean; children?: ReactNode }) {
+  useEffect(() => { document.title = `${title} · Loosely Planned`; }, [title]);
+  return <div className="page-head"><div><h1 className={big ? 'big' : ''}>{title}</h1>{sub && <p className="meta">{sub}</p>}</div>{children && <div className="row wrap">{children}</div>}</div>;
+}
+export const SectionHead = ({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) => <div className="row between wrap"><div><h2>{title}</h2>{sub && <p className="meta">{sub}</p>}</div>{children}</div>;
+export const Progress = ({ value, of, label }: { value: number; of: number; label: string }) => <div className="row"><div className="progress" aria-hidden><i style={{ width: `${of ? Math.min(100, (value / of) * 100) : 0}%` }} /></div><span className="meta">{label}</span></div>;
+export function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, ReactNode])[]; onChange: (v: T) => void }) {
+  return <div className="seg" role="group" aria-label={label}>{options.map(([v, text]) => <button type="button" key={v} aria-pressed={v === value} onClick={() => { if (v !== value) onChange(v); }}>{text}</button>)}</div>;
+}
+export function SearchBox({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return <label className="search"><span className="sr">{label}</span><Search aria-hidden /><input className="input" type="search" placeholder={label} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+}
+export const ShowMore = ({ more }: { more: (() => void) | undefined }) => more ? <button type="button" className="btn" onClick={more}>Show more</button> : null;
+/** Text being edited. A newer value from the server replaces it only where nobody has typed. */
+export function useDraft(from: string | undefined): [string, (v: string) => void] {
+  const [value, set] = useState(from ?? ''), seen = useRef(from ?? '');
+  useEffect(() => {
+    if (from === undefined || from === seen.current) return;
+    const was = seen.current;
+    seen.current = from;
+    set((now) => now === was ? from : now);
+  }, [from]);
+  return [value, set];
+}
+/** The value, once typing has paused. */
+export function useSettled<T>(value: T, ms = 250): T {
+  const [v, set] = useState(value);
+  useEffect(() => { const t = setTimeout(() => set(value), ms); return () => clearTimeout(t); }, [value, ms]);
+  return v;
+}
+
+// ── Where things live ────────────────────────────────────────────────────────────────
+export const TYPE_ICON: Record<string, LucideIcon> = { task: SquareCheck, project: Layers, trip: MapIcon, contact: User, person: User, purchase: Receipt, document: FileText, folder: Folder };
+export const TYPE_NAME: Record<string, string> = { task: 'Task', project: 'Project', trip: 'Trip', contact: 'Contact', person: 'Family', purchase: 'Purchase', document: 'Document', folder: 'Folder' };
+export const fileHref = (id: string): string => `/api/files/${id}?view`;
+const PATH: Record<string, string> = { task: '/tasks', project: '/projects', trip: '/trips', contact: '/contacts', person: '/family', purchase: '/purchases', folder: '/documents' };
+export function ItemLink({ type, id, className, children, label }: { type: string; id: string; className?: string; children: ReactNode; label?: string }) {
+  const me = useMe();
+  // Someone else's details are for whoever has Family: for anyone else their name goes nowhere.
+  if (type === 'person' && id !== me.member.id && me.access.family !== 'all') return <span className={className}>{children}</span>;
+  return type === 'document' ? <a className={className} href={fileHref(id)} target="_blank" rel="noreferrer" aria-label={label}>{children}</a> : <Link className={className} to={`${PATH[type]}/${id}`} aria-label={label}>{children}</Link>;
+}
+export const ItemRow = ({ type, id, title, meta, icon, tint, end }: { type: string; id: string; title: string; meta?: ReactNode; icon?: LucideIcon; tint?: Tint; end?: ReactNode }) =>
+  <ItemLink type={type} id={id} className="item"><Tile icon={icon ?? TYPE_ICON[type]!} tint={tint ?? 'quiet'} /><span className="grow"><span className="title">{title}</span>{meta && <span className="meta">{meta}</span>}</span>{end ?? <ChevronRight className="chev" aria-hidden />}</ItemLink>;
+export function Chip({ link, onRemove }: { link: ChipData; onRemove?: () => void }) {
+  const I = TYPE_ICON[link.type]!;
+  return <span className={`chip ${link.type === 'person' ? 'person' : ''}`}>{link.type === 'person' ? <Avatar name={link.name} tint={link.tint} /> : <I aria-hidden />}<ItemLink type={link.type} id={link.id}><span>{link.name}</span></ItemLink>{onRemove && <button type="button" aria-label={`Unlink ${link.name}`} onClick={onRemove}><X aria-hidden /></button>}</span>;
+}
+
+// ── Dialogs and forms ────────────────────────────────────────────────────────────────
+export function Modal({ title, onClose, narrow, children }: { title: string; onClose: () => void; narrow?: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null), id = useId();
+  // Layout effects end while the dialog is still in the page, so focus returns to what opened it.
+  useLayoutEffect(() => { const d = ref.current!; d.showModal(); return () => d.close(); }, []);
+  return <dialog ref={ref} className={narrow ? 'narrow' : ''} aria-labelledby={id} onCancel={(e) => { if (e.target === ref.current) { e.preventDefault(); onClose(); } }}>
+    <div className="dlg-head"><h2 id={id}>{title}</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><X aria-hidden /></button></div>
+    <div className="dlg-body">{children}</div>
+  </dialog>;
+}
+export interface FieldSpec {
+  name: string; label: string; half?: boolean; required?: boolean; help?: ReactNode; placeholder?: string; autoComplete?: string; max?: number;
+  type?: 'text' | 'textarea' | 'date' | 'time' | 'money' | 'number' | 'select' | 'people' | 'check' | 'password' | 'tel' | 'lines' | 'file' | 'code';
+  options?: readonly (readonly [string, string])[]; accept?: string;
+  /** Show it only when the form's current values say so. */
+  when?: (v: Values) => boolean;
+}
+// A form's values are checked by the server's schema, which is the one place they are described.
+// oxlint-disable-next-line typescript/no-explicit-any
+export type Values = Record<string, any>;
+function FieldInput({ f, value, set }: { f: FieldSpec; value: unknown; set: (v: unknown) => void }) {
+  const id = useId(), help = f.help ? `${id}-h` : undefined;
+  const me = useOptionalPeople(f.type === 'people');
+  const common = { id, className: 'input', required: f.required, 'aria-describedby': help, value: String(value ?? ''), onChange: (e: { target: { value: string } }) => set(e.target.value) };
+  if (f.type === 'check') return <div className="field"><label className="tick"><input type="checkbox" checked={!!value} onChange={(e) => set(e.target.checked)} />{f.label}</label>{f.help && <p className="help">{f.help}</p>}</div>;
+  if (f.type === 'people') {
+    const chosen = (value ?? []) as string[];
+    return <fieldset className="field"><legend>{f.label}</legend><div className="row wrap">{me.map((p) => <button type="button" key={p.id} className="filter" aria-pressed={chosen.includes(p.id)} onClick={() => set(chosen.includes(p.id) ? chosen.filter((x) => x !== p.id) : [...chosen, p.id])}><Avatar {...p} />{p.name}</button>)}</div>{f.help && <p className="help">{f.help}</p>}</fieldset>;
+  }
+  const type = f.type && ['date', 'time', 'number', 'password', 'tel'].includes(f.type) ? f.type : 'text';
+  return <div className={`field ${f.half ? 'half' : ''}`}><label htmlFor={id}>{f.label}</label>
+    {f.type === 'textarea' || f.type === 'lines' ? <textarea {...common} rows={f.type === 'lines' ? 2 : 3} maxLength={f.max} />
+      : f.type === 'select' ? <select {...common}>{f.options!.map(([v, text]) => <option key={v} value={v}>{text}</option>)}</select>
+        : f.type === 'file' ? <input id={id} className="input" type="file" accept={f.accept} required={f.required} aria-describedby={help} onChange={(e) => set(e.target.files?.[0] ?? null)} />
+          : <input {...common} type={type} inputMode={f.type === 'money' ? 'decimal' : f.type === 'code' ? 'numeric' : undefined} autoComplete={f.autoComplete ?? (f.type === 'code' ? 'one-time-code' : 'off')} placeholder={f.placeholder} maxLength={type === 'number' ? undefined : f.max} min={type === 'number' ? 0 : undefined} />}
+    {f.help && <p className="help" id={help}>{f.help}</p>}</div>;
+}
+const toForm = (f: FieldSpec, v: unknown): unknown => f.type === 'money' ? fromCents(v as number | null) : f.type === 'lines' ? ((v ?? []) as string[]).join('\n') : f.type === 'select' ? v ?? f.options![0]![0] : f.type === 'time' ? String(v ?? '').slice(0, 5) : v ?? (f.type === 'people' ? [] : f.type === 'check' ? false : '');
+function fromForm(f: FieldSpec, v: unknown): unknown {
+  if (f.type === 'money') return toCents(String(v ?? ''));
+  if (f.type === 'number') return v === '' || v === null ? null : Number(v);
+  if (f.type === 'date' || f.type === 'time') return v || null;
+  if (f.type === 'lines') return String(v).split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+  if (f.type === 'select') return v === '' ? null : v;
+  return v;
+}
+export function Form({ fields, initial = {}, submit, onSubmit, children, full }: { fields: FieldSpec[]; initial?: Values; submit: string; onSubmit: (v: Values) => Promise<unknown>; children?: ReactNode; full?: boolean }) {
+  const [raw, setRaw] = useState<Values>(() => Object.fromEntries(fields.map((f) => [f.name, toForm(f, initial[f.name])])));
+  const [error, setError] = useState<unknown>(null), [busy, setBusy] = useState(false);
+  const shown = fields.filter((f) => !f.when || f.when(raw));
+  return <form onSubmit={(e) => {
+    e.preventDefault();
+    setError(null); setBusy(true);
+    void (async () => { await onSubmit(Object.fromEntries(shown.map((f) => [f.name, fromForm(f, raw[f.name])]))); })().catch(setError).finally(() => setBusy(false));
+  }}>
+    <div className="fields">{shown.map((f) => <FieldInput key={f.name} f={f} value={raw[f.name]} set={(v) => setRaw((r) => ({ ...r, [f.name]: v }))} />)}</div>
+    {error !== null && <Problem error={error} />}
+    <div className="dlg-foot">{children}<button className={`btn primary ${full ? 'full' : ''}`} disabled={busy}>{busy ? 'One moment…' : submit}</button></div>
+  </form>;
+}
+export const FormDialog = ({ title, onClose, intro, narrow, ...form }: { title: string; onClose: () => void; intro?: ReactNode; narrow?: boolean } & Omit<Parameters<typeof Form>[0], 'children' | 'full'>) =>
+  <Modal title={title} onClose={onClose} narrow={!!narrow}>{intro && <p className="muted">{intro}</p>}<Form {...form} onSubmit={async (v) => { await form.onSubmit(v); onClose(); }}><button type="button" className="btn" onClick={onClose}>Cancel</button></Form></Modal>;
+/** Asks first. With `files`, also asks what happens to the item's files. */
+export function Confirm({ title, children, action, files, onConfirm, onClose }: { title: string; children?: ReactNode; action: string; files?: boolean; onConfirm: (files: 'keep' | 'delete') => Promise<unknown>; onClose: () => void }) {
+  return <FormDialog narrow title={title} onClose={onClose} intro={children} submit={action} onSubmit={(v) => onConfirm(v['files'] ?? 'keep')}
+    fields={files ? [{ name: 'files', label: 'Its files', type: 'select', options: [['keep', 'Keep them in Documents'], ['delete', 'Delete them too']] }] : []} />;
+}
+
+// ── People ───────────────────────────────────────────────────────────────────────────
+type Person = ActionOutput<'family.list'>[number];
+function useOptionalPeople(on: boolean): Person[] {
+  return useQuery({ queryKey: ['family.list', {}], queryFn: () => call('family.list', {}), enabled: on }).data ?? [];
+}
+export const usePeople = (): Person[] => useOptionalPeople(true);
+
+// ── Tasks, wherever they show ────────────────────────────────────────────────────────
+export type TaskLine = ActionOutput<'tasks.list'>['tasks'][number];
+export const PRIORITY: Record<string, { icon: LucideIcon; tint: Tint; name: string }> = { high: { icon: ChevronsUp, tint: 'rose', name: 'High' }, medium: { icon: Equal, tint: 'amber', name: 'Medium' }, low: { icon: ChevronDown, tint: 'quiet', name: 'Low' } };
+export function useComplete() {
+  const go = useDo();
+  return async (t: { id: string; completedAt: string | null }) => {
+    if (t.completedAt) { await go('tasks.reopen', { id: t.id }, 'Back on the list'); return; }
+    const r = await go('tasks.complete', { id: t.id });
+    if (r) toast(r.nextDueOn ? `Done. The next one is due ${r.nextDueOn}` : 'Done', { undo: () => void go('tasks.reopen', { id: t.id }) });
+  };
+}
+export const CheckCircle = ({ title, done, onClick, disabled }: { title: string; done: boolean; onClick: () => void; disabled?: boolean }) => <button type="button" role="checkbox" className="check" aria-checked={done} aria-label={done ? `Reopen ${title}` : `Mark ${title} done`} onClick={onClick} disabled={disabled}><i>{done && <Check aria-hidden />}</i></button>;
+export function TaskRow({ task: t, on, plain, handle, className = '' }: { task: TaskLine; on?: boolean; plain?: boolean; handle?: ReactNode; className?: string }) {
+  const { today, access } = useMe(), complete = useComplete(), p = PRIORITY[t.priority]!, late = !t.completedAt && t.dueOn && t.dueOn < today;
+  return <div className={`task ${on ? 'on' : ''} ${t.completedAt ? 'done' : ''} ${className}`} data-rank={t.id}>{handle}
+    <CheckCircle title={t.title} done={!!t.completedAt} onClick={() => void complete(t)} disabled={access.tasks === 'view'} />
+    <div className="body"><Link className="title" to={`/tasks/${t.id}`} aria-current={on ? 'true' : undefined}>{t.title}</Link>
+      <div className="facts">{!plain && <Badge tint={p.tint} icon={p.icon}>{p.name}</Badge>}<span>{t.categoryName}{t.dueOn && <> · {late ? <span className="danger strong">Overdue, {dueText(t.dueOn, today)}</span> : dueText(t.dueOn, today)}</>}</span>{t.repeatRule && <span className="rep"><Repeat aria-hidden />{describeRepeat(t.repeatRule)}</span>}</div>
+      {!plain && t.links.length > 0 && <div className="chips">{t.links.map((l) => <Chip key={l.type + l.id} link={l} />)}</div>}</div>
+    {t.assigneeName && <Avatar name={t.assigneeName} tint={t.assigneeTint} />}</div>;
+}
+/** Drag by the handle, or use the arrow keys on it. `move` gets the neighbour to go after or before. */
+export function Ranked<T extends { id: string }>({ items, name, move, children }: { items: T[]; name: (t: T) => string; move: (id: string, to: { after: string } | { before: string }) => void; children: (t: T, handle: ReactNode, className: string) => ReactNode }) {
+  const list = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ id: string; over: string; below: boolean } | null>(null);
+  const step = (i: number, by: -1 | 1): void => { const other = items[i + by]; if (other) { move(items[i]!.id, by < 0 ? { before: other.id } : { after: other.id }); toast(`Moved to ${i + by + 1} of ${items.length}`); } };
+  const find = (y: number): { over: string; below: boolean } => {
+    const rows = [...list.current!.querySelectorAll<HTMLElement>('[data-rank]')].map((el) => ({ id: el.dataset['rank']!, box: el.getBoundingClientRect() }));
+    const row = rows.find((r) => y < r.box.bottom) ?? rows.at(-1)!;
+    return { over: row.id, below: y > row.box.top + row.box.height / 2 };
+  };
+  return <div className="list" ref={list}>{items.map((t, i) => children(t, <button type="button" className="handle" aria-label={`Move ${name(t)}. Position ${i + 1} of ${items.length}. Use the up and down arrow keys.`}
+    onKeyDown={(e) => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); step(i, e.key === 'ArrowUp' ? -1 : 1); } }}
+    onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); setDrag({ id: t.id, over: t.id, below: false }); }}
+    onPointerMove={(e) => { if (drag) setDrag({ id: drag.id, ...find(e.clientY) }); }}
+    onPointerCancel={() => setDrag(null)}
+    onPointerUp={() => { if (drag && drag.over !== drag.id) move(drag.id, drag.below ? { after: drag.over } : { before: drag.over }); setDrag(null); }}><GripVertical aria-hidden /></button>,
+  drag?.id === t.id ? 'dragging' : drag?.over === t.id ? (drag.below ? 'drop-after' : 'drop-before') : ''))}</div>;
+}

@@ -1,0 +1,101 @@
+import { addDays, addMonths, daysBetween, toUtc } from '@lp/shared';
+import { sql } from 'kysely';
+import { z } from 'zod';
+import { action, date, like, text } from '../core/action.ts';
+import type { Ctx } from '../core/context.ts';
+import { invalid } from '../core/errors.ts';
+import { db, today } from '../db/db.ts';
+import { listIds } from './library.ts';
+import { trips } from './plans.ts';
+import { upcomingDates } from './records.ts';
+import { listTasks } from './tasks.ts';
+
+export const CALENDAR_KINDS = ['task', 'trip', 'date', 'expiry', 'project'] as const;
+export interface CalendarItem { on: string; kind: (typeof CALENDAR_KINDS)[number]; title: string; done: boolean; type: 'task' | 'trip' | 'contact' | 'person' | 'purchase' | 'document' | 'project'; id: string; time: string | null; until: string | null }
+/** CAL-1: every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
+export async function calendarItems(from: string, to: string, kinds: readonly string[] = CALENDAR_KINDS): Promise<CalendarItem[]> {
+  const { rows } = await sql<CalendarItem>`
+    with range as (select ${from}::date as a, ${to}::date as b)
+    select * from (
+      select t.due_on as "on", 'task' as kind, t.title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until from tasks t, range where t.deleted_at is null and t.due_on between a and b
+      union all select greatest(t.start_date, a), 'trip', t.name, false, 'trip', t.id, null, coalesce(t.end_date, t.start_date) from trips t, range where t.deleted_at is null and t.start_date <= b and coalesce(t.end_date, t.start_date) >= a
+      union all select i.day, 'trip', i.title, false, 'trip', i.trip_id, i.starts_at, null from itinerary_items i join trips t on t.id = i.trip_id, range where t.deleted_at is null and i.day between a and b
+      union all select d.on_day, 'date', d.title, false, 'contact', d.contact_id, null, null from (
+          select make_date(y::int, d.month, least(d.day, extract(day from (make_date(y::int, d.month, 1) + interval '1 month - 1 day'))::int)) as on_day, d.contact_id,
+            c.name || case d.kind when 'birthday' then ' · birthday' when 'anniversary' then ' · anniversary' else ' · ' || d.label end as title
+          from contact_dates d join contacts c on c.id = d.contact_id, range, generate_series(extract(year from a), extract(year from b)) y where c.deleted_at is null) d, range where d.on_day between a and b
+      union all select i.expires_on, 'expiry', m.name || ' · ' || replace(i.type, '_', ' ') || ' expires', false, 'person', i.member_id, null, null from identity_documents i join members m on m.id = i.member_id, range where i.deleted_at is null and i.expires_on between a and b
+      union all select w.covered_until, 'expiry', p.item || ' · ' || w.name || ' ends', false, 'purchase', p.id, null, null from warranties w join purchases p on p.id = w.purchase_id, range where p.deleted_at is null and w.covered_until between a and b
+      union all select d.expires_on, 'expiry', d.name || ' expires', false, 'document', d.id, null, null from documents d, range where d.deleted_at is null and d.identity_document_id is null and d.expires_on between a and b
+      union all select p.target_date, 'project', p.name || ' · target', p.status = 'done', 'project', p.id, null, null from projects p, range where p.deleted_at is null and p.target_date between a and b
+    ) items where kind = any(${kinds}::text[]) order by 1, 7 nulls first, 3`.execute(db());
+  return rows;
+}
+
+async function birthdayCards(ctx: Ctx) {
+  const now = await today(), yesterday = addDays(now, -1);
+  const soon = (await upcomingDates(0)).filter((d) => d.dayOfNudge);
+  // A day's date that came yesterday next falls a year, less a day, from now.
+  const missed = (await upcomingDates(366)).filter((d) => d.dayOfNudge && d.month === Number(yesterday.slice(5, 7)) && d.day === Number(yesterday.slice(8)));
+  const cards = [...soon.map((d) => ({ ...d, belated: false, year: Number(now.slice(0, 4)) })), ...missed.map((d) => ({ ...d, belated: true, year: Number(yesterday.slice(0, 4)) }))];
+  if (!cards.length) return [];
+  const wished = await db().selectFrom('dateWishes').select(['contactDateId', 'year']).where('contactDateId', 'in', cards.map((c) => c.id)).execute();
+  const details = await db().selectFrom('contacts').select(['id', 'phones']).where('id', 'in', cards.map((c) => c.contactId)).execute();
+  const drafts = await db().selectFrom('contactDates').select(['id', 'draftMessage', 'draftYear', 'draftBy']).where('id', 'in', cards.map((c) => c.id)).execute();
+  return cards.filter((c) => !wished.some((w) => w.contactDateId === c.id && w.year === c.year)).map((c) => {
+    const draft = drafts.find((d) => d.id === c.id && d.draftYear === c.year), first = c.contactName.split(' ')[0];
+    const occasion = c.kind === 'birthday' ? 'birthday' : c.kind === 'anniversary' ? 'anniversary' : c.label;
+    return { id: c.id, mayMark: c.visibility === 'everyone' ? ctx.access.shared_contacts === 'all' : ctx.access.private_contacts === 'own', contactId: c.contactId, name: c.contactName, kind: c.kind, label: c.label, hasPhoto: c.hasPhoto, belated: c.belated, year: c.year, age: c.turning === null ? null : c.year - Number(c.on.slice(0, 4)) + c.turning,
+      phone: details.find((d) => d.id === c.contactId)?.phones[0] ?? null, draftBy: draft?.draftBy ?? null, message: draft?.draftMessage ?? (c.belated ? `Happy belated ${occasion}, ${first}. I hope it was a good one.` : `Happy ${occasion}, ${first}. I hope today is a good one.`) };
+  });
+}
+async function needsAttention(ctx: Ctx) {
+  const now = await today();
+  const ids = ctx.access.family === 'none' ? [] : (await listIds(ctx)).filter((i) => 'expiresOn' in i && i.expiresOn && addMonths(i.expiresOn as string, -(('remindMonthsBefore' in i ? i.remindMonthsBefore : null) ?? 2)) <= now)
+    .map((i) => ({ type: 'person' as const, id: i.memberId, title: `${i.holder}’s ${i.label.toLowerCase()}`, on: (i as { expiresOn: string }).expiresOn, daysLeft: daysBetween(now, (i as { expiresOn: string }).expiresOn) }));
+  const warranties = await db().selectFrom('warranties as w').innerJoin('purchases as p', 'p.id', 'w.purchaseId').select(['p.id', 'p.item', 'w.name', 'w.coveredUntil']).where('p.deletedAt', 'is', null).where('w.coveredUntil', '>=', now).where('w.coveredUntil', '<=', addDays(now, 90)).execute();
+  const papers = await db().selectFrom('documents').select(['id', 'name', 'expiresOn']).where('deletedAt', 'is', null).where('identityDocumentId', 'is', null).where('expiresOn', '>=', addDays(now, -30)).where('expiresOn', '<=', addDays(now, 60)).execute();
+  return [...ids, ...warranties.map((w) => ({ type: 'purchase' as const, id: w.id, title: `${w.item}: ${w.name}`, on: w.coveredUntil as unknown as string, daysLeft: daysBetween(now, w.coveredUntil as unknown as string) })),
+    ...papers.map((d) => ({ type: 'document' as const, id: d.id, title: d.name, on: d.expiresOn as unknown as string, daysLeft: daysBetween(now, d.expiresOn as unknown as string) }))].sort((a, b) => a.on.localeCompare(b.on)).slice(0, 8);
+}
+
+export const overview = {
+  'home.get': action({
+    summary: 'What matters today and this week', area: null, effect: 'read', mcp: 'open', input: z.strictObject({}),
+    run: async (ctx) => {
+      const now = await today();
+      const week = ctx.access.tasks === 'none' ? { tasks: [], total: 0 } : await listTasks(ctx, { view: 'mine', sort: 'rank', limit: 5, offset: 0 });
+      const weekItems = await calendarItems(now, addDays(now, 6));
+      const trip = ctx.access.trips === 'none' ? null : (await trips['trips.list'].run(ctx, {})).find((t) => t.status === 'upcoming') ?? null;
+      const recent = await sql<{ type: 'purchase' | 'document' | 'contact' | 'project' | 'trip'; id: string; title: string; createdAt: Date }>`select * from (
+        (select 'purchase' as type, id, item as title, created_at from purchases where deleted_at is null order by created_at desc limit 5) union all
+        (select 'document', id, name, created_at from documents where deleted_at is null and identity_document_id is null order by created_at desc limit 5) union all
+        (select 'contact', id, name, created_at from contacts where deleted_at is null order by created_at desc limit 5) union all
+        (select 'project', id, name, created_at from projects where deleted_at is null order by created_at desc limit 5) union all
+        (select 'trip', id, name, created_at from trips where deleted_at is null order by created_at desc limit 5)) r order by created_at desc limit 5`.execute(db());
+      return { today: now, name: ctx.memberName, thisWeek: weekItems.length, birthdays: await birthdayCards(ctx), nextTrip: trip, tasks: week.tasks, openTasks: week.total, dates: (await upcomingDates(366)).slice(0, 3), needsAttention: await needsAttention(ctx), recent: recent.rows };
+    },
+  }),
+  'calendar.list': action({
+    summary: 'Every dated thing in a range: tasks, trips, important dates, expirations and project targets', area: null, effect: 'read', mcp: 'open', input: z.strictObject({ from: date, to: date, kinds: z.array(z.enum(CALENDAR_KINDS)).optional() }),
+    run: async (_ctx, i) => {
+      if (toUtc(i.to) < toUtc(i.from) || daysBetween(i.from, i.to) > 400) throw invalid('Choose a range of up to 400 days.');
+      return { today: await today(), items: await calendarItems(i.from, i.to, i.kinds) };
+    },
+  }),
+  'search.all': action({
+    summary: 'Search everything: tasks, projects, trips, purchases, contacts, documents and folders', area: null, effect: 'read', mcp: 'open', input: z.strictObject({ search: text(200).min(1) }),
+    run: async (_ctx, i) => {
+      const q = like(i.search.trim());
+      const { rows } = await sql<{ type: 'task' | 'project' | 'trip' | 'purchase' | 'contact' | 'document' | 'folder'; id: string; title: string; detail: string }>`
+        (select 'task' as type, id, title, case when completed_at is null then '' else 'Done' end as detail from tasks where deleted_at is null and (title ilike ${q} or notes ilike ${q}) order by completed_at nulls first, rank limit 10) union all
+        (select 'project', id, name, '' from projects where deleted_at is null and (name ilike ${q} or notes ilike ${q}) limit 10) union all
+        (select 'trip', id, name, destination from trips where deleted_at is null and (name ilike ${q} or destination ilike ${q}) limit 10) union all
+        (select 'purchase', id, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
+        (select 'contact', id, name, category from contacts where deleted_at is null and (name ilike ${q} or detail ilike ${q} or notes ilike ${q}) limit 10) union all
+        (select 'document', id, name, kind from documents where deleted_at is null and identity_document_id is null and name ilike ${q} limit 10) union all
+        (select 'folder', id, name, '' from folders where deleted_at is null and root is null and name ilike ${q} limit 10)`.execute(db());
+      return rows;
+    },
+  }),
+};

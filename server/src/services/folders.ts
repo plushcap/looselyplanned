@@ -1,0 +1,53 @@
+import { sql } from 'kysely';
+import { db, elevate, today } from '../db/db.ts';
+
+/** DOC-2: the folder of a project, trip, contact, purchase or person, made when its first file arrives. */
+export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person'; id: string };
+export const FOLDER_COLUMN = { project: 'projectId', trip: 'tripId', contact: 'contactId', purchase: 'purchaseId', person: 'memberId' } as const;
+const ROOT = { project: 'projects', trip: 'trips', contact: 'contacts', purchase: 'purchases', person: 'family' } as const;
+
+async function folderName(o: Owner): Promise<string> {
+  const now = await today(), { timeZone } = await db().selectFrom('households').select('timeZone').executeTakeFirstOrThrow();
+  const day = (d: string | Date | null): string => (d instanceof Date ? new Intl.DateTimeFormat('en-CA', { timeZone }).format(d) : d ?? now).replaceAll('-', '.');
+  if (o.type === 'person') return (await db().selectFrom('members').select('name').where('id', '=', o.id).executeTakeFirstOrThrow()).name;
+  if (o.type === 'project') { const x = await db().selectFrom('projects').select(['name', 'startedOn']).where('id', '=', o.id).executeTakeFirstOrThrow(); return `${day(x.startedOn)} ${x.name} Project`; }
+  if (o.type === 'trip') { const x = await db().selectFrom('trips').select(['name', 'startDate', 'createdAt']).where('id', '=', o.id).executeTakeFirstOrThrow(); return `${day(x.startDate ?? x.createdAt)} ${x.name} Trip`; }
+  if (o.type === 'contact') { const x = await db().selectFrom('contacts').select(['name', 'createdAt']).where('id', '=', o.id).executeTakeFirstOrThrow(); return `${day(x.createdAt)} ${x.name} Contact`; }
+  const x = await db().selectFrom('purchases').select(['item', 'purchasedOn']).where('id', '=', o.id).executeTakeFirstOrThrow();
+  return `${day(x.purchasedOn)} ${x.item} Purchase`;
+}
+export const findFolder = (o: Owner) => db().selectFrom('folders').select(['id', 'name']).where(FOLDER_COLUMN[o.type], '=', o.id).where('deletedAt', 'is', null).executeTakeFirst();
+/** The caller has checked that this person sees the item. The folder itself may be one they can't change. */
+export const ensureFolder = (o: Owner): Promise<string> => elevate('system', async () => {
+  const there = await findFolder(o);
+  if (there) return there.id;
+  const root = await db().selectFrom('folders').select('id').where('root', '=', ROOT[o.type]).executeTakeFirstOrThrow();
+  await db().insertInto('folders').values({ parentId: root.id, name: await folderName(o), [FOLDER_COLUMN[o.type]]: o.id }).onConflict((oc) => oc.column(FOLDER_COLUMN[o.type]).doNothing()).execute();
+  return (await findFolder(o))!.id;
+});
+/** DOC-3: renaming an item, or changing its date, renames its folder. */
+export const renameFolder = (o: Owner): Promise<void> => elevate('system', async () => {
+  await db().updateTable('folders').set({ name: await folderName(o) }).where(FOLDER_COLUMN[o.type], '=', o.id).execute();
+});
+/**
+ * DOC-3: when an item goes, its files go with it, or stay in a folder of their own. 'delete' takes only
+ * files this person could delete one by one: someone else's private file stays, and so does its folder.
+ */
+export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<void> {
+  const inside = await elevate('system', async () => (await sql<{ id: string }>`with recursive f as (select id from folders where ${sql.ref(FOLDER_COLUMN[o.type])} = ${o.id} and deleted_at is null
+    union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`.execute(db())).rows.map((r) => r.id));
+  if (!inside.length) return;
+  const now = new Date();
+  if (files === 'delete') await db().updateTable('documents').set({ deletedAt: now }).where('folderId', 'in', inside).where('deletedAt', 'is', null).execute();
+  await elevate('system', async () => {
+    // The innermost empty folders first, then the ones that leaves empty.
+    if (files === 'delete') while ((await sql`update folders f set deleted_at = ${now} where id = any(${inside}::uuid[]) and deleted_at is null
+      and not exists (select 1 from documents d where d.folder_id = f.id and d.deleted_at is null) and not exists (select 1 from folders c where c.parent_id = f.id and c.deleted_at is null)`.execute(db())).numAffectedRows);
+    // Without its contact a private folder would look like anyone's.
+    const contact = o.type === 'contact' ? await db().selectFrom('contacts').select(['ownerId', 'visibility']).where('id', '=', o.id).executeTakeFirst() : undefined;
+    await db().updateTable('folders').set({ [FOLDER_COLUMN[o.type]]: null, ...(contact?.visibility === 'only_me' ? { privateTo: contact.ownerId } : {}) }).where(FOLDER_COLUMN[o.type], '=', o.id).execute();
+  });
+}
+/** Whether a folder is one person's alone, itself or through one it is in. */
+export const isPrivateFolder = (id: string | null): Promise<boolean> => !id ? Promise.resolve(false) : elevate('system', async () => (await sql<{ yes: boolean }>`with recursive up as (select * from folders where id = ${id} union all select p.* from folders p join up on p.id = up.parent_id)
+  select exists (select 1 from up left join contacts c on c.id = up.contact_id where up.private_to is not null or c.visibility = 'only_me') as yes`.execute(db())).rows[0]!.yes);

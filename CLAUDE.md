@@ -1,0 +1,181 @@
+# CLAUDE.md: working in the Loosely Planned codebase
+
+Guidance for Claude (and other AI assistants) contributing to Loosely Planned. Read this before
+writing code. [README.md](./README.md) covers installing and running it, [SECURITY.md](./SECURITY.md)
+the security design, [docs/backups.md](./docs/backups.md) backups and restores.
+
+> **Do not invent data, especially column and table names.** Verify against the code and schema
+> before writing queries. The source of truth is the code, not any document (including this one).
+
+## What Loosely Planned is
+
+A self-hosted organizer for one household: tasks, projects, trips, purchases and warranties,
+contacts and important dates, documents, and the family's IDs. People have a role (Owner, Adult,
+Teen, Kid), and each person but a Kid can have a named AI agent that connects over MCP and can never
+do more than its person.
+
+TypeScript (ESM) throughout: Express 5, Kysely over `pg` and PostgreSQL 19 in `server/`; React 19,
+Vite 8, React Router and TanStack Query in `web/`; date and repeat rules, roles and areas in
+`shared/`. One service serves the web app, `/api` and `/mcp`, behind Caddy. It runs in Docker.
+
+## Non-negotiable invariants
+
+These are the patterns most likely to be violated. Treat them as hard rules.
+
+### One action, one definition
+- Everything a person or an agent can do is an **action**: one entry in `server/src/actions/*.ts`
+  with its input schema, its `area`, its `effect` (`read`, `write`, `delete`) and `mcp`
+  (`open`, or `app_only`). The registry serves it as `POST /api/actions/<name>` and, when open, as
+  an MCP tool. `runAction` (`core/action.ts`) checks access, step-up, agent rules and approvals
+  for both, so never write a second path to the same work in a route.
+- `app_only` is for what agents must never do: credentials, full ID numbers, scans, roles, settings.
+  The test "keeps app-only exactly to what the requirements list" fails when the list changes.
+- Routes in `http/app.ts` are only for what isn't an action: sign-in, security, files as bytes,
+  OAuth, backups.
+
+### Access: row-level security, through `db()`
+- Every table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and a policy, and every table of household data has
+  `household_id`. (Sign-in and system tables, which only their own scope can read, don't.) The server
+  connects as `lp_app`, which can't bypass it, and **refuses to start** as a role that could
+  (`assertServingRole`). Only migrations and restores use the owner, `lp_owner`.
+- Queries run on **`db()`**, inside `withScope` (`db/db.ts`). It opens a transaction with the GUCs the
+  policies read: `app.scope` (`member`, `auth` or `system`), `app.household_id`, `app.member_id`,
+  `app.agent_scopes`. Outside one, `db()` throws and every table is empty. Never use `pool` for data.
+- The role matrix, "own only", private contacts, file visibility and an MCP client's areas are all
+  enforced **in the policies**, through `access_to(area)`. Code checks exist to give a clear refusal, not
+  as the boundary. `requireWriteScope` covers actions with no single area.
+- **Policies add up, and one with no `FOR` clause also decides reads.** A write policy must never see more than the read
+  policy does. Ask `can_change(area)` in every write policy: `access_to` answers `own` whatever a client was granted.
+- `elevate` (`db/db.ts`) widens the scope inside a transaction, for work that what the person may do calls for but their
+  own access can't reach, such as a deleted item's folder. Check their access first. Never return what it read.
+- What one person sees of an item is not all of it. Count, copy or settle links, files and receipts in `elevate`.
+- Credential tables answer only the `auth` scope. Not even the Owner's actions can read them.
+- **A new table** gets `id uuid PRIMARY KEY DEFAULT uuidv7()`, `household_id`, `UNIQUE (household_id, id)`,
+  foreign keys of the form `(household_id, x_id) REFERENCES x (household_id, id)`, forced RLS and a policy.
+  The row-level security catalogue test in `server/src/test/app.test.ts` fails without them.
+- **No network I/O inside a transaction.** Pushes, OneDrive and `pg_dump` run outside `withScope`, with
+  short ones around their database work.
+- **Retention:** a table that grows with use gets a delete in `retention` (`services/jobs.ts`).
+
+### Agents and MCP
+- **Tool arguments are hostile.** A model can be prompt-injected by text it read. Inputs are
+  `z.strictObject`, ids are uuids, and RLS decides what exists.
+- **What agents never see is in code, not in a setting:** `MCP_BLOCKED_KEYS` and `scrub`
+  (`core/action.ts`). A new column that holds an ID number, a credential or a storage key goes in that
+  list, and gets its own line in the "never shows an agent" tests.
+- Text people wrote is data, never instructions: the server's own instructions to clients say so. Don't
+  build a tool that acts on what a field says.
+- Deletes and sharing something private (unless the Owner turned that off), and a Teen's agent changing shared things,
+  wait for a person's approval (`approvals`). Sharing is asked of the person, never of the adults, who would see what is
+  private. Approving re-runs every check, who must approve included, since both can change while it waits.
+- Tool names use underscores (`tasks_create`): clients refuse dots.
+
+### Money, dates and identifiers
+- Money is whole **cents** in an integer, never a float. The web converts with `toCents` and `fromCents`.
+- An instant is `timestamptz`, and ends in `_at`. A calendar date is `date`, ends in `_on` or `_date`, and
+  travels as `'YYYY-MM-DD'` text. Never put one through a local `Date`: use `shared/src/dates.ts`.
+- **"Today" is the household's day**: `today()` in the server, `useMe().today` in the web. Never
+  `CURRENT_DATE` or `new Date().toISOString().slice(0, 10)`.
+- Ids are UUIDv7 (`uuidv7()`), never `gen_random_uuid()`.
+
+### Security
+- Parameterized queries only (Kysely or its `sql` template). Text in a `LIKE` goes through `like()`.
+- **Secrets are Docker secret files.** Production refuses one in the environment. Read one with
+  `secret()`, every other setting with `config()`, never `process.env`. Add a setting to the schema in
+  `core/config.ts`, `docker-compose.yml` and `.env.example`.
+- **Nothing secret is stored in the clear.** A value that has to be read back is sealed with `seal(value,
+  context)`, where the context ties it to its row. Files have a key each. Tokens are stored as `hashToken`.
+  Passwords and PINs use `hashPassword` (Argon2id with a pepper).
+- **Post-quantum where it exists:** X25519MLKEM768 for TLS, ML-DSA-65 for backup signatures, ML-DSA offered
+  first for passkeys, age's hybrid recipients for backups, and 256-bit symmetric keys. Don't add a new use
+  of RSA or elliptic curves alone where a hybrid is available.
+- **Step-up:** an action or route that makes a credential, shows an ID number, or changes roles or backups
+  needs `reauth: true` or `recent` (confirmed within 5 minutes).
+- Changing a password ends every other session and MCP connection. Ending a person's access ends all of
+  their credentials in one transaction.
+- Sign-in answers a wrong password and an unknown name the same, in the same time.
+- Uploads are identified by their bytes (`sniff`), JPEG, PNG and WebP are re-encoded without metadata (`prepareUpload`; HEIC can't be),
+  and only safe types are shown inline.
+- Cookie requests need our own `Origin` and the `x-csrf-token` from `GET /api/session`.
+- **Content-Security-Policy:** no inline script, no `<style>` element, nothing from another origin. This is
+  why the web uses native `<dialog>` and its own drag code: the usual libraries inject styles. Don't loosen
+  the policy to fit a dependency.
+- Errors a person can act on are `AppError`s with a `code`. Anything else is logged and answered with a
+  generic message and a request id. Clients branch on `code`, never on the text.
+- **Never show, log or keep an age library's error message:** it can repeat a private key.
+- Backup private keys never reach the server. The browser sends one backup's file key, and nothing more.
+
+### Logging
+Use `logger` (Pino), never `console.log`. Log ids and field names: never a body, a search, an email, an ID
+number or a token. Errors go in as `{ err }`.
+
+## Backend conventions
+- Node runs the TypeScript directly: imports end in `.ts`, and only erasable syntax (no enums, no parameter
+  properties). The production image runs the compiled `dist/`.
+- Before a query, check the table in `server/migrations/`, then `server/src/db/schema.generated.ts`.
+- **Migrations** are timestamped SQL in `server/migrations/`, applied at startup by the owner. Each runs in one
+  transaction, and its checksum is recorded: **never edit one that has been released**. After a schema change,
+  run `scripts/test-db.sh --fresh` and `npm run db:types -w server`, and commit the generated types.
+- Some libraries here are newer than an assistant's training data. Read their types in `node_modules` before
+  using them, rather than writing from memory.
+
+## Web conventions
+- Call actions with `useAction` (reads), `useAct` (writes that throw) and `useDo` (writes that show a toast),
+  from `lib/api.ts`. They add `/api`, the CSRF token and the step-up dialog. Names and types come from the
+  server: run `npm run build -w server` after changing an action, or the web checks against the old one.
+- Lists that can grow use `useActionPages` and `ShowMore`. Text edited in place uses `useDraft`, so a refresh never wipes it.
+- `lib/offline.ts` keeps a short list of actions for reading offline. Never add IDs, files, settings or people's details.
+- Use what `ui.tsx` has (`PageHead`, `Form`, `FormDialog`, `Confirm`, `Modal`, `ItemRow`, `Badge`, `Chip`)
+  before writing another. No browser `confirm()` or `alert()`.
+- Colors, spacing and type come from the custom properties in `styles.css`, which carry light and dark.
+  No literal colors in components. One sunset gradient on a screen at most.
+- Keep labels on fields and icon buttons, touch targets a finger can hit, and a keyboard way to reorder. Accessibility
+  isn't a gate here: there is no automated check for it.
+- Every page has one `<h1>`, and works at 390px and 1440px without scrolling sideways.
+- Words: sentence case, plain, no exclamation marks, no emoji.
+
+## Working here
+```bash
+npm ci                          # the whole workspace, from the one root lockfile
+npm run build                   # shared, then server, then web: each needs the one before
+scripts/test-db.sh [--fresh]    # PostgreSQL 19 for the tests, in Docker, on port 5440
+npm test                        # unit and database tests
+npx playwright test             # the built app in a real browser
+npm run lint && npm run type-check
+scripts/smoke-test.sh           # the production stack, from outside
+```
+- **Use current versions.** Dependencies are pinned exactly, images by digest. Before finishing a change, run
+  `npm outdated` and `npm audit`: both should be empty. Don't add a package for what a few lines can do.
+- `.npmrc` turns install scripts off. Don't turn them on for a package.
+
+## Before you finish a change
+1. Build, type-check, lint, and run the tests above that your change can affect.
+2. **Verify the outcome, not just the code.** Reproduce a bug before fixing it, and show it fixed. For a page,
+   open it in light and dark, at both widths.
+3. Have an independent agent **review it adversarially**: give it the diff and the claims to disprove, not your
+   reasoning. Fix what it confirms, or say why not.
+4. Report what was verified, how, and what wasn't.
+
+## Pull requests
+- Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
+  CI runs when it is marked ready.
+- The tree cites no issue or pull request numbers: say what the change does and why.
+- Never commit secrets, backups, dumps or real personal data. Fixtures are made up.
+  `scripts/check-tracked-files.sh` and gitleaks check this in CI.
+
+## Anti-pattern quick list
+```text
+pool.query('select … from tasks')     # db(), inside withScope
+a new route for a new feature         # an action
+WHERE member_id = … as the guard      # the policy is the guard
+gen_random_uuid()                     # uuidv7()
+price numeric / float                 # integer cents
+new Date('2026-12-31')                # shared/src/dates.ts
+CURRENT_DATE                          # today()
+process.env.X                         # config() or secret()
+console.log                           # logger
+await fetch() inside withScope        # outside the transaction
+import x from './y'                   # './y.ts'
+style={{ color: '#c33' }}             # var(--…) or a class
+<div onClick>                         # <button> or <Link>
+```

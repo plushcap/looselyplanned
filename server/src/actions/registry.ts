@@ -1,0 +1,12 @@
+import type { Action } from '../core/action.ts';
+import { documents, family } from './library.ts';
+import { overview } from './overview.ts';
+import { projects, trips } from './plans.ts';
+import { contacts, purchases } from './records.ts';
+import { settings } from './settings.ts';
+import { tasks } from './tasks.ts';
+
+/** Everything a person can do. The web app and MCP both read this, so a feature is in both or neither. */
+export const actions = { ...overview, ...tasks, ...projects, ...trips, ...purchases, ...contacts, ...documents, ...family, ...settings };
+export type Actions = typeof actions;
+export const registry = actions as unknown as Record<string, Action>;

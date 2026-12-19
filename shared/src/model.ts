@@ -1,0 +1,41 @@
+export const ROLES = ['owner', 'adult', 'teen', 'kid'] as const;
+export type Role = (typeof ROLES)[number];
+export const ACCESS_LEVELS = ['none', 'own', 'view', 'asks', 'all'] as const;
+export type AccessLevel = (typeof ACCESS_LEVELS)[number];
+
+/** The rows of the access matrix (Settings › Roles and agents), and the levels each may hold. */
+export const AREAS = {
+  tasks: { label: 'Tasks', levels: ['all', 'view', 'own', 'none'] },
+  projects: { label: 'Projects', levels: ['all', 'view', 'none'] },
+  trips: { label: 'Trips', levels: ['all', 'view', 'none'] },
+  purchases: { label: 'Purchases', levels: ['all', 'view', 'none'] },
+  shared_contacts: { label: 'Shared contacts', levels: ['all', 'view', 'none'] },
+  private_contacts: { label: 'Private contacts', levels: ['own', 'none'] },
+  documents: { label: 'Documents', levels: ['all', 'view', 'own', 'none'] },
+  family: { label: 'Family details and IDs', levels: ['all', 'own', 'none'] },
+  agent: { label: 'Named agent through MCP', levels: ['all', 'asks', 'none'] },
+  settings: { label: 'Settings', levels: ['all', 'none'] },
+} as const satisfies Record<string, { label: string; levels: readonly AccessLevel[] }>;
+export type Area = keyof typeof AREAS;
+export const AREA_NAMES = Object.keys(AREAS) as Area[];
+
+export const DEFAULT_ACCESS: Record<Role, Record<Area, AccessLevel>> = {
+  owner: { tasks: 'all', projects: 'all', trips: 'all', purchases: 'all', shared_contacts: 'all', private_contacts: 'own', documents: 'all', family: 'all', agent: 'all', settings: 'all' },
+  adult: { tasks: 'all', projects: 'all', trips: 'all', purchases: 'all', shared_contacts: 'all', private_contacts: 'own', documents: 'all', family: 'all', agent: 'all', settings: 'none' },
+  teen: { tasks: 'all', projects: 'all', trips: 'all', purchases: 'view', shared_contacts: 'all', private_contacts: 'own', documents: 'own', family: 'own', agent: 'asks', settings: 'none' },
+  kid: { tasks: 'own', projects: 'none', trips: 'all', purchases: 'none', shared_contacts: 'none', private_contacts: 'none', documents: 'none', family: 'none', agent: 'none', settings: 'none' },
+};
+
+export const PRIORITIES = ['high', 'medium', 'low'] as const;
+export const ID_TYPES = {
+  passport: 'Passport', global_entry: 'Global Entry', drivers_license: "Driver's license", social_security: 'Social Security', state_id: 'State ID', other: 'Other ID',
+} as const;
+export type IdType = keyof typeof ID_TYPES;
+export const DEFAULT_CATEGORIES = ['Household', 'Work', 'Trips', 'Errands', 'School', 'Health'] as const;
+export interface HouseholdSettings {
+  agentsAskBeforeDelete: boolean;
+  agentsAskBeforeSharing: boolean;
+  agentsMayCreateCategories: boolean;
+  categoryEditors: 'owner' | 'adults' | 'teens';
+}
+export const DEFAULT_SETTINGS: HouseholdSettings = { agentsAskBeforeDelete: true, agentsAskBeforeSharing: true, agentsMayCreateCategories: false, categoryEditors: 'adults' };

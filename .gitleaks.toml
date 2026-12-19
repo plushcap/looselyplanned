@@ -1,0 +1,14 @@
+title = "Loosely Planned"
+[extend]
+useDefault = true
+
+[[rules]]
+id = "age-secret-key"
+description = "An age private key (a backup key)"
+regex = '''\bAGE-SECRET-KEY-(?:PQ-)?1[02-9AC-HJ-NP-Z]{50,}\b'''
+keywords = ["age-secret-key-"]
+
+[[allowlists]]
+description = "Made-up values of the throwaway test database"
+regexTarget = "match"
+regexes = ['''test-only-''']

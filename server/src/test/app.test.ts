@@ -1,0 +1,303 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { actions, registry } from '../actions/registry.ts';
+import { MCP_BLOCKED_KEYS, runAction } from '../core/action.ts';
+import { config } from '../core/config.ts';
+import type { Ctx } from '../core/context.ts';
+import { ctxForSession } from '../auth/service.ts';
+import { db, pool, withAuth, withScope } from '../db/db.ts';
+import { assertServingRole, ownerClient } from '../db/migrate.ts';
+import { createApp } from '../http/app.ts';
+import { SCOPES } from '../mcp/oauth.ts';
+import { openActions, toolName } from '../mcp/server.ts';
+import { decideApproval } from '../services/approvals.ts';
+import { dailyRound, expireApprovals } from '../services/jobs.ts';
+import { addMember, agentFor, as, freshHousehold } from './helpers.ts';
+
+let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, token: string, csrf: string, server: Server, base: string;
+const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
+beforeAll(async () => {
+  ({ owner, token, csrf } = await freshHousehold());
+  [adult, teen, kid] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tam', 'teen'), await addMember(owner, 'Kit', 'kid')];
+  server = createApp().listen(8099);
+  await new Promise((r) => server.once('listening', r));
+  base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  // Stands in for a second factor, which its own tests cover.
+  await withAuth(() => db().insertInto('passkeys').values({ memberId: owner.memberId, credentialId: 'x', publicKey: Buffer.from('x'), label: 'Test' }).execute());
+});
+afterAll(() => server.close());
+
+describe('the database', () => {
+  it('forces row-level security on every table, with a policy, and serves as a role it binds', async () => {
+    const c = ownerClient();
+    await c.connect();
+    const { rows } = await c.query(`select relname from pg_class c where relnamespace = 'public'::regnamespace and relkind = 'r' and relname <> 'schema_migrations' and (not relrowsecurity or not relforcerowsecurity or not exists (select 1 from pg_policies p where p.tablename = c.relname))`);
+    const ids = await c.query(`select table_name from information_schema.columns where table_schema = 'public' and column_name = 'id' and column_default is distinct from 'uuidv7()'`);
+    await c.end();
+    expect(rows).toEqual([]);
+    expect(ids.rows).toEqual([]);
+    await assertServingRole(pool);
+  });
+  it('shows nothing without a scope', async () => {
+    for (const t of ['members', 'tasks', 'credentials', 'identity_documents']) expect((await pool.query(`select * from ${t}`)).rows).toEqual([]);
+  });
+  it('keeps credentials from everything but sign-in, the Owner’s actions included', async () => {
+    for (const t of ['credentials', 'sessions', 'passkeys', 'oauthTokens', 'systemSettings', 'backupRecipients'] as const) expect(await as(owner, () => db().selectFrom(t).selectAll().execute())).toEqual([]);
+  });
+  it('lets nobody make themselves Owner, or change a role without Settings', async () => {
+    for (const who of [adult, teen, owner]) await expect(as(who, () => db().updateTable('members').set({ role: 'owner' }).where('id', '=', who === owner ? adult.memberId : who.memberId).execute())).rejects.toThrow();
+    await expect(as(adult, () => db().updateTable('members').set({ role: 'adult' }).where('id', '=', kid.memberId).execute())).rejects.toThrow();
+  });
+});
+
+describe('roles', () => {
+  it('follow the matrix', async () => {
+    const { id } = await run(owner, 'purchases.create', { item: 'Treadmill' });
+    expect((await run(teen, 'purchases.get', { id })).item).toBe('Treadmill');
+    await expect(run(teen, 'purchases.update', { id, item: 'X' })).rejects.toMatchObject({ status: 403 });
+    for (const a of ['purchases.list', 'projects.list', 'contacts.list', 'documents.folder', 'family.list_ids']) await expect(run(kid, a), a).rejects.toMatchObject({ status: 403 });
+    for (const who of [adult, teen, kid]) await expect(run({ ...who, session: { id: 'x', reauthenticatedAt: new Date() } }, 'settings.set_access', { role: 'kid', area: 'family', level: 'all' })).rejects.toMatchObject({ status: 403 });
+    expect(await as(kid, () => db().selectFrom('purchases').selectAll().execute())).toEqual([]);
+  });
+  it('apply a matrix change at once', async () => {
+    await run(owner, 'settings.set_access', { role: 'teen', area: 'projects', level: 'none' });
+    expect(await as(teen, () => db().selectFrom('projects').selectAll().execute())).toEqual([]);
+    await run(owner, 'settings.set_access', { role: 'teen', area: 'projects', level: 'all' });
+  });
+  it('keep a kid to their own tasks', async () => {
+    const theirs = await run(owner, 'tasks.create', { title: 'Taxes' });
+    const chore = await run(owner, 'tasks.create', { title: 'Feed the cat', assigneeId: kid.memberId });
+    expect((await run(kid, 'tasks.list', { view: 'everyone' })).tasks.map((t: { title: string }) => t.title)).toEqual(['Feed the cat']);
+    await expect(run(kid, 'tasks.complete', theirs)).rejects.toMatchObject({ status: 404 });
+    await run(kid, 'tasks.complete', chore);
+    await expect(run(kid, 'tasks.create', { title: 'Not mine', assigneeId: owner.memberId })).rejects.toMatchObject({ status: 403 });
+  });
+  it('keep private contacts to the person who added them, the Owner included', async () => {
+    const { id } = await run(adult, 'contacts.create', { name: 'Surprise Party Planner', visibility: 'only_me' });
+    await expect(run(owner, 'contacts.get', { id })).rejects.toMatchObject({ status: 404 });
+    expect(await run(owner, 'search.all', { search: 'Surprise' })).toEqual([]);
+    const shared = await run(owner, 'contacts.create', { name: 'Plumber' });
+    await expect(run(adult, 'contacts.update', { id: shared.id, visibility: 'only_me' })).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('tasks', () => {
+  it('rank by hand, link, and repeat once per completion', async () => {
+    const mk = (title: string, more = {}) => run(owner, 'tasks.create', { title, ...more });
+    const [a, b, c] = [await mk('A'), await mk('B'), await mk('C')];
+    await run(owner, 'tasks.rank', { id: c.id, before: a.id });
+    await run(owner, 'tasks.rank', { id: a.id, after: b.id });
+    expect((await run(owner, 'tasks.list', {})).tasks.map((t: any) => t.title).filter((t: string) => 'ABC'.includes(t))).toEqual(['C', 'B', 'A']);
+    const trip = await run(owner, 'trips.create', { name: 'Maine' });
+    const r = await mk('Filter', { dueOn: '2026-01-31', repeat: { unit: 'month', every: 1, day: 31 }, repeatTimes: 5, links: [{ type: 'trip', id: trip.id }, { type: 'person', id: teen.memberId }] });
+    expect((await run(owner, 'tasks.get', r)).nextDates).toEqual(['2026-02-28', '2026-03-31', '2026-04-30']);
+    const done = await Promise.all([run(owner, 'tasks.complete', r), run(owner, 'tasks.complete', r)]);
+    expect(done.filter((d) => d.nextId)).toHaveLength(1);
+    const next = await run(owner, 'tasks.get', { id: done.find((d) => d.nextId)!.nextId });
+    expect([next.dueOn, next.links.length, next.repeatLeft]).toEqual(['2026-02-28', 2, 4]);
+    await run(owner, 'tasks.reopen', r);
+    await expect(run(owner, 'tasks.get', { id: next.id })).rejects.toMatchObject({ status: 404 });
+    await run(owner, 'trips.delete', { id: trip.id });
+    expect((await run(owner, 'tasks.get', r)).links).toHaveLength(1);
+  });
+});
+
+describe('files', () => {
+  it('go into the item’s dated folder, sealed on disk, without a photo’s location', async () => {
+    const { id } = await run(owner, 'purchases.create', { item: 'Oven', purchasedOn: '2026-12-18' });
+    const photo = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).withExif({ IFD0: { Copyright: 'SECRET-PLACE' } }).jpeg().toBuffer();
+    expect(photo.includes('SECRET-PLACE')).toBe(true);
+    const doc = await run(owner, 'documents.upload', { name: 'receipt.jpg', kind: 'receipt', contentBase64: photo.toString('base64'), for: { type: 'purchase', id } });
+    const p = await run(owner, 'purchases.get', { id });
+    expect(p.folder.name).toBe('2026.12.18 Oven Purchase');
+    await run(owner, 'purchases.update', { id, item: 'Range' });
+    expect((await run(owner, 'purchases.get', { id })).folder.name).toBe('2026.12.18 Range Purchase');
+    const back = Buffer.from((await run(owner, 'documents.download', doc)).contentBase64, 'base64');
+    expect(back.includes('SECRET-PLACE')).toBe(false);
+    for (const f of await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })) if (f.isFile()) expect((await readFile(join(f.parentPath, f.name))).includes(back.subarray(0, 30))).toBe(false);
+    await expect(run(teen, 'documents.download', doc)).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+// ── Agents ───────────────────────────────────────────────────────────────────────────
+const call = (path: string, init: RequestInit = {}, cookie = token, proof = csrf) => fetch(base + path, { ...init, headers: { 'content-type': 'application/json', cookie: `lp_session=${cookie}`, origin: 'http://localhost:8080', 'x-csrf-token': proof, ...init.headers } });
+const form = (path: string, body: Record<string, string>) => fetch(base + path, { method: 'POST', body: new URLSearchParams(body) });
+async function connect(scopes: string[]) {
+  const reg = await (await fetch(`${base}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Claude', redirect_uris: ['http://localhost:1234/cb'] }) })).json() as { client_id: string };
+  const verifier = randomBytes(32).toString('base64url');
+  const request = { client_id: reg.client_id, redirect_uri: 'http://localhost:1234/cb', response_type: 'code', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', state: 's' };
+  const approved = await call('/api/oauth/approve', { method: 'POST', body: JSON.stringify({ request, scopes, agentName: 'Atlas' }) });
+  expect(approved.status, await approved.clone().text()).toBe(200);
+  const code = new URL((await approved.json() as { redirectTo: string }).redirectTo).searchParams.get('code')!;
+  return { request, verifier, code, exchange: (more = {}) => form('/oauth/token', { grant_type: 'authorization_code', code, client_id: reg.client_id, redirect_uri: request.redirect_uri, code_verifier: verifier, ...more }) };
+}
+
+describe('the web API', () => {
+  it('needs a session, our own origin and the page’s proof', async () => {
+    const body = { method: 'POST', body: '{}' };
+    expect((await fetch(`${base}/api/actions/home.get`, { ...body, headers: { 'content-type': 'application/json', origin: 'http://localhost:8080' } })).status).toBe(401);
+    expect((await call('/api/actions/home.get', { ...body, headers: { origin: 'https://evil.test' } })).status).toBe(403);
+    expect((await call('/api/actions/home.get', body, token, 'nope')).status).toBe(403);
+    const good = await call('/api/actions/home.get', body);
+    expect(good.status).toBe(200);
+    expect(good.headers.get('content-security-policy')).not.toMatch(/script-src[^;]*unsafe/);
+    expect((await call('/api/backups')).status).toBe(200);
+  });
+  it('asks again who you are before showing an ID number', async () => {
+    const iid = (await run(owner, 'ids.create', { memberId: owner.memberId, type: 'passport', number: 'X12345678', fields: { placeOfBirth: 'Portland' }, expiresOn: '2030-01-01' })).id;
+    expect((await run(owner, 'ids.reveal', { id: iid })).value).toBe('X12345678');
+    await withAuth(() => db().updateTable('sessions').set({ reauthenticatedAt: new Date(Date.now() - 301_000) }).where('id', '=', owner.session!.id).execute());
+    const late = await call('/api/actions/ids.reveal', { method: 'POST', body: JSON.stringify({ id: iid }) });
+    expect([late.status, (await late.json() as { code: string }).code]).toEqual([403, 'REAUTH_REQUIRED']);
+    await withAuth(() => db().updateTable('sessions').set({ reauthenticatedAt: new Date() }).where('id', '=', owner.session!.id).execute());
+    owner = (await ctxForSession(token))!.ctx;
+    expect((await run(owner, 'audit.list')).some((l: { event: string }) => l.event === 'id.revealed')).toBe(true);
+  });
+});
+
+describe('OAuth and MCP', () => {
+  it('refuses tampered requests, and ends a connection whose code or token is used twice', async () => {
+    const one = await connect(['tasks:write']);
+    expect((await one.exchange({ code_verifier: 'a'.repeat(43) })).status).toBe(400);
+    const tokens = await (await one.exchange()).json() as { access_token: string; refresh_token: string };
+    const refresh = () => form('/oauth/token', { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: one.request.client_id });
+    const second = await (await refresh()).json() as { access_token: string };
+    expect(second.access_token).toBeTruthy();
+    expect((await refresh()).status).toBe(400);
+    const dead = await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${second.access_token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' });
+    expect(dead.status).toBe(401);
+    expect(dead.headers.get('www-authenticate')).toContain('resource_metadata');
+    for (const uri of ['http://evil.test/cb', 'javascript:alert(1)', 'https://x.test/#f']) expect((await fetch(`${base}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [uri] }) })).status).toBe(400);
+    const elsewhere = await call('/api/oauth/approve', { method: 'POST', body: JSON.stringify({ request: { ...one.request, redirect_uri: 'https://evil.test/cb' }, scopes: ['tasks:read'], agentName: 'A' }) });
+    expect(elsewhere.status).toBe(400);
+  });
+  it('serves a real MCP client every open action as a tool, and nothing else', async () => {
+    const { access_token } = await (await (await connect(SCOPES)).exchange()).json() as { access_token: string };
+    const client = new Client({ name: 'test', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${access_token}` } } }));
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(openActions.map(([n]) => toolName(n)).sort());
+    expect(tools.every((t) => /^[a-z_]{1,64}$/.test(t.name) && t.annotations?.readOnlyHint !== undefined)).toBe(true);
+    const made = await client.callTool({ name: 'tasks_create', arguments: { title: 'From an agent' } });
+    expect(made.isError).toBeFalsy();
+    const bad = await client.callTool({ name: 'tasks_create', arguments: { title: "x'); drop table tasks;--", categoryId: 'nope' } });
+    expect(bad.isError).toBe(true);
+    await client.close();
+    expect((await run(owner, 'agents.activity')).some((x: { action: string; agentName: string; clientName: string }) => x.action === 'tasks.create' && x.agentName === 'Atlas' && x.clientName === 'Claude')).toBe(true);
+  });
+  it('keeps app-only exactly to what the requirements list', () => {
+    const closed = Object.entries(actions).filter(([, a]) => a.mcp === 'app_only').map(([n]) => n);
+    expect(closed.every((n) => /^(ids|settings|members|agents|approvals|audit|account)\.|^notifications\.(un)?subscribe$/.test(n))).toBe(true);
+  });
+  it('holds a client to the areas it was given, in every cross-area answer too', async () => {
+    await run(owner, 'contacts.create', { name: 'Scopecheck Contact' });
+    await run(owner, 'tasks.create', { title: 'Scopecheck task', dueOn: '2026-12-20' });
+    const reader = await agentFor(owner, ['tasks:read']);
+    expect((await run(reader, 'search.all', { search: 'Scopecheck' })).map((r: { type: string }) => r.type)).toEqual(['task']);
+    for (const [a, i] of [['tasks.create', { title: 'x' }], ['contacts.list', {}], ['trips.list', {}], ['contacts.create', { name: 'x' }]] as const) await expect(run(reader, a, i), a).rejects.toMatchObject({ status: 403 });
+    const home = await run(await agentFor(owner, ['trips:read']), 'home.get');
+    expect([home.tasks, home.dates, home.needsAttention]).toEqual([[], [], []]);
+    const privateReader = await agentFor(owner, ['private_contacts:read']);
+    await expect(run(privateReader, 'contacts.create', { name: 'x', visibility: 'only_me' })).rejects.toMatchObject({ status: 403 });
+    await expect(run(await agentFor(owner, ['family:read']), 'family.update_profile', { id: owner.memberId, phone: '1' })).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('the MCP blocklist (SEC-9)', () => {
+  const secrets: Record<string, { type: string; number: string; fields: Record<string, unknown> }> = {
+    passport: { type: 'passport', number: 'PASSNUM-7788', fields: { placeOfBirth: 'BIRTHPLACE-XQ', surname: 'SURNAME-XQ', authority: 'AUTHORITY-XQ', nationality: 'NATION-XQ' } },
+    license: { type: 'drivers_license', number: 'LICENSE-4455', fields: { class: 'CLASS-XQ', state: 'STATE-XQ' } },
+    globalEntry: { type: 'global_entry', number: 'KTN-3322', fields: {} }, stateId: { type: 'state_id', number: 'STATEID-9911', fields: { state: 'STATE2-XQ' } },
+    ssn: { type: 'social_security', number: '123-45-6789', fields: { nameOnCard: 'CARDNAME-XQ' } },
+  };
+  let answers = '', agent: Ctx, scan: string, ids: Record<string, string>;
+  beforeAll(async () => {
+    ids = {};
+    for (const [k, v] of Object.entries(secrets)) ids[k] = (await run(owner, 'ids.create', { memberId: adult.memberId, ...v, expiresOn: '2027-01-15' })).id;
+    const { addDocument } = await import('../actions/library.ts');
+    scan = (await as(owner, () => addDocument(owner, { name: 'SCAN-XQ', bytes: Buffer.from('%PDF-1.7 SCANBYTES-XQ'), kind: 'id', identityDocumentId: ids['ssn'] }))).id;
+    agent = await agentFor(owner);
+    const reads: [string, unknown][] = [['family.get', { id: adult.memberId }], ['family.list_ids', {}], ['family.list', {}], ['home.get', {}], ['calendar.list', { from: '2027-01-01', to: '2027-02-01' }], ['documents.folder', {}], ['documents.search', { search: 'XQ' }], ['search.all', { search: 'XQ' }], ['search.all', { search: '6789' }]];
+    for (const [a, i] of reads) answers += JSON.stringify(await run(agent, a, i));
+  });
+  for (const [what, value] of Object.entries({ 'passport number': 'PASSNUM', 'passport last four': '7788', 'birth place': 'BIRTHPLACE', 'passport surname': 'SURNAME-XQ', 'issuing authority': 'AUTHORITY', nationality: 'NATION', 'license number': 'LICENSE-', 'license last four': '4455', 'license class': 'CLASS-XQ', 'license state': 'STATE-XQ', 'Known Traveler Number': 'KTN', 'state ID number': 'STATEID', 'Social Security number': '123-45', 'Social Security last four': '6789', 'name on the Social Security card': 'CARDNAME', 'scan name': 'SCAN-XQ' }))
+    it(`never shows an agent the ${what}`, () => expect(answers).not.toContain(value));
+  it('still shows type, holder and expiry, and only that a Social Security record exists', async () => {
+    const list = await run(agent, 'family.list_ids', { memberId: adult.memberId });
+    expect(list.find((i: { type: string }) => i.type === 'passport')).toEqual({ id: ids['passport'], type: 'passport', label: 'Passport', memberId: adult.memberId, holder: 'Ash', expiresOn: '2027-01-15' });
+    expect(list.find((i: { type: string }) => i.type === 'social_security')).toEqual({ type: 'social_security', label: 'Social Security', memberId: adult.memberId, holder: 'Ash' });
+  });
+  it('refuses, and logs, every way to ask for more', async () => {
+    for (const [a, i] of [['ids.reveal', { id: ids['passport'] }], ['ids.get', { id: ids['ssn'] }], ['ids.update', { id: ids['ssn'], number: '1' }], ['documents.download', { id: scan }], ['documents.delete', { id: scan }], ['settings.get', {}], ['agents.disconnect', { id: scan }], ['family.create_renewal_task', { id: ids['ssn'] }]] as const) {
+      await expect(run({ ...agent, approved: { memberId: owner.memberId, adult: true }, session: owner.session! }, a, i), a).rejects.toMatchObject({ status: 403 });
+      expect((await run(owner, 'agents.activity'))[0]).toMatchObject({ action: a, outcome: 'refused' });
+    }
+    await expect(run({ ...agent, approved: { memberId: owner.memberId, adult: true } }, 'documents.upload', { name: 'x', contentBase64: 'eA==', kind: 'id' })).rejects.toMatchObject({ status: 400 });
+  });
+  it('covers every sealed or secret column by name', async () => {
+    const c = ownerClient();
+    await c.connect();
+    const { rows } = await c.query<{ column_name: string }>(`select column_name from information_schema.columns where table_schema = 'public' and table_name in ('identity_documents','documents','contacts','push_subscriptions') and (column_name like '%sealed' or column_name like '%last4' or column_name like '%\\_key')`);
+    await c.end();
+    const camel = (s: string) => s.replace(/_(\w)/g, (_, x: string) => x.toUpperCase());
+    for (const { column_name } of rows) expect(MCP_BLOCKED_KEYS.has(camel(column_name)), column_name).toBe(true);
+  });
+});
+
+describe('approvals', () => {
+  it('make a Teen’s agent ask an adult for shared changes, not for the Teen’s own', async () => {
+    const agent = await agentFor(teen);
+    const { id } = await run(owner, 'trips.create', { name: 'Lake' });
+    expect((await run(agent, 'tasks.create', { title: 'Homework' })).id).toBeTruthy();
+    const asked = await run(agent, 'trips.update', { id, name: 'Beach' });
+    expect(asked.status).toBe('pending_approval');
+    expect((await run(owner, 'trips.get', { id })).name).toBe('Lake');
+    await expect(decideApproval(teen, asked.approvalId, true)).rejects.toMatchObject({ status: 404 });
+    const both = await Promise.allSettled([decideApproval(adult, asked.approvalId, true), decideApproval(owner, asked.approvalId, true)]);
+    expect(both.filter((b) => b.status === 'fulfilled')).toHaveLength(1);
+    expect((await run(owner, 'trips.get', { id })).name).toBe('Beach');
+  });
+  it('ask the person before a delete or sharing something private, and expire after a day', async () => {
+    const agent = await agentFor(owner);
+    const t = await run(owner, 'tasks.create', { title: 'Keep me' });
+    const asked = await run(agent, 'tasks.delete', t);
+    await expect(decideApproval(adult, asked.approvalId, true)).rejects.toMatchObject({ status: 404 });
+    await decideApproval(owner, asked.approvalId, false);
+    expect((await run(owner, 'tasks.get', t)).title).toBe('Keep me');
+    const c = await run(owner, 'contacts.create', { name: 'Private', visibility: 'only_me' });
+    const share = await run(agent, 'contacts.update', { id: c.id, visibility: 'everyone' });
+    expect(share.status).toBe('pending_approval');
+    await withScope({ kind: 'system', householdId: owner.householdId }, () => db().updateTable('approvals').set({ expiresAt: new Date(0) }).where('id', '=', share.approvalId).execute());
+    expect(await expireApprovals(owner.householdId)).toBe(1);
+    await expect(decideApproval(owner, share.approvalId, true)).rejects.toMatchObject({ status: 409 });
+  });
+  it('don’t outlive the connection that asked', async () => {
+    const agent = await agentFor(owner), t = await run(owner, 'tasks.create', { title: 'Still here' });
+    const asked = await run(agent, 'tasks.delete', t);
+    await run(owner, 'agents.disconnect', { id: agent.agent!.clientId });
+    await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ status: 409 });
+    expect((await run(owner, 'tasks.get', t)).title).toBe('Still here');
+  });
+});
+
+describe('the daily round', () => {
+  it('makes each card task and nudge once a year, and closes what nobody did', async () => {
+    const { id } = await run(owner, 'contacts.create', { name: 'Gran', category: 'Family' });
+    await run(owner, 'contacts.add_date', { contactId: id, kind: 'birthday', month: 2, day: 29, year: 1940, taskTitle: 'Send Gran a card', taskLeadDays: 10 });
+    const cards = async () => (await run(owner, 'contacts.get', { id })).tasks;
+    for (const day of ['2027-02-17', '2027-02-18', '2027-02-18', '2027-02-19']) await dailyRound(owner.householdId, day);
+    expect(await cards()).toMatchObject([{ title: 'Send Gran a card', dueOn: '2027-02-28', completedAt: null }]);
+    await dailyRound(owner.householdId, '2027-02-28');
+    await dailyRound(owner.householdId, '2027-02-28');
+    expect((await run(owner, 'notifications.list')).notifications.filter((n: { title: string }) => n.title === 'Today is Gran’s birthday')).toHaveLength(1);
+    await dailyRound(owner.householdId, '2027-03-03');
+    expect((await cards())[0].completedAt).not.toBeNull();
+    expect((await run(owner, 'calendar.list', { from: '2027-02-01', to: '2028-03-01' })).items.filter((i: { title: string }) => i.title.startsWith('Gran')).map((i: { on: string }) => i.on)).toEqual(['2027-02-28', '2028-02-29']);
+  });
+});

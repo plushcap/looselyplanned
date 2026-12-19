@@ -1,0 +1,31 @@
+import { mkdir } from 'node:fs/promises';
+import { config, startupProblems } from './core/config.ts';
+import { logger } from './core/logger.ts';
+import { pool } from './db/db.ts';
+import { assertServingRole, migrate } from './db/migrate.ts';
+import { needsSetup } from './auth/service.ts';
+import { createApp } from './http/app.ts';
+import { startJobs } from './services/jobs.ts';
+
+const problems = startupProblems();
+if (problems.length) {
+  logger.fatal({ problems }, 'Not starting');
+  process.exit(1);
+}
+await mkdir(config().FILES_PATH, { recursive: true, mode: 0o700 });
+await mkdir(config().BACKUPS_PATH, { recursive: true, mode: 0o700 });
+const applied = await migrate();
+if (applied.length) logger.info({ applied }, 'Migrations applied');
+await assertServingRole(pool);
+const server = createApp().listen(config().PORT, () => logger.info({ port: config().PORT }, 'Loosely Planned is up'));
+server.requestTimeout = 300_000;
+if (await needsSetup()) logger.info('No household yet. Run the setup-code script on this server, then open the app to set it up.');
+const stopJobs = startJobs();
+let stopping = false;
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => {
+  if (stopping) return;
+  stopping = true;
+  logger.info({ signal }, 'Stopping');
+  server.close(() => void stopJobs().then(() => pool.end()).finally(() => process.exit(0)));
+  server.closeIdleConnections();
+});
