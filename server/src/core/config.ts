@@ -28,6 +28,14 @@ const schema = z.object({
   /** The release this is, from the image. */
   APP_VERSION: z.string().default('dev'),
   LOG_LEVEL: z.string().default('info'),
+  /**
+   * What this process is. `all` runs everything, for development and tests. In production, `web` serves the app and never
+   * holds the database owner's password, and `worker` makes and checks backups with it, on the internal network only.
+   */
+  SERVICE: z.enum(['all', 'web', 'worker']).default('all'),
+  /** Where the web process reaches the worker. */
+  WORKER_URL: z.url().optional(),
+  WORKER_PORT: z.coerce.number().int().default(8081),
 });
 export type Config = z.infer<typeof schema>;
 let cached: Config | undefined;
@@ -40,6 +48,9 @@ export const mcpUrl = (): string => config().MCP_URL ?? new URL('/mcp', config()
 
 export const SECRET_NAMES = ['data_encryption_key', 'db_owner_password', 'db_app_password', 'token_hash_key'] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
+/** The secrets each kind of process gets: the web one never has the owner's password. */
+export const secretsFor = (service: Config['SERVICE']): readonly SecretName[] =>
+  service === 'web' ? ['data_encryption_key', 'db_app_password', 'token_hash_key'] : service === 'worker' ? ['data_encryption_key', 'db_owner_password', 'db_app_password'] : SECRET_NAMES;
 
 /**
  * A Docker secret. Production reads only the files in SECRETS_PATH, and refuses to start with
@@ -60,8 +71,8 @@ export function secret(name: SecretName): string {
 /** Problems that must stop a production start. */
 export function startupProblems(): string[] {
   const problems: string[] = [];
-  for (const name of SECRET_NAMES) {
-    if (isProduction() && process.env[name.toUpperCase()]) problems.push(`${name.toUpperCase()} is set in the environment: use the Docker secret file`);
+  for (const name of SECRET_NAMES) if (isProduction() && process.env[name.toUpperCase()]) problems.push(`${name.toUpperCase()} is set in the environment: use the Docker secret file`);
+  for (const name of secretsFor(config().SERVICE)) {
     try {
       if (secret(name).length < 32) problems.push(`The secret ${name} is too short: use at least 32 characters`);
     } catch (error) {
@@ -69,5 +80,7 @@ export function startupProblems(): string[] {
     }
   }
   if (isProduction() && !config().APP_URL.startsWith('https://')) problems.push('APP_URL must be https in production');
+  if (config().SERVICE === 'web' && !config().WORKER_URL) problems.push('WORKER_URL must be set when SERVICE is web: backups are made by the worker');
+  if (isProduction() && config().SERVICE === 'all') problems.push('SERVICE must be web or worker in production, so the web process never holds the owner password');
   return problems;
 }

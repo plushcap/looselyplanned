@@ -1,4 +1,4 @@
-# Loosely Planned: the app, its database, and Caddy in front for https.
+# Loosely Planned: the app, its backup worker, its database, and Caddy in front for https.
 # First run: scripts/bootstrap.sh, then `docker compose up -d --build`.
 name: looselyplanned
 
@@ -29,6 +29,52 @@ services:
     shm_size: 256m
     healthcheck: { test: ["CMD", "pg_isready", "-q", "-h", "localhost", "-U", "lp_owner", "-d", "looselyplanned"], interval: 5s, timeout: 5s, retries: 20, start_period: 30s }
 
+  # Applies migrations, then exits. With the worker, the only service that holds the database owner's password.
+  migrate:
+    <<: *hardened
+    build: .
+    image: looselyplanned-app
+    restart: "no"
+    init: true
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    command: ["node", "server/dist/scripts/migrate.js"]
+    environment:
+      SERVICE: worker
+      APP_URL: "${APP_URL:-https://${DOMAIN:?Run scripts/bootstrap.sh first}}"
+      DB_HOST: db
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    secrets: [db_owner_password, db_app_password]
+    networks: [data]
+    depends_on: { db: { condition: service_healthy } }
+
+  # Makes and checks backups and copies them to OneDrive. Restores are run here by hand: see docs/backups.md.
+  worker:
+    <<: *hardened
+    build: .
+    image: looselyplanned-app
+    init: true
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    # A backup under way gets time to stop cleanly.
+    stop_grace_period: 60s
+    command: ["node", "server/dist/worker.js"]
+    environment:
+      SERVICE: worker
+      APP_URL: "${APP_URL:-https://${DOMAIN:?Run scripts/bootstrap.sh first}}"
+      DB_HOST: db
+      BACKUP_KEEP_DAYS: "${BACKUP_KEEP_DAYS:-30}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    secrets: [data_encryption_key, db_owner_password, db_app_password]
+    volumes: ["files:/data/files", "backups:/data/backups"]
+    # The web network is for OneDrive. It answers only the app, which holds a key derived from data_encryption_key.
+    networks: [data, web]
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"], interval: 15s, timeout: 5s, retries: 3, start_period: 60s }
+    depends_on: { migrate: { condition: service_completed_successfully } }
+
   app:
     <<: *hardened
     build: .
@@ -39,20 +85,20 @@ services:
     read_only: true
     tmpfs: ["/tmp:mode=1777"]
     cap_drop: [ALL]
-    # A backup under way gets time to stop cleanly.
-    stop_grace_period: 60s
     environment:
       APP_URL: "${APP_URL:-https://${DOMAIN:?Run scripts/bootstrap.sh first}}"
       MCP_URL: "${MCP_URL:-}"
       TRUST_PROXY: "1"
+      SERVICE: web
+      WORKER_URL: http://worker:8081
       DB_HOST: db
       BACKUP_KEEP_DAYS: "${BACKUP_KEEP_DAYS:-30}"
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-50}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
-    secrets: [data_encryption_key, token_hash_key, db_owner_password, db_app_password]
+    secrets: [data_encryption_key, token_hash_key, db_app_password]
     volumes: ["files:/data/files", "backups:/data/backups"]
     networks: [data, web]
-    depends_on: { db: { condition: service_healthy } }
+    depends_on: { migrate: { condition: service_completed_successfully }, worker: { condition: service_healthy } }
 
   caddy:
     <<: *hardened
@@ -69,7 +115,7 @@ services:
     depends_on: { app: { condition: service_healthy } }
 
 networks:
-  # The database is reachable from the app only, and can't reach the internet.
+  # The database is reachable from the app, the worker and migrate only, and can’t reach the internet.
   data: { internal: true }
   web: {}
 

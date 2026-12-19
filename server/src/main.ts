@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { config, startupProblems } from './core/config.ts';
 import { logger } from './core/logger.ts';
 import { pool } from './db/db.ts';
-import { assertServingRole, migrate } from './db/migrate.ts';
+import { assertServingRole, migrate, pendingMigrations } from './db/migrate.ts';
 import { needsSetup } from './auth/service.ts';
 import { createApp } from './http/app.ts';
 import { startJobs } from './services/jobs.ts';
@@ -14,13 +14,19 @@ if (problems.length) {
 }
 await mkdir(config().FILES_PATH, { recursive: true, mode: 0o700 });
 await mkdir(config().BACKUPS_PATH, { recursive: true, mode: 0o700 });
-const applied = await migrate();
-if (applied.length) logger.info({ applied }, 'Migrations applied');
+if (config().SERVICE === 'all') {
+  const applied = await migrate();
+  if (applied.length) logger.info({ applied }, 'Migrations applied');
+} else {
+  // Applied by the migrate service, which alone holds the owner's password with this one.
+  const pending = await pendingMigrations(pool);
+  if (pending.length) { logger.fatal({ pending }, 'Not starting: run the migrate service first'); process.exit(1); }
+}
 await assertServingRole(pool);
 const server = createApp().listen(config().PORT, () => logger.info({ port: config().PORT, version: config().APP_VERSION }, 'Loosely Planned is up'));
 server.requestTimeout = 300_000;
 if (await needsSetup()) logger.info('No household yet. Run the setup-code script on this server, then open the app to set it up.');
-const stopJobs = startJobs();
+const stopJobs = startJobs({ household: true, backups: config().SERVICE === 'all' });
 let stopping = false;
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => {
   if (stopping) return;

@@ -122,16 +122,20 @@ const claim = (householdId: string, job: string, day: string): Promise<boolean> 
   const row = await db().insertInto('systemSettings').values({ key: `job:${job}`, value }).onConflict((oc) => oc.column('key').doUpdateSet({ value }).where(sql<boolean>`system_settings.value->>'day' < ${day}`)).returning('key').executeTakeFirst();
   return !!row;
 });
-async function tick(): Promise<void> {
+/** Which jobs this process runs: the household's, the backups (which need the owner's password), or both. */
+export interface JobKinds { household: boolean; backups: boolean }
+async function tick(kinds: JobKinds): Promise<void> {
   const h = await withAuth(() => db().selectFrom('households').select(['id', 'timeZone']).executeTakeFirst());
   if (!h) return;
   const run = (name: string, fn: () => Promise<unknown>) => fn().catch((err: unknown) => logger.error({ err, job: name }, 'A job failed'));
-  await run('approvals', () => expireApprovals(h.id));
-  await run('push', () => sendPushes(h.id));
+  if (kinds.household) {
+    await run('approvals', () => expireApprovals(h.id));
+    await run('push', () => sendPushes(h.id));
+  }
   const [day, hour] = new Intl.DateTimeFormat('sv-SE', { timeZone: h.timeZone, dateStyle: 'short', timeStyle: 'short' }).format().split(' ') as [string, string];
   // From the hour on, not just at it: a server that was off then catches up when it starts.
-  if (hour >= '06:00' && await claim(h.id, 'daily', day)) { await run('daily', () => dailyRound(h.id)); await run('retention', () => retention(h.id)); }
-  if (hour >= '02:00' && await claim(h.id, 'backup', day)) await run('backup', async () => {
+  if (kinds.household && hour >= '06:00' && await claim(h.id, 'daily', day)) { await run('daily', () => dailyRound(h.id)); await run('retention', () => retention(h.id)); }
+  if (kinds.backups && hour >= '02:00' && await claim(h.id, 'backup', day)) await run('backup', async () => {
     await createBackup(h.id, 'schedule').catch(async (error: unknown) => {
       await inSystem(h.id, async () => notify((await db().selectFrom('members').select('id').where('role', '=', 'owner').execute()).map((m) => m.id), { kind: 'backup', title: 'Last night’s backup was not made', body: error instanceof AppError ? error.message : 'The server log says why.', link: '/settings/backups', sourceKey: `backup:${day}` }));
       throw error;
@@ -140,9 +144,9 @@ async function tick(): Promise<void> {
     await copyMissing(h.id);
   });
 }
-export function startJobs(): () => Promise<void> {
+export function startJobs(kinds: JobKinds = { household: true, backups: true }): () => Promise<void> {
   let running: Promise<void> = Promise.resolve(), busy = false;
-  const go = (): void => { if (busy) return; busy = true; running = tick().catch((err: unknown) => { logger.error({ err }, 'The job round failed'); }).finally(() => { busy = false; }); };
+  const go = (): void => { if (busy) return; busy = true; running = tick(kinds).catch((err: unknown) => { logger.error({ err }, 'The job round failed'); }).finally(() => { busy = false; }); };
   const timer = setInterval(go, 60_000);
   go();
   return async () => { clearInterval(timer); await running; };

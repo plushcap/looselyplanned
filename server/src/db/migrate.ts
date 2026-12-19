@@ -56,6 +56,13 @@ async function grantServingRole(client: pg.Client): Promise<void> {
     REVOKE UPDATE ON audit_log FROM ${role}`);
 }
 
+/** Migrations this version has that the database doesn't, read as the serving role: the migrate service applies them. */
+export async function pendingMigrations(pool: pg.Pool): Promise<string[]> {
+  const files = (await readdir(DIR)).filter((f) => /^\d{14}_\w+\.sql$/.test(f)).sort();
+  const done = new Set((await pool.query<{ version: string }>('select version from schema_migrations')).rows.map((r) => r.version));
+  return files.filter((f) => !done.has(f.slice(0, 14)));
+}
+
 /** The server refuses to serve as a role that row-level security doesn't bind. */
 export async function assertServingRole(pool: pg.Pool): Promise<void> {
   const { rows } = await pool.query<{ bad: boolean }>(`select (rolsuper or rolbypassrls or exists (

@@ -12,6 +12,7 @@ import { addDocument, readDocument } from '../actions/library.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
 import { readAgeHeader } from '../backup/format.ts';
+import { checkBackup, makeBackup } from '../backup/worker-client.ts';
 import { runAction, timeZone } from '../core/action.ts';
 import { config, mcpUrl } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
@@ -172,7 +173,7 @@ export function createApp(): express.Express {
   const file = (r: Request): string => backups.backupPath(String(r.params['file']));
   const fileKey = (r: Request): Buffer => Buffer.from(parse(z.strictObject({ fileKey: z.base64().length(24) }), r.body).fileKey, 'base64');
   b.get('/', ok(async (r) => ({ backups: await backups.listBackups(ctxOf(r).householdId), keys: await backups.listRecipients(ctxOf(r).householdId), oneDrive: await onedrive.oneDriveStatus(ctxOf(r).householdId), keepDays: config().BACKUP_KEEP_DAYS })));
-  b.post('/', ok((r) => backups.createBackup(ctxOf(r).householdId, 'manual').then(({ fileName, size }) => ({ fileName, size }))));
+  b.post('/', ok((r) => makeBackup(ctxOf(r))));
   b.post('/keys', recent, small, ok((r) => backups.addRecipient(ctxOf(r), parse(z.strictObject({ recipient: z.string().max(5000), label: name(60) }), r.body))));
   b.delete('/keys/:id', recent, ok((r) => backups.removeRecipient(ctxOf(r), parse(z.uuid(), r.params['id']))));
   b.put('/onedrive/app', recent, small, ok((r) => onedrive.saveApp(ctxOf(r), parse(z.strictObject({ clientId: z.uuid(), clientSecret: z.string().max(200).optional() }), r.body))));
@@ -188,8 +189,8 @@ export function createApp(): express.Express {
   b.delete('/onedrive', recent, ok((r) => onedrive.disconnect(ctxOf(r))));
   b.get('/:file/header', ok(async (r) => ({ header: (await readAgeHeader(file(r))).toString('base64') })));
   b.get('/:file/download', recent, (req, res, next) => { res.download(file(req), (err) => { if (err && !res.headersSent) next(notFound('backup')); }); });
-  b.post('/:file/verify', small, ok((r) => backups.verifyBackup(ctxOf(r), String(r.params['file']), fileKey(r))));
-  b.post('/:file/restore', recent, small, ok(async (r) => { const done = await backups.restoreBackup(file(r), { key: { fileKey: fileKey(r) } }); return { files: done.files }; }));
+  b.post('/:file/verify', small, ok((r) => { file(r); return checkBackup(ctxOf(r), String(r.params['file']), fileKey(r)); }));
+  // A restore is a command on the server (docs/backups.md): it needs the owner's password, which this process never has.
   b.delete('/:file', recent, ok((r) => backups.deleteBackup(ctxOf(r), String(r.params['file']))));
   api.use('/backups', b);
   api.use(() => { throw new AppError(404, 'NOT_FOUND', 'There is nothing here.'); });
