@@ -59,7 +59,7 @@ docker compose exec worker rm /tmp/key.txt && docker compose restart worker app
 ```
 
 The backup is checked and loaded next to the live data, and swapped in only if all of it works. Everyone then has to sign in
-again. The key stays in the worker's memory and its `/tmp`, which goes when it restarts.
+again. The key is read by the restore command alone, and the copy in the worker's `/tmp` goes when it restarts, if not removed before.
 
 ## Restore on a new server
 

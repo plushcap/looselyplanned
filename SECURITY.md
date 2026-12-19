@@ -26,7 +26,8 @@ encrypted. The database can't be reached from the host or reach the internet.
 **The database owner.** The app that serves the web never has the owner's password, only the serving role's. Migrations run
 in their own short-lived container, and backups in a worker that answers only the app, with a key derived from
 `data_encryption_key`. Restoring a backup is a command run on the server, not something the app can be asked to do. So a flaw
-in the app can't swap the database, read past row-level security through a dump, or change the schema.
+in the app can't replace the database or change the schema by itself: that takes a person at the server. It can still ask
+for a backup, as the Owner can, which is why adding a backup key needs a fresh sign-in.
 
 **Agents.** OAuth 2.1 with PKCE, one connection for each client, limited to the areas a person ticks. An agent never
 sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.

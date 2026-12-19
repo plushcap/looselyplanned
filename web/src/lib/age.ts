@@ -1,5 +1,5 @@
 /**
- * Backup keys, in the browser. A private key never leaves it: to check or restore a backup, the
+ * Backup keys, in the browser. A private key never leaves it: to check a backup, the
  * key opens the file's header here, and only that one file's own key goes to the server.
  *
  * The age library's error messages are never shown or kept: one of them repeats the private key.

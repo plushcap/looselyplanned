@@ -47,6 +47,8 @@ describe('the split between the app and its backup worker', () => {
     await expect(makeBackup(ctx)).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
     reply = [401, { error: 'Only the app can ask the backup worker.', code: 'UNAUTHORIZED' }];
     await expect(makeBackup(ctx)).rejects.toMatchObject({ status: 502, code: 'WORKER_REFUSED' });
+    reply = [200, 'not json'];
+    await expect(makeBackup(ctx)).resolves.toBe('not json');
     config().WORKER_URL = 'http://127.0.0.1:1';
     await expect(makeBackup(ctx)).rejects.toMatchObject({ status: 503, code: 'WORKER_UNREACHABLE' });
   });
