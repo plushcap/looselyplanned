@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { action, asksToShare, byId, cents, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
-import { db, elevate, today } from '../db/db.ts';
+import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
 import { discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
@@ -186,8 +186,11 @@ export const contacts = {
       const c = await visible.contact(i.id);
       mayChange(ctx, c);
       const photoKey = i.imageBase64 ? await storePhoto(Buffer.from(i.imageBase64, 'base64')) : null;
+      if (photoKey) onRollback(() => discard(photoKey));
       await db().updateTable('contacts').set({ photoKey }).where('id', '=', c.id).execute();
-      if (c.photoKey) await discard(c.photoKey);
+      // The old photo goes only once nothing can bring its row back.
+      const old = c.photoKey;
+      if (old) afterCommit(() => discard(old));
     },
   }),
   'contacts.add_date': action({

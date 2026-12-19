@@ -65,7 +65,7 @@ export function createApp(): express.Express {
     // The path only: a query can hold a search or an OAuth code.
     serializers: { req: (r: { id: string; method: string; url: string }) => ({ id: r.id, method: r.method, path: r.url.split('?')[0] }), res: (r: { statusCode: number }) => ({ status: r.statusCode }) } }));
   app.use(helmet({
-    contentSecurityPolicy: { useDefaults: false, directives: { defaultSrc: ["'none'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], styleSrcAttr: ["'unsafe-inline'"], imgSrc: ["'self'", 'data:', 'blob:'], fontSrc: ["'self'"], connectSrc: ["'self'"], manifestSrc: ["'self'"], workerSrc: ["'self'"], frameSrc: ["'self'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"], ...(secure() ? { upgradeInsecureRequests: [] } : {}) } },
+    contentSecurityPolicy: { useDefaults: false, directives: { defaultSrc: ["'none'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], imgSrc: ["'self'", 'data:', 'blob:'], fontSrc: ["'self'"], connectSrc: ["'self'"], manifestSrc: ["'self'"], workerSrc: ["'self'"], frameSrc: ["'self'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"], ...(secure() ? { upgradeInsecureRequests: [] } : {}) } },
     crossOriginEmbedderPolicy: false, referrerPolicy: { policy: 'no-referrer' }, strictTransportSecurity: secure() ? { maxAge: 31_536_000, includeSubDomains: true } : false,
   }));
   app.use((_req, res, next) => { res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(), microphone=(), payment=(), publickey-credentials-get=(self), publickey-credentials-create=(self)'); next(); });
@@ -150,7 +150,9 @@ export function createApp(): express.Express {
     const inline = req.query['view'] !== undefined && ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(d.mime);
     res.setHeader('Content-Type', d.mime);
     res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(d.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`);
-    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'");
+    // Chrome won't show a PDF in a sandboxed page, so a PDF shown here gets no sandbox: the browser's viewer runs it, and the
+    // policy still lets it load nothing and run no script of ours. Everything else, and every download, stays sandboxed.
+    res.setHeader('Content-Security-Policy', inline && d.mime === 'application/pdf' ? "default-src 'none'; object-src 'none'; frame-ancestors 'self'" : "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'");
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.end(d.bytes);
   });
