@@ -196,6 +196,11 @@ test('a contact’s photo is cropped to the square chosen, by keyboard', async (
   const square = page.getByRole('button', { name: /The square to keep/ });
   await square.focus();
   for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowLeft');
+  // A failed save keeps the dialog and the square chosen.
+  await page.route('**/api/actions/contacts.set_photo', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Something went wrong.', code: 'INTERNAL' }) }), { times: 1 });
+  await page.getByRole('button', { name: 'Save photo' }).click();
+  await expect(page.getByRole('button', { name: 'Save photo' })).toBeEnabled();
+  await expect(page.getByRole('dialog', { name: 'Crop the photo' })).toBeVisible();
   await page.getByRole('button', { name: 'Save photo' }).click();
   await expect(page.getByText('Photo saved')).toBeVisible();
   const saved = await page.request.get(`/api/contacts/${id}/photo`);

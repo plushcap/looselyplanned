@@ -134,7 +134,7 @@ dialog form { display: contents; }
 .list > .top { align-items: flex-start; }
 
 /* Cropping a photo: the square to keep, with the rest dimmed. */
-.crop { position: relative; overflow: hidden; margin: 0 auto; max-width: 100%; touch-action: none; border-radius: 8px; }
+.crop { position: relative; overflow: hidden; margin: 0 auto; max-width: 100%; height: auto; touch-action: none; border-radius: 8px; }
 .crop canvas { display: block; width: 100%; height: 100%; }
 .crop-box { position: absolute; padding: 0; border: 2px solid var(--on-primary); background: none; box-shadow: 0 0 0 100vmax var(--scrim); cursor: grab; }
 .crop-box:active { cursor: grabbing; }

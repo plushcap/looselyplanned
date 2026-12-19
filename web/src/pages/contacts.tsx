@@ -1,9 +1,9 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { Bell, Camera, Check, ListTodo, Lock, Mail, Pencil, Phone, Plus, Trash2, Users } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
-import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
+import { errorText, useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { dueIn, inDays, ordinal, plural, shortDate } from '../lib/format.ts';
 import { Avatar, Back, Confirm, Empty, FormDialog, ItemRow, Loading, Modal, PageHead, Problem, SearchBox, SectionHead, Segmented, ShowMore, TYPE_NAME, Tile, toast, usePeople, useSettled, type FieldSpec } from '../ui.tsx';
 import { DATE_ICON, dateTitle } from './home.tsx';
@@ -32,32 +32,55 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
 const CROP_VIEW = 300;
 interface Square { x: number; y: number; side: number }
 /** Choose the square of a photo to keep: drag it, or move it with the arrow keys, and zoom with the slider. */
-function PhotoCrop({ image, onClose, onSave }: { image: ImageBitmap; onClose: () => void; onSave: (imageBase64: string) => Promise<unknown> }) {
-  const short = Math.min(image.width, image.height), scale = Math.min(1, CROP_VIEW / Math.max(image.width, image.height));
-  const [box, setBox] = useState<Square>({ x: (image.width - short) / 2, y: (image.height - short) / 2, side: short }), [saving, setSaving] = useState(false);
-  const drag = useRef<{ px: number; py: number; x: number; y: number } | null>(null), canvas = useRef<HTMLCanvasElement>(null);
-  const fit = (b: Square): Square => ({ side: b.side, x: Math.min(Math.max(0, b.x), image.width - b.side), y: Math.min(Math.max(0, b.y), image.height - b.side) });
+function PhotoCrop({ file, onClose, onSave }: { file: File; onClose: () => void; onSave: (imageBase64: string) => Promise<boolean> }) {
+  const [image, setImage] = useState<ImageBitmap | null>(null);
+  // The newest onClose, without reloading the picture each time the page draws again.
+  const closing = useRef(onClose);
+  useEffect(() => { closing.current = onClose; });
+  // The dialog owns the decoded picture, and lets it go however it closes.
+  useEffect(() => {
+    let bitmap: ImageBitmap | undefined, gone = false;
+    createImageBitmap(file).then((b) => {
+      if (gone) { b.close(); return; }
+      if (Math.min(b.width, b.height) < 64) { b.close(); toast('That picture is too small: use one at least 64 pixels each way.', { bad: true }); closing.current(); return; }
+      bitmap = b; setImage(b);
+    }, () => { if (!gone) { toast('That picture can’t be read. Use a JPEG, PNG or WebP.', { bad: true }); closing.current(); } });
+    return () => { gone = true; bitmap?.close(); };
+  }, [file]);
+  return image ? <Cropper image={image} onClose={onClose} onSave={onSave} /> : null;
+}
+function Cropper({ image, onClose, onSave }: { image: ImageBitmap; onClose: () => void; onSave: (imageBase64: string) => Promise<boolean> }) {
+  const w = image.width, h = image.height, short = Math.min(w, h), view = Math.min(1, CROP_VIEW / Math.max(w, h));
+  const [box, setBox] = useState<Square>({ x: (w - short) / 2, y: (h - short) / 2, side: short }), [saving, setSaving] = useState(false);
+  const drag = useRef<{ px: number; py: number; x: number; y: number; scale: number } | null>(null), canvas = useRef<HTMLCanvasElement>(null), frame = useRef<HTMLDivElement>(null);
+  const fit = (b: Square): Square => ({ side: b.side, x: Math.min(Math.max(0, b.x), w - b.side), y: Math.min(Math.max(0, b.y), h - b.side) });
   useLayoutEffect(() => { const c = canvas.current!; c.getContext('2d')!.drawImage(image, 0, 0, c.width, c.height); }, [image]);
-  const zoom = (percent: number) => setBox((b) => { const side = Math.round(short * percent / 100); return fit({ side, x: b.x + (b.side - side) / 2, y: b.y + (b.side - side) / 2 }); });
+  const zoom = (percent: number) => setBox((b) => { const side = Math.max(1, short * percent / 100); return fit({ side, x: b.x + (b.side - side) / 2, y: b.y + (b.side - side) / 2 }); });
   const keys: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  const close = () => { if (!saving) onClose(); };
   const save = async () => {
     setSaving(true);
-    const size = Math.min(Math.round(box.side), 1024), out = Object.assign(document.createElement('canvas'), { width: size, height: size });
+    const size = Math.max(1, Math.min(Math.round(box.side), 1024)), out = Object.assign(document.createElement('canvas'), { width: size, height: size });
     out.getContext('2d')!.drawImage(image, box.x, box.y, box.side, box.side, 0, 0, size, size);
-    try { await onSave(out.toDataURL('image/jpeg', 0.9).split(',')[1]!); onClose(); } finally { setSaving(false); }
+    // A failed save keeps the dialog and the crop, to try again.
+    const saved = await onSave(out.toDataURL('image/jpeg', 0.9).split(',')[1]!).catch(() => false);
+    setSaving(false);
+    if (saved) onClose();
   };
-  return <Modal title="Crop the photo" onClose={onClose}><div className="stack">
+  const pct = (n: number, of: number) => `${100 * n / of}%`;
+  return <Modal title="Crop the photo" onClose={close}><div className="stack">
     <p className="muted">Drag the square, or use the arrow keys, to choose what to keep.</p>
-    <div className="crop" style={{ width: image.width * scale, height: image.height * scale }}>
-      <canvas ref={canvas} width={Math.round(image.width * scale)} height={Math.round(image.height * scale)} aria-hidden />
-      <button type="button" className="crop-box" aria-label="The square to keep. Arrow keys move it." style={{ left: box.x * scale, top: box.y * scale, width: box.side * scale, height: box.side * scale }}
-        onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); drag.current = { px: e.clientX, py: e.clientY, x: box.x, y: box.y }; }}
-        onPointerMove={(e) => { const d = drag.current; if (d) setBox((b) => fit({ ...b, x: d.x + (e.clientX - d.px) / scale, y: d.y + (e.clientY - d.py) / scale })); }}
+    {/* Placed in percentages of the picture, so it lines up however wide the dialog draws it. */}
+    <div ref={frame} className="crop" style={{ width: w * view, aspectRatio: `${w} / ${h}` }}>
+      <canvas ref={canvas} width={Math.round(w * view)} height={Math.round(h * view)} aria-hidden />
+      <button type="button" className="crop-box" aria-label="The square to keep. Arrow keys move it." style={{ left: pct(box.x, w), top: pct(box.y, h), width: pct(box.side, w), height: pct(box.side, h) }}
+        onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); drag.current = { px: e.clientX, py: e.clientY, x: box.x, y: box.y, scale: frame.current!.getBoundingClientRect().width / w }; }}
+        onPointerMove={(e) => { const d = drag.current; if (d) setBox((b) => fit({ ...b, x: d.x + (e.clientX - d.px) / d.scale, y: d.y + (e.clientY - d.py) / d.scale })); }}
         onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}
         onKeyDown={(e) => { const k = keys[e.key]; if (!k) return; e.preventDefault(); const step = Math.max(1, box.side / (e.shiftKey ? 4 : 20)); setBox((b) => fit({ ...b, x: b.x + k[0] * step, y: b.y + k[1] * step })); }} />
     </div>
     <label className="row"><span className="muted">Zoom</span><input type="range" className="grow" min={20} max={100} value={120 - Math.round(100 * box.side / short)} onChange={(e) => zoom(120 - Number(e.target.value))} aria-valuetext={`${Math.round(100 * short / box.side)}%`} /></label>
-    <div className="row between"><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save photo'}</button></div>
+    <div className="row between"><button type="button" className="btn" disabled={saving} onClick={close}>Cancel</button><button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save photo'}</button></div>
   </div></Modal>;
 }
 function DateCard({ d, edit }: { d: ContactDate; edit: (() => void) | undefined }) {
@@ -68,17 +91,17 @@ function DateCard({ d, edit }: { d: ContactDate; edit: (() => void) | undefined 
     {d.wished.length > 0 && <span className="row small success"><Check aria-hidden style={{ width: 16 }} />Wished in {d.wished.map((w) => w.year).join(', ').replace(/, (\d+)$/, ' and $1')}</span>}</div>{edit && <button type="button" className="icon-btn" aria-label={`Edit ${d.kind === 'custom' ? d.label : d.kind}`} onClick={edit}><Pencil aria-hidden /></button>}</div>;
 }
 function ContactPanel({ id }: { id: string }) {
-  const { data: c, error } = useAction('contacts.get', { id }), me = useMe(), go = useDo(), nav = useNavigate(), file = useRef<HTMLInputElement>(null), [picked, setPicked] = useState<ImageBitmap | null>(null), [open, setOpen] = useState<'edit' | 'delete' | 'date' | ContactDate | null>(null);
+  const { data: c, error } = useAction('contacts.get', { id }), me = useMe(), go = useDo(), act = useAct(), nav = useNavigate(), file = useRef<HTMLInputElement>(null), [picked, setPicked] = useState<File | null>(null), [open, setOpen] = useState<'edit' | 'delete' | 'date' | ContactDate | null>(null);
   if (!c || c.id !== id) return error ? <div className="stack"><Back to="/contacts">Contacts</Back><Problem error={error} /></div> : <Loading />;
   const can = c.visibility === 'everyone' ? me.access.shared_contacts === 'all' : true, links = [...c.trips.map((x) => ({ type: 'trip', ...x })), ...c.projects.map((x) => ({ type: 'project', ...x })), ...c.purchases.map((x) => ({ type: 'purchase', ...x }))];
   return <div className="stack"><Back to="/contacts">Contacts</Back><section className="card clip" aria-label={c.name}><div className="stack" style={{ padding: 20 }}><div className="row" style={{ gap: 16 }}><Avatar key={c.updatedAt} name={c.name} photo={c.hasPhoto && c.id} size="lg" /><div><h2>{c.name}</h2><p className="meta">{[c.category, c.detail].filter(Boolean).join(' · ')}</p></div></div>
-    <div className="row wrap">{c.phones[0] && <a className="btn" href={`tel:${c.phones[0]}`}><Phone aria-hidden />Call</a>}{c.emails[0] && <a className="btn" href={`mailto:${c.emails[0]}`}><Mail aria-hidden />Email</a>}{can && <><button type="button" className="btn" onClick={() => setOpen('edit')}><Pencil aria-hidden />Edit</button><button type="button" className="btn" onClick={() => file.current?.click()}><Camera aria-hidden />{c.hasPhoto ? 'Change photo' : 'Add photo'}</button><input ref={file} className="sr" tabIndex={-1} aria-hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) createImageBitmap(f).then(setPicked, () => toast('That picture can’t be read. Use a JPEG, PNG or WebP.', { bad: true })); }} />{c.hasPhoto && <button type="button" className="link danger" onClick={() => void go('contacts.set_photo', { id, imageBase64: null }, 'Photo removed')}>Remove photo</button>}</>}</div></div>
+    <div className="row wrap">{c.phones[0] && <a className="btn" href={`tel:${c.phones[0]}`}><Phone aria-hidden />Call</a>}{c.emails[0] && <a className="btn" href={`mailto:${c.emails[0]}`}><Mail aria-hidden />Email</a>}{can && <><button type="button" className="btn" onClick={() => setOpen('edit')}><Pencil aria-hidden />Edit</button><button type="button" className="btn" onClick={() => file.current?.click()}><Camera aria-hidden />{c.hasPhoto ? 'Change photo' : 'Add photo'}</button><input ref={file} className="sr" tabIndex={-1} aria-hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) setPicked(f); }} />{c.hasPhoto && <button type="button" className="link danger" onClick={() => void go('contacts.set_photo', { id, imageBase64: null }, 'Photo removed')}>Remove photo</button>}</>}</div></div>
     <dl className="kv lines">{c.phones.map((p) => <div key={p}><dt>Phone</dt><dd><a href={`tel:${p}`}>{p}</a></dd></div>)}{c.emails.map((e) => <div key={e}><dt>Email</dt><dd><a href={`mailto:${e}`}>{e}</a></dd></div>)}{c.address && <div><dt>Address</dt><dd>{c.address}</dd></div>}<div><dt>Visible to</dt><dd className="row">{c.visibility === 'everyone' ? <><Users aria-hidden />Everyone</> : <><Lock aria-hidden />Only you</>}</dd></div></dl>{c.notes && <><hr className="hr" /><p style={{ padding: 20, whiteSpace: 'pre-wrap' }}>{c.notes}</p></>}<hr className="hr" />
     <div style={{ padding: '20px 0 0' }}><h3 className="overline" style={{ padding: '0 20px' }}>Important dates</h3>{c.dates.length > 0 && <div className="list">{c.dates.map((d) => <DateCard key={d.id} d={d} edit={can ? () => setOpen(d) : undefined} />)}</div>}<div style={{ padding: 20 }}>{can ? <button type="button" className="btn soft full" onClick={() => setOpen('date')}><Plus aria-hidden />Add a date</button> : !c.dates.length && <p className="muted">None yet.</p>}</div></div></section>
     <LinkedTasks tasks={c.tasks} link={{ type: 'contact', id }} name={c.name} />{links.length > 0 && <section className="card"><h2 style={{ padding: '14px 20px' }}>Linked to</h2><hr className="hr" /><div className="list">{links.map((l) => <ItemRow key={l.id} type={l.type} id={l.id} title={l.name} meta={TYPE_NAME[l.type]} />)}</div></section>}
     <ItemFiles of={{ type: 'contact', id }} folder={c.folder} root="Contacts" hint="Drop files about this person" />{can && <button type="button" className="link danger" onClick={() => setOpen('delete')}><Trash2 aria-hidden />Delete contact</button>}
     {open === 'edit' && <ContactForm id={id} initial={c} onClose={() => setOpen(null)} />}{open === 'date' && <DateForm contact={c} onClose={() => setOpen(null)} />}{open && typeof open === 'object' && <DateForm contact={c} date={open} onClose={() => setOpen(null)} />}
-    {picked && <PhotoCrop image={picked} onClose={() => { picked.close(); setPicked(null); }} onSave={(imageBase64) => go('contacts.set_photo', { id, imageBase64 }, 'Photo saved')} />}
+    {picked && <PhotoCrop key={`${picked.name}:${picked.lastModified}:${picked.size}`} file={picked} onClose={() => setPicked(null)} onSave={(imageBase64) => act('contacts.set_photo', { id, imageBase64 }).then(() => { toast('Photo saved'); return true; }, (e: unknown) => { toast(errorText(e), { bad: true }); return false; })} />}
     {open === 'delete' && <Confirm files={!!c.folder} title={`Delete ${c.name}`} action="Delete" onClose={() => setOpen(null)} onConfirm={async (files) => { await nav('/contacts'); await go('contacts.delete', { id, files }, 'Contact deleted'); }}>Their dates go too. Their tasks stay on your lists.</Confirm>}</div>;
 }
 export default function Contacts() {
