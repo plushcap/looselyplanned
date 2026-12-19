@@ -14,3 +14,4 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - Kids can still change trips and their plans, but can no longer delete a trip.
 - The database itself now refuses what the app already refused: an agent deciding an approval or changing its own setup, a Teen approving what adults must, and category edits the household's setting doesn't allow.
 - What an agent asks approval to do, a file included, is now stored encrypted. Whoever decides sees a short summary. Requests still waiting when you upgrade expire, and the agent can ask again.
+- Agents can no longer see a person's own folder in Family, its folders or their files, as they can't see ID scans.

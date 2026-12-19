@@ -27,6 +27,23 @@ beforeAll(async () => {
   [adult, teen, kid] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tam', 'teen'), await addMember(owner, 'Kit', 'kid')];
 });
 
+describe('a person’s own family files', () => {
+  it('are never shown to an agent, in their folder or one inside it', async () => {
+    const cert = await run(owner, 'documents.upload', file('Birth certificate XQ.pdf', { for: { type: 'person', id: adult.memberId } }));
+    const folder = (await run(owner, 'family.get', { id: adult.memberId })).folder.id;
+    const inner = await run(owner, 'documents.create_folder', { name: 'Shots XQ', parentId: folder });
+    const shots = await run(owner, 'documents.upload', file('Immunizations XQ.pdf', { folderId: inner.id }));
+    for (const who of [owner, adult]) {
+      const agent = await agentFor(who, ['documents:write', 'family:write']);
+      for (const d of [cert, shots]) await refused(run(agent, 'documents.download', d), 404);
+      for (const id of [folder, inner.id]) await refused(run(agent, 'documents.folder', { id }), 404);
+      expect(JSON.stringify(await run(agent, 'documents.search', { search: 'XQ' }))).not.toContain('XQ');
+      await refused(run(agent, 'documents.upload', file('x.pdf', { for: { type: 'person', id: who.memberId } })));
+    }
+    for (const d of [cert, shots]) expect((await run(adult, 'documents.download', d)).name).toMatch(/XQ/);
+  });
+});
+
 describe('a private contact', () => {
   it('keeps its folder and files to its owner, and after it is deleted too', async () => {
     const c = await run(owner, 'contacts.create', { name: 'Hidden Oncologist', visibility: 'only_me' });

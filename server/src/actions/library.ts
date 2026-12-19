@@ -30,6 +30,7 @@ export async function addDocument(ctx: Ctx, i: { name: string; bytes: Buffer; ki
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     await getId(i.identityDocumentId!);
   } else if (ctx.access.documents !== 'all' && ctx.access.documents !== 'own') throw forbidden();
+  if (ctx.agent && i.for?.type === 'person') throw forbidden('Agents can never add or open a person’s own family files.');
   if (i.for) await assertVisible(i.for);
   const folderId = i.identityDocumentId ? null : i.for ? await ensureFolder(i.for) : i.folderId ? (await getFolder(i.folderId)).id : null;
   if (folderId && i.folderId && (await getFolder(folderId)).root) throw invalid('Open an item, or one of your own folders, to add a file there.');
