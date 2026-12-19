@@ -33,14 +33,11 @@ function IdForm({ memberId, type, edit, onClose, passports }: { memberId: string
       if (v['scan']) await uploadFile(v['scan'], { kind: 'id', identityDocumentId: id }).catch((e: unknown) => toast(`The ID is saved, but its scan isn’t: ${errorText(e)}`, { bad: true }));
     }} />;
 }
-/** A scan shows the whole number, so it asks again who you are first. The tab opens at once, so no pop-up blocker stops it. */
+/** A scan shows the whole number, so it asks again who you are first, here, before the scan opens in a tab. */
 async function openScan(id: string): Promise<void> {
-  const tab = window.open('about:blank', '_blank');
-  if (tab) tab.opener = null;
-  try {
-    await send('POST', '/reauth/check', { body: {} });
-    if (tab) tab.location.href = fileHref(id); else location.assign(fileHref(id));
-  } catch (e) { tab?.close(); toast(errorText(e), { bad: true }); }
+  try { await send('POST', '/reauth/check', { body: {} }); } catch (e) { toast(errorText(e), { bad: true }); return; }
+  const tab = window.open(fileHref(id), '_blank');
+  if (tab) tab.opener = null; else location.assign(fileHref(id));
 }
 function IdDetails({ id, can, passports, onClose }: { id: string; can: boolean; passports: Id[]; onClose: () => void }) {
   const { data: d, error, refetch } = useAction('ids.get', { id }), go = useDo(), [open, setOpen] = useState<'edit' | 'delete' | null>(null), [place, setPlace] = useState(false);
