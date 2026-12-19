@@ -20,3 +20,4 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - Someone guessing a password from one address can no longer lock the account. Signed-in people no longer share a limit for confirming who they are with everyone on their network.
 - PDFs open in Chrome again. A change that fails no longer leaves its file behind, or loses a contact's old photo.
 - The security log now records what people delete and who downloads a backup.
+- An ID kept to "only me" is now kept to the person it belongs to, and only they can choose that. Agents without Family see only names in the household list, and never their person's approval or household notices.

@@ -147,6 +147,7 @@ export const ID_FIELDS = {
   other: z.strictObject({ label: s, issuer: s }),
 } satisfies Record<IdType, z.ZodObject>;
 const idType = z.enum(Object.keys(ID_TYPES) as [IdType, ...IdType[]]);
+const ONLY_HOLDER = 'Only the person an ID belongs to can keep it to themselves.';
 const idFields = { number: text(40).nullable(), fields: z.record(z.string(), z.unknown()), issuedOn: date.nullable(), expiresOn: date.nullable(), remindMonthsBefore: z.number().int().min(0).max(24).nullable(), visibility: z.enum(['adults', 'person_and_adults', 'only_me']) };
 const getId = async (iid: string) => await db().selectFrom('identityDocuments').selectAll().where('id', '=', iid).where('deletedAt', 'is', null).executeTakeFirst() ?? (() => { throw notFound('ID'); })();
 const ctxOf = { number: (i: string) => `identity_documents.number:${i}`, fields: (i: string) => `identity_documents.fields:${i}` };
@@ -179,7 +180,11 @@ const seesProfile = (ctx: Ctx, memberId: string): void => { if (ctx.access.famil
 export const family = {
   'family.list': action({
     summary: 'The people in the household', area: null, effect: 'read', mcp: 'open', input: z.strictObject({}),
-    run: async () => db().selectFrom('members as m').leftJoin('agents as a', 'a.memberId', 'm.id').select(['m.id', 'm.name', 'm.role', 'm.tint', 'a.name as agentName']).where('m.deletedAt', 'is', null).orderBy('m.role').orderBy('m.createdAt').execute(),
+    run: async (ctx) => {
+      const people = await db().selectFrom('members as m').leftJoin('agents as a', 'a.memberId', 'm.id').select(['m.id', 'm.name', 'm.role', 'm.tint', 'a.name as agentName']).where('m.deletedAt', 'is', null).orderBy('m.role').orderBy('m.createdAt').execute();
+      // An agent without Family gets names to assign tasks to, and no more.
+      return ctx.agent && ctx.access.family === 'none' ? people.map(({ id: pid, name: n, tint }) => ({ id: pid, name: n, tint, role: null, agentName: null })) : people;
+    },
   }),
   'family.get': action({
     summary: 'See a person’s profile, IDs and linked tasks', area: null, effect: 'read', mcp: 'open', input: byId,
@@ -234,6 +239,7 @@ export const family = {
     summary: 'Add an ID', area: 'family', effect: 'write', mcp: 'app_only', input: z.strictObject({ memberId: id, type: idType, ...z.strictObject(idFields).partial().shape }),
     run: async (ctx, i) => {
       if (ctx.access.family !== 'all' && i.memberId !== ctx.memberId) throw forbidden();
+      if (i.visibility === 'only_me' && i.memberId !== ctx.memberId) throw invalid(ONLY_HOLDER);
       await getMember(i.memberId);
       const iid = randomUUID();
       await db().insertInto('identityDocuments').values({ id: iid, memberId: i.memberId, type: i.type, ...sealNumber(iid, i.number), fieldsSealed: sealFields(i.type, iid, i.fields ?? {}), issuedOn: i.issuedOn ?? null,
@@ -247,6 +253,7 @@ export const family = {
     run: async (ctx, { id: iid, number, fields, ...i }) => {
       const d = await getId(iid);
       if (d.type === 'social_security' && i.expiresOn) throw invalid('A Social Security card doesn’t expire.');
+      if (i.visibility === 'only_me' && d.memberId !== ctx.memberId) throw invalid(ONLY_HOLDER);
       const set = { ...given(i), ...(number === undefined ? {} : sealNumber(iid, number)), ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }) };
       if (Object.keys(set).length) await db().updateTable('identityDocuments').set(set).where('id', '=', iid).execute();
       await audit('id.changed', ctx, { identityDocumentId: iid });
