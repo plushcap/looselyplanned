@@ -13,3 +13,4 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - Opening an ID scan asks who you are again, as showing an ID number does.
 - Kids can still change trips and their plans, but can no longer delete a trip.
 - The database itself now refuses what the app already refused: an agent deciding an approval or changing its own setup, a Teen approving what adults must, and category edits the household's setting doesn't allow.
+- What an agent asks approval to do, a file included, is now stored encrypted. Whoever decides sees a short summary. Requests still waiting when you upgrade expire, and the agent can ask again.

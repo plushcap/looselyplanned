@@ -213,6 +213,19 @@ describe('a Teen’s agent', () => {
     await decideApproval(teen, share.approvalId, true);
     expect((await run(adult, 'contacts.get', { id: c.id })).name).toBe('Crush');
   });
+  it('keeps what it asked to do sealed, showing only a short summary', async () => {
+    const agent = await agentFor(teen), c = await run(owner, 'trips.create', { name: 'Shared trip' });
+    const asked = await run(agent, 'documents.upload', file('diary.pdf', { for: { type: 'trip', id: c.id }, visibility: 'everyone' }));
+    expect(asked.status).toBe('pending_approval');
+    const row = await system(() => db().selectFrom('approvals').selectAll().where('id', '=', asked.approvalId).executeTakeFirstOrThrow());
+    const bytes = Buffer.from('%PDF-1.7 diary.pdf').toString('base64');
+    expect(JSON.stringify(row)).not.toContain(bytes);
+    expect(row.summary).toContainEqual(['name', 'diary.pdf']);
+    expect((row.summary as string[][]).map(([k]) => k)).not.toContain('contentBase64');
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain(bytes);
+    await decideApproval(adult, asked.approvalId, true);
+    expect((await run(owner, 'trips.get', { id: c.id })).folder).toBeTruthy();
+  });
   it('can’t give someone else a task by changing one', async () => {
     const agent = await agentFor(teen), t = await run(agent, 'tasks.create', { title: 'Mine' });
     expect((await run(agent, 'tasks.update', { id: t.id, assigneeId: adult.memberId })).status).toBe('pending_approval');

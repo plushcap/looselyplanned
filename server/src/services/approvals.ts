@@ -1,6 +1,7 @@
 import type { Ctx } from '../core/context.ts';
 import { isAdult, narrowAccess } from '../core/context.ts';
-import { runAction } from '../core/action.ts';
+import { approvalContext, runAction } from '../core/action.ts';
+import { openSealed } from '../core/crypto.ts';
 import { AppError, conflict, forbidden, notFound } from '../core/errors.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
 import { loadCtx } from '../auth/service.ts';
@@ -33,7 +34,7 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
   try {
     const agent = taken.clientId ? await agentCtx(taken.clientId) : null;
     if (!agent) throw conflict('That agent is no longer connected, so nothing was changed.');
-    await runAction(registry, { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx) } }, taken.operation, taken.input);
+    await runAction(registry, { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx) } }, taken.operation, JSON.parse(openSealed(taken.inputSealed, approvalContext(taken.agentActivityId)).toString('utf8')));
     return { status: 'approved' };
   } catch (error) {
     await withScope(system, () => db().updateTable('approvals').set({ status: 'failed' }).where('id', '=', approvalId).execute());
