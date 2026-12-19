@@ -2,9 +2,9 @@ import type { ActionOutput } from '@lp/server/api';
 import { PRIORITIES, type AccessLevel } from '@lp/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Bell, Bot, Check, Copy, DatabaseBackup, Lock, LogOut, Minus, Plug, Plus, ScrollText, Tag, User, Users, type LucideIcon } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { errorText, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { ApiError, errorText, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { ago, moment, plural } from '../lib/format.ts';
 import { signOut } from '../lib/offline.ts';
 import { Avatar, Badge, Confirm, Empty, FormDialog, Loading, Modal, PRIORITY, PageHead, Problem, SectionHead, Segmented, toast, type FieldSpec } from '../ui.tsx';
@@ -19,7 +19,10 @@ type Member = Settings['members'][number];
 
 // ── Roles and agents ─────────────────────────────────────────────────────────────────
 function InviteDialog({ member, onClose }: { member: Member; onClose: () => void }) {
-  const { data, error } = useQuery({ queryKey: ['invite', member.id], queryFn: () => send<{ url: string; expiresAt: string }>('POST', `/members/${member.id}/invite`, { body: {} }), staleTime: Infinity, gcTime: 0, retry: false, refetchOnWindowFocus: false });
+  // Someone who already signs in is asked about first: the link would replace how they sign in.
+  const [replace, setReplace] = useState(false), confirmed = useRef(false);
+  const { data, error } = useQuery({ queryKey: ['invite', member.id, replace], queryFn: () => send<{ url: string; expiresAt: string }>('POST', `/members/${member.id}/invite`, { body: { replace } }), staleTime: Infinity, gcTime: 0, retry: false, refetchOnWindowFocus: false });
+  if (error instanceof ApiError && error.code === 'REPLACES_SIGN_IN' && !replace) return <Confirm title={`Replace how ${member.name} signs in`} action="Make a new invitation" onClose={() => { if (!confirmed.current) onClose(); }} onConfirm={async () => { confirmed.current = true; setReplace(true); }}>{member.name} already signs in. When the new link is used, it replaces their password, passkeys and authenticator app, and signs them out everywhere. They’re told, and it goes in the security log.</Confirm>;
   return <Modal narrow title={`Invite ${member.name}`} onClose={onClose}>{error ? <Problem error={error} /> : !data ? <Loading /> : <><p>Send this link to {member.name} yourself. It works once, until {moment(data.expiresAt)}. A new link replaces it.</p><p className="note mono">{data.url}</p><div className="dlg-foot"><button type="button" className="btn primary" onClick={() => copy(data.url)}><Copy aria-hidden />Copy link</button></div></>}</Modal>;
 }
 const pinField: FieldSpec = { name: 'pin', label: 'Six-digit PIN', type: 'code', required: true, max: 6, help: 'They use it on devices an adult has approved, in Settings › Account.' };

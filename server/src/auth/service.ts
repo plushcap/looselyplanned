@@ -11,6 +11,7 @@ import { hashPassword, hashToken, newToken, openSealed, sameText, seal, verifyPa
 import { AppError, conflict, forbidden, invalid, unauthorized } from '../core/errors.ts';
 import { db, withAuth, withScope, knowsZone } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
+import { notify } from '../services/notify.ts';
 
 const origin = (): string => new URL(config().APP_URL).origin;
 const rpId = (): string => new URL(config().APP_URL).hostname;
@@ -308,15 +309,23 @@ export const revokeSession = (ctx: Ctx, id: string): Promise<void> => withAuth(a
 
 // ── Invitations and kids ─────────────────────────────────────────────────────────────
 const adultOnly = (ctx: Ctx): void => { if (ctx.agent || (ctx.role !== 'owner' && ctx.role !== 'adult')) throw forbidden(); };
-export const invite = (ctx: Ctx, memberId: string): Promise<{ url: string; expiresAt: Date }> => withAuth(async () => {
+/**
+ * An invitation for someone who already signs in replaces their password, passkeys and authenticator when it is used:
+ * account recovery, which also lets whoever makes it become them. So it is asked for in so many words, logged, and they are told.
+ */
+export const invite = (ctx: Ctx, memberId: string, replace = false): Promise<{ url: string; expiresAt: Date }> => withAuth(async () => {
   if (ctx.agent || ctx.access.settings !== 'all') throw forbidden();
   const member = await db().selectFrom('members').select(['id', 'role']).where('id', '=', memberId).where('householdId', '=', ctx.householdId).where('deletedAt', 'is', null).executeTakeFirst();
   if (!member) throw invalid('Choose someone in the household.');
   if (member.role === 'owner' || member.role === 'kid') throw invalid(member.role === 'kid' ? 'Kids sign in with a PIN. Set one instead.' : "The Owner can't be invited.");
+  const signsIn = !!await db().selectFrom('credentials').select('memberId').where('memberId', '=', memberId).where('passwordHash', 'is not', null).executeTakeFirst();
+  if (signsIn && !replace) throw conflict('They already sign in. A new invitation replaces their password, passkeys and authenticator app when it is used.', 'REPLACES_SIGN_IN');
   const token = newToken('lpi'), expiresAt = new Date(Date.now() + 72 * 3_600_000);
   await db().deleteFrom('invitations').where('memberId', '=', memberId).where('usedAt', 'is', null).execute();
   await db().insertInto('invitations').values({ memberId, tokenHash: hashToken(token), createdBy: ctx.memberId, expiresAt }).execute();
-  await audit('member.invited', ctx, { memberId });
+  await audit('member.invited', ctx, { memberId, replacesSignIn: signsIn });
+  if (signsIn) await withScope({ kind: 'system', householdId: ctx.householdId }, () => notify([memberId], { kind: 'system', title: `${ctx.memberName} made a new invitation for you`,
+    body: 'Using it replaces your password, passkeys and authenticator app, and signs you out everywhere. If you didn’t ask for one, talk to them.', link: '/settings/account' }));
   // In the fragment, so it never reaches a server log.
   return { url: `${origin()}/join#${token}`, expiresAt };
 });
@@ -330,6 +339,9 @@ export async function acceptInvite(input: { token: string; username: string; pas
     if (!row) throw invalid('This invitation has been used or has expired. Ask for a new one.', 'INVITE_INVALID');
     const taken = await db().selectFrom('credentials').select('memberId').where('username', '=', username).where('memberId', '!=', row.memberId).executeTakeFirst();
     if (taken) throw conflict('That username is taken. Choose another.', 'USERNAME_TAKEN');
+    const replaced = await db().selectFrom('credentials').select('memberId').where('memberId', '=', row.memberId).where('passwordHash', 'is not', null).executeTakeFirst();
+    const who = await db().selectFrom('members').select('householdId').where('id', '=', row.memberId).executeTakeFirstOrThrow();
+    if (replaced) await audit('member.sign_in_replaced', { householdId: who.householdId, memberId: row.memberId });
     await revokeAccess(row.memberId);
     await db().deleteFrom('passkeys').where('memberId', '=', row.memberId).execute();
     await db().deleteFrom('recoveryCodes').where('memberId', '=', row.memberId).execute();

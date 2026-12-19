@@ -16,3 +16,4 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - What an agent asks approval to do, a file included, is now stored encrypted. Whoever decides sees a short summary. Requests still waiting when you upgrade expire, and the agent can ask again.
 - Agents can no longer see a person's own folder in Family, its folders or their files, as they can't see ID scans.
 - What a browser keeps for reading offline is now encrypted, leaves out private contacts' details and full serial numbers, and can be read for three days without a connection.
+- A new invitation for someone who already signs in now asks first, tells them, and is logged, as is its use.
