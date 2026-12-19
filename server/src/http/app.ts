@@ -27,7 +27,7 @@ import { decideApproval } from '../services/approvals.ts';
 import { loadPhoto } from '../services/files.ts';
 import { pushPublicKey } from '../services/jobs.ts';
 
-declare module 'express-serve-static-core' { interface Request { ctx?: Ctx; sessionToken?: string; mfaSetupRequired?: boolean } }
+declare module 'express-serve-static-core' { interface Request { ctx?: Ctx; sessionId?: string; mfaSetupRequired?: boolean } }
 
 const secure = (): boolean => config().APP_URL.startsWith('https://');
 // __Host- needs https, which development on localhost doesn't have.
@@ -91,12 +91,12 @@ export function createApp(): express.Express {
   api.use(limiter(6000, 5));
   api.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   api.use(async (req, _res, next) => {
-    const token = readCookie(req, 'lp_session');
+    const cookie = readCookie(req, 'lp_session'), token = cookie ? auth.tokenFromCookie(cookie) : null;
     const found = token ? await auth.ctxForSession(token) : null;
-    if (token && found) { req.ctx = found.ctx; req.sessionToken = token; req.mfaSetupRequired = found.mfaSetupRequired; }
+    if (found) { req.ctx = found.ctx; req.sessionId = found.ctx.session!.id; req.mfaSetupRequired = found.mfaSetupRequired; }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (req.headers.origin !== new URL(config().APP_URL).origin) throw forbidden('This request came from another site.');
-      if (req.sessionToken && !sameText(String(req.headers['x-csrf-token'] ?? ''), auth.csrfToken(req.sessionToken))) throw new AppError(403, 'CSRF', 'This page is out of date. Reload it and try again.');
+      if (req.sessionId && !sameText(String(req.headers['x-csrf-token'] ?? ''), auth.csrfToken(req.sessionId))) throw new AppError(403, 'CSRF', 'This page is out of date. Reload it and try again.');
     }
     next();
   });
@@ -106,14 +106,14 @@ export function createApp(): express.Express {
   const nameGuess = limiter(5, 15, (req) => `${ipKeyGenerator(req.ip ?? '')}|${String((req.body as { username?: unknown } | undefined)?.username ?? '').trim().toLowerCase()}`);
   // Signed-in steps count per person, so a household behind one address doesn't share them.
   const ownGuess = limiter(30, 15, (req) => req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? ''));
-  const enter = (res: Response, s: auth.NewSession): void => { setCookie(res, 'lp_session', s.token, config().SESSION_DAYS); res.json({ csrf: auth.csrfToken(s.token), mfaSetupRequired: s.mfaSetupRequired }); };
+  const enter = (res: Response, s: auth.NewSession): void => { setCookie(res, 'lp_session', auth.sessionCookie(s.token), config().SESSION_DAYS); res.json({ csrf: s.csrf, mfaSetupRequired: s.mfaSetupRequired }); };
   const agentOf = (req: Request): string | undefined => req.headers['user-agent'];
 
   api.get('/session', async (req, res) => {
     if (!req.ctx) { res.json({ signedIn: false, needsSetup: await auth.needsSetup(), kids: await auth.kidsOnDevice(readCookie(req, 'lp_device')) }); return; }
     const { ctx } = req;
     const me = await withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, async () => ({ ...await db().selectFrom('members').select(['tint', 'theme']).where('id', '=', ctx.memberId).executeTakeFirstOrThrow(), day: await today(), household: (await db().selectFrom('households').select('name').executeTakeFirstOrThrow()).name }));
-    res.json({ signedIn: true, csrf: auth.csrfToken(req.sessionToken!), mfaSetupRequired: req.mfaSetupRequired, member: { id: ctx.memberId, name: ctx.memberName, role: ctx.role, tint: me.tint, theme: me.theme }, access: ctx.access, today: me.day, household: me.household, mcpUrl: mcpUrl() });
+    res.json({ signedIn: true, csrf: auth.csrfToken(req.sessionId!), mfaSetupRequired: req.mfaSetupRequired, member: { id: ctx.memberId, name: ctx.memberName, role: ctx.role, tint: me.tint, theme: me.theme }, access: ctx.access, today: me.day, household: me.household, mcpUrl: mcpUrl() });
   });
   api.post('/setup', guess, small, async (req, res) => enter(res, await auth.setup(parse(z.strictObject({ code: z.string().max(100), household: name(100), timeZone, name: name(60), username, password }), req.body), agentOf(req))));
   api.post('/sign-in/password', guess, small, nameGuess, async (req, res) => enter(res, await auth.signInWithPassword(parse(z.strictObject({ username: z.string().max(100), password, code }), req.body), agentOf(req))));

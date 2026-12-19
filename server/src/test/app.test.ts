@@ -10,7 +10,7 @@ import { actions, registry } from '../actions/registry.ts';
 import { MCP_BLOCKED_KEYS, runAction } from '../core/action.ts';
 import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
-import { ctxForSession } from '../auth/service.ts';
+import { ctxForSession, sessionCookie } from '../auth/service.ts';
 import { db, pool, withAuth, withScope } from '../db/db.ts';
 import { assertServingRole, ownerClient } from '../db/migrate.ts';
 import { createApp } from '../http/app.ts';
@@ -172,7 +172,7 @@ describe('files', () => {
 });
 
 // ── Agents ───────────────────────────────────────────────────────────────────────────
-const call = (path: string, init: RequestInit = {}, cookie = token, proof = csrf) => fetch(base + path, { ...init, headers: { 'content-type': 'application/json', cookie: `lp_session=${cookie}`, origin: 'http://localhost:8080', 'x-csrf-token': proof, ...init.headers } });
+const call = (path: string, init: RequestInit = {}, cookie = token, proof = csrf) => fetch(base + path, { ...init, headers: { 'content-type': 'application/json', cookie: `lp_session=${sessionCookie(cookie)}`, origin: 'http://localhost:8080', 'x-csrf-token': proof, ...init.headers } });
 const form = (path: string, body: Record<string, string>) => fetch(base + path, { method: 'POST', body: new URLSearchParams(body) });
 async function connect(scopes: string[]) {
   const reg = await (await fetch(`${base}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Claude', redirect_uris: ['http://localhost:1234/cb'] }) })).json() as { client_id: string };
@@ -190,6 +190,12 @@ describe('the web API', () => {
     expect((await fetch(`${base}/api/actions/home.get`, { ...body, headers: { 'content-type': 'application/json', origin: 'http://localhost:8080' } })).status).toBe(401);
     expect((await call('/api/actions/home.get', { ...body, headers: { origin: 'https://evil.test' } })).status).toBe(403);
     expect((await call('/api/actions/home.get', body, token, 'nope')).status).toBe(403);
+    // The cookie holds the token sealed: the bare token, or anything the server can't open, is no session at all.
+    for (const cookie of [token, 'junk', sessionCookie(token).replace(/\.(.)/, (_m, c: string) => `.${c === 'A' ? 'B' : 'A'}`)]) {
+      const r = await fetch(`${base}/api/session`, { headers: { cookie: `lp_session=${cookie}` } });
+      expect(r.status).toBe(200);
+      expect((await r.json() as { signedIn: boolean }).signedIn).toBe(false);
+    }
     const good = await call('/api/actions/home.get', body);
     expect(good.status).toBe(200);
     expect(good.headers.get('content-security-policy')).not.toMatch(/script-src[^;]*unsafe/);

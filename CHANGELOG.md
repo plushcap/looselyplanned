@@ -5,6 +5,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- The browser now keeps its session sealed with the server's key, and the page's proof of origin no longer comes from the
+  session token. Everyone signs in again once after upgrading.
 - Every request to the app's API counts toward two ceilings: 6,000 every five minutes from one address, and 3,000 for
   one signed-in person. The app sends far fewer; a runaway script, a flood or a stolen session is stopped.
 - The app no longer holds the database owner's password. Migrations run in a `migrate` service that stops when done,

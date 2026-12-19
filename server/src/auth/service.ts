@@ -19,7 +19,7 @@ const rpId = (): string => new URL(config().APP_URL).hostname;
 const PASSKEY_ALGORITHMS = [-50, -49, -8, -7, -257];
 const WRONG = (): AppError => unauthorized("That didn't match. Check your details and try again.", 'SIGN_IN_FAILED');
 export type Method = 'password' | 'passkey' | 'pin' | 'invite';
-export interface NewSession { token: string; mfaSetupRequired: boolean }
+export interface NewSession { token: string; csrf: string; mfaSetupRequired: boolean }
 
 // ── First run ────────────────────────────────────────────────────────────────────────
 /** Proves whoever creates the Owner can read the server's secrets: scripts/setup-code prints it. */
@@ -65,9 +65,15 @@ async function startSession(memberId: string, method: Method, userAgent: string 
     reauthenticatedAt: reauthenticated ? new Date() : null, expiresAt: new Date(Date.now() + config().SESSION_DAYS * 86_400_000) }).returning('id').executeTakeFirstOrThrow();
   const member = await db().selectFrom('members').select('householdId').where('id', '=', memberId).executeTakeFirstOrThrow();
   await audit('sign_in', { householdId: member.householdId, memberId }, { method, sessionId: id });
-  return { token, mfaSetupRequired: await lacksSecondFactor(memberId) };
+  return { token, csrf: csrfToken(id), mfaSetupRequired: await lacksSecondFactor(memberId) };
 }
-export const csrfToken = (sessionToken: string): string => createHmac('sha256', secret('token_hash_key')).update(`csrf:${sessionToken}`).digest('base64url');
+/** Proof a request came from our own page: tied to the session's id, so nothing of the token the cookie carries goes into it. */
+export const csrfToken = (sessionId: string): string => createHmac('sha256', secret('token_hash_key')).update(`csrf:${sessionId}`).digest('base64url');
+/** The browser keeps the session token sealed, so a cookie read off a device is useless to any server but this one. */
+export const sessionCookie = (token: string): string => seal(token, 'cookie:lp_session');
+export function tokenFromCookie(value: string): string | null {
+  try { return openSealed(value, 'cookie:lp_session').toString(); } catch { return null; }
+}
 
 /** Member, role, matrix and settings, read fresh on every request so a change applies at once. */
 export async function loadCtx(memberId: string): Promise<Ctx | null> {
