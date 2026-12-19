@@ -2,7 +2,7 @@
 CREATE FUNCTION guard_trip_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF current_scope() = 'member' AND current_member_role() = 'kid'
-     AND (TG_OP = 'DELETE' OR (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)) THEN
+     AND (TG_OP = 'DELETE' OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at) THEN
     RAISE EXCEPTION 'Kids can change trips but not delete them' USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN CASE TG_OP WHEN 'DELETE' THEN OLD ELSE NEW END;
