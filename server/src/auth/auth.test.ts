@@ -1,6 +1,7 @@
 import { Secret, TOTP } from 'otpauth';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Ctx } from '../core/context.ts';
+import { db, withScope } from '../db/db.ts';
 import { PASSWORD, addMember, freshHousehold } from '../test/helpers.ts';
 import { acceptInvite, approveDevice, changePassword, confirmTotp, ctxForSession, invite, kidsOnDevice, needsSetup, removeTotp, setKidPin, setup, setupCode, signInWithPassword, signInWithPin, startTotp } from './service.ts';
 
@@ -48,6 +49,13 @@ describe('sign-in', () => {
     await expect(acceptInvite({ token: inviteToken, username: 'olive', password: PASSWORD })).rejects.toMatchObject({ code: 'USERNAME_TAKEN' });
     expect((await acceptInvite({ token: inviteToken, username: 'ash', password: PASSWORD })).mfaSetupRequired).toBe(true);
     await expect(acceptInvite({ token: inviteToken, username: 'ash2', password: PASSWORD })).rejects.toMatchObject({ code: 'INVITE_INVALID' });
+    await expect(invite(owner, adult.memberId)).rejects.toMatchObject({ code: 'REPLACES_SIGN_IN' });
+    const again = (await invite(owner, adult.memberId, true)).url.split('#')[1]!;
+    const told = await withScope({ kind: 'member', householdId: adult.householdId, memberId: adult.memberId }, () => db().selectFrom('notifications').select('title').where('memberId', '=', adult.memberId).execute());
+    expect(told.map((n) => n.title)).toContain(`${owner.memberName} made a new invitation for you`);
+    await acceptInvite({ token: again, username: 'ash', password: PASSWORD });
+    const log = await withScope({ kind: 'system', householdId: adult.householdId }, () => db().selectFrom('auditLog').select(['event', 'detail']).where('event', 'in', ['member.invited', 'member.sign_in_replaced']).orderBy('createdAt').execute());
+    expect(log.map((l) => l.event)).toEqual(['member.invited', 'member.invited', 'member.sign_in_replaced']);
   });
   it('takes a kid PIN only on an approved device', async () => {
     const kid = await addMember(owner, 'Kit', 'kid');

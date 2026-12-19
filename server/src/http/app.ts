@@ -127,7 +127,7 @@ export function createApp(): express.Express {
   api.delete('/security/sessions/:id', ok((r) => auth.revokeSession(ctxOf(r), parse(z.uuid(), r.params['id']))));
 
   api.use(signedIn);
-  api.post('/members/:id/invite', recent, ok((r) => auth.invite(ctxOf(r), parse(z.uuid(), r.params['id']))));
+  api.post('/members/:id/invite', recent, small, ok((r) => auth.invite(ctxOf(r), parse(z.uuid(), r.params['id']), parse(z.strictObject({ replace: z.boolean().optional() }), r.body ?? {}).replace)));
   api.post('/members/:id/pin', recent, small, ok((r) => auth.setKidPin(ctxOf(r), parse(z.uuid(), r.params['id']), parse(z.strictObject({ pin: z.string().max(20) }), r.body).pin)));
   api.post('/devices', recent, small, async (req, res) => { setCookie(res, 'lp_device', await auth.approveDevice(ctxOf(req), parse(z.strictObject({ label: name(60) }), req.body).label), 365); res.json({ ok: true }); });
   api.delete('/devices/:id', ok((r) => auth.revokeDevice(ctxOf(r), parse(z.uuid(), r.params['id']))));

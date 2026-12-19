@@ -14,6 +14,11 @@ the areas its connection was given. The app connects as a role that can't bypass
 Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved. Sensitive
 steps, such as showing an ID number or restoring a backup, ask again who you are.
 
+**Account recovery.** Someone with Settings, the Owner by default, can make a new invitation for a person who has lost
+their way in. Using it replaces that person's password, passkeys and authenticator app, so it also lets whoever made it
+sign in as them and see what is theirs alone. The app asks before making one, tells the person, and logs it and its use
+in the security log.
+
 **Encryption at rest.** Every file has its own AES-256-GCM key. Those keys, ID numbers, and stored credentials are
 sealed with a key derived from the `data_encryption_key` secret, and tied to the row they belong to. Other fields,
 such as task titles and contact details, aren't encrypted one by one: use an encrypted disk on the server.
