@@ -213,8 +213,9 @@ export const contacts = {
     run: async (ctx, i) => { mayChange(ctx, await ofDate(i.id)); await db().deleteFrom('contactDates').where('id', '=', i.id).execute(); },
   }),
   'dates.upcoming': action({
-    summary: 'The important dates coming up', area: null, effect: 'read', mcp: 'open', input: z.strictObject({ days: z.number().int().min(1).max(366).default(60) }),
-    run: async (ctx, i) => { anyContacts(ctx); return upcomingDates(i.days); },
+    summary: 'The important dates coming up. needsDraft: only those with a nudge on the day and no message drafted for this year yet', area: null, effect: 'read', mcp: 'open',
+    input: z.strictObject({ days: z.number().int().min(1).max(366).default(60), needsDraft: z.boolean().default(false) }),
+    run: async (ctx, i) => { anyContacts(ctx); const dates = await upcomingDates(i.days); return i.needsDraft ? dates.filter((d) => d.dayOfNudge && d.draft === null) : dates; },
   }),
   'dates.draft_message': action({
     summary: 'Draft this year’s message for a date. A person sends it', area: null, effect: 'write', mcp: 'open', input: z.strictObject({ id, message: text(1000) }), ownOnly: () => true,
