@@ -37,7 +37,11 @@ Deletes and sharing something private wait for a person's approval, unless the O
 and PDFs are kept as they come, whatever is in them.
 
 **On your devices.** The lists and items last opened are kept in the browser, so they can be read offline. ID numbers, files,
-family details, settings and backups never are. Signing out deletes them.
+family details, private contacts' phone numbers, emails and notes, full serial and order numbers, settings and backups
+never are. A private contact's name and dates can be, as they show on Home and the calendar. What is kept is encrypted
+with a key the browser makes and can't export, and it can be read offline for three days after the device last reached the
+server. Signing out, or the server saying the session ended, deletes it. Someone holding an unlocked device can still read it
+in that time, so end a lost device's session and lock the device.
 
 **The browser.** A strict Content-Security-Policy with no inline script and no other origins, `__Host-` cookies, and an
 origin check plus a token on every change.
