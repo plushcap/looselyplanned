@@ -17,19 +17,32 @@ import { PASSWORD, addMember, agentFor, as, freshHousehold } from './helpers.ts'
 // Who can see and change what, at the edges: each of these was once wrong.
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
-const system = <T>(fn: () => Promise<T>): Promise<T> => withScope({ kind: 'system', householdId: owner.householdId }, fn);
-const file = (name: string, more: object) => ({ name, contentBase64: Buffer.from(`%PDF-1.7 ${name}`).toString('base64'), ...more });
+const system = <T>(fn: () => Promise<T>): Promise<T> =>
+  withScope({ kind: 'system', householdId: owner.householdId }, fn);
+const file = (name: string, more: object) => ({
+  name,
+  contentBase64: Buffer.from(`%PDF-1.7 ${name}`).toString('base64'),
+  ...more,
+});
 const fresh = async (ctx: Ctx): Promise<Ctx> => (await withAuth(() => loadCtx(ctx.memberId)))!;
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const setRole = (who: Ctx, role: string) => run(owner, 'members.set_role', { id: who.memberId, role });
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tam', 'teen'), await addMember(owner, 'Kit', 'kid')];
+  [adult, teen, kid] = [
+    await addMember(owner, 'Ash', 'adult'),
+    await addMember(owner, 'Tam', 'teen'),
+    await addMember(owner, 'Kit', 'kid'),
+  ];
 });
 
 describe('a person’s own family files', () => {
   it('are never shown to an agent, in their folder or one inside it', async () => {
-    const cert = await run(owner, 'documents.upload', file('Birth certificate XQ.pdf', { for: { type: 'person', id: adult.memberId } }));
+    const cert = await run(
+      owner,
+      'documents.upload',
+      file('Birth certificate XQ.pdf', { for: { type: 'person', id: adult.memberId } }),
+    );
     const folder = (await run(owner, 'family.get', { id: adult.memberId })).folder.id;
     const inner = await run(owner, 'documents.create_folder', { name: 'Shots XQ', parentId: folder });
     const shots = await run(owner, 'documents.upload', file('Immunizations XQ.pdf', { folderId: inner.id }));
@@ -47,10 +60,23 @@ describe('a person’s own family files', () => {
 describe('an ID kept to “only me”', () => {
   it('means the person it belongs to, whoever adds it', async () => {
     await refused(run(adult, 'ids.create', { memberId: teen.memberId, type: 'state_id', visibility: 'only_me' }), 400);
-    const mine = await run(teen, 'ids.create', { memberId: teen.memberId, type: 'other', fields: { label: 'Library card' }, visibility: 'only_me' });
-    expect((await run(teen, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).toContain(mine.id);
-    expect((await run(owner, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).not.toContain(mine.id);
-    const shared = await run(adult, 'ids.create', { memberId: teen.memberId, type: 'other', fields: { label: 'Bus pass' } });
+    const mine = await run(teen, 'ids.create', {
+      memberId: teen.memberId,
+      type: 'other',
+      fields: { label: 'Library card' },
+      visibility: 'only_me',
+    });
+    expect((await run(teen, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).toContain(
+      mine.id,
+    );
+    expect((await run(owner, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).not.toContain(
+      mine.id,
+    );
+    const shared = await run(adult, 'ids.create', {
+      memberId: teen.memberId,
+      type: 'other',
+      fields: { label: 'Bus pass' },
+    });
     await refused(run(adult, 'ids.update', { id: shared.id, visibility: 'only_me' }), 400);
   });
 });
@@ -59,9 +85,16 @@ describe('an agent without Family', () => {
   it('gets only names from the household list, and none of its person’s approval notices', async () => {
     const agent = await agentFor(adult, ['tasks:read']);
     const people = await run(agent, 'family.list');
-    expect(people.every((p: { role: unknown; agentName: unknown }) => p.role === null && p.agentName === null)).toBe(true);
+    expect(people.every((p: { role: unknown; agentName: unknown }) => p.role === null && p.agentName === null)).toBe(
+      true,
+    );
     expect(people.map((p: { name: string }) => p.name)).toContain('Ash');
-    await system(() => db().insertInto('notifications').values({ memberId: adult.memberId, kind: 'approval', title: 'An agent is asking XQ' }).execute());
+    await system(() =>
+      db()
+        .insertInto('notifications')
+        .values({ memberId: adult.memberId, kind: 'approval', title: 'An agent is asking XQ' })
+        .execute(),
+    );
     expect(JSON.stringify(await run(agent, 'notifications.list'))).not.toContain('XQ');
     expect(JSON.stringify(await run(adult, 'notifications.list'))).toContain('XQ');
   });
@@ -79,17 +112,27 @@ describe('a private contact', () => {
         expect(JSON.stringify(await run(who, 'search.all', { search: 'Hidden' }))).toBe('[]');
         for (const id of [folder, inner.id]) await refused(run(who, 'documents.folder', { id }), 404);
       }
-      for (const who of [adult, teen]) for (const a of ['documents.download', 'documents.delete']) await refused(run(who, a, doc), 404);
+      for (const who of [adult, teen])
+        for (const a of ['documents.download', 'documents.delete']) await refused(run(who, a, doc), 404);
     };
     await unseen();
     await run(owner, 'contacts.delete', { id: c.id, files: 'keep' });
-    expect(await as(adult, () => db().selectFrom('folders').select('id').where('id', 'in', [folder, inner.id]).execute())).toEqual([]);
+    expect(
+      await as(adult, () => db().selectFrom('folders').select('id').where('id', 'in', [folder, inner.id]).execute()),
+    ).toEqual([]);
     expect((await run(owner, 'documents.folder', { id: folder })).files).toHaveLength(1);
     for (const who of [adult, teen]) await refused(run(who, 'documents.download', doc), 404);
   });
   it('keeps its yearly task to its owner', async () => {
     const c = await run(owner, 'contacts.create', { name: 'Secret Friend', visibility: 'only_me' });
-    await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 6, day: 10, taskTitle: 'Card for Secret Friend', taskLeadDays: 5 });
+    await run(owner, 'contacts.add_date', {
+      contactId: c.id,
+      kind: 'birthday',
+      month: 6,
+      day: 10,
+      taskTitle: 'Card for Secret Friend',
+      taskLeadDays: 5,
+    });
     await dailyRound(owner.householdId, '2027-06-08');
     const has = async (who: Ctx) => (await run(who, 'tasks.list', { view: 'everyone', search: 'Secret Friend' })).total;
     expect([await has(owner), await has(adult)]).toEqual([1, 0]);
@@ -100,58 +143,155 @@ describe('a Kid on a trip', () => {
   it('can change it, and its plans, but never delete it', async () => {
     const trip = await run(owner, 'trips.create', { name: 'Lake' });
     await run(kid, 'trips.update', { id: trip.id, name: 'Lake house' });
-    const plan = await run(kid, 'trips.add_itinerary_item', { tripId: trip.id, day: '2027-07-01', kind: 'activity', title: 'Swim' });
+    const plan = await run(kid, 'trips.add_itinerary_item', {
+      tripId: trip.id,
+      day: '2027-07-01',
+      kind: 'activity',
+      title: 'Swim',
+    });
     await run(kid, 'trips.remove_itinerary_item', { id: plan.id });
     await refused(run(kid, 'trips.delete', { id: trip.id }));
-    await expect(as(kid, () => db().updateTable('trips').set({ deletedAt: new Date() }).where('id', '=', trip.id).execute())).rejects.toThrow(/not delete/);
-    await expect(as(kid, () => db().deleteFrom('trips').where('id', '=', trip.id).execute())).rejects.toThrow(/not delete/);
+    await expect(
+      as(kid, () => db().updateTable('trips').set({ deletedAt: new Date() }).where('id', '=', trip.id).execute()),
+    ).rejects.toThrow(/not delete/);
+    await expect(as(kid, () => db().deleteFrom('trips').where('id', '=', trip.id).execute())).rejects.toThrow(
+      /not delete/,
+    );
     expect((await run(owner, 'trips.get', trip)).name).toBe('Lake house');
     await run(owner, 'trips.delete', { id: trip.id });
   });
 });
 
 describe('the database, not only the code,', () => {
-  const asAgent = <T>(a: Ctx, fn: () => Promise<T>): Promise<T> => withScope({ kind: 'member', householdId: a.householdId, memberId: a.memberId, agentScopes: a.agent!.scopes }, fn);
+  const asAgent = <T>(a: Ctx, fn: () => Promise<T>): Promise<T> =>
+    withScope({ kind: 'member', householdId: a.householdId, memberId: a.memberId, agentScopes: a.agent!.scopes }, fn);
   it('keeps an agent from deciding approvals, or changing its own setup', async () => {
-    const who = await fresh(teen), agent = await agentFor(who), t = await run(owner, 'trips.create', { name: 'Asked' });
+    const who = await fresh(teen),
+      agent = await agentFor(who),
+      t = await run(owner, 'trips.create', { name: 'Asked' });
     const asked = await run(agent, 'trips.delete', { id: t.id });
-    const decide = (fn: <T>(f: () => Promise<T>) => Promise<T>) => fn(() => db().updateTable('approvals').set({ status: 'approved' }).where('id', '=', asked.approvalId).returning('id').execute());
+    const decide = (fn: <T>(f: () => Promise<T>) => Promise<T>) =>
+      fn(() =>
+        db()
+          .updateTable('approvals')
+          .set({ status: 'approved' })
+          .where('id', '=', asked.approvalId)
+          .returning('id')
+          .execute(),
+      );
     expect(await decide((f) => asAgent(agent, f))).toEqual([]);
     expect(await decide((f) => as(who, f))).toEqual([]);
-    expect(await asAgent(agent, () => db().updateTable('agentActivity').set({ outcome: 'approved' }).where('memberId', '=', who.memberId).returning('id').execute())).toEqual([]);
+    expect(
+      await asAgent(agent, () =>
+        db()
+          .updateTable('agentActivity')
+          .set({ outcome: 'approved' })
+          .where('memberId', '=', who.memberId)
+          .returning('id')
+          .execute(),
+      ),
+    ).toEqual([]);
     const reader = await agentFor(who, ['tasks:read']);
-    expect(await asAgent(reader, () => db().updateTable('mcpClients').set({ scopes: ['settings:write'] }).where('id', '=', reader.agent!.clientId).returning('id').execute())).toEqual([]);
-    expect(await asAgent(reader, () => db().updateTable('agents').set({ name: 'Renamed' }).where('memberId', '=', who.memberId).returning('id').execute())).toEqual([]);
-    expect(await asAgent(reader, () => db().updateTable('members').set({ name: 'Renamed' }).where('id', '=', who.memberId).returning('id').execute())).toEqual([]);
-    expect(await as(who, () => db().updateTable('members').set({ name: 'Tam' }).where('id', '=', who.memberId).returning('id').execute())).toHaveLength(1);
-    expect(await as(owner, () => db().updateTable('approvals').set({ status: 'declined' }).where('id', '=', asked.approvalId).returning('id').execute())).toHaveLength(1);
+    expect(
+      await asAgent(reader, () =>
+        db()
+          .updateTable('mcpClients')
+          .set({ scopes: ['settings:write'] })
+          .where('id', '=', reader.agent!.clientId)
+          .returning('id')
+          .execute(),
+      ),
+    ).toEqual([]);
+    expect(
+      await asAgent(reader, () =>
+        db()
+          .updateTable('agents')
+          .set({ name: 'Renamed' })
+          .where('memberId', '=', who.memberId)
+          .returning('id')
+          .execute(),
+      ),
+    ).toEqual([]);
+    expect(
+      await asAgent(reader, () =>
+        db().updateTable('members').set({ name: 'Renamed' }).where('id', '=', who.memberId).returning('id').execute(),
+      ),
+    ).toEqual([]);
+    expect(
+      await as(who, () =>
+        db().updateTable('members').set({ name: 'Tam' }).where('id', '=', who.memberId).returning('id').execute(),
+      ),
+    ).toHaveLength(1);
+    expect(
+      await as(owner, () =>
+        db()
+          .updateTable('approvals')
+          .set({ status: 'declined' })
+          .where('id', '=', asked.approvalId)
+          .returning('id')
+          .execute(),
+      ),
+    ).toHaveLength(1);
   });
   it('keeps categories to who the household lets edit them, and a hidden one to whoever added it', async () => {
     const hidden = await run(owner, 'categories.create', { name: 'Gifts', visibility: 'owner' });
-    await expect(as(adult, () => db().updateTable('taskCategories').set({ visibility: 'everyone' }).where('id', '=', hidden.id).execute())).rejects.toThrow(/Only the person/);
-    expect(await as(adult, () => db().updateTable('taskCategories').set({ icon: 'gift' }).where('id', '=', hidden.id).returning('id').execute())).toHaveLength(1);
-    expect(await as(teen, () => db().updateTable('taskCategories').set({ icon: 'star' }).where('id', '=', hidden.id).returning('id').execute())).toEqual([]);
-    await expect(asAgent(await agentFor(adult, ['tasks:write']), () => db().insertInto('taskCategories').values({ name: 'Agent made', rank: 'zz' }).execute())).rejects.toThrow(/row-level security/);
+    await expect(
+      as(adult, () =>
+        db().updateTable('taskCategories').set({ visibility: 'everyone' }).where('id', '=', hidden.id).execute(),
+      ),
+    ).rejects.toThrow(/Only the person/);
+    expect(
+      await as(adult, () =>
+        db().updateTable('taskCategories').set({ icon: 'gift' }).where('id', '=', hidden.id).returning('id').execute(),
+      ),
+    ).toHaveLength(1);
+    expect(
+      await as(teen, () =>
+        db().updateTable('taskCategories').set({ icon: 'star' }).where('id', '=', hidden.id).returning('id').execute(),
+      ),
+    ).toEqual([]);
+    await expect(
+      asAgent(await agentFor(adult, ['tasks:write']), () =>
+        db().insertInto('taskCategories').values({ name: 'Agent made', rank: 'zz' }).execute(),
+      ),
+    ).rejects.toThrow(/row-level security/);
     await run(owner, 'categories.update', { id: hidden.id, visibility: 'everyone' });
   });
 });
 
 describe('deleting an item with its files', () => {
   it('takes what the person may delete, keeps the rest, and never stops retention', async () => {
-    const trip = await run(owner, 'trips.create', { name: 'Coast' }), project = await run(owner, 'projects.create', { name: 'Deck' });
+    const trip = await run(owner, 'trips.create', { name: 'Coast' }),
+      project = await run(owner, 'projects.create', { name: 'Deck' });
     const ticket = await run(owner, 'documents.upload', file('ticket.pdf', { for: { type: 'trip', id: trip.id } }));
     const plan = await run(owner, 'documents.upload', file('plan.pdf', { for: { type: 'project', id: project.id } }));
-    const secret = await run(adult, 'documents.upload', file('gift.pdf', { for: { type: 'project', id: project.id }, visibility: 'only_me' }));
-    await run(owner, 'documents.create_folder', { name: 'Empty inside', parentId: (await run(owner, 'projects.get', project)).folder.id });
+    const secret = await run(
+      adult,
+      'documents.upload',
+      file('gift.pdf', { for: { type: 'project', id: project.id }, visibility: 'only_me' }),
+    );
+    await run(owner, 'documents.create_folder', {
+      name: 'Empty inside',
+      parentId: (await run(owner, 'projects.get', project)).folder.id,
+    });
     await run(teen, 'trips.delete', { id: trip.id, files: 'delete' });
     await run(owner, 'projects.delete', { id: project.id, files: 'delete' });
     expect((await run(owner, 'documents.download', ticket)).name).toBe('ticket.pdf');
     expect((await run(adult, 'documents.download', secret)).name).toBe('gift.pdf');
     await refused(run(owner, 'documents.download', plan), 404);
     const long = new Date(Date.now() - 40 * 86_400_000);
-    await system(async () => { for (const t of ['trips', 'projects', 'documents', 'folders'] as const) await db().updateTable(t).set({ deletedAt: long }).where('deletedAt', 'is not', null).execute(); });
+    await system(async () => {
+      for (const t of ['trips', 'projects', 'documents', 'folders'] as const)
+        await db().updateTable(t).set({ deletedAt: long }).where('deletedAt', 'is not', null).execute();
+    });
     await retention(owner.householdId);
-    expect(await system(async () => [(await db().selectFrom('trips').select('id').where('deletedAt', 'is not', null).execute()).length, (await db().selectFrom('projects').select('id').where('deletedAt', 'is not', null).execute()).length, (await db().selectFrom('documents').select('id').where('deletedAt', 'is not', null).execute()).length])).toEqual([0, 0, 0]);
+    expect(
+      await system(async () => [
+        (await db().selectFrom('trips').select('id').where('deletedAt', 'is not', null).execute()).length,
+        (await db().selectFrom('projects').select('id').where('deletedAt', 'is not', null).execute()).length,
+        (await db().selectFrom('documents').select('id').where('deletedAt', 'is not', null).execute()).length,
+      ]),
+    ).toEqual([0, 0, 0]);
   });
   it('won’t strand someone’s private file in a deleted folder', async () => {
     const f = await run(owner, 'documents.create_folder', { name: 'Shared' });
@@ -162,45 +302,119 @@ describe('deleting an item with its files', () => {
 
 describe('the daily round', () => {
   it('refuses reminders for strangers, survives a bad row, and leaves removed people alone', async () => {
-    const c = await run(owner, 'contacts.create', { name: 'Uncle Bo' }), nobody = '019b0000-0000-7000-8000-000000000000';
-    await refused(run(teen, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 8, day: 8, remindMemberIds: [nobody] }), 400);
+    const c = await run(owner, 'contacts.create', { name: 'Uncle Bo' }),
+      nobody = '019b0000-0000-7000-8000-000000000000';
+    await refused(
+      run(teen, 'contacts.add_date', {
+        contactId: c.id,
+        kind: 'birthday',
+        month: 8,
+        day: 8,
+        remindMemberIds: [nobody],
+      }),
+      400,
+    );
     const gone = await addMember(owner, 'Gone', 'adult');
-    const d = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 8, day: 8, dayOfNudge: true, remindMemberIds: [gone.memberId, adult.memberId] });
+    const d = await run(owner, 'contacts.add_date', {
+      contactId: c.id,
+      kind: 'birthday',
+      month: 8,
+      day: 8,
+      dayOfNudge: true,
+      remindMemberIds: [gone.memberId, adult.memberId],
+    });
     await run(owner, 'members.remove', { id: gone.memberId });
-    await system(() => db().updateTable('contactDates').set({ remindMemberIds: [nobody, gone.memberId, adult.memberId] }).where('id', '=', d.id).execute());
+    await system(() =>
+      db()
+        .updateTable('contactDates')
+        .set({ remindMemberIds: [nobody, gone.memberId, adult.memberId] })
+        .where('id', '=', d.id)
+        .execute(),
+    );
     await dailyRound(owner.householdId, '2027-08-08');
-    expect((await system(() => db().selectFrom('notifications').select('memberId').where('title', 'like', '%Uncle Bo%').execute())).map((n) => n.memberId)).toEqual([adult.memberId]);
+    expect(
+      (
+        await system(() =>
+          db().selectFrom('notifications').select('memberId').where('title', 'like', '%Uncle Bo%').execute(),
+        )
+      ).map((n) => n.memberId),
+    ).toEqual([adult.memberId]);
   });
 });
 
 describe('a connection given one area, to read', () => {
   it('can’t change anything, or read another area, through any action without an area of its own', async () => {
     const agent = await agentFor(owner, ['trips:read']);
-    const c = await run(owner, 'contacts.create', { name: 'Zed' }), cat = (await run(owner, 'categories.list'))[0].id, other = (await run(owner, 'categories.list'))[1].id;
+    const c = await run(owner, 'contacts.create', { name: 'Zed' }),
+      cat = (await run(owner, 'categories.list'))[0].id,
+      other = (await run(owner, 'categories.list'))[1].id;
     const date = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 1, day: 2 });
     const inputs: Record<string, unknown> = {
-      'family.update_profile': { id: owner.memberId, phone: '1' }, 'contacts.create': { name: 'x' }, 'contacts.update': { id: c.id, name: 'x' }, 'contacts.delete': { id: c.id }, 'contacts.set_photo': { id: c.id, imageBase64: null },
-      'contacts.add_date': { contactId: c.id, kind: 'anniversary', month: 1, day: 1 }, 'contacts.update_date': { id: date.id, day: 3 }, 'contacts.remove_date': { id: date.id }, 'dates.draft_message': { id: date.id, message: 'x' }, 'dates.mark_wished': { id: date.id },
-      'categories.create': { name: 'x' }, 'categories.update': { id: cat, name: 'x' }, 'categories.rank': { id: cat, after: null }, 'categories.delete': { id: cat, moveTo: other }, 'notifications.mark_read': {},
+      'family.update_profile': { id: owner.memberId, phone: '1' },
+      'contacts.create': { name: 'x' },
+      'contacts.update': { id: c.id, name: 'x' },
+      'contacts.delete': { id: c.id },
+      'contacts.set_photo': { id: c.id, imageBase64: null },
+      'contacts.add_date': { contactId: c.id, kind: 'anniversary', month: 1, day: 1 },
+      'contacts.update_date': { id: date.id, day: 3 },
+      'contacts.remove_date': { id: date.id },
+      'dates.draft_message': { id: date.id, message: 'x' },
+      'dates.mark_wished': { id: date.id },
+      'categories.create': { name: 'x' },
+      'categories.update': { id: cat, name: 'x' },
+      'categories.rank': { id: cat, after: null },
+      'categories.delete': { id: cat, moveTo: other },
+      'notifications.mark_read': {},
     };
-    const writes = Object.entries(actions).filter(([, a]) => a.area === null && a.effect !== 'read' && a.mcp === 'open').map(([n]) => n);
+    const writes = Object.entries(actions)
+      .filter(([, a]) => a.area === null && a.effect !== 'read' && a.mcp === 'open')
+      .map(([n]) => n);
     expect(Object.keys(inputs).sort()).toEqual(writes.sort());
     const approved = { ...agent, approved: { memberId: owner.memberId, adult: true } };
-    for (const n of writes) await expect(run(approved, n, inputs[n]), n).rejects.toMatchObject({ status: expect.toBeOneOf([403, 404]) });
-    for (const [n, i] of [['family.get', { id: owner.memberId }], ['categories.list', {}], ['contacts.list', {}], ['dates.upcoming', {}]] as const) await refused(run(agent, n, i));
-    await system(async () => { for (const area of ['family', 'private_contacts', 'trips'] as const) await notify([owner.memberId], { kind: 'test', title: area, area }); });
-    const titles = async (who: Ctx) => (await run(who, 'notifications.list')).notifications.filter((n: { kind: string }) => n.kind === 'test').map((n: { title: string }) => n.title).sort();
+    for (const n of writes)
+      await expect(run(approved, n, inputs[n]), n).rejects.toMatchObject({ status: expect.toBeOneOf([403, 404]) });
+    for (const [n, i] of [
+      ['family.get', { id: owner.memberId }],
+      ['categories.list', {}],
+      ['contacts.list', {}],
+      ['dates.upcoming', {}],
+    ] as const)
+      await refused(run(agent, n, i));
+    await system(async () => {
+      for (const area of ['family', 'private_contacts', 'trips'] as const)
+        await notify([owner.memberId], { kind: 'test', title: area, area });
+    });
+    const titles = async (who: Ctx) =>
+      (await run(who, 'notifications.list')).notifications
+        .filter((n: { kind: string }) => n.kind === 'test')
+        .map((n: { title: string }) => n.title)
+        .sort();
     expect([await titles(agent), await titles(owner)]).toEqual([['trips'], ['family', 'private_contacts', 'trips']]);
   });
   it('is held to reading by the database too, where the person’s own access is “own”', async () => {
     const c = await run(owner, 'contacts.create', { name: 'Own', visibility: 'only_me' });
-    const changed = await withScope({ kind: 'member', householdId: owner.householdId, memberId: owner.memberId, agentScopes: ['private_contacts:read'] }, () => db().updateTable('contacts').set({ name: 'Changed' }).where('id', '=', c.id).returning('id').execute());
+    const changed = await withScope(
+      {
+        kind: 'member',
+        householdId: owner.householdId,
+        memberId: owner.memberId,
+        agentScopes: ['private_contacts:read'],
+      },
+      () => db().updateTable('contacts').set({ name: 'Changed' }).where('id', '=', c.id).returning('id').execute(),
+    );
     expect(changed).toEqual([]);
   });
   it('reads IDs and profiles with Family to read', async () => {
-    await run(owner, 'ids.create', { memberId: adult.memberId, type: 'passport', number: 'P1234567', expiresOn: '2031-01-01' });
+    await run(owner, 'ids.create', {
+      memberId: adult.memberId,
+      type: 'passport',
+      number: 'P1234567',
+      expiresOn: '2031-01-01',
+    });
     const agent = await agentFor(owner, ['family:read']);
-    expect(await run(agent, 'family.list_ids', { memberId: adult.memberId })).toMatchObject([{ type: 'passport', expiresOn: '2031-01-01' }]);
+    expect(await run(agent, 'family.list_ids', { memberId: adult.memberId })).toMatchObject([
+      { type: 'passport', expiresOn: '2031-01-01' },
+    ]);
     expect((await run(agent, 'family.get', { id: adult.memberId })).name).toBe('Ash');
   });
 });
@@ -211,27 +425,40 @@ describe('profiles and settings', () => {
     const seen = (who: Ctx) => as(who, () => db().selectFrom('memberProfiles').select('allergies').execute());
     expect([(await seen(kid)).length, (await seen(teen)).length, (await seen(adult)).length]).toEqual([0, 1, 1]);
     expect((await run(teen, 'family.get', { id: teen.memberId })).allergies).toBe('Peanuts');
-    expect(await as(kid, () => db().updateTable('households').set({ name: 'Mine' }).returning('id').execute())).toEqual([]);
+    expect(await as(kid, () => db().updateTable('households').set({ name: 'Mine' }).returning('id').execute())).toEqual(
+      [],
+    );
   });
   it('refuse a time zone PostgreSQL reads differently, at setup and later', async () => {
     for (const timeZone of ['Mars/Base', '+05:30']) {
       await refused(run(owner, 'settings.update', { timeZone }), 400);
-      await expect(setup({ code: setupCode(), household: 'x', timeZone, name: 'x', username: 'xavier', password: PASSWORD })).rejects.toThrow();
+      await expect(
+        setup({ code: setupCode(), household: 'x', timeZone, name: 'x', username: 'xavier', password: PASSWORD }),
+      ).rejects.toThrow();
     }
   });
   it('never put a date on a Social Security card, which a calendar would show an agent', async () => {
-    const { id } = await run(owner, 'ids.create', { memberId: owner.memberId, type: 'social_security', number: '123-45-6789' });
+    const { id } = await run(owner, 'ids.create', {
+      memberId: owner.memberId,
+      type: 'social_security',
+      number: '123-45-6789',
+    });
     await refused(run(owner, 'ids.update', { id, expiresOn: '2027-01-01' }), 400);
   });
 });
 
 describe('hidden categories', () => {
   it('are opened only by who made them, and not by an agent without its person’s yes', async () => {
-    const cat = await run(owner, 'categories.create', { name: 'Surprises', visibility: 'owner' }), open = (await run(owner, 'categories.list'))[0].id;
+    const cat = await run(owner, 'categories.create', { name: 'Surprises', visibility: 'owner' }),
+      open = (await run(owner, 'categories.list'))[0].id;
     const task = await run(owner, 'tasks.create', { title: 'Party for Ash', categoryId: cat.id });
     await refused(run(adult, 'categories.update', { id: cat.id, visibility: 'everyone' }));
     const agent = await agentFor(owner);
-    for (const [n, i] of [['categories.update', { id: cat.id, visibility: 'everyone' }], ['tasks.update', { id: task.id, categoryId: open }]] as const) expect((await run(agent, n, i)).status, n).toBe('pending_approval');
+    for (const [n, i] of [
+      ['categories.update', { id: cat.id, visibility: 'everyone' }],
+      ['tasks.update', { id: task.id, categoryId: open }],
+    ] as const)
+      expect((await run(agent, n, i)).status, n).toBe('pending_approval');
     await refused(run(adult, 'tasks.get', task), 404);
   });
   it('are put in order one at a time', async () => {
@@ -246,7 +473,12 @@ describe('the security log', () => {
     const t = await run(adult, 'tasks.create', { title: 'Gone soon' });
     await run(adult, 'tasks.delete', { id: t.id });
     const log = await run(owner, 'audit.list', { limit: 20 });
-    expect(log.find((l: { event: string; detail: { action?: string; id?: string } }) => l.event === 'item.deleted' && l.detail.id === t.id)).toMatchObject({ detail: { action: 'tasks.delete' }, memberName: 'Ash' });
+    expect(
+      log.find(
+        (l: { event: string; detail: { action?: string; id?: string } }) =>
+          l.event === 'item.deleted' && l.detail.id === t.id,
+      ),
+    ).toMatchObject({ detail: { action: 'tasks.delete' }, memberName: 'Ash' });
   });
 });
 
@@ -254,7 +486,17 @@ describe('a Teen’s agent', () => {
   it('asks the Teen, not the adults, about the Teen’s private things', async () => {
     const agent = await agentFor(teen);
     const c = await run(teen, 'contacts.create', { name: 'Crush', visibility: 'only_me' });
-    expect((await run(agent, 'contacts.add_date', { contactId: c.id, kind: 'custom', month: 2, day: 14, label: 'First date' })).id).toBeTruthy();
+    expect(
+      (
+        await run(agent, 'contacts.add_date', {
+          contactId: c.id,
+          kind: 'custom',
+          month: 2,
+          day: 14,
+          label: 'First date',
+        })
+      ).id,
+    ).toBeTruthy();
     const share = await run(agent, 'contacts.update', { id: c.id, visibility: 'everyone' });
     expect(share.message).toContain('Tam');
     expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain(c.id);
@@ -263,10 +505,17 @@ describe('a Teen’s agent', () => {
     expect((await run(adult, 'contacts.get', { id: c.id })).name).toBe('Crush');
   });
   it('keeps what it asked to do sealed, showing only a short summary', async () => {
-    const agent = await agentFor(teen), c = await run(owner, 'trips.create', { name: 'Shared trip' });
-    const asked = await run(agent, 'documents.upload', file('diary.pdf', { for: { type: 'trip', id: c.id }, visibility: 'everyone' }));
+    const agent = await agentFor(teen),
+      c = await run(owner, 'trips.create', { name: 'Shared trip' });
+    const asked = await run(
+      agent,
+      'documents.upload',
+      file('diary.pdf', { for: { type: 'trip', id: c.id }, visibility: 'everyone' }),
+    );
     expect(asked.status).toBe('pending_approval');
-    const row = await system(() => db().selectFrom('approvals').selectAll().where('id', '=', asked.approvalId).executeTakeFirstOrThrow());
+    const row = await system(() =>
+      db().selectFrom('approvals').selectAll().where('id', '=', asked.approvalId).executeTakeFirstOrThrow(),
+    );
     const bytes = Buffer.from('%PDF-1.7 diary.pdf').toString('base64');
     expect(JSON.stringify(row)).not.toContain(bytes);
     expect(row.summary).toContainEqual(['name', 'diary.pdf']);
@@ -276,12 +525,17 @@ describe('a Teen’s agent', () => {
     expect((await run(owner, 'trips.get', { id: c.id })).folder).toBeTruthy();
   });
   it('can’t give someone else a task by changing one', async () => {
-    const agent = await agentFor(teen), t = await run(agent, 'tasks.create', { title: 'Mine' });
-    expect((await run(agent, 'tasks.update', { id: t.id, assigneeId: adult.memberId })).status).toBe('pending_approval');
+    const agent = await agentFor(teen),
+      t = await run(agent, 'tasks.create', { title: 'Mine' });
+    expect((await run(agent, 'tasks.update', { id: t.id, assigneeId: adult.memberId })).status).toBe(
+      'pending_approval',
+    );
     expect((await run(agent, 'tasks.update', { id: t.id, title: 'Still mine' })).ok).toBe(true);
   });
   it('is who it is when the answer comes: a role that changed since asks again', async () => {
-    const sam = await addMember(owner, 'Sam', 'adult'), agent = await agentFor(sam), t = await run(owner, 'trips.create', { name: 'Kept' });
+    const sam = await addMember(owner, 'Sam', 'adult'),
+      agent = await agentFor(sam),
+      t = await run(owner, 'trips.create', { name: 'Kept' });
     const asked = await run(agent, 'trips.delete', { id: t.id });
     await setRole(sam, 'teen');
     await refused(decideApproval(await fresh(sam), asked.approvalId, true), 409);
@@ -292,15 +546,27 @@ describe('a Teen’s agent', () => {
 describe('a role that may only look', () => {
   const level = (role: string, area: string, l: string) => run(owner, 'settings.set_access', { role, area, level: l });
   it('can’t delete files with an item, or mark dates', async () => {
-    await level('teen', 'documents', 'view'); await level('teen', 'shared_contacts', 'view');
-    const who = await fresh(teen), trip = await run(owner, 'trips.create', { name: 'View' });
+    await level('teen', 'documents', 'view');
+    await level('teen', 'shared_contacts', 'view');
+    const who = await fresh(teen),
+      trip = await run(owner, 'trips.create', { name: 'View' });
     const doc = await run(owner, 'documents.upload', file('view.pdf', { for: { type: 'trip', id: trip.id } }));
     await run(who, 'trips.delete', { id: trip.id, files: 'delete' });
     expect((await run(owner, 'documents.download', doc)).name).toBe('view.pdf');
-    const c = await run(owner, 'contacts.create', { name: 'Looked at' }), d = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 3, day: 3 });
-    for (const [n, i] of [['dates.mark_wished', { id: d.id }], ['dates.draft_message', { id: d.id, message: 'x' }]] as const) await refused(run(who, n, i));
-    expect(await as(who, () => db().updateTable('contactDates').set({ day: 4 }).where('id', '=', d.id).returning('id').execute())).toEqual([]);
-    await level('teen', 'documents', 'own'); await level('teen', 'shared_contacts', 'all');
+    const c = await run(owner, 'contacts.create', { name: 'Looked at' }),
+      d = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 3, day: 3 });
+    for (const [n, i] of [
+      ['dates.mark_wished', { id: d.id }],
+      ['dates.draft_message', { id: d.id, message: 'x' }],
+    ] as const)
+      await refused(run(who, n, i));
+    expect(
+      await as(who, () =>
+        db().updateTable('contactDates').set({ day: 4 }).where('id', '=', d.id).returning('id').execute(),
+      ),
+    ).toEqual([]);
+    await level('teen', 'documents', 'own');
+    await level('teen', 'shared_contacts', 'all');
   });
   it('sees that a receipt is there without seeing the receipt', async () => {
     const p = await run(owner, 'purchases.create', { item: 'Kettle' });
@@ -312,8 +578,18 @@ describe('a role that may only look', () => {
 describe('repeating tasks', () => {
   it('keep links the person finishing them can’t see, and the 31st', async () => {
     const p = await run(owner, 'purchases.create', { item: 'Furnace' });
-    const t = await run(owner, 'tasks.create', { title: 'Filter', assigneeId: kid.memberId, dueOn: '2027-01-31', repeat: { unit: 'month' }, links: [{ type: 'purchase', id: p.id }, { type: 'person', id: kid.memberId }] });
-    const feb = await run(kid, 'tasks.complete', t), mar = await run(kid, 'tasks.complete', { id: feb.nextId });
+    const t = await run(owner, 'tasks.create', {
+      title: 'Filter',
+      assigneeId: kid.memberId,
+      dueOn: '2027-01-31',
+      repeat: { unit: 'month' },
+      links: [
+        { type: 'purchase', id: p.id },
+        { type: 'person', id: kid.memberId },
+      ],
+    });
+    const feb = await run(kid, 'tasks.complete', t),
+      mar = await run(kid, 'tasks.complete', { id: feb.nextId });
     expect([feb.nextDueOn, mar.nextDueOn]).toEqual(['2027-02-28', '2027-03-31']);
     expect((await run(owner, 'tasks.get', { id: mar.nextId })).links).toHaveLength(2);
   });
@@ -321,46 +597,99 @@ describe('repeating tasks', () => {
 
 describe('uploads and devices', () => {
   it('leave nothing on disk when refused', async () => {
-    const count = async () => (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length, before = await count();
+    const count = async () =>
+        (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length,
+      before = await count();
     await refused(run(teen, 'documents.upload', file('no.pdf', { visibility: 'adults' })));
     expect(await count()).toBe(before);
   });
   it('leave nothing on disk when the change rolls back, and keep a photo until its change is saved', async () => {
-    const count = async () => (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length, before = await count();
+    const count = async () =>
+        (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length,
+      before = await count();
     const { addDocument } = await import('../actions/library.ts');
-    await expect(as(owner, async () => { await addDocument(owner, { name: 'gone.pdf', bytes: Buffer.from('%PDF-1.7 gone') }); throw new Error('later step failed'); })).rejects.toThrow('later step failed');
+    await expect(
+      as(owner, async () => {
+        await addDocument(owner, { name: 'gone.pdf', bytes: Buffer.from('%PDF-1.7 gone') });
+        throw new Error('later step failed');
+      }),
+    ).rejects.toThrow('later step failed');
     expect(await count()).toBe(before);
-    const png = (await sharp({ create: { width: 40, height: 40, channels: 3, background: 'red' } }).png().toBuffer()).toString('base64');
+    const png = (
+      await sharp({ create: { width: 40, height: 40, channels: 3, background: 'red' } })
+        .png()
+        .toBuffer()
+    ).toString('base64');
     const c = await run(owner, 'contacts.create', { name: 'Pictured' });
     await run(owner, 'contacts.set_photo', { id: c.id, imageBase64: png });
     const withPhoto = await count();
-    await expect(as(owner, async () => { await registry['contacts.set_photo']!.run(owner, { id: c.id, imageBase64: null } as never); throw new Error('later step failed'); })).rejects.toThrow('later step failed');
+    await expect(
+      as(owner, async () => {
+        await registry['contacts.set_photo']!.run(owner, { id: c.id, imageBase64: null } as never);
+        throw new Error('later step failed');
+      }),
+    ).rejects.toThrow('later step failed');
     expect(await count()).toBe(withPhoto);
     await run(owner, 'contacts.set_photo', { id: c.id, imageBase64: null });
     expect(await count()).toBe(withPhoto - 1);
   });
   it('take many pictures at once', async () => {
-    const png = (await sharp({ create: { width: 60, height: 60, channels: 3, background: 'blue' } }).png().toBuffer()).toString('base64');
-    expect(await Promise.all(Array.from({ length: 6 }, (_, i) => run(owner, 'documents.upload', { name: `p${i}.png`, contentBase64: png })))).toHaveLength(6);
+    const png = (
+      await sharp({ create: { width: 60, height: 60, channels: 3, background: 'blue' } })
+        .png()
+        .toBuffer()
+    ).toString('base64');
+    expect(
+      await Promise.all(
+        Array.from({ length: 6 }, (_, i) => run(owner, 'documents.upload', { name: `p${i}.png`, contentBase64: png })),
+      ),
+    ).toHaveLength(6);
   });
   it('send a shared device’s notices to whoever turned them on last', async () => {
     const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'x', auth: 'y' } };
     await run(owner, 'notifications.subscribe', { subscription });
     await run(adult, 'notifications.subscribe', { subscription });
-    const who = () => system(async () => (await db().selectFrom('pushSubscriptions').select('memberId').execute()).map((s) => s.memberId));
+    const who = () =>
+      system(async () =>
+        (await db().selectFrom('pushSubscriptions').select('memberId').execute()).map((s) => s.memberId),
+      );
     expect(await who()).toEqual([adult.memberId]);
     await run(adult, 'notifications.unsubscribe', { endpoint: subscription.endpoint });
     expect(await who()).toEqual([]);
   });
   it('answer a malformed OAuth resource as a bad request', async () => {
-    const redirect_uri = 'http://localhost:1234/cb', { id } = await withAuth(() => db().insertInto('oauthClients').values({ name: 'x', redirectUris: [redirect_uri] }).returning('id').executeTakeFirstOrThrow());
-    await refused(describeRequest(owner, { client_id: id, redirect_uri, response_type: 'code', code_challenge: 'x'.repeat(43), code_challenge_method: 'S256', resource: 'not a url' }), 400);
+    const redirect_uri = 'http://localhost:1234/cb',
+      { id } = await withAuth(() =>
+        db()
+          .insertInto('oauthClients')
+          .values({ name: 'x', redirectUris: [redirect_uri] })
+          .returning('id')
+          .executeTakeFirstOrThrow(),
+      );
+    await refused(
+      describeRequest(owner, {
+        client_id: id,
+        redirect_uri,
+        response_type: 'code',
+        code_challenge: 'x'.repeat(43),
+        code_challenge_method: 'S256',
+        resource: 'not a url',
+      }),
+      400,
+    );
   });
 });
 
 describe('ending access', () => {
-  const traces = (id: string) => withAuth(async () => { let n = 0; for (const t of ['credentials', 'passkeys', 'recoveryCodes', 'invitations'] as const) n += (await db().selectFrom(t).select('memberId').where('memberId', '=', id).execute()).length; return n; });
-  const join = async (who: Ctx, username: string) => acceptInvite({ token: (await invite(owner, who.memberId)).url.split('#')[1]!, username, password: PASSWORD });
+  const traces = (id: string) =>
+    withAuth(async () => {
+      let n = 0;
+      for (const t of ['credentials', 'passkeys', 'recoveryCodes', 'invitations'] as const)
+        n += (await db().selectFrom(t).select('memberId').where('memberId', '=', id).execute()).length;
+      return n;
+    });
+  const join = async (who: Ctx, username: string) =>
+    acceptInvite({ token: (await invite(owner, who.memberId)).url.split('#')[1]!, username, password: PASSWORD });
   it('for someone who becomes a Kid ends their password and any invitation', async () => {
     const lee = await addMember(owner, 'Lee', 'teen');
     await join(lee, 'leelee');
@@ -369,7 +698,8 @@ describe('ending access', () => {
     await refused(signInWithPassword({ username: 'leelee', password: PASSWORD }), 401);
   });
   it('for someone removed outlasts a restore from before, and so does a lower role', async () => {
-    const rae = await addMember(owner, 'Rae', 'teen'), jo = await addMember(owner, 'Jo', 'adult');
+    const rae = await addMember(owner, 'Rae', 'teen'),
+      jo = await addMember(owner, 'Jo', 'adult');
     await join(rae, 'raerae');
     const { generateHybridIdentity, identityToRecipient } = await import('age-encryption');
     const key = await generateHybridIdentity();

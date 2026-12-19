@@ -12,19 +12,30 @@ pg.types.setTypeParser(pg.types.builtins.TIME, (v) => v);
 pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
 
 export const pool = new pg.Pool({
-  host: config().DB_HOST, port: config().DB_PORT, database: config().DB_NAME, user: config().DB_USER,
-  password: () => secret('db_app_password'), max: config().DB_POOL_MAX,
-  options: '-c TimeZone=UTC -c statement_timeout=30000 -c lock_timeout=10000 -c idle_in_transaction_session_timeout=60000',
+  host: config().DB_HOST,
+  port: config().DB_PORT,
+  database: config().DB_NAME,
+  user: config().DB_USER,
+  password: () => secret('db_app_password'),
+  max: config().DB_POOL_MAX,
+  options:
+    '-c TimeZone=UTC -c statement_timeout=30000 -c lock_timeout=10000 -c idle_in_transaction_session_timeout=60000',
 });
 // An idle connection the server ends (a restore, a restart) must not end the process.
 pool.on('error', () => undefined);
-const base = new Kysely<DB>({ dialect: new PostgresDialect({ pool }), plugins: [new CamelCasePlugin({ maintainNestedObjectKeys: true })] });
+const base = new Kysely<DB>({
+  dialect: new PostgresDialect({ pool }),
+  plugins: [new CamelCasePlugin({ maintainNestedObjectKeys: true })],
+});
 
 export type Scope =
   | { kind: 'member'; householdId: string; memberId: string; agentScopes?: readonly string[] | undefined }
   | { kind: 'auth' }
   | { kind: 'system'; householdId: string };
-interface Hooks { committed: (() => Promise<void>)[]; rolledBack: (() => Promise<void>)[] }
+interface Hooks {
+  committed: (() => Promise<void>)[];
+  rolledBack: (() => Promise<void>)[];
+}
 const current = new AsyncLocalStorage<{ trx: Transaction<DB>; scope: Scope; hooks: Hooks }>();
 
 /**
@@ -46,19 +57,32 @@ export async function withScope<T>(scope: Scope, fn: () => Promise<T>): Promise<
 }
 /** Work on files that must follow the transaction: each runs once it ends, and a failure is logged, never thrown. */
 async function settle(work: (() => Promise<void>)[]): Promise<void> {
-  for (const w of work) await w().catch((err: unknown) => { logger.warn({ err }, 'File work after a transaction failed'); });
+  for (const w of work)
+    await w().catch((err: unknown) => {
+      logger.warn({ err }, 'File work after a transaction failed');
+    });
 }
 /** After the current transaction commits, such as deleting a file its row no longer names. */
-export const afterCommit = (work: () => Promise<void>): void => { hooks().committed.push(work); };
+export const afterCommit = (work: () => Promise<void>): void => {
+  hooks().committed.push(work);
+};
 /** If the current transaction rolls back, such as deleting a file written for a row that was never saved. */
-export const onRollback = (work: () => Promise<void>): void => { hooks().rolledBack.push(work); };
-const hooks = (): Hooks => { const store = current.getStore(); if (!store) throw new Error('called outside withScope'); return store.hooks; };
+export const onRollback = (work: () => Promise<void>): void => {
+  hooks().rolledBack.push(work);
+};
+const hooks = (): Hooks => {
+  const store = current.getStore();
+  if (!store) throw new Error('called outside withScope');
+  return store.hooks;
+};
 function inTransaction<T>(scope: Scope, hooks: Hooks, fn: () => Promise<T>): Promise<T> {
   return base.transaction().execute(async (trx) => {
     await sql`select set_config('app.scope', ${scope.kind}, true),
       set_config('app.household_id', ${scope.kind === 'auth' ? '' : scope.householdId}, true),
       set_config('app.member_id', ${scope.kind === 'member' ? scope.memberId : ''}, true),
-      set_config('app.agent_scopes', ${scope.kind === 'member' && scope.agentScopes ? scope.agentScopes.join(' ') || 'nothing' : ''}, true)`.execute(trx);
+      set_config('app.agent_scopes', ${scope.kind === 'member' && scope.agentScopes ? scope.agentScopes.join(' ') || 'nothing' : ''}, true)`.execute(
+      trx,
+    );
     return current.run({ trx, scope, hooks }, fn);
   });
 }
@@ -90,11 +114,15 @@ export function db(): Transaction<DB> {
 
 /** The household's today: never the server's, or UTC's. */
 export async function today(): Promise<string> {
-  const { rows } = await sql<{ d: string }>`select (now() at time zone time_zone)::date as d from households limit 1`.execute(db());
+  const { rows } = await sql<{
+    d: string;
+  }>`select (now() at time zone time_zone)::date as d from households limit 1`.execute(db());
   return rows[0]?.d ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC' }).format();
 }
 /** PostgreSQL must know the zone too: a name only JavaScript knows would break every page. */
 export async function knowsZone(zone: string): Promise<boolean> {
   return (await sql`select 1 from pg_timezone_names where lower(name) = lower(${zone})`.execute(db())).rows.length > 0;
 }
-export const ping = async (): Promise<void> => { await pool.query('select 1'); };
+export const ping = async (): Promise<void> => {
+  await pool.query('select 1');
+};

@@ -20,18 +20,30 @@ if (config().SERVICE === 'all') {
 } else {
   // Applied by the migrate service, which alone holds the owner's password with this one.
   const pending = await pendingMigrations(pool);
-  if (pending.length) { logger.fatal({ pending }, 'Not starting: run the migrate service first'); process.exit(1); }
+  if (pending.length) {
+    logger.fatal({ pending }, 'Not starting: run the migrate service first');
+    process.exit(1);
+  }
 }
 await assertServingRole(pool);
-const server = createApp().listen(config().PORT, () => logger.info({ port: config().PORT, version: config().APP_VERSION }, 'Loosely Planned is up'));
+const server = createApp().listen(config().PORT, () =>
+  logger.info({ port: config().PORT, version: config().APP_VERSION }, 'Loosely Planned is up'),
+);
 server.requestTimeout = 300_000;
-if (await needsSetup()) logger.info('No household yet. Run the setup-code script on this server, then open the app to set it up.');
+if (await needsSetup())
+  logger.info('No household yet. Run the setup-code script on this server, then open the app to set it up.');
 const stopJobs = startJobs({ household: true, backups: config().SERVICE === 'all' });
 let stopping = false;
-for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => {
-  if (stopping) return;
-  stopping = true;
-  logger.info({ signal }, 'Stopping');
-  server.close(() => void stopJobs().then(() => pool.end()).finally(() => process.exit(0)));
-  server.closeIdleConnections();
-});
+for (const signal of ['SIGTERM', 'SIGINT'] as const)
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    logger.info({ signal }, 'Stopping');
+    server.close(
+      () =>
+        void stopJobs()
+          .then(() => pool.end())
+          .finally(() => process.exit(0)),
+    );
+    server.closeIdleConnections();
+  });

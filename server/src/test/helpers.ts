@@ -13,25 +13,55 @@ export const PASSWORD = 'correct horse battery staple';
 export async function freshHousehold(): Promise<{ owner: Ctx; token: string; csrf: string }> {
   const c = ownerClient();
   await c.connect();
-  const { rows } = await c.query<{ t: string }>(`select string_agg(format('%I', tablename), ', ') as t from pg_tables where schemaname = 'public' and tablename <> 'schema_migrations'`);
+  const { rows } = await c.query<{ t: string }>(
+    `select string_agg(format('%I', tablename), ', ') as t from pg_tables where schemaname = 'public' and tablename <> 'schema_migrations'`,
+  );
   await c.query(`truncate ${rows[0]!.t} cascade`);
   await c.end();
-  for (const dir of [config().FILES_PATH, config().BACKUPS_PATH]) { await rm(dir, { recursive: true, force: true }); await mkdir(dir, { recursive: true }); }
-  const { token } = await setup({ code: setupCode(), household: 'Test', timeZone: 'America/New_York', name: 'Olive', username: 'olive', password: PASSWORD });
+  for (const dir of [config().FILES_PATH, config().BACKUPS_PATH]) {
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(dir, { recursive: true });
+  }
+  const { token } = await setup({
+    code: setupCode(),
+    household: 'Test',
+    timeZone: 'America/New_York',
+    name: 'Olive',
+    username: 'olive',
+    password: PASSWORD,
+  });
   const owner = (await ctxForSession(token))!.ctx;
   return { owner, token, csrf: csrfToken(owner.session!.id) };
 }
 export async function addMember(owner: Ctx, name: string, role: Exclude<Role, 'owner'>): Promise<Ctx> {
-  const { id } = await withScope({ kind: 'system', householdId: owner.householdId }, () => db().insertInto('members').values({ name, role }).returning('id').executeTakeFirstOrThrow());
+  const { id } = await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+    db().insertInto('members').values({ name, role }).returning('id').executeTakeFirstOrThrow(),
+  );
   return (await withAuth(() => loadCtx(id)))!;
 }
-export const as = <T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> => withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, fn);
+export const as = <T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> =>
+  withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, fn);
 /** That person's agent, on a client given these areas. */
 export async function agentFor(who: Ctx, scopes = SCOPES): Promise<Ctx> {
   const id = await withAuth(async () => {
-    const a = await db().insertInto('agents').values({ householdId: who.householdId, memberId: who.memberId, name: `Agent ${who.memberName}` }).onConflict((oc) => oc.column('memberId').doUpdateSet({ enabled: true })).returning('id').executeTakeFirstOrThrow();
-    const o = await db().insertInto('oauthClients').values({ name: 'Test', redirectUris: ['https://x.test'] }).returning('id').executeTakeFirstOrThrow();
-    return (await db().insertInto('mcpClients').values({ householdId: who.householdId, agentId: a.id, oauthClientId: o.id, clientName: 'Test', scopes }).returning('id').executeTakeFirstOrThrow()).id;
+    const a = await db()
+      .insertInto('agents')
+      .values({ householdId: who.householdId, memberId: who.memberId, name: `Agent ${who.memberName}` })
+      .onConflict((oc) => oc.column('memberId').doUpdateSet({ enabled: true }))
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const o = await db()
+      .insertInto('oauthClients')
+      .values({ name: 'Test', redirectUris: ['https://x.test'] })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    return (
+      await db()
+        .insertInto('mcpClients')
+        .values({ householdId: who.householdId, agentId: a.id, oauthClientId: o.id, clientName: 'Test', scopes })
+        .returning('id')
+        .executeTakeFirstOrThrow()
+    ).id;
   });
   return (await agentCtx(id))!;
 }

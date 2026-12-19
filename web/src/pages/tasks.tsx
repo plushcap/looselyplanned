@@ -5,86 +5,740 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { useAct, useAction, useActionPages, useDo, useMe, type OwnerRef } from '../lib/api.ts';
 import { moment, shortDate } from '../lib/format.ts';
-import { Back, Confirm, Empty, FormDialog, ItemRow, Loading, Modal, PRIORITY, PageHead, Problem, Ranked, SearchBox, Segmented, ShowMore, TYPE_NAME, TaskRow, useComplete, useDraft, usePeople, useSettled, type FieldSpec } from '../ui.tsx';
+import {
+  Back,
+  Confirm,
+  Empty,
+  FormDialog,
+  ItemRow,
+  Loading,
+  Modal,
+  PRIORITY,
+  PageHead,
+  Problem,
+  Ranked,
+  SearchBox,
+  Segmented,
+  ShowMore,
+  TYPE_NAME,
+  TaskRow,
+  useComplete,
+  useDraft,
+  usePeople,
+  useSettled,
+  type FieldSpec,
+} from '../ui.tsx';
 
 type LinkType = OwnerRef['type'];
 /** Pick something to link: searched by name, people listed. */
-export function LinkPicker({ types, onPick, onClose }: { types: LinkType[]; onPick: (l: { type: LinkType; id: string }) => Promise<unknown>; onClose: () => void }) {
-  const [q, setQ] = useState(''), settled = useSettled(q.trim()), people = usePeople(), { data, error } = useAction('search.all', { search: settled || '-' }, settled.length > 0);
-  const found = [...(types.includes('person') ? people.filter((p) => p.name.toLowerCase().includes(settled.toLowerCase())).map((p) => ({ type: 'person' as const, id: p.id, title: p.name })) : []), ...(settled ? data ?? [] : []).filter((r): r is typeof r & { type: LinkType } => types.includes(r.type as LinkType))];
-  return <Modal title="Link to" narrow onClose={onClose}><SearchBox label="Search by name" value={q} onChange={setQ} />{error && <Problem error={error} />}
-    {found.length ? <div className="list card">{found.map((r) => <button type="button" className="item" style={{ width: '100%', textAlign: 'left' }} key={r.type + r.id} onClick={() => void onPick({ type: r.type, id: r.id }).then(onClose)}><span className="grow"><span className="title">{r.title}</span><span className="meta">{TYPE_NAME[r.type]}</span></span><Plus aria-hidden /></button>)}</div> : <p className="muted">{settled ? 'Nothing by that name.' : `Type the name of a ${types.filter((t) => t !== 'person').join(', ').replace(/, (\w+)$/, ' or $1')}.`}</p>}</Modal>;
+export function LinkPicker({
+  types,
+  onPick,
+  onClose,
+}: {
+  types: LinkType[];
+  onPick: (l: { type: LinkType; id: string }) => Promise<unknown>;
+  onClose: () => void;
+}) {
+  const [q, setQ] = useState(''),
+    settled = useSettled(q.trim()),
+    people = usePeople(),
+    { data, error } = useAction('search.all', { search: settled || '-' }, settled.length > 0);
+  const found = [
+    ...(types.includes('person')
+      ? people
+          .filter((p) => p.name.toLowerCase().includes(settled.toLowerCase()))
+          .map((p) => ({ type: 'person' as const, id: p.id, title: p.name }))
+      : []),
+    ...(settled ? (data ?? []) : []).filter((r): r is typeof r & { type: LinkType } =>
+      types.includes(r.type as LinkType),
+    ),
+  ];
+  return (
+    <Modal title="Link to" narrow onClose={onClose}>
+      <SearchBox label="Search by name" value={q} onChange={setQ} />
+      {error && <Problem error={error} />}
+      {found.length ? (
+        <div className="list card">
+          {found.map((r) => (
+            <button
+              type="button"
+              className="item"
+              style={{ width: '100%', textAlign: 'left' }}
+              key={r.type + r.id}
+              onClick={() => void onPick({ type: r.type, id: r.id }).then(onClose)}
+            >
+              <span className="grow">
+                <span className="title">{r.title}</span>
+                <span className="meta">{TYPE_NAME[r.type]}</span>
+              </span>
+              <Plus aria-hidden />
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="muted">
+          {settled
+            ? 'Nothing by that name.'
+            : `Type the name of a ${types
+                .filter((t) => t !== 'person')
+                .join(', ')
+                .replace(/, (\w+)$/, ' or $1')}.`}
+        </p>
+      )}
+    </Modal>
+  );
 }
 export function AddTask({ onClose, link }: { onClose: () => void; link?: OwnerRef }) {
-  const act = useAct(), me = useMe(), people = usePeople(), categories = useAction('categories.list', {}).data;
+  const act = useAct(),
+    me = useMe(),
+    people = usePeople(),
+    categories = useAction('categories.list', {}).data;
   if (!categories) return null;
-  const fields: FieldSpec[] = [{ name: 'title', label: 'Task', required: true, max: 200 }, { name: 'categoryId', label: 'Category', type: 'select', half: true, options: categories.map((c) => [c.id, c.name]) }, { name: 'priority', label: 'Priority', type: 'select', half: true, options: [['', 'The category’s usual'], ...PRIORITIES.map((p) => [p, PRIORITY[p]!.name] as const)] },
-    { name: 'dueOn', label: 'Due', type: 'date', half: true }, ...(me.access.tasks === 'own' ? [] : [{ name: 'assigneeId', label: 'Assigned to', type: 'select', half: true, options: people.map((p) => [p.id, p.name]) } satisfies FieldSpec]), { name: 'notes', label: 'Notes', type: 'textarea' }];
-  return <FormDialog title="Add a task" submit="Add task" onClose={onClose} fields={fields} initial={{ assigneeId: me.member.id }} onSubmit={({ priority, ...v }) => act('tasks.create', { ...v, ...(priority ? { priority } : {}), ...(link ? { links: [link] } : {}) } as ActionInput<'tasks.create'>)} />;
+  const fields: FieldSpec[] = [
+    { name: 'title', label: 'Task', required: true, max: 200 },
+    {
+      name: 'categoryId',
+      label: 'Category',
+      type: 'select',
+      half: true,
+      options: categories.map((c) => [c.id, c.name]),
+    },
+    {
+      name: 'priority',
+      label: 'Priority',
+      type: 'select',
+      half: true,
+      options: [['', 'The category’s usual'], ...PRIORITIES.map((p) => [p, PRIORITY[p]!.name] as const)],
+    },
+    { name: 'dueOn', label: 'Due', type: 'date', half: true },
+    ...(me.access.tasks === 'own'
+      ? []
+      : [
+          {
+            name: 'assigneeId',
+            label: 'Assigned to',
+            type: 'select',
+            half: true,
+            options: people.map((p) => [p.id, p.name]),
+          } satisfies FieldSpec,
+        ]),
+    { name: 'notes', label: 'Notes', type: 'textarea' },
+  ];
+  return (
+    <FormDialog
+      title="Add a task"
+      submit="Add task"
+      onClose={onClose}
+      fields={fields}
+      initial={{ assigneeId: me.member.id }}
+      onSubmit={({ priority, ...v }) =>
+        act('tasks.create', {
+          ...v,
+          ...(priority ? { priority } : {}),
+          ...(link ? { links: [link] } : {}),
+        } as ActionInput<'tasks.create'>)
+      }
+    />
+  );
 }
 
-function RepeatEditor({ t, save }: { t: ActionOutput<'tasks.get'>; save: (i: Omit<ActionInput<'tasks.update'>, 'id'>) => void }) {
-  const { today } = useMe(), rule = t.repeatRule, anchorDay = Number((t.dueOn ?? today).slice(8)), weekday = new Date(`${t.dueOn ?? today}T00:00:00Z`).getUTCDay();
-  const [every, setEvery] = useState(String(rule?.every ?? 1)), [day, setDay] = useState(String(rule?.day ?? anchorDay));
-  useEffect(() => { setEvery(String(rule?.every ?? 1)); setDay(String(rule?.day ?? anchorDay)); }, [rule?.every, rule?.day, anchorDay]);
-  const choose = (unit: string) => save({ repeat: unit === 'never' ? null : { unit: unit as RepeatRule['unit'], every: 1, ...(unit === 'month' ? { day: anchorDay } : unit === 'week' ? { weekday } : {}) } });
-  const whole = (s: string, max: number, then: (n: number) => void) => { const n = Number(s); if (Number.isInteger(n) && n >= 1 && n <= max) then(n); };
-  const end = t.repeatUntil ? 'date' : t.repeatLeft !== null ? 'times' : 'never', unit = rule?.unit === 'day' ? 'days' : `${rule?.unit}s`;
-  return <div className="stack"><h3 className="overline"><Repeat aria-hidden />Repeats</h3>
-    <Segmented label="Repeats" value={rule?.unit ?? 'never'} onChange={choose} options={[['never', 'Never'], ['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly'], ['year', 'Yearly']]} />
-    {rule && <><div className="row wrap"><label className="row">Every<input className="input n" inputMode="numeric" value={every} onChange={(e) => setEvery(e.target.value)} onBlur={() => whole(every, 365, (n) => n !== rule.every && save({ repeat: { ...rule, every: n } }))} /></label><span>{unit}</span>{rule.unit === 'month' && <label className="row">on day<input className="input n" inputMode="numeric" value={day} onChange={(e) => setDay(e.target.value)} onBlur={() => whole(day, 31, (n) => n !== rule.day && save({ repeat: { ...rule, day: n } }))} /></label>}
-      {rule.unit === 'week' && <label className="row">on<select className="input slim" value={rule.weekday ?? weekday} onChange={(e) => save({ repeat: { ...rule, weekday: Number(e.target.value) } })}>{['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => <option key={d} value={i}>{d}</option>)}</select></label>}</div>
-      <div className="row wrap"><label className="row">Ends<select className="input slim" value={end} onChange={(e) => save(e.target.value === 'never' ? { repeatUntil: null, repeatTimes: null } : e.target.value === 'times' ? { repeatTimes: 5, repeatUntil: null } : { repeatUntil: t.nextDates.at(-1) ?? t.dueOn ?? today, repeatTimes: null })}><option value="never">Never</option><option value="date">On a date</option><option value="times">After a number of times</option></select></label>
-        {end === 'date' && <input className="input slim" type="date" aria-label="Last date" value={t.repeatUntil!} onChange={(e) => e.target.value && save({ repeatUntil: e.target.value })} />}{end === 'times' && <label className="row"><input className="input n" type="number" min={1} key={t.repeatLeft} defaultValue={t.repeatLeft!} aria-label="More times" onBlur={(e) => whole(e.target.value, 1000, (n) => save({ repeatTimes: n }))} />more</label>}</div>
-      <fieldset><legend className="muted">Next due date counts from</legend>{([['due', 'The due date, on schedule'], ['done', 'The day it is marked done']] as const).map(([v, text]) => <label className="tick" key={v}><input type="radio" name="anchor" checked={t.repeatAnchor === v} onChange={() => save({ repeatAnchor: v })} />{text}</label>)}</fieldset>
-      {t.nextDates.length > 0 && <div className="note"><div>Next: <span className="strong">{t.nextDates.map((d) => shortDate(d, today)).join(', ')}</span>. Checking it off creates the next one.</div></div>}</>}</div>;
+function RepeatEditor({
+  t,
+  save,
+}: {
+  t: ActionOutput<'tasks.get'>;
+  save: (i: Omit<ActionInput<'tasks.update'>, 'id'>) => void;
+}) {
+  const { today } = useMe(),
+    rule = t.repeatRule,
+    anchorDay = Number((t.dueOn ?? today).slice(8)),
+    weekday = new Date(`${t.dueOn ?? today}T00:00:00Z`).getUTCDay();
+  const [every, setEvery] = useState(String(rule?.every ?? 1)),
+    [day, setDay] = useState(String(rule?.day ?? anchorDay));
+  useEffect(() => {
+    setEvery(String(rule?.every ?? 1));
+    setDay(String(rule?.day ?? anchorDay));
+  }, [rule?.every, rule?.day, anchorDay]);
+  const choose = (unit: string) =>
+    save({
+      repeat:
+        unit === 'never'
+          ? null
+          : {
+              unit: unit as RepeatRule['unit'],
+              every: 1,
+              ...(unit === 'month' ? { day: anchorDay } : unit === 'week' ? { weekday } : {}),
+            },
+    });
+  const whole = (s: string, max: number, then: (n: number) => void) => {
+    const n = Number(s);
+    if (Number.isInteger(n) && n >= 1 && n <= max) then(n);
+  };
+  const end = t.repeatUntil ? 'date' : t.repeatLeft !== null ? 'times' : 'never',
+    unit = rule?.unit === 'day' ? 'days' : `${rule?.unit}s`;
+  return (
+    <div className="stack">
+      <h3 className="overline">
+        <Repeat aria-hidden />
+        Repeats
+      </h3>
+      <Segmented
+        label="Repeats"
+        value={rule?.unit ?? 'never'}
+        onChange={choose}
+        options={[
+          ['never', 'Never'],
+          ['day', 'Daily'],
+          ['week', 'Weekly'],
+          ['month', 'Monthly'],
+          ['year', 'Yearly'],
+        ]}
+      />
+      {rule && (
+        <>
+          <div className="row wrap">
+            <label className="row">
+              Every
+              <input
+                className="input n"
+                inputMode="numeric"
+                value={every}
+                onChange={(e) => setEvery(e.target.value)}
+                onBlur={() => whole(every, 365, (n) => n !== rule.every && save({ repeat: { ...rule, every: n } }))}
+              />
+            </label>
+            <span>{unit}</span>
+            {rule.unit === 'month' && (
+              <label className="row">
+                on day
+                <input
+                  className="input n"
+                  inputMode="numeric"
+                  value={day}
+                  onChange={(e) => setDay(e.target.value)}
+                  onBlur={() => whole(day, 31, (n) => n !== rule.day && save({ repeat: { ...rule, day: n } }))}
+                />
+              </label>
+            )}
+            {rule.unit === 'week' && (
+              <label className="row">
+                on
+                <select
+                  className="input slim"
+                  value={rule.weekday ?? weekday}
+                  onChange={(e) => save({ repeat: { ...rule, weekday: Number(e.target.value) } })}
+                >
+                  {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => (
+                    <option key={d} value={i}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+          <div className="row wrap">
+            <label className="row">
+              Ends
+              <select
+                className="input slim"
+                value={end}
+                onChange={(e) =>
+                  save(
+                    e.target.value === 'never'
+                      ? { repeatUntil: null, repeatTimes: null }
+                      : e.target.value === 'times'
+                        ? { repeatTimes: 5, repeatUntil: null }
+                        : { repeatUntil: t.nextDates.at(-1) ?? t.dueOn ?? today, repeatTimes: null },
+                  )
+                }
+              >
+                <option value="never">Never</option>
+                <option value="date">On a date</option>
+                <option value="times">After a number of times</option>
+              </select>
+            </label>
+            {end === 'date' && (
+              <input
+                className="input slim"
+                type="date"
+                aria-label="Last date"
+                value={t.repeatUntil!}
+                onChange={(e) => e.target.value && save({ repeatUntil: e.target.value })}
+              />
+            )}
+            {end === 'times' && (
+              <label className="row">
+                <input
+                  className="input n"
+                  type="number"
+                  min={1}
+                  key={t.repeatLeft}
+                  defaultValue={t.repeatLeft!}
+                  aria-label="More times"
+                  onBlur={(e) => whole(e.target.value, 1000, (n) => save({ repeatTimes: n }))}
+                />
+                more
+              </label>
+            )}
+          </div>
+          <fieldset>
+            <legend className="muted">Next due date counts from</legend>
+            {(
+              [
+                ['due', 'The due date, on schedule'],
+                ['done', 'The day it is marked done'],
+              ] as const
+            ).map(([v, text]) => (
+              <label className="tick" key={v}>
+                <input
+                  type="radio"
+                  name="anchor"
+                  checked={t.repeatAnchor === v}
+                  onChange={() => save({ repeatAnchor: v })}
+                />
+                {text}
+              </label>
+            ))}
+          </fieldset>
+          {t.nextDates.length > 0 && (
+            <div className="note">
+              <div>
+                Next: <span className="strong">{t.nextDates.map((d) => shortDate(d, today)).join(', ')}</span>. Checking
+                it off creates the next one.
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mine' | 'everyone' }) {
-  const { data: t, error } = useAction('tasks.get', { id }), me = useMe(), go = useDo(), nav = useNavigate(), complete = useComplete(), people = usePeople(), categories = useAction('categories.list', {}).data ?? [];
-  const mine = t?.id === id ? t : undefined, [title, setTitle] = useDraft(mine?.title), [notes, setNotes] = useDraft(mine?.notes), [open, setOpen] = useState<'link' | 'delete' | null>(null);
-  if (!t || t.id !== id) return error ? <div className="stack"><Back to="/tasks">Tasks</Back><Problem error={error} /></div> : <Loading />;
-  const save = (i: Omit<ActionInput<'tasks.update'>, 'id'>) => void go('tasks.update', { id, ...i }), at = order.indexOf(id), readOnly = me.access.tasks === 'view';
-  const move = (by: -1 | 1) => void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
-  return <div className="stack"><div className="row between"><Back to="/tasks">Tasks</Back></div><section className="card clip" aria-label={t.title}><div className="stack" style={{ padding: 20 }}>
-    <div className="row between"><span className="meta">Task{at >= 0 ? ` · rank ${at + 1} of ${order.length}` : t.completedAt ? ` · done ${moment(t.completedAt)}` : ''}</span><div className="row">{at >= 0 && !readOnly && <><button type="button" className="icon-btn" aria-label="Move up" disabled={at === 0} onClick={() => move(-1)}><ArrowUp aria-hidden /></button><button type="button" className="icon-btn" aria-label="Move down" disabled={at === order.length - 1} onClick={() => move(1)}><ArrowDown aria-hidden /></button></>}<button type="button" className="btn" disabled={readOnly} onClick={() => void complete(t)}>{t.completedAt ? 'Reopen' : <><Check aria-hidden />Done</>}</button></div></div>
-    <input className="input bare h" aria-label="Title" value={title} maxLength={200} disabled={readOnly} onChange={(e) => setTitle(e.target.value)} onBlur={() => { const next = title.trim() || t.title; setTitle(next); if (next !== t.title) save({ title: next }); }} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} /></div>
-    <fieldset disabled={readOnly}><div className="kv lines">
-      <div><label htmlFor="t-cat" className="muted">Category</label><select id="t-cat" className="input slim" value={t.categoryId} onChange={(e) => save({ categoryId: e.target.value })}>{categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
-      <div><span className="muted">Priority</span><Segmented label="Priority" value={t.priority} onChange={(priority) => save({ priority })} options={[['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]} /></div>
-      <div><label htmlFor="t-due" className="muted">Due</label><span className="row"><input id="t-due" key={t.dueOn} className="input slim" type="date" defaultValue={t.dueOn ?? ''} onBlur={(e) => { const v = e.target.value || null; if (v !== t.dueOn) save({ dueOn: v }); }} />{t.dueOn && <button type="button" className="icon-btn" aria-label="Remove the due date" onClick={() => save({ dueOn: null })}><X aria-hidden /></button>}</span></div>
-      {me.access.tasks !== 'own' && <div><label htmlFor="t-who" className="muted">Assigned to</label><select id="t-who" className="input slim" value={t.assigneeId ?? ''} onChange={(e) => save({ assigneeId: e.target.value || null })}><option value="">Nobody yet</option>{people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}</div>
-      <hr className="hr" /><div className="stack" style={{ padding: 20 }}><RepeatEditor t={t} save={save} /><hr className="hr" />
-        <h3 className="overline">Linked to</h3>{t.links.length > 0 && <div className="list flush" style={{ margin: '0 -16px' }}>{t.links.map((l) => <div key={l.type + l.id} style={{ padding: 0 }}><div className="grow list"><ItemRow type={l.type} id={l.id} title={l.name} meta={TYPE_NAME[l.type]} end={<span />} /></div>{!readOnly && <button type="button" className="icon-btn" aria-label={`Unlink ${l.name}`} onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } })}><X aria-hidden /></button>}</div>)}</div>}
-        {!readOnly && <button type="button" className="btn soft full" onClick={() => setOpen('link')}><Link2 aria-hidden />Link something</button>}<hr className="hr" />
-        <div className="field"><label htmlFor="t-notes">Notes</label><textarea id="t-notes" className="input" value={notes} onChange={(e) => setNotes(e.target.value)} onBlur={() => notes !== t.notes && save({ notes })} /></div>
-        <p className="meta">Added by {t.createdByName ?? 'someone who has left'}{rule(t.repeatRule)}</p>{!readOnly && <button type="button" className="link danger" onClick={() => setOpen('delete')}><Trash2 aria-hidden />Delete task</button>}</div></fieldset></section>
-    {open === 'link' && <LinkPicker types={['project', 'trip', 'contact', 'person', 'purchase']} onClose={() => setOpen(null)} onPick={(to) => go('tasks.link', { id, to })} />}
-    {open === 'delete' && <Confirm title="Delete this task" action="Delete" onClose={() => setOpen(null)} onConfirm={async () => { await go('tasks.delete', { id }, 'Task deleted'); await nav('/tasks'); }}>“{t.title}” leaves every list it is on.</Confirm>}</div>;
+  const { data: t, error } = useAction('tasks.get', { id }),
+    me = useMe(),
+    go = useDo(),
+    nav = useNavigate(),
+    complete = useComplete(),
+    people = usePeople(),
+    categories = useAction('categories.list', {}).data ?? [];
+  const mine = t?.id === id ? t : undefined,
+    [title, setTitle] = useDraft(mine?.title),
+    [notes, setNotes] = useDraft(mine?.notes),
+    [open, setOpen] = useState<'link' | 'delete' | null>(null);
+  if (!t || t.id !== id)
+    return error ? (
+      <div className="stack">
+        <Back to="/tasks">Tasks</Back>
+        <Problem error={error} />
+      </div>
+    ) : (
+      <Loading />
+    );
+  const save = (i: Omit<ActionInput<'tasks.update'>, 'id'>) => void go('tasks.update', { id, ...i }),
+    at = order.indexOf(id),
+    readOnly = me.access.tasks === 'view';
+  const move = (by: -1 | 1) =>
+    void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
+  return (
+    <div className="stack">
+      <div className="row between">
+        <Back to="/tasks">Tasks</Back>
+      </div>
+      <section className="card clip" aria-label={t.title}>
+        <div className="stack" style={{ padding: 20 }}>
+          <div className="row between">
+            <span className="meta">
+              Task
+              {at >= 0
+                ? ` · rank ${at + 1} of ${order.length}`
+                : t.completedAt
+                  ? ` · done ${moment(t.completedAt)}`
+                  : ''}
+            </span>
+            <div className="row">
+              {at >= 0 && !readOnly && (
+                <>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Move up"
+                    disabled={at === 0}
+                    onClick={() => move(-1)}
+                  >
+                    <ArrowUp aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Move down"
+                    disabled={at === order.length - 1}
+                    onClick={() => move(1)}
+                  >
+                    <ArrowDown aria-hidden />
+                  </button>
+                </>
+              )}
+              <button type="button" className="btn" disabled={readOnly} onClick={() => void complete(t)}>
+                {t.completedAt ? (
+                  'Reopen'
+                ) : (
+                  <>
+                    <Check aria-hidden />
+                    Done
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+          <input
+            className="input bare h"
+            aria-label="Title"
+            value={title}
+            maxLength={200}
+            disabled={readOnly}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={() => {
+              const next = title.trim() || t.title;
+              setTitle(next);
+              if (next !== t.title) save({ title: next });
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+          />
+        </div>
+        <fieldset disabled={readOnly}>
+          <div className="kv lines">
+            <div>
+              <label htmlFor="t-cat" className="muted">
+                Category
+              </label>
+              <select
+                id="t-cat"
+                className="input slim"
+                value={t.categoryId}
+                onChange={(e) => save({ categoryId: e.target.value })}
+              >
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <span className="muted">Priority</span>
+              <Segmented
+                label="Priority"
+                value={t.priority}
+                onChange={(priority) => save({ priority })}
+                options={[
+                  ['low', 'Low'],
+                  ['medium', 'Medium'],
+                  ['high', 'High'],
+                ]}
+              />
+            </div>
+            <div>
+              <label htmlFor="t-due" className="muted">
+                Due
+              </label>
+              <span className="row">
+                <input
+                  id="t-due"
+                  key={t.dueOn}
+                  className="input slim"
+                  type="date"
+                  defaultValue={t.dueOn ?? ''}
+                  onBlur={(e) => {
+                    const v = e.target.value || null;
+                    if (v !== t.dueOn) save({ dueOn: v });
+                  }}
+                />
+                {t.dueOn && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Remove the due date"
+                    onClick={() => save({ dueOn: null })}
+                  >
+                    <X aria-hidden />
+                  </button>
+                )}
+              </span>
+            </div>
+            {me.access.tasks !== 'own' && (
+              <div>
+                <label htmlFor="t-who" className="muted">
+                  Assigned to
+                </label>
+                <select
+                  id="t-who"
+                  className="input slim"
+                  value={t.assigneeId ?? ''}
+                  onChange={(e) => save({ assigneeId: e.target.value || null })}
+                >
+                  <option value="">Nobody yet</option>
+                  {people.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+          <hr className="hr" />
+          <div className="stack" style={{ padding: 20 }}>
+            <RepeatEditor t={t} save={save} />
+            <hr className="hr" />
+            <h3 className="overline">Linked to</h3>
+            {t.links.length > 0 && (
+              <div className="list flush" style={{ margin: '0 -16px' }}>
+                {t.links.map((l) => (
+                  <div key={l.type + l.id} style={{ padding: 0 }}>
+                    <div className="grow list">
+                      <ItemRow type={l.type} id={l.id} title={l.name} meta={TYPE_NAME[l.type]} end={<span />} />
+                    </div>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Unlink ${l.name}`}
+                        onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } })}
+                      >
+                        <X aria-hidden />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {!readOnly && (
+              <button type="button" className="btn soft full" onClick={() => setOpen('link')}>
+                <Link2 aria-hidden />
+                Link something
+              </button>
+            )}
+            <hr className="hr" />
+            <div className="field">
+              <label htmlFor="t-notes">Notes</label>
+              <textarea
+                id="t-notes"
+                className="input"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                onBlur={() => notes !== t.notes && save({ notes })}
+              />
+            </div>
+            <p className="meta">
+              Added by {t.createdByName ?? 'someone who has left'}
+              {rule(t.repeatRule)}
+            </p>
+            {!readOnly && (
+              <button type="button" className="link danger" onClick={() => setOpen('delete')}>
+                <Trash2 aria-hidden />
+                Delete task
+              </button>
+            )}
+          </div>
+        </fieldset>
+      </section>
+      {open === 'link' && (
+        <LinkPicker
+          types={['project', 'trip', 'contact', 'person', 'purchase']}
+          onClose={() => setOpen(null)}
+          onPick={(to) => go('tasks.link', { id, to })}
+        />
+      )}
+      {open === 'delete' && (
+        <Confirm
+          title="Delete this task"
+          action="Delete"
+          onClose={() => setOpen(null)}
+          onConfirm={async () => {
+            await go('tasks.delete', { id }, 'Task deleted');
+            await nav('/tasks');
+          }}
+        >
+          “{t.title}” leaves every list it is on.
+        </Confirm>
+      )}
+    </div>
+  );
 }
-const rule = (r: RepeatRule | null): string => r ? ` · ${describeRepeat(r)}` : '';
+const rule = (r: RepeatRule | null): string => (r ? ` · ${describeRepeat(r)}` : '');
 
 export function Tasks() {
-  const { id } = useParams(), me = useMe(), go = useDo(), [adding, setAdding] = useState(false), kid = me.access.tasks === 'own';
-  const [view, setView] = useState<'mine' | 'everyone' | 'done'>('mine'), [categoryId, setCategory] = useState(''), [sort, setSort] = useState<'rank' | 'priority' | 'due'>('rank'), [q, setQ] = useState(''), search = useSettled(q.trim());
-  const { pages, error, more } = useActionPages('tasks.list', { view, sort, ...(categoryId ? { categoryId } : {}), ...(search ? { search } : {}) }, (p) => p.tasks.length), data = pages?.[0], categories = useAction('categories.list', {}).data ?? [];
-  const tasks = pages?.flatMap((p) => p.tasks) ?? [], ranked = sort === 'rank' && view !== 'done' && me.access.tasks !== 'view';
-  return <><PageHead title="Tasks" sub={data ? `${data.total} ${view === 'done' ? 'done' : 'open'}${ranked ? ' · ranked, drag to reorder' : ''}` : ' '}>{me.access.tasks !== 'view' && <button type="button" className="btn primary" onClick={() => setAdding(true)}><Plus aria-hidden />Add task</button>}</PageHead>
-    <div className={`split panel ${id ? 'open' : ''}`}><div className="stack">
-      <div className="row wrap between"><Segmented label="Whose tasks" value={view} onChange={setView} options={kid ? [['mine', 'Mine'], ['done', 'Done']] : [['mine', 'Mine'], ['everyone', 'Everyone'], ['done', 'Done']]} /><label className="row"><span className="muted">Sort</span><select className="input slim" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}><option value="rank">Rank</option><option value="priority">Priority</option><option value="due">Due date</option></select></label></div>
-      <div className="scroll-x" role="group" aria-label="Category"><button type="button" className="filter" aria-pressed={!categoryId} onClick={() => setCategory('')}>All</button>{categories.map((c) => <button type="button" className="filter" key={c.id} aria-pressed={categoryId === c.id} onClick={() => setCategory(c.id)}>{c.name}</button>)}</div>
-      <SearchBox label="Search tasks" value={q} onChange={setQ} />
-      {error && <Problem error={error} />}{!data && !error && <Loading />}
-      {data && <div className="card">{!tasks.length ? <Empty icon={SquareCheck} title={search || categoryId ? 'No tasks match' : view === 'done' ? 'Nothing done yet' : 'Nothing to do'}>{view === 'mine' && !search && !categoryId && 'Tasks for you show here.'}</Empty>
-        : ranked ? <Ranked items={tasks} name={(t) => t.title} move={(tid, to) => void go('tasks.rank', { id: tid, list: view === 'everyone' ? 'everyone' : 'mine', ...to })}>{(t, handle, cls) => <TaskRow key={t.id} task={t} on={t.id === id} handle={handle} className={cls} />}</Ranked>
-          : <div className="list">{tasks.map((t) => <TaskRow key={t.id} task={t} on={t.id === id} />)}</div>}</div>}
-      <ShowMore more={more} /></div>
-      {id && <TaskPanel key={id} id={id} list={view === 'everyone' ? 'everyone' : 'mine'} order={ranked ? tasks.map((t) => t.id) : []} />}</div>
-    {adding && <AddTask onClose={() => setAdding(false)} />}</>;
+  const { id } = useParams(),
+    me = useMe(),
+    go = useDo(),
+    [adding, setAdding] = useState(false),
+    kid = me.access.tasks === 'own';
+  const [view, setView] = useState<'mine' | 'everyone' | 'done'>('mine'),
+    [categoryId, setCategory] = useState(''),
+    [sort, setSort] = useState<'rank' | 'priority' | 'due'>('rank'),
+    [q, setQ] = useState(''),
+    search = useSettled(q.trim());
+  const { pages, error, more } = useActionPages(
+      'tasks.list',
+      { view, sort, ...(categoryId ? { categoryId } : {}), ...(search ? { search } : {}) },
+      (p) => p.tasks.length,
+    ),
+    data = pages?.[0],
+    categories = useAction('categories.list', {}).data ?? [];
+  const tasks = pages?.flatMap((p) => p.tasks) ?? [],
+    ranked = sort === 'rank' && view !== 'done' && me.access.tasks !== 'view';
+  return (
+    <>
+      <PageHead
+        title="Tasks"
+        sub={
+          data ? `${data.total} ${view === 'done' ? 'done' : 'open'}${ranked ? ' · ranked, drag to reorder' : ''}` : ' '
+        }
+      >
+        {me.access.tasks !== 'view' && (
+          <button type="button" className="btn primary" onClick={() => setAdding(true)}>
+            <Plus aria-hidden />
+            Add task
+          </button>
+        )}
+      </PageHead>
+      <div className={`split panel ${id ? 'open' : ''}`}>
+        <div className="stack">
+          <div className="row wrap between">
+            <Segmented
+              label="Whose tasks"
+              value={view}
+              onChange={setView}
+              options={
+                kid
+                  ? [
+                      ['mine', 'Mine'],
+                      ['done', 'Done'],
+                    ]
+                  : [
+                      ['mine', 'Mine'],
+                      ['everyone', 'Everyone'],
+                      ['done', 'Done'],
+                    ]
+              }
+            />
+            <label className="row">
+              <span className="muted">Sort</span>
+              <select className="input slim" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
+                <option value="rank">Rank</option>
+                <option value="priority">Priority</option>
+                <option value="due">Due date</option>
+              </select>
+            </label>
+          </div>
+          <div className="scroll-x" role="group" aria-label="Category">
+            <button type="button" className="filter" aria-pressed={!categoryId} onClick={() => setCategory('')}>
+              All
+            </button>
+            {categories.map((c) => (
+              <button
+                type="button"
+                className="filter"
+                key={c.id}
+                aria-pressed={categoryId === c.id}
+                onClick={() => setCategory(c.id)}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+          <SearchBox label="Search tasks" value={q} onChange={setQ} />
+          {error && <Problem error={error} />}
+          {!data && !error && <Loading />}
+          {data && (
+            <div className="card">
+              {!tasks.length ? (
+                <Empty
+                  icon={SquareCheck}
+                  title={
+                    search || categoryId ? 'No tasks match' : view === 'done' ? 'Nothing done yet' : 'Nothing to do'
+                  }
+                >
+                  {view === 'mine' && !search && !categoryId && 'Tasks for you show here.'}
+                </Empty>
+              ) : ranked ? (
+                <Ranked
+                  items={tasks}
+                  name={(t) => t.title}
+                  move={(tid, to) =>
+                    void go('tasks.rank', { id: tid, list: view === 'everyone' ? 'everyone' : 'mine', ...to })
+                  }
+                >
+                  {(t, handle, cls) => <TaskRow key={t.id} task={t} on={t.id === id} handle={handle} className={cls} />}
+                </Ranked>
+              ) : (
+                <div className="list">
+                  {tasks.map((t) => (
+                    <TaskRow key={t.id} task={t} on={t.id === id} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <ShowMore more={more} />
+        </div>
+        {id && (
+          <TaskPanel
+            key={id}
+            id={id}
+            list={view === 'everyone' ? 'everyone' : 'mine'}
+            order={ranked ? tasks.map((t) => t.id) : []}
+          />
+        )}
+      </div>
+      {adding && <AddTask onClose={() => setAdding(false)} />}
+    </>
+  );
 }
 /** The tasks linked to a project, trip, contact, person or purchase. */
-export function LinkedTasks({ tasks, link, name, sub }: { tasks: ActionOutput<'tasks.list'>['tasks']; link: OwnerRef; name: string; sub?: string }) {
-  const { access } = useMe(), [adding, setAdding] = useState(false);
+export function LinkedTasks({
+  tasks,
+  link,
+  name,
+  sub,
+}: {
+  tasks: ActionOutput<'tasks.list'>['tasks'];
+  link: OwnerRef;
+  name: string;
+  sub?: string;
+}) {
+  const { access } = useMe(),
+    [adding, setAdding] = useState(false);
   if (access.tasks === 'none') return null;
-  return <section className="card"><div className="row between" style={{ padding: '14px 20px' }}><div><h2>Linked tasks</h2>{sub && <p className="meta">{sub}</p>}</div>{access.tasks === 'all' && <button type="button" className="link" onClick={() => setAdding(true)}><Plus aria-hidden />Add task<span className="sr"> for {name}</span></button>}</div><hr className="hr" />
-    {tasks.length ? <div className="list">{tasks.map((t) => <TaskRow key={t.id} task={{ ...t, links: t.links.filter((l) => l.id !== link.id) }} />)}</div> : <p className="muted" style={{ padding: 20 }}>No tasks yet.</p>}{adding && <AddTask link={link} onClose={() => setAdding(false)} />}</section>;
+  return (
+    <section className="card">
+      <div className="row between" style={{ padding: '14px 20px' }}>
+        <div>
+          <h2>Linked tasks</h2>
+          {sub && <p className="meta">{sub}</p>}
+        </div>
+        {access.tasks === 'all' && (
+          <button type="button" className="link" onClick={() => setAdding(true)}>
+            <Plus aria-hidden />
+            Add task<span className="sr"> for {name}</span>
+          </button>
+        )}
+      </div>
+      <hr className="hr" />
+      {tasks.length ? (
+        <div className="list">
+          {tasks.map((t) => (
+            <TaskRow key={t.id} task={{ ...t, links: t.links.filter((l) => l.id !== link.id) }} />
+          ))}
+        </div>
+      ) : (
+        <p className="muted" style={{ padding: 20 }}>
+          No tasks yet.
+        </p>
+      )}
+      {adding && <AddTask link={link} onClose={() => setAdding(false)} />}
+    </section>
+  );
 }

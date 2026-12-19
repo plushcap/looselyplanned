@@ -9,35 +9,75 @@ import { registry } from '../actions/registry.ts';
 import { notify } from './notify.ts';
 
 /** The agent's context for one connected client, or null when the person, agent or client may no longer act. */
-export const agentCtx = (clientId: string): Promise<Ctx | null> => withAuth(async () => {
-  const row = await db().selectFrom('mcpClients as c').innerJoin('agents as a', 'a.id', 'c.agentId').select(['c.id', 'c.clientName', 'c.scopes', 'a.id as agentId', 'a.name', 'a.enabled', 'a.memberId']).where('c.id', '=', clientId).where('c.revokedAt', 'is', null).executeTakeFirst();
-  const ctx = row?.enabled && await loadCtx(row.memberId);
-  if (!row || !ctx || ctx.access.agent === 'none' || ctx.role === 'kid') return null;
-  return { ...ctx, access: narrowAccess(ctx.access, row.scopes), agent: { id: row.agentId, name: row.name, clientId: row.id, clientName: row.clientName, scopes: row.scopes } };
-});
+export const agentCtx = (clientId: string): Promise<Ctx | null> =>
+  withAuth(async () => {
+    const row = await db()
+      .selectFrom('mcpClients as c')
+      .innerJoin('agents as a', 'a.id', 'c.agentId')
+      .select(['c.id', 'c.clientName', 'c.scopes', 'a.id as agentId', 'a.name', 'a.enabled', 'a.memberId'])
+      .where('c.id', '=', clientId)
+      .where('c.revokedAt', 'is', null)
+      .executeTakeFirst();
+    const ctx = row?.enabled && (await loadCtx(row.memberId));
+    if (!row || !ctx || ctx.access.agent === 'none' || ctx.role === 'kid') return null;
+    return {
+      ...ctx,
+      access: narrowAccess(ctx.access, row.scopes),
+      agent: { id: row.agentId, name: row.name, clientId: row.id, clientName: row.clientName, scopes: row.scopes },
+    };
+  });
 
 /** Approve or decline. An approved call then runs as the agent that asked, with no more access than it had. */
 export async function decideApproval(ctx: Ctx, approvalId: string, approve: boolean): Promise<{ status: string }> {
   if (ctx.agent) throw forbidden();
   const system = { kind: 'system', householdId: ctx.householdId } as const;
   const taken = await withScope(system, async () => {
-    const p = await db().selectFrom('approvals').selectAll().where('id', '=', approvalId).forUpdate().executeTakeFirst();
+    const p = await db()
+      .selectFrom('approvals')
+      .selectAll()
+      .where('id', '=', approvalId)
+      .forUpdate()
+      .executeTakeFirst();
     if (!p || !(p.audience === 'adults' ? isAdult(ctx) : p.forMemberId === ctx.memberId)) throw notFound('request');
-    if (p.status !== 'pending' || p.expiresAt < new Date()) throw conflict('This request has already been answered, or it expired.');
+    if (p.status !== 'pending' || p.expiresAt < new Date())
+      throw conflict('This request has already been answered, or it expired.');
     const status = approve ? 'approved' : 'declined';
-    await db().updateTable('approvals').set({ status, decidedBy: ctx.memberId, decidedAt: new Date() }).where('id', '=', p.id).execute();
-    const activity = await db().updateTable('agentActivity').set({ outcome: status }).where('id', '=', p.agentActivityId).returning('clientId').executeTakeFirstOrThrow();
-    if (!approve && p.forMemberId !== ctx.memberId) await notify([p.forMemberId], { kind: 'approval', title: `${ctx.memberName} declined your agent’s request`, link: '/settings/mcp' });
+    await db()
+      .updateTable('approvals')
+      .set({ status, decidedBy: ctx.memberId, decidedAt: new Date() })
+      .where('id', '=', p.id)
+      .execute();
+    const activity = await db()
+      .updateTable('agentActivity')
+      .set({ outcome: status })
+      .where('id', '=', p.agentActivityId)
+      .returning('clientId')
+      .executeTakeFirstOrThrow();
+    if (!approve && p.forMemberId !== ctx.memberId)
+      await notify([p.forMemberId], {
+        kind: 'approval',
+        title: `${ctx.memberName} declined your agent’s request`,
+        link: '/settings/mcp',
+      });
     return { ...p, clientId: activity.clientId };
   });
   if (!approve) return { status: 'declined' };
   try {
     const agent = taken.clientId ? await agentCtx(taken.clientId) : null;
     if (!agent) throw conflict('That agent is no longer connected, so nothing was changed.');
-    await runAction(registry, { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx) } }, taken.operation, JSON.parse(openSealed(taken.inputSealed, approvalContext(taken.agentActivityId)).toString('utf8')));
+    await runAction(
+      registry,
+      { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx) } },
+      taken.operation,
+      JSON.parse(openSealed(taken.inputSealed, approvalContext(taken.agentActivityId)).toString('utf8')),
+    );
     return { status: 'approved' };
   } catch (error) {
-    await withScope(system, () => db().updateTable('approvals').set({ status: 'failed' }).where('id', '=', approvalId).execute());
-    throw error instanceof AppError ? error : new AppError(500, 'APPROVAL_FAILED', 'The change could not be made. Nothing was changed.');
+    await withScope(system, () =>
+      db().updateTable('approvals').set({ status: 'failed' }).where('id', '=', approvalId).execute(),
+    );
+    throw error instanceof AppError
+      ? error
+      : new AppError(500, 'APPROVAL_FAILED', 'The change could not be made. Nothing was changed.');
   }
 }

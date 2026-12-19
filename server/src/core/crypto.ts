@@ -1,4 +1,12 @@
-import { argon2, createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  argon2,
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  hkdfSync,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
 import { promisify } from 'node:util';
 import { secret } from './config.ts';
 
@@ -28,7 +36,9 @@ function gcmSeal(key: Buffer, plain: Buffer, aad: string): Buffer {
   return Buffer.concat([iv, cipher.getAuthTag(), body]);
 }
 function gcmOpen(key: Buffer, sealed: Buffer, aad: string): Buffer {
-  const decipher = createDecipheriv('aes-256-gcm', key, sealed.subarray(0, 12), { authTagLength: 16 }).setAAD(Buffer.from(aad));
+  const decipher = createDecipheriv('aes-256-gcm', key, sealed.subarray(0, 12), { authTagLength: 16 }).setAAD(
+    Buffer.from(aad),
+  );
   decipher.setAuthTag(sealed.subarray(12, 28));
   return Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]);
 }
@@ -50,14 +60,21 @@ export function openSealed(sealed: string, context: string): Buffer {
   return gcmOpen(dataKey, Buffer.from(body, 'base64url'), `${VERSION}|${context}`);
 }
 /** A file's bytes under its own key, which the documents row keeps sealed. */
-export const sealFile = (key: Buffer, plain: Buffer, storageKey: string): Buffer => gcmSeal(key, plain, `file|${storageKey}`);
-export const openFile = (key: Buffer, sealed: Buffer, storageKey: string): Buffer => gcmOpen(key, sealed, `file|${storageKey}`);
+export const sealFile = (key: Buffer, plain: Buffer, storageKey: string): Buffer =>
+  gcmSeal(key, plain, `file|${storageKey}`);
+export const openFile = (key: Buffer, sealed: Buffer, storageKey: string): Buffer =>
+  gcmOpen(key, sealed, `file|${storageKey}`);
 
 // ── Passwords: Argon2id ───────────────────────────────────────────────────────────────
 const argon2Async = promisify(argon2);
 const PARAMS = { memory: 65536, passes: 3, parallelism: 1, tagLength: 32 };
 const hashWith = (text: string, nonce: Buffer): Promise<Buffer> =>
-  argon2Async('argon2id', { message: Buffer.from(text.normalize('NFKC')), nonce, secret: deriveKey('password-pepper'), ...PARAMS }) as Promise<Buffer>;
+  argon2Async('argon2id', {
+    message: Buffer.from(text.normalize('NFKC')),
+    nonce,
+    secret: deriveKey('password-pepper'),
+    ...PARAMS,
+  }) as Promise<Buffer>;
 export async function hashPassword(text: string): Promise<string> {
   const nonce = randomBytes(16);
   return `argon2id$v1$${nonce.toString('base64url')}$${(await hashWith(text, nonce)).toString('base64url')}`;
@@ -73,8 +90,10 @@ export async function verifyPassword(text: string, stored: string | null | undef
 
 // ── Tokens: random, and kept only as a keyed hash ─────────────────────────────────────
 export const newToken = (prefix: string): string => `${prefix}_${randomBytes(32).toString('base64url')}`;
-export const hashToken = (token: string): string => createHmac('sha256', secret('token_hash_key')).update(token).digest('base64url');
+export const hashToken = (token: string): string =>
+  createHmac('sha256', secret('token_hash_key')).update(token).digest('base64url');
 export function sameText(a: string, b: string): boolean {
-  const x = Buffer.from(a), y = Buffer.from(b);
+  const x = Buffer.from(a),
+    y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }

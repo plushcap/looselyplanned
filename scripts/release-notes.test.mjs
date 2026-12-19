@@ -55,7 +55,10 @@ The first public release.
 `;
 
 test("a version's section is the text under its heading, up to the next", () => {
-  assert.equal(versionSection(changelog, '3.1.0'), '### Security\n\n- One, which\n  wraps onto a second line.\n\n### Fixed\n\n- Two.');
+  assert.equal(
+    versionSection(changelog, '3.1.0'),
+    '### Security\n\n- One, which\n  wraps onto a second line.\n\n### Fixed\n\n- Two.',
+  );
   // The last section runs to the end of the file.
   assert.equal(versionSection(changelog, '3.0.0'), 'The first public release.\n\n### Fixed\n\n- Three.');
   // 3.1.0 is not 3.10.0, nor a dot any character.
@@ -68,8 +71,12 @@ test("a version's section is the text under its heading, up to the next", () => 
 });
 
 test('a heading inside a code fence is code: it neither starts nor ends a section', () => {
-  const fenced = '## 2.0.0 (2026-02-01)\n\n- An example:\n\n```md\n## Old heading\n## 1.0.0 (2026-01-01)\n```\n\n- After it.\n\n~~~\n## Unreleased\n~~~\n\n## 1.0.0 (2026-01-01)\n\n- The real one.\n';
-  assert.equal(versionSection(fenced, '2.0.0'), '- An example:\n\n```md\n## Old heading\n## 1.0.0 (2026-01-01)\n```\n\n- After it.\n\n~~~\n## Unreleased\n~~~');
+  const fenced =
+    '## 2.0.0 (2026-02-01)\n\n- An example:\n\n```md\n## Old heading\n## 1.0.0 (2026-01-01)\n```\n\n- After it.\n\n~~~\n## Unreleased\n~~~\n\n## 1.0.0 (2026-01-01)\n\n- The real one.\n';
+  assert.equal(
+    versionSection(fenced, '2.0.0'),
+    '- An example:\n\n```md\n## Old heading\n## 1.0.0 (2026-01-01)\n```\n\n- After it.\n\n~~~\n## Unreleased\n~~~',
+  );
   assert.equal(versionSection(fenced, '1.0.0'), '- The real one.');
   assert.equal(unreleasedSection(fenced), null);
 });
@@ -85,14 +92,19 @@ test('headings move down, not past six, and not inside a code fence', () => {
   assert.equal(demoteHeadings('```\n# a comment\n```\n## Real', 1), '```\n# a comment\n```\n### Real');
   assert.equal(demoteHeadings('~~~\n# a comment\n~~~\n## Real', 1), '~~~\n# a comment\n~~~\n### Real');
   // A longer fence holds a shorter one.
-  assert.equal(demoteHeadings('````\n```\n# a comment\n```\n````\n## Real', 1), '````\n```\n# a comment\n```\n````\n### Real');
+  assert.equal(
+    demoteHeadings('````\n```\n# a comment\n```\n````\n## Real', 1),
+    '````\n```\n# a comment\n```\n````\n### Real',
+  );
   // Not a heading: no space after the hashes.
   assert.equal(demoteHeadings('#hashtag', 1), '#hashtag');
 });
 
 test('wrapped lines join into one per paragraph; whatever else is in the way keeps its line', () => {
   assert.equal(
-    unwrap('- One, which\n  wraps.\n\n  **Upgrading:** do\n  this.\n- Two.\n\n```\nkeep\nthese\n```\n### Head\ntext\nmore'),
+    unwrap(
+      '- One, which\n  wraps.\n\n  **Upgrading:** do\n  this.\n- Two.\n\n```\nkeep\nthese\n```\n### Head\ntext\nmore',
+    ),
     '- One, which wraps.\n\n  **Upgrading:** do this.\n- Two.\n\n```\nkeep\nthese\n```\n### Head\ntext more',
   );
   const kept = [
@@ -121,13 +133,22 @@ test('wrapped lines join into one per paragraph; whatever else is in the way kee
 });
 
 test("GitHub's list of pull requests loses its own heading and comment, and moves down", () => {
-  const generated = "## What's Changed\n* A change by someone\n\n## New Contributors\n* Someone\n\n**Full Changelog**: compare";
-  assert.equal(pullRequestList(generated), '* A change by someone\n\n#### New Contributors\n* Someone\n\n**Full Changelog**: compare');
-  assert.equal(pullRequestList(`<!-- Release notes generated using configuration in .github/release.yml -->\n\n${generated}`), pullRequestList(generated));
+  const generated =
+    "## What's Changed\n* A change by someone\n\n## New Contributors\n* Someone\n\n**Full Changelog**: compare";
+  assert.equal(
+    pullRequestList(generated),
+    '* A change by someone\n\n#### New Contributors\n* Someone\n\n**Full Changelog**: compare',
+  );
+  assert.equal(
+    pullRequestList(`<!-- Release notes generated using configuration in .github/release.yml -->\n\n${generated}`),
+    pullRequestList(generated),
+  );
   // None: it says so, and keeps the comparison link; new contributors aren't pull requests.
   assert.equal(pullRequestList('**Full Changelog**: compare'), 'None.\n\n**Full Changelog**: compare');
-  assert.equal(pullRequestList("## What's Changed\n## New Contributors\n* Someone\n\n**Full Changelog**: compare"),
-    'None.\n\n#### New Contributors\n* Someone\n\n**Full Changelog**: compare');
+  assert.equal(
+    pullRequestList("## What's Changed\n## New Contributors\n* Someone\n\n**Full Changelog**: compare"),
+    'None.\n\n#### New Contributors\n* Someone\n\n**Full Changelog**: compare',
+  );
   assert.equal(pullRequestList(''), null);
   assert.equal(pullRequestList("## What's Changed\n"), null);
 });
@@ -136,8 +157,23 @@ test('the part for a version with a section: its entries, then the pull requests
   const block = releaseNotesBlock(changelog, '3.1.0', "## What's Changed\n* A change");
   assert.equal(
     block,
-    [START, '### What changed', '', '#### Security', '', '- One, which wraps onto a second line.', '', '#### Fixed', '', '- Two.',
-      '', '### Pull requests', '', '* A change', END].join('\n'),
+    [
+      START,
+      '### What changed',
+      '',
+      '#### Security',
+      '',
+      '- One, which wraps onto a second line.',
+      '',
+      '#### Fixed',
+      '',
+      '- Two.',
+      '',
+      '### Pull requests',
+      '',
+      '* A change',
+      END,
+    ].join('\n'),
   );
   // Without a list of pull requests, no heading for one.
   assert.ok(!releaseNotesBlock(changelog, '3.1.0').includes('Pull requests'));
@@ -159,7 +195,8 @@ test("a marker in the changelog's text can't end the part early, run after run",
   const block = releaseNotesBlock(tricky, '5.0.0');
   // Quoted as written (no stand-in characters in code), and the part still opens and closes once.
   assert.ok(block.includes(`\`${END}\``) && block.startsWith(START) && block.endsWith(END));
-  let description = '## Loosely Planned 5.0.0\n\nWhat changed: [CHANGELOG.md](https://example.invalid/c).\n\n### Deploy\nstuff';
+  let description =
+    '## Loosely Planned 5.0.0\n\nWhat changed: [CHANGELOG.md](https://example.invalid/c).\n\n### Deploy\nstuff';
   const once = mergeIntoDescription(description, block);
   for (let run = 0; run < 3; run++) description = mergeIntoDescription(description, block);
   assert.equal(description, once);
@@ -182,17 +219,30 @@ test('a description too long for GitHub drops the pull requests first, then link
 test('the part goes into a description: over an earlier one, else the old link line, else under the heading', () => {
   const block = `${START}\nnew\n${END}`;
   const existing = `## Loosely Planned 3.1.0\n\n${START}\nold\n${END}\n\n### Container images\n- one`;
-  assert.equal(mergeIntoDescription(existing, block), `## Loosely Planned 3.1.0\n\n${block}\n\n### Container images\n- one`);
+  assert.equal(
+    mergeIntoDescription(existing, block),
+    `## Loosely Planned 3.1.0\n\n${block}\n\n### Container images\n- one`,
+  );
   // Run again, nothing changes.
-  assert.equal(mergeIntoDescription(mergeIntoDescription(existing, block), block), mergeIntoDescription(existing, block));
+  assert.equal(
+    mergeIntoDescription(mergeIntoDescription(existing, block), block),
+    mergeIntoDescription(existing, block),
+  );
   // The descriptions released before this had a link line: the part takes its place, and the
   // link stays under it, as a new release has it.
-  const linked = '## Loosely Planned 3.0.0\n\nWhat changed: [CHANGELOG.md](https://example.invalid/CHANGELOG.md).\n\n### Deploy\nstuff';
+  const linked =
+    '## Loosely Planned 3.0.0\n\nWhat changed: [CHANGELOG.md](https://example.invalid/CHANGELOG.md).\n\n### Deploy\nstuff';
   const merged = mergeIntoDescription(linked, block);
-  assert.equal(merged, `## Loosely Planned 3.0.0\n\n${block}\n\nEvery release: [CHANGELOG.md](https://example.invalid/CHANGELOG.md).\n\n### Deploy\nstuff`);
+  assert.equal(
+    merged,
+    `## Loosely Planned 3.0.0\n\n${block}\n\nEvery release: [CHANGELOG.md](https://example.invalid/CHANGELOG.md).\n\n### Deploy\nstuff`,
+  );
   assert.equal(mergeIntoDescription(merged, block), merged);
   // Neither: under the heading.
-  assert.equal(mergeIntoDescription('## Loosely Planned 1.0.0\n\n### Deploy\nstuff', block), `## Loosely Planned 1.0.0\n\n${block}\n\n### Deploy\nstuff`);
+  assert.equal(
+    mergeIntoDescription('## Loosely Planned 1.0.0\n\n### Deploy\nstuff', block),
+    `## Loosely Planned 1.0.0\n\n${block}\n\n### Deploy\nstuff`,
+  );
   // No heading, or nothing at all.
   assert.equal(mergeIntoDescription('Some notes.', block), `${block}\n\nSome notes.`);
   assert.equal(mergeIntoDescription('', block), block);
@@ -208,14 +258,26 @@ test('the command line, through a symlink too', () => {
   writeFileSync(join(dir, 'CHANGELOG.md'), changelog);
   writeFileSync(join(dir, 'prs.md'), "## What's Changed\n* A change");
   for (const path of [script, linkedScript]) {
-    const block = execFileSync('node', [path, 'block', '3.1.0', join(dir, 'CHANGELOG.md'), join(dir, 'prs.md')], { encoding: 'utf8' });
+    const block = execFileSync('node', [path, 'block', '3.1.0', join(dir, 'CHANGELOG.md'), join(dir, 'prs.md')], {
+      encoding: 'utf8',
+    });
     assert.equal(block, `${releaseNotesBlock(changelog, '3.1.0', "## What's Changed\n* A change")}\n`, path);
   }
-  const block = execFileSync('node', [script, 'block', '3.1.0', join(dir, 'CHANGELOG.md'), '--strict'], { encoding: 'utf8' });
+  const block = execFileSync('node', [script, 'block', '3.1.0', join(dir, 'CHANGELOG.md'), '--strict'], {
+    encoding: 'utf8',
+  });
   writeFileSync(join(dir, 'block.md'), block);
-  writeFileSync(join(dir, 'description.md'), '## Loosely Planned 3.1.0\n\nWhat changed: [CHANGELOG.md](https://example.invalid/x).\n');
-  const merged = execFileSync('node', [script, 'merge', join(dir, 'description.md'), join(dir, 'block.md')], { encoding: 'utf8' });
-  assert.equal(merged, `## Loosely Planned 3.1.0\n\n${block.trim()}\n\nEvery release: [CHANGELOG.md](https://example.invalid/x).\n`);
+  writeFileSync(
+    join(dir, 'description.md'),
+    '## Loosely Planned 3.1.0\n\nWhat changed: [CHANGELOG.md](https://example.invalid/x).\n',
+  );
+  const merged = execFileSync('node', [script, 'merge', join(dir, 'description.md'), join(dir, 'block.md')], {
+    encoding: 'utf8',
+  });
+  assert.equal(
+    merged,
+    `## Loosely Planned 3.1.0\n\n${block.trim()}\n\nEvery release: [CHANGELOG.md](https://example.invalid/x).\n`,
+  );
   const status = (args) => {
     try {
       execFileSync('node', [script, ...args], { stdio: 'pipe' });

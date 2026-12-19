@@ -7,6 +7,16 @@ import { settings } from './settings.ts';
 import { tasks } from './tasks.ts';
 
 /** Everything a person can do. The web app and MCP both read this, so a feature is in both or neither. */
-export const actions = { ...overview, ...tasks, ...projects, ...trips, ...purchases, ...contacts, ...documents, ...family, ...settings };
+export const actions = {
+  ...overview,
+  ...tasks,
+  ...projects,
+  ...trips,
+  ...purchases,
+  ...contacts,
+  ...documents,
+  ...family,
+  ...settings,
+};
 export type Actions = typeof actions;
 export const registry = actions as unknown as Record<string, Action>;

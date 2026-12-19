@@ -2,7 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { expect, test, type Page } from '@playwright/test';
 import { act } from './seed.ts';
-const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))('otpauth') as typeof import('otpauth');
+const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))(
+  'otpauth',
+) as typeof import('otpauth');
 
 test.use({ storageState: 'e2e/results/state.json', viewport: { width: 1440, height: 900 } });
 const order = (page: Page) => page.locator('main .task .title').allInnerTexts();
@@ -14,11 +16,15 @@ test('a task: add it, rank it by keyboard and by dragging, finish it and take th
   await page.getByRole('dialog').getByRole('button', { name: 'Add task' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
   await expect(page.locator('.task', { hasText: 'Order firewood' })).toBeVisible();
-  const before = await order(page), at = before.findIndex((t) => t.includes('Order firewood')), handles = page.locator('.task .handle');
+  const before = await order(page),
+    at = before.findIndex((t) => t.includes('Order firewood')),
+    handles = page.locator('.task .handle');
   const up = at > 0 ? -1 : 1;
   await handles.nth(at).press(up < 0 ? 'ArrowUp' : 'ArrowDown');
   await expect.poll(async () => (await order(page)).findIndex((t) => t.includes('Order firewood'))).toBe(at + up);
-  const now = await order(page), from = (await handles.nth(0).boundingBox())!, to = (await page.locator('.task').nth(2).boundingBox())!;
+  const now = await order(page),
+    from = (await handles.nth(0).boundingBox())!,
+    to = (await page.locator('.task').nth(2).boundingBox())!;
   await page.mouse.move(from.x + 8, from.y + 8);
   await page.mouse.down();
   await page.mouse.move(to.x + 60, to.y + to.height / 2, { steps: 6 });
@@ -35,7 +41,11 @@ test('a task: add it, rank it by keyboard and by dragging, finish it and take th
 test('a file goes into its project’s folder and opens again', async ({ page }) => {
   await page.goto('/projects');
   await page.getByRole('link', { name: 'Finish the basement' }).click();
-  await page.getByLabel('Choose files').setInputFiles({ name: 'framing-quote.txt', mimeType: 'text/plain', buffer: Buffer.from('Framing: 2,400 dollars') });
+  await page.getByLabel('Choose files').setInputFiles({
+    name: 'framing-quote.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Framing: 2,400 dollars'),
+  });
   const link = page.getByRole('link', { name: /framing-quote/ });
   await expect(link).toBeVisible();
   const answer = await page.request.get((await link.getAttribute('href'))!);
@@ -54,11 +64,18 @@ test('an ID number shows only when asked for', async ({ page }) => {
   await card.getByRole('button', { name: 'Hide' }).click();
   await expect(page.getByText('X12345678')).toHaveCount(0);
 });
-test('an adult joins by invitation, needs a second factor, and can’t reach the owner’s pages', async ({ page, browser }) => {
+test('an adult joins by invitation, needs a second factor, and can’t reach the owner’s pages', async ({
+  page,
+  browser,
+}) => {
   await page.goto('/settings/roles');
   await page.locator('.card', { hasText: 'Sam' }).getByRole('button', { name: 'Invite' }).click();
   const url = await page.getByRole('dialog').locator('.mono').innerText();
-  const other = await browser.newContext({ storageState: { cookies: [], origins: [] }, baseURL: 'http://localhost:8090' }), sam = await other.newPage();
+  const other = await browser.newContext({
+      storageState: { cookies: [], origins: [] },
+      baseURL: 'http://localhost:8090',
+    }),
+    sam = await other.newPage();
   await sam.goto(url);
   await sam.getByLabel('Username').fill('sam');
   await sam.getByLabel('Password').fill('short');
@@ -67,7 +84,21 @@ test('an adult joins by invitation, needs a second factor, and can’t reach the
   await sam.getByLabel('Password').fill('another long enough phrase');
   await sam.getByRole('button', { name: 'Join' }).click();
   await expect(sam.getByRole('heading', { name: 'One more step' })).toBeVisible();
-  expect(await sam.evaluate(async () => (await fetch('/api/actions/home.get', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': (await (await fetch('/api/session')).json()).csrf }, body: '{}' })).status)).toBe(403);
+  expect(
+    await sam.evaluate(
+      async () =>
+        (
+          await fetch('/api/actions/home.get', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-csrf-token': (await (await fetch('/api/session')).json()).csrf,
+            },
+            body: '{}',
+          })
+        ).status,
+    ),
+  ).toBe(403);
   await sam.getByRole('button', { name: 'Set up' }).click();
   const secret = (await sam.getByRole('dialog').locator('p.mono').innerText()).replaceAll(' ', '');
   await sam.getByLabel('The six-digit code it shows').fill(new TOTP({ secret }).generate());
@@ -109,13 +140,15 @@ test('a kid signs in with a PIN on an approved device, and sees only their pages
   await expect(page.getByRole('heading', { name: /Good .*, Ellie/ })).toBeVisible();
   const nav = page.getByRole('navigation', { name: 'Main' }).first();
   await expect(nav.getByRole('link', { name: 'Tasks' })).toBeVisible();
-  for (const hidden of ['Purchases', 'Documents', 'Projects', 'Contacts']) await expect(nav.getByRole('link', { name: hidden })).toHaveCount(0);
+  for (const hidden of ['Purchases', 'Documents', 'Projects', 'Contacts'])
+    await expect(nav.getByRole('link', { name: hidden })).toHaveCount(0);
   // What was open can be read with no connection, until signing out.
   await nav.getByRole('link', { name: 'Trips' }).click();
   await expect(page.getByRole('heading', { name: 'Trips', level: 1 })).toBeVisible();
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
   await page.reload();
-  const trip = page.locator('main a[href^="/trips/"]').first(), name = await trip.innerText();
+  const trip = page.locator('main a[href^="/trips/"]').first(),
+    name = await trip.innerText();
   await page.waitForTimeout(4000);
   await context.setOffline(true);
   await page.reload();
@@ -135,17 +168,41 @@ test('a kid signs in with a PIN on an approved device, and sees only their pages
   await expect(page.getByText('You’re offline.')).toHaveCount(0);
 });
 test('an MCP client connects through the consent page with less than it asked for', async ({ page }) => {
-  const verifier = randomBytes(32).toString('base64url'), back = 'http://127.0.0.1:8099/callback';
-  const { client_id } = await (await page.request.post('/oauth/register', { data: { client_name: 'Test client', redirect_uris: [back], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] } })).json() as { client_id: string };
+  const verifier = randomBytes(32).toString('base64url'),
+    back = 'http://127.0.0.1:8099/callback';
+  const { client_id } = (await (
+    await page.request.post('/oauth/register', {
+      data: {
+        client_name: 'Test client',
+        redirect_uris: [back],
+        token_endpoint_auth_method: 'none',
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+      },
+    })
+  ).json()) as { client_id: string };
   await page.route(`${back}*`, (r) => r.fulfill({ body: 'back' }));
-  await page.goto(`/oauth/authorize?${new URLSearchParams({ client_id, redirect_uri: back, response_type: 'code', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', state: 'xyz', scope: 'tasks:read tasks:write trips:read trips:write', resource: 'http://localhost:8090/mcp' })}`);
+  await page.goto(
+    `/oauth/authorize?${new URLSearchParams({ client_id, redirect_uri: back, response_type: 'code', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', state: 'xyz', scope: 'tasks:read tasks:write trips:read trips:write', resource: 'http://localhost:8090/mcp' })}`,
+  );
   await expect(page.getByRole('heading', { name: 'Connect Test client' })).toBeVisible();
   await page.getByLabel('Trips').selectOption('none');
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.waitForURL(`${back}*`);
   const params = new URL(page.url()).searchParams;
   expect(params.get('state')).toBe('xyz');
-  const token = await (await page.request.post('/oauth/token', { form: { grant_type: 'authorization_code', code: params.get('code')!, client_id, redirect_uri: back, code_verifier: verifier, resource: 'http://localhost:8090/mcp' } })).json() as { access_token: string; scope: string };
+  const token = (await (
+    await page.request.post('/oauth/token', {
+      form: {
+        grant_type: 'authorization_code',
+        code: params.get('code')!,
+        client_id,
+        redirect_uri: back,
+        code_verifier: verifier,
+        resource: 'http://localhost:8090/mcp',
+      },
+    })
+  ).json()) as { access_token: string; scope: string };
   expect(token.access_token).toBeTruthy();
   expect(token.scope).not.toContain('trips');
   await page.goto('/settings/mcp');
@@ -153,17 +210,27 @@ test('an MCP client connects through the consent page with less than it asked fo
 });
 test('typing in a task survives a slow answer, and choosing its repeat again changes nothing', async ({ page }) => {
   await page.goto('/tasks');
-  const { id } = await act(page, 'tasks.create', { title: 'Book the sweep', dueOn: '2027-03-01', repeat: { unit: 'month', every: 3, day: 1 } });
+  const { id } = await act(page, 'tasks.create', {
+    title: 'Book the sweep',
+    dueOn: '2027-03-01',
+    repeat: { unit: 'month', every: 3, day: 1 },
+  });
   await page.goto(`/tasks/${id}`);
   await page.getByLabel('Title').fill('Book the chimney sweep');
-  await page.route('**/api/actions/tasks.get', async (r) => { await new Promise((go) => setTimeout(go, 700)); await r.continue(); });
+  await page.route('**/api/actions/tasks.get', async (r) => {
+    await new Promise((go) => setTimeout(go, 700));
+    await r.continue();
+  });
   await page.locator('#t-notes').click();
   await page.keyboard.type('Ask about the flue');
   await page.waitForTimeout(1500);
   await expect(page.locator('#t-notes')).toHaveValue('Ask about the flue');
   await page.getByRole('button', { name: 'Monthly' }).click();
   await expect.poll(async () => (await act(page, 'tasks.get', { id })).notes).toBe('Ask about the flue');
-  expect(await act(page, 'tasks.get', { id })).toMatchObject({ title: 'Book the chimney sweep', repeatRule: { unit: 'month', every: 3, day: 1 } });
+  expect(await act(page, 'tasks.get', { id })).toMatchObject({
+    title: 'Book the chimney sweep',
+    repeatRule: { unit: 'month', every: 3, day: 1 },
+  });
   await page.getByRole('button', { name: 'Yearly' }).click();
   await page.getByLabel('Due', { exact: true }).fill('2027-05-09');
   await page.getByLabel('Due', { exact: true }).blur();
@@ -173,7 +240,9 @@ test('a file moves to another folder, and an old link to approvals still leads s
   await page.goto('/documents');
   await act(page, 'documents.create_folder', { name: 'Manuals shelf' });
   await page.reload();
-  await page.locator('input[type=file]').setInputFiles({ name: 'mower.txt', mimeType: 'text/plain', buffer: Buffer.from('Mow') });
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'mower.txt', mimeType: 'text/plain', buffer: Buffer.from('Mow') });
   await page.getByRole('button', { name: 'Edit mower.txt' }).click();
   await page.getByRole('button', { name: 'Move to another folder' }).click();
   await page.getByPlaceholder('Search folders by name').fill('Manuals');
@@ -186,18 +255,34 @@ test('a file moves to another folder, and an old link to approvals still leads s
 });
 test('a contact’s photo is cropped to the square chosen, by keyboard', async ({ page }) => {
   const sharp = createRequire(new URL('../server/package.json', import.meta.url))('sharp') as typeof import('sharp');
-  const half = (r: number, b: number) => ({ create: { width: 200, height: 200, channels: 3 as const, background: { r, g: 0, b } } });
+  const half = (r: number, b: number) => ({
+    create: { width: 200, height: 200, channels: 3 as const, background: { r, g: 0, b } },
+  });
   // Red on the left, blue on the right: the middle square is half of each.
-  const picture = await sharp({ create: { width: 400, height: 200, channels: 3, background: { r: 0, g: 0, b: 255 } } }).composite([{ input: await sharp(half(255, 0)).png().toBuffer(), left: 0, top: 0 }]).png().toBuffer();
+  const picture = await sharp({ create: { width: 400, height: 200, channels: 3, background: { r: 0, g: 0, b: 255 } } })
+    .composite([{ input: await sharp(half(255, 0)).png().toBuffer(), left: 0, top: 0 }])
+    .png()
+    .toBuffer();
   await page.goto('/contacts');
-  const { id } = await act(page, 'contacts.create', { name: 'Cropped Carol' }) as { id: string };
+  const { id } = (await act(page, 'contacts.create', { name: 'Cropped Carol' })) as { id: string };
   await page.goto(`/contacts/${id}`);
-  await page.locator('input[type=file][accept^="image"]').setInputFiles({ name: 'carol.png', mimeType: 'image/png', buffer: picture });
+  await page
+    .locator('input[type=file][accept^="image"]')
+    .setInputFiles({ name: 'carol.png', mimeType: 'image/png', buffer: picture });
   const square = page.getByRole('button', { name: /The square to keep/ });
   await square.focus();
   for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowLeft');
   // A failed save keeps the dialog and the square chosen.
-  await page.route('**/api/actions/contacts.set_photo', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Something went wrong.', code: 'INTERNAL' }) }), { times: 1 });
+  await page.route(
+    '**/api/actions/contacts.set_photo',
+    (r) =>
+      r.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Something went wrong.', code: 'INTERNAL' }),
+      }),
+    { times: 1 },
+  );
   await page.getByRole('button', { name: 'Save photo' }).click();
   await expect(page.getByRole('button', { name: 'Save photo' })).toBeEnabled();
   await expect(page.getByRole('dialog', { name: 'Crop the photo' })).toBeVisible();

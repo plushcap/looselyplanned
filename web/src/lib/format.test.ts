@@ -3,7 +3,13 @@ import { dateRange, dueText, fromCents, initials, ordinal, toCents } from './for
 
 describe('format', () => {
   it('reads money without rounding', () => {
-    expect([toCents('1,234.5'), toCents('$0.29'), toCents('.5'), toCents(''), toCents('19.99')]).toEqual([123450, 29, 50, null, 1999]);
+    expect([toCents('1,234.5'), toCents('$0.29'), toCents('.5'), toCents(''), toCents('19.99')]).toEqual([
+      123450,
+      29,
+      50,
+      null,
+      1999,
+    ]);
     for (const bad of ['abc', '1.234', '1,23', '-5', '.']) expect(() => toCents(bad), bad).toThrow();
     expect(fromCents(5)).toBe('0.05');
   });
@@ -14,7 +20,12 @@ describe('format', () => {
     expect(dateRange('2027-03-14', '2027-03-18', '2026-12-19')).toBe('Mar 14–18');
   });
   it('makes initials and ordinals', () => {
-    expect([initials('Dr. Alan Brooks'), initials('Mike and Dana Ruiz'), initials('Josh'), initials('')]).toEqual(['AB', 'MD', 'J', '?']);
+    expect([initials('Dr. Alan Brooks'), initials('Mike and Dana Ruiz'), initials('Josh'), initials('')]).toEqual([
+      'AB',
+      'MD',
+      'J',
+      '?',
+    ]);
     expect([1, 2, 3, 11, 22, 25].map(ordinal)).toEqual(['1st', '2nd', '3rd', '11th', '22nd', '25th']);
   });
 });

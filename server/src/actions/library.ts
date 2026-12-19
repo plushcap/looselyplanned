@@ -17,31 +17,91 @@ import { insertTask } from './tasks.ts';
 
 const owner = z.strictObject({ type: z.enum(['project', 'trip', 'contact', 'purchase', 'person']), id });
 const visibility = z.enum(['everyone', 'adults', 'only_me']);
-const getFolder = async (fid: string) => await db().selectFrom('folders').selectAll().where('id', '=', fid).where('deletedAt', 'is', null).executeTakeFirst() ?? (() => { throw notFound('folder'); })();
-const getDocument = async (did: string) => await db().selectFrom('documents').selectAll().where('id', '=', did).where('deletedAt', 'is', null).executeTakeFirst() ?? (() => { throw notFound('document'); })();
+const getFolder = async (fid: string) =>
+  (await db()
+    .selectFrom('folders')
+    .selectAll()
+    .where('id', '=', fid)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst()) ??
+  (() => {
+    throw notFound('folder');
+  })();
+const getDocument = async (did: string) =>
+  (await db()
+    .selectFrom('documents')
+    .selectAll()
+    .where('id', '=', did)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst()) ??
+  (() => {
+    throw notFound('document');
+  })();
 /** One person's alone: marked so, or in the folder of a private contact. */
-const isPrivate = async (did: string): Promise<boolean> => { const d = await getDocument(did); return d.visibility === 'only_me' || isPrivateFolder(d.folderId); };
-const isAutomatic = (f: Record<string, unknown>): boolean => !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
+const isPrivate = async (did: string): Promise<boolean> => {
+  const d = await getDocument(did);
+  return d.visibility === 'only_me' || isPrivateFolder(d.folderId);
+};
+const isAutomatic = (f: Record<string, unknown>): boolean =>
+  !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
 /** Every file comes through here: the web app's upload and documents.upload alike. */
-export async function addDocument(ctx: Ctx, i: { name: string; bytes: Buffer; kind?: string | undefined; folderId?: string | undefined; for?: z.infer<typeof owner> | undefined; identityDocumentId?: string | undefined; expiresOn?: string | null | undefined; visibility?: 'everyone' | 'adults' | 'only_me' | undefined }): Promise<{ id: string }> {
+export async function addDocument(
+  ctx: Ctx,
+  i: {
+    name: string;
+    bytes: Buffer;
+    kind?: string | undefined;
+    folderId?: string | undefined;
+    for?: z.infer<typeof owner> | undefined;
+    identityDocumentId?: string | undefined;
+    expiresOn?: string | null | undefined;
+    visibility?: 'everyone' | 'adults' | 'only_me' | undefined;
+  },
+): Promise<{ id: string }> {
   if ((i.kind === 'id') !== !!i.identityDocumentId) throw invalid('An ID scan is added to the ID it belongs to.');
   if (i.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     await getId(i.identityDocumentId!);
   } else if (ctx.access.documents !== 'all' && ctx.access.documents !== 'own') throw forbidden();
-  if (ctx.agent && i.for?.type === 'person') throw forbidden('Agents can never add or open a person’s own family files.');
+  if (ctx.agent && i.for?.type === 'person')
+    throw forbidden('Agents can never add or open a person’s own family files.');
   if (i.for) await assertVisible(i.for);
-  const folderId = i.identityDocumentId ? null : i.for ? await ensureFolder(i.for) : i.folderId ? (await getFolder(i.folderId)).id : null;
-  if (folderId && i.folderId && (await getFolder(folderId)).root) throw invalid('Open an item, or one of your own folders, to add a file there.');
+  const folderId = i.identityDocumentId
+    ? null
+    : i.for
+      ? await ensureFolder(i.for)
+      : i.folderId
+        ? (await getFolder(i.folderId)).id
+        : null;
+  if (folderId && i.folderId && (await getFolder(folderId)).root)
+    throw invalid('Open an item, or one of your own folders, to add a file there.');
   const { bytes, mime } = await prepareUpload(i.bytes);
-  const documentId = randomUUID(), { storageKey, key } = await store(bytes);
+  const documentId = randomUUID(),
+    { storageKey, key } = await store(bytes);
   onRollback(() => discard(storageKey));
-  await db().insertInto('documents').values({ id: documentId, folderId, identityDocumentId: i.identityDocumentId ?? null, name: i.name, kind: i.kind ?? 'other', mime, sizeBytes: bytes.length, storageKey, keySealed: seal(key, `documents.key:${documentId}`),
-    expiresOn: i.expiresOn ?? null, visibility: i.kind === 'id' ? 'person_and_adults' : i.visibility ?? 'everyone' }).execute();
+  await db()
+    .insertInto('documents')
+    .values({
+      id: documentId,
+      folderId,
+      identityDocumentId: i.identityDocumentId ?? null,
+      name: i.name,
+      kind: i.kind ?? 'other',
+      mime,
+      sizeBytes: bytes.length,
+      storageKey,
+      keySealed: seal(key, `documents.key:${documentId}`),
+      expiresOn: i.expiresOn ?? null,
+      visibility: i.kind === 'id' ? 'person_and_adults' : (i.visibility ?? 'everyone'),
+    })
+    .execute();
   return { id: documentId };
 }
-export async function readDocument(ctx: Ctx, documentId: string): Promise<{ name: string; mime: string; bytes: Buffer }> {
+export async function readDocument(
+  ctx: Ctx,
+  documentId: string,
+): Promise<{ name: string; mime: string; bytes: Buffer }> {
   const d = await getDocument(documentId);
   if (d.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
@@ -49,62 +109,200 @@ export async function readDocument(ctx: Ctx, documentId: string): Promise<{ name
     if (!recentlyReauthenticated(ctx)) throw reauthRequired();
     await audit('id.scan_opened', ctx, { documentId });
   }
-  return { name: d.name, mime: d.mime, bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)) };
+  return {
+    name: d.name,
+    mime: d.mime,
+    bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)),
+  };
 }
 
 export const documents = {
   'documents.folder': action({
-    summary: 'See a folder: its folders and files. Leave the id out for the top', area: 'documents', effect: 'read', mcp: 'open', input: z.strictObject({ id: id.optional() }),
+    summary: 'See a folder: its folders and files. Leave the id out for the top',
+    area: 'documents',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional() }),
     run: async (_ctx, i) => {
       const folder = i.id ? await getFolder(i.id) : null;
-      const folders = await db().selectFrom('folders as f').select(['f.id', 'f.name', 'f.root', 'f.projectId', 'f.tripId', 'f.contactId', 'f.purchaseId', 'f.memberId', 'f.createdAt',
-        (eb) => eb.selectFrom('documents as d').select((e) => e.fn.countAll<number>().as('n')).whereRef('d.folderId', '=', 'f.id').where('d.deletedAt', 'is', null).as('files'),
-        (eb) => eb.selectFrom('folders as s').select((e) => e.fn.countAll<number>().as('n')).whereRef('s.parentId', '=', 'f.id').where('s.deletedAt', 'is', null).as('folders')])
-        .where('f.deletedAt', 'is', null).where('f.parentId', folder ? '=' : 'is', folder?.id ?? null).orderBy('f.root', (o) => o.asc().nullsLast()).orderBy('f.name', 'desc').execute();
-      const files = await db().selectFrom('documents as d').leftJoin('members as m', 'm.id', 'd.createdBy').select(['d.id', 'd.name', 'd.kind', 'd.mime', 'd.sizeBytes', 'd.expiresOn', 'd.visibility', 'd.createdAt', 'm.name as addedBy'])
-        .where('d.deletedAt', 'is', null).where('d.identityDocumentId', 'is', null).where('d.folderId', folder ? '=' : 'is', folder?.id ?? null).orderBy('d.createdAt', 'desc').execute();
+      const folders = await db()
+        .selectFrom('folders as f')
+        .select([
+          'f.id',
+          'f.name',
+          'f.root',
+          'f.projectId',
+          'f.tripId',
+          'f.contactId',
+          'f.purchaseId',
+          'f.memberId',
+          'f.createdAt',
+          (eb) =>
+            eb
+              .selectFrom('documents as d')
+              .select((e) => e.fn.countAll<number>().as('n'))
+              .whereRef('d.folderId', '=', 'f.id')
+              .where('d.deletedAt', 'is', null)
+              .as('files'),
+          (eb) =>
+            eb
+              .selectFrom('folders as s')
+              .select((e) => e.fn.countAll<number>().as('n'))
+              .whereRef('s.parentId', '=', 'f.id')
+              .where('s.deletedAt', 'is', null)
+              .as('folders'),
+        ])
+        .where('f.deletedAt', 'is', null)
+        .where('f.parentId', folder ? '=' : 'is', folder?.id ?? null)
+        .orderBy('f.root', (o) => o.asc().nullsLast())
+        .orderBy('f.name', 'desc')
+        .execute();
+      const files = await db()
+        .selectFrom('documents as d')
+        .leftJoin('members as m', 'm.id', 'd.createdBy')
+        .select([
+          'd.id',
+          'd.name',
+          'd.kind',
+          'd.mime',
+          'd.sizeBytes',
+          'd.expiresOn',
+          'd.visibility',
+          'd.createdAt',
+          'm.name as addedBy',
+        ])
+        .where('d.deletedAt', 'is', null)
+        .where('d.identityDocumentId', 'is', null)
+        .where('d.folderId', folder ? '=' : 'is', folder?.id ?? null)
+        .orderBy('d.createdAt', 'desc')
+        .execute();
       const path: { id: string; name: string }[] = [];
-      for (let at = folder?.parentId ?? null, n = 0; at && n < 20; n++) { const f = await getFolder(at); path.unshift({ id: f.id, name: f.name }); at = f.parentId; }
-      return { folder: folder && { id: folder.id, name: folder.name, root: folder.root, automatic: isAutomatic(folder), projectId: folder.projectId, tripId: folder.tripId, contactId: folder.contactId, purchaseId: folder.purchaseId, memberId: folder.memberId }, path, folders: folders.map((f) => ({ ...f, files: Number(f.files), folders: Number(f.folders) })), files };
+      for (let at = folder?.parentId ?? null, n = 0; at && n < 20; n++) {
+        const f = await getFolder(at);
+        path.unshift({ id: f.id, name: f.name });
+        at = f.parentId;
+      }
+      return {
+        folder: folder && {
+          id: folder.id,
+          name: folder.name,
+          root: folder.root,
+          automatic: isAutomatic(folder),
+          projectId: folder.projectId,
+          tripId: folder.tripId,
+          contactId: folder.contactId,
+          purchaseId: folder.purchaseId,
+          memberId: folder.memberId,
+        },
+        path,
+        folders: folders.map((f) => ({ ...f, files: Number(f.files), folders: Number(f.folders) })),
+        files,
+      };
     },
   }),
   'documents.search': action({
-    summary: 'Search files and folders by name', area: 'documents', effect: 'read', mcp: 'open', input: z.strictObject({ search: text(200), ...page }),
+    summary: 'Search files and folders by name',
+    area: 'documents',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ search: text(200), ...page }),
     run: async (_ctx, i) => ({
-      files: await db().selectFrom('documents').select(['id', 'name', 'kind', 'mime', 'sizeBytes', 'folderId', 'createdAt', 'expiresOn']).where('deletedAt', 'is', null).where('identityDocumentId', 'is', null).where('name', 'ilike', like(i.search)).orderBy('createdAt', 'desc').limit(i.limit).offset(i.offset).execute(),
-      folders: await db().selectFrom('folders').select(['id', 'name']).where('deletedAt', 'is', null).where('root', 'is', null).where('name', 'ilike', like(i.search)).orderBy('name', 'desc').limit(50).execute(),
+      files: await db()
+        .selectFrom('documents')
+        .select(['id', 'name', 'kind', 'mime', 'sizeBytes', 'folderId', 'createdAt', 'expiresOn'])
+        .where('deletedAt', 'is', null)
+        .where('identityDocumentId', 'is', null)
+        .where('name', 'ilike', like(i.search))
+        .orderBy('createdAt', 'desc')
+        .limit(i.limit)
+        .offset(i.offset)
+        .execute(),
+      folders: await db()
+        .selectFrom('folders')
+        .select(['id', 'name'])
+        .where('deletedAt', 'is', null)
+        .where('root', 'is', null)
+        .where('name', 'ilike', like(i.search))
+        .orderBy('name', 'desc')
+        .limit(50)
+        .execute(),
     }),
   }),
   'documents.upload': action({
-    summary: 'Add a file to an item or a folder. An item’s folder is made for it', area: 'documents', effect: 'write', mcp: 'open',
-    input: z.strictObject({ name: name(200), contentBase64: z.base64().max(14_000_000), kind: z.enum(['receipt', 'warranty', 'manual', 'photo', 'other']).default('other'), for: owner.optional(), folderId: id.optional(), expiresOn: date.optional(), visibility: visibility.optional() }),
-    ownOnly: async (_ctx, i) => i.visibility === 'only_me' || await isPrivateFolder(i.folderId ?? null) || (i.for?.type === 'contact' && (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())?.visibility === 'only_me'),
+    summary: 'Add a file to an item or a folder. An item’s folder is made for it',
+    area: 'documents',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      name: name(200),
+      contentBase64: z.base64().max(14_000_000),
+      kind: z.enum(['receipt', 'warranty', 'manual', 'photo', 'other']).default('other'),
+      for: owner.optional(),
+      folderId: id.optional(),
+      expiresOn: date.optional(),
+      visibility: visibility.optional(),
+    }),
+    ownOnly: async (_ctx, i) =>
+      i.visibility === 'only_me' ||
+      (await isPrivateFolder(i.folderId ?? null)) ||
+      (i.for?.type === 'contact' &&
+        (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())
+          ?.visibility === 'only_me'),
     run: (ctx, { contentBase64, ...i }) => addDocument(ctx, { ...i, bytes: Buffer.from(contentBase64, 'base64') }),
   }),
   'documents.download': action({
-    summary: 'Read a file (up to 10 MB)', area: 'documents', effect: 'read', mcp: 'open', input: byId,
+    summary: 'Read a file (up to 10 MB)',
+    area: 'documents',
+    effect: 'read',
+    mcp: 'open',
+    input: byId,
     run: async (ctx, i) => {
-      if ((await getDocument(i.id)).sizeBytes > 10 * 1024 * 1024) throw invalid('That file is too large to read this way. Open it in the app.');
+      if ((await getDocument(i.id)).sizeBytes > 10 * 1024 * 1024)
+        throw invalid('That file is too large to read this way. Open it in the app.');
       const d = await readDocument(ctx, i.id);
       return { name: d.name, mime: d.mime, contentBase64: d.bytes.toString('base64') };
     },
   }),
   'documents.update': action({
-    summary: 'Rename, move or re-label a file', area: 'documents', effect: 'write', mcp: 'open', input: z.strictObject({ id, name: name(200).optional(), kind: z.enum(['receipt', 'warranty', 'manual', 'photo', 'other']).optional(), folderId: id.nullable().optional(), expiresOn: date.nullable().optional(), visibility: visibility.optional() }),
+    summary: 'Rename, move or re-label a file',
+    area: 'documents',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      id,
+      name: name(200).optional(),
+      kind: z.enum(['receipt', 'warranty', 'manual', 'photo', 'other']).optional(),
+      folderId: id.nullable().optional(),
+      expiresOn: date.nullable().optional(),
+      visibility: visibility.optional(),
+    }),
     ownOnly: (_ctx, i) => isPrivate(i.id),
     // Moving a file out of a private folder shares it as much as changing who sees it.
-    consent: async (ctx, i) => (asksToShare(ctx) && ((i.visibility && i.visibility !== 'only_me') || (i.folderId !== undefined && (await getDocument(i.id)).visibility !== 'only_me')) && await isPrivate(i.id) ? 'person' : null),
+    consent: async (ctx, i) =>
+      asksToShare(ctx) &&
+      ((i.visibility && i.visibility !== 'only_me') ||
+        (i.folderId !== undefined && (await getDocument(i.id)).visibility !== 'only_me')) &&
+      (await isPrivate(i.id))
+        ? 'person'
+        : null,
     run: async (ctx, { id: did, ...i }) => {
       const d = await getDocument(did);
       if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
-      if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId) throw forbidden('Only the person who added this file can make it private.');
-      if (i.folderId && (await getFolder(i.folderId)).root) throw invalid('Open an item, or one of your own folders, to add a file there.');
+      if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId)
+        throw forbidden('Only the person who added this file can make it private.');
+      if (i.folderId && (await getFolder(i.folderId)).root)
+        throw invalid('Open an item, or one of your own folders, to add a file there.');
       const set = given(i);
       if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
     },
   }),
   'documents.delete': action({
-    summary: 'Delete a file', area: 'documents', effect: 'delete', mcp: 'open', input: byId, ownOnly: (_ctx, i) => isPrivate(i.id),
+    summary: 'Delete a file',
+    area: 'documents',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: (_ctx, i) => isPrivate(i.id),
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');
@@ -113,22 +311,49 @@ export const documents = {
     },
   }),
   'documents.create_folder': action({
-    summary: 'Add a folder', area: 'documents', effect: 'write', mcp: 'open', input: z.strictObject({ name: name(200), parentId: id.optional() }),
+    summary: 'Add a folder',
+    area: 'documents',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ name: name(200), parentId: id.optional() }),
     run: async (_ctx, i) => {
-      if (i.parentId && (await getFolder(i.parentId)).root && (await getFolder(i.parentId)).root !== 'family') throw invalid('Folders here are made automatically.');
-      return db().insertInto('folders').values({ name: i.name, parentId: i.parentId ?? null }).returning('id').executeTakeFirstOrThrow();
+      if (i.parentId && (await getFolder(i.parentId)).root && (await getFolder(i.parentId)).root !== 'family')
+        throw invalid('Folders here are made automatically.');
+      return db()
+        .insertInto('folders')
+        .values({ name: i.name, parentId: i.parentId ?? null })
+        .returning('id')
+        .executeTakeFirstOrThrow();
     },
   }),
   'documents.rename_folder': action({
-    summary: 'Rename a folder', area: 'documents', effect: 'write', mcp: 'open', input: z.strictObject({ id, name: name(200) }),
-    run: async (_ctx, i) => { if (isAutomatic(await getFolder(i.id))) throw invalid('This folder is named after its item. Rename the item instead.'); await db().updateTable('folders').set({ name: i.name }).where('id', '=', i.id).execute(); },
+    summary: 'Rename a folder',
+    area: 'documents',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, name: name(200) }),
+    run: async (_ctx, i) => {
+      if (isAutomatic(await getFolder(i.id)))
+        throw invalid('This folder is named after its item. Rename the item instead.');
+      await db().updateTable('folders').set({ name: i.name }).where('id', '=', i.id).execute();
+    },
   }),
   'documents.delete_folder': action({
-    summary: 'Delete an empty folder', area: 'documents', effect: 'delete', mcp: 'open', input: byId,
+    summary: 'Delete an empty folder',
+    area: 'documents',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
     run: async (_ctx, i) => {
       if (isAutomatic(await getFolder(i.id))) throw invalid('This folder belongs to an item.');
       // Seen as the whole household, so a file hidden from this person still counts.
-      const { rows } = await elevate('system', () => sql<{ used: boolean }>`select exists (select 1 from documents where folder_id = ${i.id} and deleted_at is null) or exists (select 1 from folders where parent_id = ${i.id} and deleted_at is null) as used`.execute(db()));
+      const { rows } = await elevate('system', () =>
+        sql<{
+          used: boolean;
+        }>`select exists (select 1 from documents where folder_id = ${i.id} and deleted_at is null) or exists (select 1 from folders where parent_id = ${i.id} and deleted_at is null) as used`.execute(
+          db(),
+        ),
+      );
       if (rows[0]?.used) throw conflict('Move or delete what is in this folder first.');
       await db().updateTable('folders').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
@@ -139,87 +364,269 @@ export const documents = {
 const s = text(200).optional();
 /** What each ID's form holds besides its number and dates. Sealed as one. */
 export const ID_FIELDS = {
-  passport: z.strictObject({ form: z.enum(['book', 'card']).optional(), surname: s, givenNames: s, country: s, nationality: s, dateOfBirth: date.optional(), placeOfBirth: s, authority: s }),
+  passport: z.strictObject({
+    form: z.enum(['book', 'card']).optional(),
+    surname: s,
+    givenNames: s,
+    country: s,
+    nationality: s,
+    dateOfBirth: date.optional(),
+    placeOfBirth: s,
+    authority: s,
+  }),
   global_entry: z.strictObject({ linkedPassportId: id.optional() }),
-  drivers_license: z.strictObject({ state: s, class: s, realId: z.boolean().optional(), permit: z.boolean().optional() }),
+  drivers_license: z.strictObject({
+    state: s,
+    class: s,
+    realId: z.boolean().optional(),
+    permit: z.boolean().optional(),
+  }),
   social_security: z.strictObject({ nameOnCard: s }),
   state_id: z.strictObject({ state: s, realId: z.boolean().optional() }),
   other: z.strictObject({ label: s, issuer: s }),
 } satisfies Record<IdType, z.ZodObject>;
 const idType = z.enum(Object.keys(ID_TYPES) as [IdType, ...IdType[]]);
 const ONLY_HOLDER = 'Only the person an ID belongs to can keep it to themselves.';
-const idFields = { number: text(40).nullable(), fields: z.record(z.string(), z.unknown()), issuedOn: date.nullable(), expiresOn: date.nullable(), remindMonthsBefore: z.number().int().min(0).max(24).nullable(), visibility: z.enum(['adults', 'person_and_adults', 'only_me']) };
-const getId = async (iid: string) => await db().selectFrom('identityDocuments').selectAll().where('id', '=', iid).where('deletedAt', 'is', null).executeTakeFirst() ?? (() => { throw notFound('ID'); })();
-const ctxOf = { number: (i: string) => `identity_documents.number:${i}`, fields: (i: string) => `identity_documents.fields:${i}` };
+const idFields = {
+  number: text(40).nullable(),
+  fields: z.record(z.string(), z.unknown()),
+  issuedOn: date.nullable(),
+  expiresOn: date.nullable(),
+  remindMonthsBefore: z.number().int().min(0).max(24).nullable(),
+  visibility: z.enum(['adults', 'person_and_adults', 'only_me']),
+};
+const getId = async (iid: string) =>
+  (await db()
+    .selectFrom('identityDocuments')
+    .selectAll()
+    .where('id', '=', iid)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst()) ??
+  (() => {
+    throw notFound('ID');
+  })();
+const ctxOf = {
+  number: (i: string) => `identity_documents.number:${i}`,
+  fields: (i: string) => `identity_documents.fields:${i}`,
+};
 const sealFields = (type: string, iid: string, fields: unknown): string => {
   const parsed = ID_FIELDS[type as IdType].safeParse(fields);
-  if (!parsed.success) throw invalid(`Check ${parsed.error.issues[0]!.path.join('.') || 'the details'}: ${parsed.error.issues[0]!.message}`);
+  if (!parsed.success)
+    throw invalid(
+      `Check ${parsed.error.issues[0]!.path.join('.') || 'the details'}: ${parsed.error.issues[0]!.message}`,
+    );
   return seal(JSON.stringify(parsed.data), ctxOf.fields(iid));
 };
 const sealNumber = (iid: string, number: string | null | undefined) => {
   const clean = number?.trim();
   // Four characters of a very short number would be most of it.
-  return clean ? { numberSealed: seal(clean, ctxOf.number(iid)), numberLast4: clean.length >= 7 ? clean.slice(-4) : null } : { numberSealed: null, numberLast4: null };
+  return clean
+    ? { numberSealed: seal(clean, ctxOf.number(iid)), numberLast4: clean.length >= 7 ? clean.slice(-4) : null }
+    : { numberSealed: null, numberLast4: null };
 };
 /** What anyone may read of IDs. For an agent: type, holder and expiry, and for Social Security only that it exists. */
 export async function listIds(ctx: Ctx, memberId?: string) {
   const now = await today();
-  const rows = await db().selectFrom('identityDocuments as i').innerJoin('members as m', 'm.id', 'i.memberId').leftJoin('tasks as t', (j) => j.onRef('t.id', '=', 'i.renewalTaskId').on('t.deletedAt', 'is', null).on('t.completedAt', 'is', null)).select(['i.id', 'i.type', 'i.memberId', 'm.name as holder', 'i.expiresOn', 'i.issuedOn', 'i.numberSealed', 'i.fieldsSealed', 'i.numberLast4', 'i.visibility', 't.id as renewalTaskId', 'i.remindMonthsBefore'])
-    .where('i.deletedAt', 'is', null).where('m.deletedAt', 'is', null).$if(!!memberId, (q) => q.where('i.memberId', '=', memberId!)).orderBy('m.name').orderBy('i.type').execute();
-  return rows.map(({ numberLast4, numberSealed, fieldsSealed, issuedOn, visibility: v, renewalTaskId, remindMonthsBefore, ...r }) => {
-    const label = ID_TYPES[r.type as IdType];
-    if (ctx.agent) return r.type === 'social_security' ? { type: r.type, label, memberId: r.memberId, holder: r.holder } : { ...r, label };
-    // Two 'Other' IDs are told apart by the name they were given.
-    const named = r.type === 'other' && fieldsSealed ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(r.id)).toString()) as { label?: string }).label : undefined;
-    return { ...r, label: named || label, hasNumber: !!numberSealed, issuedOn, visibility: v, renewalTaskId, remindMonthsBefore, last4: numberLast4, daysLeft: r.expiresOn ? daysBetween(now, r.expiresOn) : null };
-  });
+  const rows = await db()
+    .selectFrom('identityDocuments as i')
+    .innerJoin('members as m', 'm.id', 'i.memberId')
+    .leftJoin('tasks as t', (j) =>
+      j.onRef('t.id', '=', 'i.renewalTaskId').on('t.deletedAt', 'is', null).on('t.completedAt', 'is', null),
+    )
+    .select([
+      'i.id',
+      'i.type',
+      'i.memberId',
+      'm.name as holder',
+      'i.expiresOn',
+      'i.issuedOn',
+      'i.numberSealed',
+      'i.fieldsSealed',
+      'i.numberLast4',
+      'i.visibility',
+      't.id as renewalTaskId',
+      'i.remindMonthsBefore',
+    ])
+    .where('i.deletedAt', 'is', null)
+    .where('m.deletedAt', 'is', null)
+    .$if(!!memberId, (q) => q.where('i.memberId', '=', memberId!))
+    .orderBy('m.name')
+    .orderBy('i.type')
+    .execute();
+  return rows.map(
+    ({ numberLast4, numberSealed, fieldsSealed, issuedOn, visibility: v, renewalTaskId, remindMonthsBefore, ...r }) => {
+      const label = ID_TYPES[r.type as IdType];
+      if (ctx.agent)
+        return r.type === 'social_security'
+          ? { type: r.type, label, memberId: r.memberId, holder: r.holder }
+          : { ...r, label };
+      // Two 'Other' IDs are told apart by the name they were given.
+      const named =
+        r.type === 'other' && fieldsSealed
+          ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(r.id)).toString()) as { label?: string }).label
+          : undefined;
+      return {
+        ...r,
+        label: named || label,
+        hasNumber: !!numberSealed,
+        issuedOn,
+        visibility: v,
+        renewalTaskId,
+        remindMonthsBefore,
+        last4: numberLast4,
+        daysLeft: r.expiresOn ? daysBetween(now, r.expiresOn) : null,
+      };
+    },
+  );
 }
-const profileFields = { name: name(60), legalName: text(200).nullable(), birthDate: date.nullable(), phone: text(40).nullable(), schoolOrWork: text(200).nullable(), allergies: text(1000).nullable(), emergencyContact: text(300).nullable(), tint: z.number().int().min(0).max(4) };
-const getMember = async (mid: string) => await db().selectFrom('members').selectAll().where('id', '=', mid).where('deletedAt', 'is', null).executeTakeFirst() ?? (() => { throw notFound('person'); })();
-const seesProfile = (ctx: Ctx, memberId: string): void => { if (ctx.access.family !== 'all' && ctx.access.family !== 'view' && (memberId !== ctx.memberId || (ctx.agent && ctx.access.family === 'none'))) throw forbidden(); };
+const profileFields = {
+  name: name(60),
+  legalName: text(200).nullable(),
+  birthDate: date.nullable(),
+  phone: text(40).nullable(),
+  schoolOrWork: text(200).nullable(),
+  allergies: text(1000).nullable(),
+  emergencyContact: text(300).nullable(),
+  tint: z.number().int().min(0).max(4),
+};
+const getMember = async (mid: string) =>
+  (await db()
+    .selectFrom('members')
+    .selectAll()
+    .where('id', '=', mid)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst()) ??
+  (() => {
+    throw notFound('person');
+  })();
+const seesProfile = (ctx: Ctx, memberId: string): void => {
+  if (
+    ctx.access.family !== 'all' &&
+    ctx.access.family !== 'view' &&
+    (memberId !== ctx.memberId || (ctx.agent && ctx.access.family === 'none'))
+  )
+    throw forbidden();
+};
 export const family = {
   'family.list': action({
-    summary: 'The people in the household', area: null, effect: 'read', mcp: 'open', input: z.strictObject({}),
+    summary: 'The people in the household',
+    area: null,
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({}),
     run: async (ctx) => {
-      const people = await db().selectFrom('members as m').leftJoin('agents as a', 'a.memberId', 'm.id').select(['m.id', 'm.name', 'm.role', 'm.tint', 'a.name as agentName']).where('m.deletedAt', 'is', null).orderBy('m.role').orderBy('m.createdAt').execute();
+      const people = await db()
+        .selectFrom('members as m')
+        .leftJoin('agents as a', 'a.memberId', 'm.id')
+        .select(['m.id', 'm.name', 'm.role', 'm.tint', 'a.name as agentName'])
+        .where('m.deletedAt', 'is', null)
+        .orderBy('m.role')
+        .orderBy('m.createdAt')
+        .execute();
       // An agent without Family gets names to assign tasks to, and no more.
-      return ctx.agent && ctx.access.family === 'none' ? people.map(({ id: pid, name: n, tint }) => ({ id: pid, name: n, tint, role: null, agentName: null })) : people;
+      return ctx.agent && ctx.access.family === 'none'
+        ? people.map(({ id: pid, name: n, tint }) => ({ id: pid, name: n, tint, role: null, agentName: null }))
+        : people;
     },
   }),
   'family.get': action({
-    summary: 'See a person’s profile, IDs and linked tasks', area: null, effect: 'read', mcp: 'open', input: byId,
+    summary: 'See a person’s profile, IDs and linked tasks',
+    area: null,
+    effect: 'read',
+    mcp: 'open',
+    input: byId,
     run: async (ctx, i) => {
       seesProfile(ctx, i.id);
       const m = await getMember(i.id);
       const p = await db().selectFrom('memberProfiles').selectAll().where('memberId', '=', m.id).executeTakeFirst();
-      const agent = await db().selectFrom('agents').select(['name', 'enabled']).where('memberId', '=', m.id).executeTakeFirst();
-      const folder = ctx.access.documents === 'none' ? null : await db().selectFrom('folders').select(['id', 'name']).where('memberId', '=', m.id).where('deletedAt', 'is', null).executeTakeFirst();
-      return { id: m.id, name: m.name, role: m.role, tint: m.tint, legalName: p?.legalName ?? null, birthDate: p?.birthDate ?? null, phone: p?.phone ?? null, schoolOrWork: p?.schoolOrWork ?? null, allergies: p?.allergies ?? null, emergencyContact: p?.emergencyContact ?? null, agent: agent ?? null, ids: ctx.access.family === 'none' ? [] : await listIds(ctx, m.id), tasks: await allTasksOf(ctx, 'person', m.id), folder: folder ?? null };
+      const agent = await db()
+        .selectFrom('agents')
+        .select(['name', 'enabled'])
+        .where('memberId', '=', m.id)
+        .executeTakeFirst();
+      const folder =
+        ctx.access.documents === 'none'
+          ? null
+          : await db()
+              .selectFrom('folders')
+              .select(['id', 'name'])
+              .where('memberId', '=', m.id)
+              .where('deletedAt', 'is', null)
+              .executeTakeFirst();
+      return {
+        id: m.id,
+        name: m.name,
+        role: m.role,
+        tint: m.tint,
+        legalName: p?.legalName ?? null,
+        birthDate: p?.birthDate ?? null,
+        phone: p?.phone ?? null,
+        schoolOrWork: p?.schoolOrWork ?? null,
+        allergies: p?.allergies ?? null,
+        emergencyContact: p?.emergencyContact ?? null,
+        agent: agent ?? null,
+        ids: ctx.access.family === 'none' ? [] : await listIds(ctx, m.id),
+        tasks: await allTasksOf(ctx, 'person', m.id),
+        folder: folder ?? null,
+      };
     },
   }),
   'family.update_profile': action({
-    summary: 'Change a person’s profile', area: null, effect: 'write', mcp: 'open', input: z.strictObject({ id, ...z.strictObject(profileFields).partial().shape }), ownOnly: (ctx, i) => i.id === ctx.memberId,
+    summary: 'Change a person’s profile',
+    area: null,
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, ...z.strictObject(profileFields).partial().shape }),
+    ownOnly: (ctx, i) => i.id === ctx.memberId,
     run: async (ctx, { id: mid, name: newName, tint, ...i }) => {
       requireWriteScope(ctx, 'family');
       if (ctx.access.family !== 'all' && !(mid === ctx.memberId && ctx.access.family === 'own')) throw forbidden();
       await getMember(mid);
-      const shown = given({ name: newName, tint }), set = given(i);
+      const shown = given({ name: newName, tint }),
+        set = given(i);
       if (Object.keys(shown).length) await db().updateTable('members').set(shown).where('id', '=', mid).execute();
-      if (Object.keys(set).length) await db().insertInto('memberProfiles').values({ memberId: mid, ...set }).onConflict((oc) => oc.column('memberId').doUpdateSet(set)).execute();
+      if (Object.keys(set).length)
+        await db()
+          .insertInto('memberProfiles')
+          .values({ memberId: mid, ...set })
+          .onConflict((oc) => oc.column('memberId').doUpdateSet(set))
+          .execute();
     },
   }),
   'family.list_ids': action({
-    summary: 'List IDs and when they expire', area: 'family', effect: 'read', mcp: 'open', input: z.strictObject({ memberId: id.optional() }),
+    summary: 'List IDs and when they expire',
+    area: 'family',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ memberId: id.optional() }),
     run: (ctx, i) => listIds(ctx, i.memberId),
   }),
   'family.create_renewal_task': action({
-    summary: 'Add the task to renew an ID, linked to its holder', area: 'family', effect: 'write', mcp: 'open', input: z.strictObject({ id, assigneeId: id.optional() }),
+    summary: 'Add the task to renew an ID, linked to its holder',
+    area: 'family',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, assigneeId: id.optional() }),
     run: async (ctx, i) => {
       const d = await getId(i.id);
       if (ctx.agent && d.type === 'social_security') throw forbidden('Agents can never use Social Security records.');
-      if (d.renewalTaskId && await db().selectFrom('tasks').select('id').where('id', '=', d.renewalTaskId).where('deletedAt', 'is', null).where('completedAt', 'is', null).executeTakeFirst()) throw conflict('There is already a task to renew this.');
+      if (
+        d.renewalTaskId &&
+        (await db()
+          .selectFrom('tasks')
+          .select('id')
+          .where('id', '=', d.renewalTaskId)
+          .where('deletedAt', 'is', null)
+          .where('completedAt', 'is', null)
+          .executeTakeFirst())
+      )
+        throw conflict('There is already a task to renew this.');
       const holder = await getMember(d.memberId);
-      const taskId = await insertTask({ title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`, assigneeId: i.assigneeId ?? ctx.memberId, dueOn: d.expiresOn ? addMonths(d.expiresOn as unknown as string, -(d.remindMonthsBefore ?? 2)) : null });
+      const taskId = await insertTask({
+        title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`,
+        assigneeId: i.assigneeId ?? ctx.memberId,
+        dueOn: d.expiresOn ? addMonths(d.expiresOn as unknown as string, -(d.remindMonthsBefore ?? 2)) : null,
+      });
       await linkTask(taskId, { type: 'person', id: holder.id });
       await db().updateTable('identityDocuments').set({ renewalTaskId: taskId }).where('id', '=', d.id).execute();
       return { id: taskId };
@@ -227,49 +634,110 @@ export const family = {
   }),
   // The rest of IDs is the app's alone: numbers, details and scans never pass through MCP.
   'ids.get': action({
-    summary: 'See an ID’s details, with its number masked', area: 'family', effect: 'read', mcp: 'app_only', input: byId,
+    summary: 'See an ID’s details, with its number masked',
+    area: 'family',
+    effect: 'read',
+    mcp: 'app_only',
+    input: byId,
     run: async (_ctx, i) => {
       const { numberSealed, fieldsSealed, ...d } = await getId(i.id);
-      const { placeOfBirth, ...rest } = fieldsSealed ? JSON.parse(openSealed(fieldsSealed, ctxOf.fields(d.id)).toString()) as Record<string, unknown> : {} as Record<string, unknown>;
-      const scans = await db().selectFrom('documents').select(['id', 'name', 'mime', 'sizeBytes', 'createdAt']).where('identityDocumentId', '=', d.id).where('deletedAt', 'is', null).execute();
-      return { ...d, label: ID_TYPES[d.type as IdType], hasNumber: !!numberSealed, fields: { ...rest, ...(placeOfBirth ? { placeOfBirth } : {}) }, scans };
+      const { placeOfBirth, ...rest } = fieldsSealed
+        ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(d.id)).toString()) as Record<string, unknown>)
+        : ({} as Record<string, unknown>);
+      const scans = await db()
+        .selectFrom('documents')
+        .select(['id', 'name', 'mime', 'sizeBytes', 'createdAt'])
+        .where('identityDocumentId', '=', d.id)
+        .where('deletedAt', 'is', null)
+        .execute();
+      return {
+        ...d,
+        label: ID_TYPES[d.type as IdType],
+        hasNumber: !!numberSealed,
+        fields: { ...rest, ...(placeOfBirth ? { placeOfBirth } : {}) },
+        scans,
+      };
     },
   }),
   'ids.create': action({
-    summary: 'Add an ID', area: 'family', effect: 'write', mcp: 'app_only', input: z.strictObject({ memberId: id, type: idType, ...z.strictObject(idFields).partial().shape }),
+    summary: 'Add an ID',
+    area: 'family',
+    effect: 'write',
+    mcp: 'app_only',
+    input: z.strictObject({ memberId: id, type: idType, ...z.strictObject(idFields).partial().shape }),
     run: async (ctx, i) => {
       if (ctx.access.family !== 'all' && i.memberId !== ctx.memberId) throw forbidden();
       if (i.visibility === 'only_me' && i.memberId !== ctx.memberId) throw invalid(ONLY_HOLDER);
       await getMember(i.memberId);
       const iid = randomUUID();
-      await db().insertInto('identityDocuments').values({ id: iid, memberId: i.memberId, type: i.type, ...sealNumber(iid, i.number), fieldsSealed: sealFields(i.type, iid, i.fields ?? {}), issuedOn: i.issuedOn ?? null,
-        expiresOn: i.type === 'social_security' ? null : i.expiresOn ?? null, remindMonthsBefore: i.remindMonthsBefore === undefined ? (i.type === 'passport' ? 9 : i.type === 'social_security' ? null : 2) : i.remindMonthsBefore, visibility: i.visibility ?? 'person_and_adults' }).execute();
+      await db()
+        .insertInto('identityDocuments')
+        .values({
+          id: iid,
+          memberId: i.memberId,
+          type: i.type,
+          ...sealNumber(iid, i.number),
+          fieldsSealed: sealFields(i.type, iid, i.fields ?? {}),
+          issuedOn: i.issuedOn ?? null,
+          expiresOn: i.type === 'social_security' ? null : (i.expiresOn ?? null),
+          remindMonthsBefore:
+            i.remindMonthsBefore === undefined
+              ? i.type === 'passport'
+                ? 9
+                : i.type === 'social_security'
+                  ? null
+                  : 2
+              : i.remindMonthsBefore,
+          visibility: i.visibility ?? 'person_and_adults',
+        })
+        .execute();
       await audit('id.added', ctx, { identityDocumentId: iid, type: i.type });
       return { id: iid };
     },
   }),
   'ids.update': action({
-    summary: 'Change an ID', area: 'family', effect: 'write', mcp: 'app_only', input: z.strictObject({ id, ...z.strictObject(idFields).partial().shape }),
+    summary: 'Change an ID',
+    area: 'family',
+    effect: 'write',
+    mcp: 'app_only',
+    input: z.strictObject({ id, ...z.strictObject(idFields).partial().shape }),
     run: async (ctx, { id: iid, number, fields, ...i }) => {
       const d = await getId(iid);
       if (d.type === 'social_security' && i.expiresOn) throw invalid('A Social Security card doesn’t expire.');
       if (i.visibility === 'only_me' && d.memberId !== ctx.memberId) throw invalid(ONLY_HOLDER);
-      const set = { ...given(i), ...(number === undefined ? {} : sealNumber(iid, number)), ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }) };
+      const set = {
+        ...given(i),
+        ...(number === undefined ? {} : sealNumber(iid, number)),
+        ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }),
+      };
       if (Object.keys(set).length) await db().updateTable('identityDocuments').set(set).where('id', '=', iid).execute();
       await audit('id.changed', ctx, { identityDocumentId: iid });
     },
   }),
   'ids.delete': action({
-    summary: 'Delete an ID and its scans', area: 'family', effect: 'delete', mcp: 'app_only', input: byId,
+    summary: 'Delete an ID and its scans',
+    area: 'family',
+    effect: 'delete',
+    mcp: 'app_only',
+    input: byId,
     run: async (ctx, i) => {
       await getId(i.id);
-      await db().updateTable('documents').set({ deletedAt: new Date() }).where('identityDocumentId', '=', i.id).execute();
+      await db()
+        .updateTable('documents')
+        .set({ deletedAt: new Date() })
+        .where('identityDocumentId', '=', i.id)
+        .execute();
       await db().updateTable('identityDocuments').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
       await audit('id.deleted', ctx, { identityDocumentId: i.id });
     },
   }),
   'ids.reveal': action({
-    summary: 'Show a full ID number', area: 'family', effect: 'read', mcp: 'app_only', reauth: true, input: byId,
+    summary: 'Show a full ID number',
+    area: 'family',
+    effect: 'read',
+    mcp: 'app_only',
+    reauth: true,
+    input: byId,
     run: async (ctx, i) => {
       const d = await getId(i.id);
       if (!d.numberSealed) throw notFound('number');

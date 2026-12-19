@@ -39,11 +39,30 @@ const NAMED = /\blooselyplanned#\d+/gi;
  * A link to an issue, pull request, discussion or commit of the repository, whoever owns it, the
  * API's form included (`api.github.com/repos/…`), or a relative one (`../`, `issues/` and a number).
  */
-const LINK = /github\.com\/(?:repos\/)?[\w.-]+\/looselyplanned\/(?:issues|pulls?|discussions|commit)\/\w+|(?<![\w/])(?:\.\.\/)+(?:issues|pulls?)\/\d+/gi;
+const LINK =
+  /github\.com\/(?:repos\/)?[\w.-]+\/looselyplanned\/(?:issues|pulls?|discussions|commit)\/\w+|(?<![\w/])(?:\.\.\/)+(?:issues|pulls?)\/\d+/gi;
 /** `#` and one digit where it can only be an issue: after `(` (not a Markdown link's `](`), `issue `, `PR ` or `pull request `. */
 const CUED = /(?:(?<!\])\(|\b(?:issues?|PRs?|pull requests?) )#\d(?!\w)/gi;
 /** The requirements' families, such as the one for tasks. */
-export const CODE_FAMILIES = ['AGT', 'CAL', 'CON', 'DOC', 'FAM', 'HOME', 'LW', 'MCP', 'OPS', 'PERF', 'PROJ', 'PUR', 'SEC', 'SET', 'TASK', 'TRIP', 'UI'];
+export const CODE_FAMILIES = [
+  'AGT',
+  'CAL',
+  'CON',
+  'DOC',
+  'FAM',
+  'HOME',
+  'LW',
+  'MCP',
+  'OPS',
+  'PERF',
+  'PROJ',
+  'PUR',
+  'SEC',
+  'SET',
+  'TASK',
+  'TRIP',
+  'UI',
+];
 /** A family's prefix and its number, not after a word character or a hyphen, and not run on into a word. */
 const CODE = new RegExp(`(?<![\\w-])(?:${CODE_FAMILIES.join('|')})-\\d+(?!\\w)`, 'g');
 
@@ -54,7 +73,8 @@ function isQuotedGrey(line, index, digits) {
 }
 
 /** Whether the number at `index` of `line` is a Markdown link to a heading: `](#36-budget-periods)`. */
-const isHeadingLink = (line, index, digits) => line.slice(index - 2, index) === '](' && line[index + 1 + digits.length] === '-';
+const isHeadingLink = (line, index, digits) =>
+  line.slice(index - 2, index) === '](' && line[index + 1 + digits.length] === '-';
 
 /** Whether the number at `index` of `line` is one of React's error codes: `React error #185`. */
 const isErrorCode = (line, index) => /(?<!\w)React error $/.test(line.slice(Math.max(0, index - 13), index));
@@ -65,7 +85,8 @@ export function findReferences(text) {
   text.split('\n').forEach((line, i) => {
     const at = (m) => found.push({ line: i + 1, column: m.index + 1, text: m[0] });
     for (const m of line.matchAll(NUMBER)) {
-      if (!isQuotedGrey(line, m.index, m[1]) && !isHeadingLink(line, m.index, m[1]) && !isErrorCode(line, m.index)) at(m);
+      if (!isQuotedGrey(line, m.index, m[1]) && !isHeadingLink(line, m.index, m[1]) && !isErrorCode(line, m.index))
+        at(m);
     }
     for (const m of line.matchAll(CUED)) at(m);
     for (const m of line.matchAll(NAMED)) at(m);
@@ -109,7 +130,9 @@ function main() {
   try {
     result = referencesIn(root);
   } catch (err) {
-    console.log(`::error::git ls-files failed in ${root}; run this in a checkout of the repository (${String(err.message).split('\n')[0]})`);
+    console.log(
+      `::error::git ls-files failed in ${root}; run this in a checkout of the repository (${String(err.message).split('\n')[0]})`,
+    );
     process.exit(2);
   }
   const { found, read } = result;
@@ -134,7 +157,9 @@ function main() {
     );
     process.exit(1);
   }
-  console.log(`No issue or pull request numbers or requirement codes in the ${read} tracked files read (package-lock.json and binary files skipped).`);
+  console.log(
+    `No issue or pull request numbers or requirement codes in the ${read} tracked files read (package-lock.json and binary files skipped).`,
+  );
 }
 
 // Run when invoked, by any path to it: argv keeps a symlink that import.meta.url resolves.

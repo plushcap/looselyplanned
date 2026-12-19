@@ -12,7 +12,9 @@ test.beforeAll(async ({ browser }) => {
   context = await browser.newContext({ baseURL: 'http://localhost:8090', timezoneId: 'America/New_York' });
   page = await context.newPage();
   page.on('pageerror', (e) => problems.push(`${page.url()}: ${e.message}`));
-  page.on('console', (m) => { if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`); });
+  page.on('console', (m) => {
+    if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`);
+  });
 });
 test.afterAll(() => context.close());
 
@@ -20,8 +22,20 @@ test('sets up a household, then requires a passkey', async () => {
   // A real authenticator, in software: Chromium signs with it as it would with a security key.
   const cdp = await context.newCDPSession(page);
   await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-  const code = execFileSync('node', ['--env-file=.env.test', 'src/scripts/setup-code.ts'], { cwd: 'server', encoding: 'utf8' }).trim();
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  const code = execFileSync('node', ['--env-file=.env.test', 'src/scripts/setup-code.ts'], {
+    cwd: 'server',
+    encoding: 'utf8',
+  }).trim();
   await page.goto('/');
   await page.getByLabel('Setup code').fill(code);
   await page.getByLabel('Household name').fill('The Alders');
@@ -45,4 +59,6 @@ test('signs out, and in again with the passkey', async () => {
   await context.storageState({ path: 'e2e/results/state.json' });
 });
 
-test('nothing failed in the browser', () => { expect(problems).toEqual([]); });
+test('nothing failed in the browser', () => {
+  expect(problems).toEqual([]);
+});
