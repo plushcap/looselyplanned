@@ -95,6 +95,10 @@ describe('important dates', () => {
     const { id } = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: m, day: d });
     const needing = async () => (await run(owner, 'dates.upcoming', { days: 7, needsDraft: true })).map((x: { id: string }) => x.id);
     expect(await needing()).toContain(id);
+    const quiet = await run(owner, 'contacts.create', { name: 'Quiet Quinn', category: 'Plumber' });
+    const off = await run(owner, 'contacts.add_date', { contactId: quiet.id, kind: 'birthday', month: m, day: d, dayOfNudge: false });
+    expect(await needing()).not.toContain(off.id);
+    await expect(run(owner, 'dates.draft_message', { id, message: '   ' })).rejects.toMatchObject({ status: 400 });
     await run(owner, 'dates.draft_message', { id, message: 'Happy birthday, Dana.' });
     expect(await needing()).not.toContain(id);
     expect((await run(owner, 'dates.upcoming', { days: 7 })).map((x: { id: string }) => x.id)).toContain(id);
