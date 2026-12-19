@@ -161,6 +161,18 @@ describe('the web API', () => {
   });
 });
 
+describe('backups through the web API', () => {
+  it('log a download', async () => {
+    const { addRecipient, createBackup } = await import('../backup/service.ts');
+    const { generateHybridIdentity, identityToRecipient } = await import('age-encryption');
+    await addRecipient(owner, { recipient: await identityToRecipient(await generateHybridIdentity()), label: 'Download test' });
+    const { fileName } = await createBackup(owner.householdId, 'manual');
+    await withAuth(() => db().updateTable('sessions').set({ reauthenticatedAt: new Date() }).where('id', '=', owner.session!.id).execute());
+    expect((await call(`/api/backups/${fileName}/download`)).status).toBe(200);
+    expect((await run(owner, 'audit.list')).some((l: { event: string; detail: { fileName?: string } }) => l.event === 'backup.downloaded' && l.detail.fileName === fileName)).toBe(true);
+  });
+});
+
 describe('OAuth and MCP', () => {
   it('refuses tampered requests, and ends a connection whose code or token is used twice', async () => {
     const one = await connect(['tasks:write']);

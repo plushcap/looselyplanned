@@ -19,6 +19,7 @@ import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, ping, today, withScope } from '../db/db.ts';
+import { audit } from '../services/audit.ts';
 import * as oauth from '../mcp/oauth.ts';
 import { bearer, mcpHandler, metadataRouter } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
@@ -187,9 +188,19 @@ export function createApp(): express.Express {
   b.post('/onedrive/copy', ok((r) => onedrive.copyMissing(ctxOf(r).householdId)));
   b.delete('/onedrive', recent, ok((r) => onedrive.disconnect(ctxOf(r))));
   b.get('/:file/header', ok(async (r) => ({ header: (await readAgeHeader(file(r))).toString('base64') })));
-  b.get('/:file/download', recent, (req, res, next) => { res.download(file(req), (err) => { if (err && !res.headersSent) next(notFound('backup')); }); });
+  b.get('/:file/download', recent, async (req, res, next) => {
+    const path = file(req), ctx = ctxOf(req);
+    await withScope({ kind: 'system', householdId: ctx.householdId }, () => audit('backup.downloaded', ctx, { fileName: String(req.params['file']) }));
+    res.download(path, (err) => { if (err && !res.headersSent) next(notFound('backup')); });
+  });
   b.post('/:file/verify', small, ok((r) => backups.verifyBackup(ctxOf(r), String(r.params['file']), fileKey(r))));
-  b.post('/:file/restore', recent, small, ok(async (r) => { const done = await backups.restoreBackup(file(r), { key: { fileKey: fileKey(r) } }); return { files: done.files }; }));
+  b.post('/:file/restore', recent, small, ok(async (r) => {
+    const ctx = ctxOf(r), fileName = String(r.params['file']), done = await backups.restoreBackup(file(r), { key: { fileKey: fileKey(r) } });
+    // Into the restored log, which is the one kept now. Who did it may not be in that copy, so they're named in the detail.
+    await withScope({ kind: 'system', householdId: ctx.householdId }, () => audit('backup.restored', { householdId: ctx.householdId }, { fileName, by: ctx.memberId, byName: ctx.memberName }))
+      .catch((err: unknown) => { logger.warn({ err }, 'The restore could not be logged'); });
+    return { files: done.files };
+  }));
   b.delete('/:file', recent, ok((r) => backups.deleteBackup(ctxOf(r), String(r.params['file']))));
   api.use('/backups', b);
   api.use(() => { throw new AppError(404, 'NOT_FOUND', 'There is nothing here.'); });

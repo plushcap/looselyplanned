@@ -7,3 +7,4 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 - The first version: tasks, projects, trips, purchases and warranties, contacts and important dates, documents, the
   family's IDs, an MCP server for agents, and encrypted backups with copies to OneDrive.
+- The security log now records what people delete, backup downloads and restores.

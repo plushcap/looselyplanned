@@ -161,6 +161,15 @@ describe('hidden categories', () => {
   });
 });
 
+describe('the security log', () => {
+  it('records what people delete', async () => {
+    const t = await run(adult, 'tasks.create', { title: 'Gone soon' });
+    await run(adult, 'tasks.delete', { id: t.id });
+    const log = await run(owner, 'audit.list', { limit: 20 });
+    expect(log.find((l: { event: string; detail: { action?: string; id?: string } }) => l.event === 'item.deleted' && l.detail.id === t.id)).toMatchObject({ detail: { action: 'tasks.delete' }, memberName: 'Ash' });
+  });
+});
+
 describe('a Teen’s agent', () => {
   it('asks the Teen, not the adults, about the Teen’s private things', async () => {
     const agent = await agentFor(teen);
