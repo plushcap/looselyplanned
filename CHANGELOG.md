@@ -10,6 +10,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   button in Settings › Backups.
 - Tasks keep one order per list. Moving a task in Mine no longer moves it in Everyone, or in anyone else's Mine.
 - A contact's photo can be cropped before it is saved: drag the square or move it with the arrow keys, and zoom with the slider.
+- Agents are told to draft a message for each birthday and anniversary in the coming week, and the MCP server offers a
+  `draft_date_messages` prompt that does it. `dates_upcoming` can list only the dates that still need one.
 - The first version: tasks, projects, trips, purchases and warranties, contacts and important dates, documents, the
   family's IDs, an MCP server for agents, and encrypted backups with copies to OneDrive.
 - Opening an ID scan asks who you are again, as showing an ID number does.

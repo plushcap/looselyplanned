@@ -87,6 +87,24 @@ describe('roles', () => {
   });
 });
 
+describe('important dates', () => {
+  it('list the ones that still need a message drafted', async () => {
+    const { today } = await run(owner, 'home.get') as { today: string };
+    const [m, d] = [Number(today.slice(5, 7)), Number(today.slice(8, 10))];
+    const c = await run(owner, 'contacts.create', { name: 'Draft Dana', category: 'Family' });
+    const { id } = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: m, day: d });
+    const needing = async () => (await run(owner, 'dates.upcoming', { days: 7, needsDraft: true })).map((x: { id: string }) => x.id);
+    expect(await needing()).toContain(id);
+    const quiet = await run(owner, 'contacts.create', { name: 'Quiet Quinn', category: 'Plumber' });
+    const off = await run(owner, 'contacts.add_date', { contactId: quiet.id, kind: 'birthday', month: m, day: d, dayOfNudge: false });
+    expect(await needing()).not.toContain(off.id);
+    await expect(run(owner, 'dates.draft_message', { id, message: '   ' })).rejects.toMatchObject({ status: 400 });
+    await run(owner, 'dates.draft_message', { id, message: 'Happy birthday, Dana.' });
+    expect(await needing()).not.toContain(id);
+    expect((await run(owner, 'dates.upcoming', { days: 7 })).map((x: { id: string }) => x.id)).toContain(id);
+  });
+});
+
 describe('tasks', () => {
   it('keep one order per list: Mine, each person’s own, and Everyone', async () => {
     const mk = (title: string) => run(owner, 'tasks.create', { title, assigneeId: owner.memberId });
@@ -235,6 +253,10 @@ describe('OAuth and MCP', () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(openActions.map(([n]) => toolName(n)).sort());
     expect(tools.every((t) => /^[a-z_]{1,64}$/.test(t.name) && t.annotations?.readOnlyHint !== undefined)).toBe(true);
+    const { prompts } = await client.listPrompts();
+    expect(prompts.map((p) => p.name)).toEqual(['draft_date_messages']);
+    const prompt = await client.getPrompt({ name: 'draft_date_messages' });
+    expect(JSON.stringify(prompt.messages)).toMatch(/needsDraft.*dates_draft_message/);
     const made = await client.callTool({ name: 'tasks_create', arguments: { title: 'From an agent' } });
     expect(made.isError).toBeFalsy();
     const bad = await client.callTool({ name: 'tasks_create', arguments: { title: "x'); drop table tasks;--", categoryId: 'nope' } });
