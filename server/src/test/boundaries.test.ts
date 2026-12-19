@@ -27,6 +27,46 @@ beforeAll(async () => {
   [adult, teen, kid] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tam', 'teen'), await addMember(owner, 'Kit', 'kid')];
 });
 
+describe('a person’s own family files', () => {
+  it('are never shown to an agent, in their folder or one inside it', async () => {
+    const cert = await run(owner, 'documents.upload', file('Birth certificate XQ.pdf', { for: { type: 'person', id: adult.memberId } }));
+    const folder = (await run(owner, 'family.get', { id: adult.memberId })).folder.id;
+    const inner = await run(owner, 'documents.create_folder', { name: 'Shots XQ', parentId: folder });
+    const shots = await run(owner, 'documents.upload', file('Immunizations XQ.pdf', { folderId: inner.id }));
+    for (const who of [owner, adult]) {
+      const agent = await agentFor(who, ['documents:write', 'family:write']);
+      for (const d of [cert, shots]) await refused(run(agent, 'documents.download', d), 404);
+      for (const id of [folder, inner.id]) await refused(run(agent, 'documents.folder', { id }), 404);
+      expect(JSON.stringify(await run(agent, 'documents.search', { search: 'XQ' }))).not.toContain('XQ');
+      await refused(run(agent, 'documents.upload', file('x.pdf', { for: { type: 'person', id: who.memberId } })));
+    }
+    for (const d of [cert, shots]) expect((await run(adult, 'documents.download', d)).name).toMatch(/XQ/);
+  });
+});
+
+describe('an ID kept to “only me”', () => {
+  it('means the person it belongs to, whoever adds it', async () => {
+    await refused(run(adult, 'ids.create', { memberId: teen.memberId, type: 'state_id', visibility: 'only_me' }), 400);
+    const mine = await run(teen, 'ids.create', { memberId: teen.memberId, type: 'other', fields: { label: 'Library card' }, visibility: 'only_me' });
+    expect((await run(teen, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).toContain(mine.id);
+    expect((await run(owner, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).not.toContain(mine.id);
+    const shared = await run(adult, 'ids.create', { memberId: teen.memberId, type: 'other', fields: { label: 'Bus pass' } });
+    await refused(run(adult, 'ids.update', { id: shared.id, visibility: 'only_me' }), 400);
+  });
+});
+
+describe('an agent without Family', () => {
+  it('gets only names from the household list, and none of its person’s approval notices', async () => {
+    const agent = await agentFor(adult, ['tasks:read']);
+    const people = await run(agent, 'family.list');
+    expect(people.every((p: { role: unknown; agentName: unknown }) => p.role === null && p.agentName === null)).toBe(true);
+    expect(people.map((p: { name: string }) => p.name)).toContain('Ash');
+    await system(() => db().insertInto('notifications').values({ memberId: adult.memberId, kind: 'approval', title: 'An agent is asking XQ' }).execute());
+    expect(JSON.stringify(await run(agent, 'notifications.list'))).not.toContain('XQ');
+    expect(JSON.stringify(await run(adult, 'notifications.list'))).toContain('XQ');
+  });
+});
+
 describe('a private contact', () => {
   it('keeps its folder and files to its owner, and after it is deleted too', async () => {
     const c = await run(owner, 'contacts.create', { name: 'Hidden Oncologist', visibility: 'only_me' });
@@ -56,6 +96,46 @@ describe('a private contact', () => {
   });
 });
 
+describe('a Kid on a trip', () => {
+  it('can change it, and its plans, but never delete it', async () => {
+    const trip = await run(owner, 'trips.create', { name: 'Lake' });
+    await run(kid, 'trips.update', { id: trip.id, name: 'Lake house' });
+    const plan = await run(kid, 'trips.add_itinerary_item', { tripId: trip.id, day: '2027-07-01', kind: 'activity', title: 'Swim' });
+    await run(kid, 'trips.remove_itinerary_item', { id: plan.id });
+    await refused(run(kid, 'trips.delete', { id: trip.id }));
+    await expect(as(kid, () => db().updateTable('trips').set({ deletedAt: new Date() }).where('id', '=', trip.id).execute())).rejects.toThrow(/not delete/);
+    await expect(as(kid, () => db().deleteFrom('trips').where('id', '=', trip.id).execute())).rejects.toThrow(/not delete/);
+    expect((await run(owner, 'trips.get', trip)).name).toBe('Lake house');
+    await run(owner, 'trips.delete', { id: trip.id });
+  });
+});
+
+describe('the database, not only the code,', () => {
+  const asAgent = <T>(a: Ctx, fn: () => Promise<T>): Promise<T> => withScope({ kind: 'member', householdId: a.householdId, memberId: a.memberId, agentScopes: a.agent!.scopes }, fn);
+  it('keeps an agent from deciding approvals, or changing its own setup', async () => {
+    const who = await fresh(teen), agent = await agentFor(who), t = await run(owner, 'trips.create', { name: 'Asked' });
+    const asked = await run(agent, 'trips.delete', { id: t.id });
+    const decide = (fn: <T>(f: () => Promise<T>) => Promise<T>) => fn(() => db().updateTable('approvals').set({ status: 'approved' }).where('id', '=', asked.approvalId).returning('id').execute());
+    expect(await decide((f) => asAgent(agent, f))).toEqual([]);
+    expect(await decide((f) => as(who, f))).toEqual([]);
+    expect(await asAgent(agent, () => db().updateTable('agentActivity').set({ outcome: 'approved' }).where('memberId', '=', who.memberId).returning('id').execute())).toEqual([]);
+    const reader = await agentFor(who, ['tasks:read']);
+    expect(await asAgent(reader, () => db().updateTable('mcpClients').set({ scopes: ['settings:write'] }).where('id', '=', reader.agent!.clientId).returning('id').execute())).toEqual([]);
+    expect(await asAgent(reader, () => db().updateTable('agents').set({ name: 'Renamed' }).where('memberId', '=', who.memberId).returning('id').execute())).toEqual([]);
+    expect(await asAgent(reader, () => db().updateTable('members').set({ name: 'Renamed' }).where('id', '=', who.memberId).returning('id').execute())).toEqual([]);
+    expect(await as(who, () => db().updateTable('members').set({ name: 'Tam' }).where('id', '=', who.memberId).returning('id').execute())).toHaveLength(1);
+    expect(await as(owner, () => db().updateTable('approvals').set({ status: 'declined' }).where('id', '=', asked.approvalId).returning('id').execute())).toHaveLength(1);
+  });
+  it('keeps categories to who the household lets edit them, and a hidden one to whoever added it', async () => {
+    const hidden = await run(owner, 'categories.create', { name: 'Gifts', visibility: 'owner' });
+    await expect(as(adult, () => db().updateTable('taskCategories').set({ visibility: 'everyone' }).where('id', '=', hidden.id).execute())).rejects.toThrow(/Only the person/);
+    expect(await as(adult, () => db().updateTable('taskCategories').set({ icon: 'gift' }).where('id', '=', hidden.id).returning('id').execute())).toHaveLength(1);
+    expect(await as(teen, () => db().updateTable('taskCategories').set({ icon: 'star' }).where('id', '=', hidden.id).returning('id').execute())).toEqual([]);
+    await expect(asAgent(await agentFor(adult, ['tasks:write']), () => db().insertInto('taskCategories').values({ name: 'Agent made', rank: 'zz' }).execute())).rejects.toThrow(/row-level security/);
+    await run(owner, 'categories.update', { id: hidden.id, visibility: 'everyone' });
+  });
+});
+
 describe('deleting an item with its files', () => {
   it('takes what the person may delete, keeps the rest, and never stops retention', async () => {
     const trip = await run(owner, 'trips.create', { name: 'Coast' }), project = await run(owner, 'projects.create', { name: 'Deck' });
@@ -63,7 +143,7 @@ describe('deleting an item with its files', () => {
     const plan = await run(owner, 'documents.upload', file('plan.pdf', { for: { type: 'project', id: project.id } }));
     const secret = await run(adult, 'documents.upload', file('gift.pdf', { for: { type: 'project', id: project.id }, visibility: 'only_me' }));
     await run(owner, 'documents.create_folder', { name: 'Empty inside', parentId: (await run(owner, 'projects.get', project)).folder.id });
-    await run(kid, 'trips.delete', { id: trip.id, files: 'delete' });
+    await run(teen, 'trips.delete', { id: trip.id, files: 'delete' });
     await run(owner, 'projects.delete', { id: project.id, files: 'delete' });
     expect((await run(owner, 'documents.download', ticket)).name).toBe('ticket.pdf');
     expect((await run(adult, 'documents.download', secret)).name).toBe('gift.pdf');
@@ -161,6 +241,15 @@ describe('hidden categories', () => {
   });
 });
 
+describe('the security log', () => {
+  it('records what people delete', async () => {
+    const t = await run(adult, 'tasks.create', { title: 'Gone soon' });
+    await run(adult, 'tasks.delete', { id: t.id });
+    const log = await run(owner, 'audit.list', { limit: 20 });
+    expect(log.find((l: { event: string; detail: { action?: string; id?: string } }) => l.event === 'item.deleted' && l.detail.id === t.id)).toMatchObject({ detail: { action: 'tasks.delete' }, memberName: 'Ash' });
+  });
+});
+
 describe('a Teen’s agent', () => {
   it('asks the Teen, not the adults, about the Teen’s private things', async () => {
     const agent = await agentFor(teen);
@@ -172,6 +261,19 @@ describe('a Teen’s agent', () => {
     await refused(decideApproval(adult, share.approvalId, true), 404);
     await decideApproval(teen, share.approvalId, true);
     expect((await run(adult, 'contacts.get', { id: c.id })).name).toBe('Crush');
+  });
+  it('keeps what it asked to do sealed, showing only a short summary', async () => {
+    const agent = await agentFor(teen), c = await run(owner, 'trips.create', { name: 'Shared trip' });
+    const asked = await run(agent, 'documents.upload', file('diary.pdf', { for: { type: 'trip', id: c.id }, visibility: 'everyone' }));
+    expect(asked.status).toBe('pending_approval');
+    const row = await system(() => db().selectFrom('approvals').selectAll().where('id', '=', asked.approvalId).executeTakeFirstOrThrow());
+    const bytes = Buffer.from('%PDF-1.7 diary.pdf').toString('base64');
+    expect(JSON.stringify(row)).not.toContain(bytes);
+    expect(row.summary).toContainEqual(['name', 'diary.pdf']);
+    expect((row.summary as string[][]).map(([k]) => k)).not.toContain('contentBase64');
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain(bytes);
+    await decideApproval(adult, asked.approvalId, true);
+    expect((await run(owner, 'trips.get', { id: c.id })).folder).toBeTruthy();
   });
   it('can’t give someone else a task by changing one', async () => {
     const agent = await agentFor(teen), t = await run(agent, 'tasks.create', { title: 'Mine' });
@@ -222,6 +324,20 @@ describe('uploads and devices', () => {
     const count = async () => (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length, before = await count();
     await refused(run(teen, 'documents.upload', file('no.pdf', { visibility: 'adults' })));
     expect(await count()).toBe(before);
+  });
+  it('leave nothing on disk when the change rolls back, and keep a photo until its change is saved', async () => {
+    const count = async () => (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length, before = await count();
+    const { addDocument } = await import('../actions/library.ts');
+    await expect(as(owner, async () => { await addDocument(owner, { name: 'gone.pdf', bytes: Buffer.from('%PDF-1.7 gone') }); throw new Error('later step failed'); })).rejects.toThrow('later step failed');
+    expect(await count()).toBe(before);
+    const png = (await sharp({ create: { width: 40, height: 40, channels: 3, background: 'red' } }).png().toBuffer()).toString('base64');
+    const c = await run(owner, 'contacts.create', { name: 'Pictured' });
+    await run(owner, 'contacts.set_photo', { id: c.id, imageBase64: png });
+    const withPhoto = await count();
+    await expect(as(owner, async () => { await registry['contacts.set_photo']!.run(owner, { id: c.id, imageBase64: null } as never); throw new Error('later step failed'); })).rejects.toThrow('later step failed');
+    expect(await count()).toBe(withPhoto);
+    await run(owner, 'contacts.set_photo', { id: c.id, imageBase64: null });
+    expect(await count()).toBe(withPhoto - 1);
   });
   it('take many pictures at once', async () => {
     const png = (await sharp({ create: { width: 60, height: 60, channels: 3, background: 'blue' } }).png().toBuffer()).toString('base64');

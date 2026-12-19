@@ -18,7 +18,8 @@ export async function freshHousehold(): Promise<{ owner: Ctx; token: string; csr
   await c.end();
   for (const dir of [config().FILES_PATH, config().BACKUPS_PATH]) { await rm(dir, { recursive: true, force: true }); await mkdir(dir, { recursive: true }); }
   const { token } = await setup({ code: setupCode(), household: 'Test', timeZone: 'America/New_York', name: 'Olive', username: 'olive', password: PASSWORD });
-  return { owner: (await ctxForSession(token))!.ctx, token, csrf: csrfToken(token) };
+  const owner = (await ctxForSession(token))!.ctx;
+  return { owner, token, csrf: csrfToken(owner.session!.id) };
 }
 export async function addMember(owner: Ctx, name: string, role: Exclude<Role, 'owner'>): Promise<Ctx> {
   const { id } = await withScope({ kind: 'system', householdId: owner.householdId }, () => db().insertInto('members').values({ name, role }).returning('id').executeTakeFirstOrThrow());

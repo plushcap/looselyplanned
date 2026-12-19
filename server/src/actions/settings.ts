@@ -182,7 +182,7 @@ export const settings = {
   }),
   'approvals.list': action({
     summary: 'What agents are waiting on you for', area: null, effect: 'read', mcp: 'app_only', input: z.strictObject({}),
-    run: (ctx) => db().selectFrom('approvals as p').innerJoin('members as m', 'm.id', 'p.forMemberId').leftJoin('agents as a', 'a.memberId', 'm.id').select(['p.id', 'p.operation', 'p.input', 'p.audience', 'p.createdAt', 'p.expiresAt', 'm.name as memberName', 'a.name as agentName'])
+    run: (ctx) => db().selectFrom('approvals as p').innerJoin('members as m', 'm.id', 'p.forMemberId').leftJoin('agents as a', 'a.memberId', 'm.id').select(['p.id', 'p.operation', 'p.summary', 'p.audience', 'p.createdAt', 'p.expiresAt', 'm.name as memberName', 'a.name as agentName'])
       .where('p.status', '=', 'pending').where('p.expiresAt', '>', new Date()).$if(!isAdult(ctx), (q) => q.where('p.audience', '=', 'person')).$if(isAdult(ctx), (q) => q.where((eb) => eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)]))).orderBy('p.createdAt').execute(),
   }),
   'audit.list': action({

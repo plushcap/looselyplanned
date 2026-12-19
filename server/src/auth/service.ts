@@ -11,6 +11,7 @@ import { hashPassword, hashToken, newToken, openSealed, sameText, seal, verifyPa
 import { AppError, conflict, forbidden, invalid, unauthorized } from '../core/errors.ts';
 import { db, withAuth, withScope, knowsZone } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
+import { notify } from '../services/notify.ts';
 
 const origin = (): string => new URL(config().APP_URL).origin;
 const rpId = (): string => new URL(config().APP_URL).hostname;
@@ -18,7 +19,7 @@ const rpId = (): string => new URL(config().APP_URL).hostname;
 const PASSKEY_ALGORITHMS = [-50, -49, -8, -7, -257];
 const WRONG = (): AppError => unauthorized("That didn't match. Check your details and try again.", 'SIGN_IN_FAILED');
 export type Method = 'password' | 'passkey' | 'pin' | 'invite';
-export interface NewSession { token: string; mfaSetupRequired: boolean }
+export interface NewSession { token: string; csrf: string; mfaSetupRequired: boolean }
 
 // ── First run ────────────────────────────────────────────────────────────────────────
 /** Proves whoever creates the Owner can read the server's secrets: scripts/setup-code prints it. */
@@ -64,9 +65,15 @@ async function startSession(memberId: string, method: Method, userAgent: string 
     reauthenticatedAt: reauthenticated ? new Date() : null, expiresAt: new Date(Date.now() + config().SESSION_DAYS * 86_400_000) }).returning('id').executeTakeFirstOrThrow();
   const member = await db().selectFrom('members').select('householdId').where('id', '=', memberId).executeTakeFirstOrThrow();
   await audit('sign_in', { householdId: member.householdId, memberId }, { method, sessionId: id });
-  return { token, mfaSetupRequired: await lacksSecondFactor(memberId) };
+  return { token, csrf: csrfToken(id), mfaSetupRequired: await lacksSecondFactor(memberId) };
 }
-export const csrfToken = (sessionToken: string): string => createHmac('sha256', secret('token_hash_key')).update(`csrf:${sessionToken}`).digest('base64url');
+/** Proof a request came from our own page: tied to the session's id, so nothing of the token the cookie carries goes into it. */
+export const csrfToken = (sessionId: string): string => createHmac('sha256', secret('token_hash_key')).update(`csrf:${sessionId}`).digest('base64url');
+/** The browser keeps the session token sealed, so a cookie read off a device is useless to any server but this one. */
+export const sessionCookie = (token: string): string => seal(token, 'cookie:lp_session');
+export function tokenFromCookie(value: string): string | null {
+  try { return openSealed(value, 'cookie:lp_session').toString(); } catch { return null; }
+}
 
 /** Member, role, matrix and settings, read fresh on every request so a change applies at once. */
 export async function loadCtx(memberId: string): Promise<Ctx | null> {
@@ -103,8 +110,10 @@ export function checkPassword(password: string, username: string): void {
 }
 /**
  * Count the attempt before checking it, in its own transaction, so parallel guesses can't share
- * one count. From the fifth failure an account waits, up to 15 minutes.
+ * one count. From the tenth failure an account waits, up to 15 minutes. Five wrong tries for one name from one address are
+ * stopped before this (`nameGuess`), so someone else guessing locks the account only from several addresses.
  */
+const LOCK_AFTER = 10;
 async function takeAttempt(where: { username: string } | { memberId: string }) {
   return withAuth(async () => {
     const column = 'username' in where ? 'username' : 'memberId', value = 'username' in where ? where.username : where.memberId;
@@ -114,7 +123,7 @@ async function takeAttempt(where: { username: string } | { memberId: string }) {
     if (!row) return null;
     if (row.lockedUntil && row.lockedUntil > new Date()) return { ...row, locked: true };
     const failed = row.failedAttempts + 1;
-    await db().updateTable('credentials').set({ failedAttempts: failed, lockedUntil: failed >= 5 ? new Date(Date.now() + Math.min(15 * 60_000, 15_000 * 2 ** (failed - 5))) : null }).where('memberId', '=', row.memberId).execute();
+    await db().updateTable('credentials').set({ failedAttempts: failed, lockedUntil: failed >= LOCK_AFTER ? new Date(Date.now() + Math.min(15 * 60_000, 15_000 * 2 ** (failed - LOCK_AFTER))) : null }).where('memberId', '=', row.memberId).execute();
     return { ...row, locked: false };
   });
 }
@@ -308,15 +317,23 @@ export const revokeSession = (ctx: Ctx, id: string): Promise<void> => withAuth(a
 
 // ── Invitations and kids ─────────────────────────────────────────────────────────────
 const adultOnly = (ctx: Ctx): void => { if (ctx.agent || (ctx.role !== 'owner' && ctx.role !== 'adult')) throw forbidden(); };
-export const invite = (ctx: Ctx, memberId: string): Promise<{ url: string; expiresAt: Date }> => withAuth(async () => {
+/**
+ * An invitation for someone who already signs in replaces their password, passkeys and authenticator when it is used:
+ * account recovery, which also lets whoever makes it become them. So it is asked for in so many words, logged, and they are told.
+ */
+export const invite = (ctx: Ctx, memberId: string, replace = false): Promise<{ url: string; expiresAt: Date }> => withAuth(async () => {
   if (ctx.agent || ctx.access.settings !== 'all') throw forbidden();
   const member = await db().selectFrom('members').select(['id', 'role']).where('id', '=', memberId).where('householdId', '=', ctx.householdId).where('deletedAt', 'is', null).executeTakeFirst();
   if (!member) throw invalid('Choose someone in the household.');
   if (member.role === 'owner' || member.role === 'kid') throw invalid(member.role === 'kid' ? 'Kids sign in with a PIN. Set one instead.' : "The Owner can't be invited.");
+  const signsIn = !!await db().selectFrom('credentials').select('memberId').where('memberId', '=', memberId).where('passwordHash', 'is not', null).executeTakeFirst();
+  if (signsIn && !replace) throw conflict('They already sign in. A new invitation replaces their password, passkeys and authenticator app when it is used.', 'REPLACES_SIGN_IN');
   const token = newToken('lpi'), expiresAt = new Date(Date.now() + 72 * 3_600_000);
   await db().deleteFrom('invitations').where('memberId', '=', memberId).where('usedAt', 'is', null).execute();
   await db().insertInto('invitations').values({ memberId, tokenHash: hashToken(token), createdBy: ctx.memberId, expiresAt }).execute();
-  await audit('member.invited', ctx, { memberId });
+  await audit('member.invited', ctx, { memberId, replacesSignIn: signsIn });
+  if (signsIn) await withScope({ kind: 'system', householdId: ctx.householdId }, () => notify([memberId], { kind: 'system', title: `${ctx.memberName} made a new invitation for you`,
+    body: 'Using it replaces your password, passkeys and authenticator app, and signs you out everywhere. If you didn’t ask for one, talk to them.', link: '/settings/account' }));
   // In the fragment, so it never reaches a server log.
   return { url: `${origin()}/join#${token}`, expiresAt };
 });
@@ -330,6 +347,9 @@ export async function acceptInvite(input: { token: string; username: string; pas
     if (!row) throw invalid('This invitation has been used or has expired. Ask for a new one.', 'INVITE_INVALID');
     const taken = await db().selectFrom('credentials').select('memberId').where('username', '=', username).where('memberId', '!=', row.memberId).executeTakeFirst();
     if (taken) throw conflict('That username is taken. Choose another.', 'USERNAME_TAKEN');
+    const replaced = await db().selectFrom('credentials').select('memberId').where('memberId', '=', row.memberId).where('passwordHash', 'is not', null).executeTakeFirst();
+    const who = await db().selectFrom('members').select('householdId').where('id', '=', row.memberId).executeTakeFirstOrThrow();
+    if (replaced) await audit('member.sign_in_replaced', { householdId: who.householdId, memberId: row.memberId });
     await revokeAccess(row.memberId);
     await db().deleteFrom('passkeys').where('memberId', '=', row.memberId).execute();
     await db().deleteFrom('recoveryCodes').where('memberId', '=', row.memberId).execute();

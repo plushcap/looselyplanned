@@ -2,7 +2,7 @@ import { daysBetween } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
-import { invalid, notFound } from '../core/errors.ts';
+import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import { assertVisible } from '../services/links.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
@@ -165,7 +165,8 @@ export const trips = {
   }),
   'trips.delete': action({
     summary: 'Delete a trip. Its tasks stay', area: 'trips', need: 'all', effect: 'delete', mcp: 'open', input: z.strictObject({ id, files }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
+      if (ctx.role === 'kid') throw forbidden('Kids can change trips but not delete them.');
       await getTrip(i.id);
       await settleFiles({ type: 'trip', id: i.id }, i.files);
       for (const t of ['taskTrips', 'tripContacts', 'projectTrips'] as const) await db().deleteFrom(t).where('tripId', '=', i.id).execute();

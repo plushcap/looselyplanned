@@ -5,9 +5,27 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- The browser now keeps its session sealed with the server's key, and the page's proof of origin no longer comes from the
+  session token. Everyone signs in again once after upgrading.
+- Every request to the app's API counts toward two ceilings: 6,000 every five minutes from one address, and 3,000 for
+  one signed-in person. The app sends far fewer; a runaway script, a flood or a stolen session is stopped.
 - The app no longer holds the database owner's password. Migrations run in a `migrate` service that stops when done,
   and backups in a `worker` service. Restoring a backup is now a command on the server (see docs/backups.md), not a
   button in Settings › Backups.
+- Tasks keep one order per list. Moving a task in Mine no longer moves it in Everyone, or in anyone else's Mine.
+- A contact's photo can be cropped before it is saved: drag the square or move it with the arrow keys, and zoom with the slider.
+- Agents are told to draft a message for each birthday and anniversary in the coming week, and the MCP server offers a
+  `draft_date_messages` prompt that does it. `dates_upcoming` can list only the dates that still need one.
+- Opening an ID scan asks who you are again, as showing an ID number does.
+- Kids can still change trips and their plans, but can no longer delete a trip.
+- The database itself now refuses what the app already refused: an agent deciding an approval or changing its own setup, a Teen approving what adults must, and category edits the household's setting doesn't allow.
+- What an agent asks approval to do, a file included, is now stored encrypted. Whoever decides sees a short summary. Requests still waiting when you upgrade expire, and the agent can ask again.
+- Agents can no longer see a person's own folder in Family, its folders or their files, as they can't see ID scans.
+- What a browser keeps for reading offline is now encrypted, leaves out private contacts' details and full serial numbers, and can be read for three days without a connection.
+- A new invitation for someone who already signs in now asks first, tells them, and is logged, as is its use.
+- Someone guessing a password from one address can no longer lock the account. Signed-in people no longer share a limit for confirming who they are with everyone on their network.
+- PDFs open in Chrome again. A change that fails no longer leaves its file behind, or loses a contact's old photo.
+- The security log now records what people delete and who downloads a backup.
+- An ID kept to "only me" is now kept to the person it belongs to, and only they can choose that. Agents without Family see only names in the household list, and never their person's approval or household notices.
 - The first version: tasks, projects, trips, purchases and warranties, contacts and important dates, documents, the
   family's IDs, an MCP server for agents, and encrypted backups with copies to OneDrive.
-- Opening an ID scan asks who you are again, as showing an ID number does.

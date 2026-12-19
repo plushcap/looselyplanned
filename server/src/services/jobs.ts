@@ -52,7 +52,9 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         const category = await db().selectFrom('taskCategories').select(['id', 'defaultPriority']).where('deletedAt', 'is', null).where('visibility', '=', 'everyone').orderBy('rank').limit(1).executeTakeFirst();
         if (category) {
           await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
-          const first = (await db().selectFrom('tasks').select((eb) => eb.fn.min('rank').as('r')).executeTakeFirst())?.r ?? null;
+          // Before every task, and every place someone gave one in a list.
+          const [t, r] = await Promise.all([db().selectFrom('tasks').select((eb) => eb.fn.min('rank').as('r')).executeTakeFirst(), db().selectFrom('taskRanks').select((eb) => eb.fn.min('rank').as('r')).executeTakeFirst()]);
+          const first = [t?.r, r?.r].filter((x): x is string => !!x).sort()[0] ?? null;
           const assigneeId = [only ? null : d.taskAssigneeId, d.ownerId].find((m) => m && here.has(m)) ?? null;
           const task = await db().insertInto('tasks').values({ title: d.taskTitle, private: only, categoryId: category.id, priority: category.defaultPriority, dueOn: next, assigneeId, createdBy: d.ownerId, rank: generateKeyBetween(null, first), sourceKey: `date:${d.id}:${year}` })
             .onConflict((oc) => oc.columns(['householdId', 'sourceKey']).doNothing()).returning('id').executeTakeFirst();

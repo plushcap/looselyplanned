@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { CamelCasePlugin, Kysely, PostgresDialect, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { config, secret } from '../core/config.ts';
+import { logger } from '../core/logger.ts';
 import type { DB } from './schema.generated.ts';
 
 // Calendar dates and times stay text ('YYYY-MM-DD'): a Date would move them across time zones.
@@ -23,20 +24,42 @@ export type Scope =
   | { kind: 'member'; householdId: string; memberId: string; agentScopes?: readonly string[] | undefined }
   | { kind: 'auth' }
   | { kind: 'system'; householdId: string };
-const current = new AsyncLocalStorage<{ trx: Transaction<DB>; scope: Scope }>();
+interface Hooks { committed: (() => Promise<void>)[]; rolledBack: (() => Promise<void>)[] }
+const current = new AsyncLocalStorage<{ trx: Transaction<DB>; scope: Scope; hooks: Hooks }>();
 
 /**
  * Run `fn` in a transaction whose settings the row-level security policies read. They are
  * transaction-local, so a pooled connection never carries them to the next request. No
  * network I/O inside: it would hold the connection and its locks.
  */
-export function withScope<T>(scope: Scope, fn: () => Promise<T>): Promise<T> {
+export async function withScope<T>(scope: Scope, fn: () => Promise<T>): Promise<T> {
+  const hooks: Hooks = { committed: [], rolledBack: [] };
+  let result: T;
+  try {
+    result = await inTransaction(scope, hooks, fn);
+  } catch (error) {
+    await settle(hooks.rolledBack);
+    throw error;
+  }
+  await settle(hooks.committed);
+  return result;
+}
+/** Work on files that must follow the transaction: each runs once it ends, and a failure is logged, never thrown. */
+async function settle(work: (() => Promise<void>)[]): Promise<void> {
+  for (const w of work) await w().catch((err: unknown) => { logger.warn({ err }, 'File work after a transaction failed'); });
+}
+/** After the current transaction commits, such as deleting a file its row no longer names. */
+export const afterCommit = (work: () => Promise<void>): void => { hooks().committed.push(work); };
+/** If the current transaction rolls back, such as deleting a file written for a row that was never saved. */
+export const onRollback = (work: () => Promise<void>): void => { hooks().rolledBack.push(work); };
+const hooks = (): Hooks => { const store = current.getStore(); if (!store) throw new Error('called outside withScope'); return store.hooks; };
+function inTransaction<T>(scope: Scope, hooks: Hooks, fn: () => Promise<T>): Promise<T> {
   return base.transaction().execute(async (trx) => {
     await sql`select set_config('app.scope', ${scope.kind}, true),
       set_config('app.household_id', ${scope.kind === 'auth' ? '' : scope.householdId}, true),
       set_config('app.member_id', ${scope.kind === 'member' ? scope.memberId : ''}, true),
       set_config('app.agent_scopes', ${scope.kind === 'member' && scope.agentScopes ? scope.agentScopes.join(' ') || 'nothing' : ''}, true)`.execute(trx);
-    return current.run({ trx, scope }, fn);
+    return current.run({ trx, scope, hooks }, fn);
   });
 }
 export const withAuth = <T>(fn: () => Promise<T>): Promise<T> => withScope({ kind: 'auth' }, fn);

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { z } from 'zod';
@@ -20,13 +20,14 @@ import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, ping, today, withScope } from '../db/db.ts';
+import { audit } from '../services/audit.ts';
 import * as oauth from '../mcp/oauth.ts';
 import { bearer, mcpHandler, metadataRouter } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
 import { loadPhoto } from '../services/files.ts';
 import { pushPublicKey } from '../services/jobs.ts';
 
-declare module 'express-serve-static-core' { interface Request { ctx?: Ctx; sessionToken?: string; mfaSetupRequired?: boolean } }
+declare module 'express-serve-static-core' { interface Request { ctx?: Ctx; sessionId?: string; mfaSetupRequired?: boolean } }
 
 const secure = (): boolean => config().APP_URL.startsWith('https://');
 // __Host- needs https, which development on localhost doesn't have.
@@ -36,7 +37,9 @@ const readCookie = (req: Request, n: string): string | undefined => {
   return undefined;
 };
 const setCookie = (res: Response, n: string, value: string, days: number): void => { res.cookie(cookieName(n), value, { httpOnly: true, secure: secure(), sameSite: 'lax', path: '/', maxAge: days * 86_400_000 }); };
-const limiter = (limit: number, minutes: number): RequestHandler => rateLimit({ windowMs: minutes * 60_000, limit, standardHeaders: 'draft-8', legacyHeaders: false, skip: () => config().NODE_ENV === 'test',
+/** By address unless `key` says otherwise: a person, or an address and the name it tries. */
+const limiter = (limit: number, minutes: number, key?: (req: Request) => string): RequestHandler => rateLimit({ windowMs: minutes * 60_000, limit, standardHeaders: 'draft-8', legacyHeaders: false, skip: () => config().NODE_ENV === 'test',
+  ...(key ? { keyGenerator: key } : {}),
   handler: (_req, _res, next) => next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a few minutes, then try again.')) });
 
 const parse = <T extends z.ZodType>(schema: T, value: unknown): z.output<T> => {
@@ -66,7 +69,7 @@ export function createApp(): express.Express {
     // The path only: a query can hold a search or an OAuth code.
     serializers: { req: (r: { id: string; method: string; url: string }) => ({ id: r.id, method: r.method, path: r.url.split('?')[0] }), res: (r: { statusCode: number }) => ({ status: r.statusCode }) } }));
   app.use(helmet({
-    contentSecurityPolicy: { useDefaults: false, directives: { defaultSrc: ["'none'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], styleSrcAttr: ["'unsafe-inline'"], imgSrc: ["'self'", 'data:', 'blob:'], fontSrc: ["'self'"], connectSrc: ["'self'"], manifestSrc: ["'self'"], workerSrc: ["'self'"], frameSrc: ["'self'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"], ...(secure() ? { upgradeInsecureRequests: [] } : {}) } },
+    contentSecurityPolicy: { useDefaults: false, directives: { defaultSrc: ["'none'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], imgSrc: ["'self'", 'data:', 'blob:'], fontSrc: ["'self'"], connectSrc: ["'self'"], manifestSrc: ["'self'"], workerSrc: ["'self'"], frameSrc: ["'self'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"], ...(secure() ? { upgradeInsecureRequests: [] } : {}) } },
     crossOriginEmbedderPolicy: false, referrerPolicy: { policy: 'no-referrer' }, strictTransportSecurity: secure() ? { maxAge: 31_536_000, includeSubDomains: true } : false,
   }));
   app.use((_req, res, next) => { res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(), microphone=(), payment=(), publickey-credentials-get=(self), publickey-credentials-create=(self)'); next(); });
@@ -82,29 +85,38 @@ export function createApp(): express.Express {
 
   // ── The web app's API: a session cookie, and proof the request came from our own page ──
   const api = express.Router();
+  // Two ceilings on every request. By address first, before the session is looked up or the origin checked, so a flood
+  // costs the database nothing; a household behind one address shares it. Then per person once signed in, so no one page,
+  // script or stolen session can flood the server. Both are well above what the app sends.
+  api.use(limiter(6000, 5));
   api.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   api.use(async (req, _res, next) => {
-    const token = readCookie(req, 'lp_session');
+    const cookie = readCookie(req, 'lp_session'), token = cookie ? auth.tokenFromCookie(cookie) : null;
     const found = token ? await auth.ctxForSession(token) : null;
-    if (token && found) { req.ctx = found.ctx; req.sessionToken = token; req.mfaSetupRequired = found.mfaSetupRequired; }
+    if (found) { req.ctx = found.ctx; req.sessionId = found.ctx.session!.id; req.mfaSetupRequired = found.mfaSetupRequired; }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (req.headers.origin !== new URL(config().APP_URL).origin) throw forbidden('This request came from another site.');
-      if (req.sessionToken && !sameText(String(req.headers['x-csrf-token'] ?? ''), auth.csrfToken(req.sessionToken))) throw new AppError(403, 'CSRF', 'This page is out of date. Reload it and try again.');
+      if (req.sessionId && !sameText(String(req.headers['x-csrf-token'] ?? ''), auth.csrfToken(req.sessionId))) throw new AppError(403, 'CSRF', 'This page is out of date. Reload it and try again.');
     }
     next();
   });
+  api.use(limiter(3000, 5, (req) => req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? '')));
   const json = express.json({ limit: '15mb' }), small = express.json({ limit: '100kb' }), guess = limiter(30, 15);
-  const enter = (res: Response, s: auth.NewSession): void => { setCookie(res, 'lp_session', s.token, config().SESSION_DAYS); res.json({ csrf: auth.csrfToken(s.token), mfaSetupRequired: s.mfaSetupRequired }); };
+  // Wrong passwords for one name from one address stop here, well before the account itself waits.
+  const nameGuess = limiter(5, 15, (req) => `${ipKeyGenerator(req.ip ?? '')}|${String((req.body as { username?: unknown } | undefined)?.username ?? '').trim().toLowerCase()}`);
+  // Signed-in steps count per person, so a household behind one address doesn't share them.
+  const ownGuess = limiter(30, 15, (req) => req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? ''));
+  const enter = (res: Response, s: auth.NewSession): void => { setCookie(res, 'lp_session', auth.sessionCookie(s.token), config().SESSION_DAYS); res.json({ csrf: s.csrf, mfaSetupRequired: s.mfaSetupRequired }); };
   const agentOf = (req: Request): string | undefined => req.headers['user-agent'];
 
   api.get('/session', async (req, res) => {
     if (!req.ctx) { res.json({ signedIn: false, needsSetup: await auth.needsSetup(), kids: await auth.kidsOnDevice(readCookie(req, 'lp_device')) }); return; }
     const { ctx } = req;
     const me = await withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, async () => ({ ...await db().selectFrom('members').select(['tint', 'theme']).where('id', '=', ctx.memberId).executeTakeFirstOrThrow(), day: await today(), household: (await db().selectFrom('households').select('name').executeTakeFirstOrThrow()).name }));
-    res.json({ signedIn: true, csrf: auth.csrfToken(req.sessionToken!), mfaSetupRequired: req.mfaSetupRequired, member: { id: ctx.memberId, name: ctx.memberName, role: ctx.role, tint: me.tint, theme: me.theme }, access: ctx.access, today: me.day, household: me.household, mcpUrl: mcpUrl() });
+    res.json({ signedIn: true, csrf: auth.csrfToken(req.sessionId!), mfaSetupRequired: req.mfaSetupRequired, member: { id: ctx.memberId, name: ctx.memberName, role: ctx.role, tint: me.tint, theme: me.theme }, access: ctx.access, today: me.day, household: me.household, mcpUrl: mcpUrl() });
   });
   api.post('/setup', guess, small, async (req, res) => enter(res, await auth.setup(parse(z.strictObject({ code: z.string().max(100), household: name(100), timeZone, name: name(60), username, password }), req.body), agentOf(req))));
-  api.post('/sign-in/password', guess, small, async (req, res) => enter(res, await auth.signInWithPassword(parse(z.strictObject({ username: z.string().max(100), password, code }), req.body), agentOf(req))));
+  api.post('/sign-in/password', guess, small, nameGuess, async (req, res) => enter(res, await auth.signInWithPassword(parse(z.strictObject({ username: z.string().max(100), password, code }), req.body), agentOf(req))));
   api.post('/sign-in/passkey/options', guess, async (_req, res) => { res.json(await auth.passkeySignInOptions()); });
   api.post('/sign-in/passkey', guess, small, async (req, res) => enter(res, await auth.signInWithPasskey(parse(passkeyAnswer, req.body) as never, agentOf(req))));
   api.post('/sign-in/pin', guess, small, async (req, res) => { const b = parse(z.strictObject({ memberId: z.uuid(), pin: z.string().max(20) }), req.body); enter(res, await auth.signInWithPin(readCookie(req, 'lp_device'), b.memberId, b.pin, agentOf(req))); });
@@ -114,21 +126,21 @@ export function createApp(): express.Express {
   // Reachable before a second factor is set up, since this is where one is set up.
   const ok = (fn: (req: Request) => Promise<unknown>): RequestHandler => async (req, res) => { res.json((await fn(req)) ?? { ok: true }); };
   api.get('/security', ok((r) => auth.securityOverview(ctxOf(r))));
-  api.post('/reauth/password', guess, small, ok((r) => auth.reauthWithPassword(ctxOf(r), parse(z.strictObject({ password, code }), r.body))));
+  api.post('/reauth/password', ownGuess, small, ok((r) => auth.reauthWithPassword(ctxOf(r), parse(z.strictObject({ password, code }), r.body))));
   api.post('/reauth/check', recent, ok(async () => undefined));
-  api.post('/reauth/passkey/options', guess, ok((r) => auth.passkeySignInOptions(ctxOf(r))));
-  api.post('/reauth/passkey', guess, small, ok((r) => auth.reauthWithPasskey(ctxOf(r), parse(passkeyAnswer, r.body) as never)));
+  api.post('/reauth/passkey/options', ownGuess, ok((r) => auth.passkeySignInOptions(ctxOf(r))));
+  api.post('/reauth/passkey', ownGuess, small, ok((r) => auth.reauthWithPasskey(ctxOf(r), parse(passkeyAnswer, r.body) as never)));
   api.post('/security/totp', recent, ok((r) => auth.startTotp(ctxOf(r))));
-  api.post('/security/totp/confirm', recent, guess, small, ok((r) => auth.confirmTotp(ctxOf(r), parse(z.strictObject({ code: z.string().max(20) }), r.body).code)));
+  api.post('/security/totp/confirm', recent, ownGuess, small, ok((r) => auth.confirmTotp(ctxOf(r), parse(z.strictObject({ code: z.string().max(20) }), r.body).code)));
   api.delete('/security/totp', recent, ok((r) => auth.removeTotp(ctxOf(r))));
   api.post('/security/passkeys/options', recent, ok((r) => auth.passkeyRegistrationOptions(ctxOf(r))));
   api.post('/security/passkeys', recent, small, ok((r) => auth.registerPasskey(ctxOf(r), parse(passkeyAnswer.extend({ label: name(60) }), r.body) as never)));
   api.delete('/security/passkeys/:id', recent, ok((r) => auth.removePasskey(ctxOf(r), parse(z.uuid(), r.params['id']))));
-  api.post('/security/password', recent, guess, small, ok((r) => auth.changePassword(ctxOf(r), parse(z.strictObject({ password }), r.body).password)));
+  api.post('/security/password', recent, ownGuess, small, ok((r) => auth.changePassword(ctxOf(r), parse(z.strictObject({ password }), r.body).password)));
   api.delete('/security/sessions/:id', ok((r) => auth.revokeSession(ctxOf(r), parse(z.uuid(), r.params['id']))));
 
   api.use(signedIn);
-  api.post('/members/:id/invite', recent, ok((r) => auth.invite(ctxOf(r), parse(z.uuid(), r.params['id']))));
+  api.post('/members/:id/invite', recent, small, ok((r) => auth.invite(ctxOf(r), parse(z.uuid(), r.params['id']), parse(z.strictObject({ replace: z.boolean().optional() }), r.body ?? {}).replace)));
   api.post('/members/:id/pin', recent, small, ok((r) => auth.setKidPin(ctxOf(r), parse(z.uuid(), r.params['id']), parse(z.strictObject({ pin: z.string().max(20) }), r.body).pin)));
   api.post('/devices', recent, small, async (req, res) => { setCookie(res, 'lp_device', await auth.approveDevice(ctxOf(req), parse(z.strictObject({ label: name(60) }), req.body).label), 365); res.json({ ok: true }); });
   api.delete('/devices/:id', ok((r) => auth.revokeDevice(ctxOf(r), parse(z.uuid(), r.params['id']))));
@@ -151,7 +163,9 @@ export function createApp(): express.Express {
     const inline = req.query['view'] !== undefined && ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(d.mime);
     res.setHeader('Content-Type', d.mime);
     res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(d.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`);
-    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'");
+    // Chrome won't show a PDF in a sandboxed page, so a PDF shown here gets no sandbox: the browser's viewer runs it, and the
+    // policy still lets it load nothing and run no script of ours. Everything else, and every download, stays sandboxed.
+    res.setHeader('Content-Security-Policy', inline && d.mime === 'application/pdf' ? "default-src 'none'; object-src 'none'; frame-ancestors 'self'" : "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'");
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.end(d.bytes);
   });
@@ -188,7 +202,11 @@ export function createApp(): express.Express {
   b.post('/onedrive/copy', ok((r) => onedrive.copyMissing(ctxOf(r).householdId)));
   b.delete('/onedrive', recent, ok((r) => onedrive.disconnect(ctxOf(r))));
   b.get('/:file/header', ok(async (r) => ({ header: (await readAgeHeader(file(r))).toString('base64') })));
-  b.get('/:file/download', recent, (req, res, next) => { res.download(file(req), (err) => { if (err && !res.headersSent) next(notFound('backup')); }); });
+  b.get('/:file/download', recent, async (req, res, next) => {
+    const path = file(req), ctx = ctxOf(req);
+    await withScope({ kind: 'system', householdId: ctx.householdId }, () => audit('backup.downloaded', ctx, { fileName: String(req.params['file']) }));
+    res.download(path, (err) => { if (err && !res.headersSent) next(notFound('backup')); });
+  });
   b.post('/:file/verify', small, ok((r) => { file(r); return checkBackup(ctxOf(r), String(r.params['file']), fileKey(r)); }));
   // A restore is a command on the server (docs/backups.md): it needs the owner's password, which this process never has.
   b.delete('/:file', recent, ok((r) => backups.deleteBackup(ctxOf(r), String(r.params['file']))));

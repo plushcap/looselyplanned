@@ -5,6 +5,7 @@ import { recentlyReauthenticated } from '../auth/service.ts';
 import { notify } from '../services/notify.ts';
 import { audit } from '../services/audit.ts';
 import { requireAccess, type Ctx, type Need } from './context.ts';
+import { seal } from './crypto.ts';
 import { AppError, conflict, forbidden, invalid, reauthRequired } from './errors.ts';
 
 /**
@@ -32,7 +33,7 @@ export const action = <I extends z.ZodObject, O>(a: Action<I, O>): Action<I, O> 
  * Never in an answer to an agent, wherever it appears. The queries already leave these
  * out for agents; this is the second lock. Not a setting: nothing can open it.
  */
-export const MCP_BLOCKED_KEYS = new Set(['number', 'numberLast4', 'numberSealed', 'fields', 'fieldsSealed', 'birthPlace', 'placeOfBirth', 'ssn', 'keySealed', 'storageKey', 'photoKey', 'passwordHash', 'pinHash', 'tokenHash', 'subscriptionSealed']);
+export const MCP_BLOCKED_KEYS = new Set(['number', 'numberLast4', 'numberSealed', 'fields', 'fieldsSealed', 'birthPlace', 'placeOfBirth', 'ssn', 'keySealed', 'storageKey', 'photoKey', 'passwordHash', 'pinHash', 'tokenHash', 'subscriptionSealed', 'inputSealed']);
 export function scrub(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(scrub);
   if (value === null || typeof value !== 'object' || value instanceof Date) return value;
@@ -57,6 +58,8 @@ async function approver(ctx: Ctx, a: Action, input: never): Promise<'person' | '
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
 export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';
 
+/** Deletes that log an event of their own, with more to say. */
+const AUDITS_ITSELF = new Set(['documents.delete', 'ids.delete']);
 export async function runAction(registry: Record<string, Action>, ctx: Ctx, name: string, raw: unknown): Promise<unknown> {
   const a = Object.hasOwn(registry, name) ? registry[name] : undefined;
   if (!a) throw new AppError(404, 'UNKNOWN_ACTION', 'There is no such action.');
@@ -84,7 +87,10 @@ export async function runAction(registry: Record<string, Action>, ctx: Ctx, name
       // Roles and items change while a request waits, and with them who may say yes.
       if (audience && !(audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId)) throw conflict('Someone else has to approve this now. Have the agent ask again.');
       const result = await a.run(ctx, input);
-      if (!ctx.agent) return result ?? { ok: true };
+      if (!ctx.agent) {
+        if (name.endsWith('.delete') && !AUDITS_ITSELF.has(name)) await audit('item.deleted', ctx, { action: name, id: (input as { id?: unknown }).id ?? null });
+        return result ?? { ok: true };
+      }
       await logActivity(ctx, name, a, input, 'done');
       if (a.effect === 'delete') await audit('agent.deleted', ctx, { action: name });
       return scrub(result ?? { ok: true });
@@ -105,9 +111,17 @@ function friendly(error: unknown): unknown {
   return error;
 }
 
+/** What an approval's input is sealed to: its own request. */
+export const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
+/** What whoever decides is shown: short plain values, never ids, files or anything agents may not see. */
+export function summarize(input: Record<string, unknown>): [string, string][] {
+  return Object.entries(input).filter(([k, v]) => !/(id|base64)$/i.test(k) && !MCP_BLOCKED_KEYS.has(k) && v !== null && v !== undefined && typeof v !== 'object')
+    .slice(0, 12).map(([k, v]) => [k, String(v).slice(0, 80)]);
+}
 async function requestApproval(ctx: Ctx, name: string, a: Action, input: Record<string, unknown>, audience: 'person' | 'adults'): Promise<PendingApproval> {
   const activityId = await logActivity(ctx, name, a, input, 'pending');
-  const { id } = await db().insertInto('approvals').values({ agentActivityId: activityId, forMemberId: ctx.memberId, audience, operation: name, input: JSON.stringify(input), expiresAt: new Date(Date.now() + 86_400_000) }).returning('id').executeTakeFirstOrThrow();
+  const { id } = await db().insertInto('approvals').values({ agentActivityId: activityId, forMemberId: ctx.memberId, audience, operation: name, inputSealed: seal(JSON.stringify(input), approvalContext(activityId)),
+    summary: JSON.stringify(summarize(input)), expiresAt: new Date(Date.now() + 86_400_000) }).returning('id').executeTakeFirstOrThrow();
   const to = audience === 'person' ? [ctx.memberId] : (await db().selectFrom('members').select('id').where('role', 'in', ['owner', 'adult']).where('deletedAt', 'is', null).execute()).map((m) => m.id);
   await notify(to, { kind: 'approval', title: `${ctx.agent!.name} for ${ctx.memberName} is asking`, body: a.summary, link: '/notifications' });
   return { status: 'pending_approval', approvalId: id, message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this in the app within 24 hours. Nothing has changed yet. Don't send it again.` };

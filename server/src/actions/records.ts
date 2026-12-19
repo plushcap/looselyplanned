@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { action, asksToShare, byId, cents, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
-import { db, elevate, today } from '../db/db.ts';
+import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
 import { discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
@@ -23,12 +23,13 @@ export const purchases = {
     input: z.strictObject({ status: z.enum(['all', 'covered', 'ends_soon', 'ended', 'no_receipt']).default('all'), type: text(40).optional(), search: text(200).optional(), ...page }),
     run: async (_ctx, i) => {
       const now = await today();
-      // Whole, so a receipt someone can't open still counts as there. Purchases themselves are all or nothing, checked above.
-      const rows = await elevate('system', () => db().selectFrom('purchases as p').leftJoin('members as m', 'm.id', 'p.createdBy').select(['p.id', 'p.item', 'p.type', 'p.store', 'p.location', 'p.purchasedOn', 'p.priceCents', 'p.serial', 'p.model', 'p.orderNo', 'm.name as addedBy',
-        (eb) => eb.selectFrom('warranties as w').select((e) => e.fn.max('w.coveredUntil').as('u')).whereRef('w.purchaseId', '=', 'p.id').as('coveredUntil'),
-        (eb) => eb.exists(eb.selectFrom('documents as d').innerJoin('folders as f', 'f.id', 'd.folderId').select('d.id').whereRef('f.purchaseId', '=', 'p.id').where('d.kind', '=', 'receipt').where('d.deletedAt', 'is', null)).as('hasReceipt')])
-        .where('p.deletedAt', 'is', null).orderBy('p.purchasedOn', 'desc').orderBy('p.id').execute());
-      const all = rows.map((r) => ({ ...r, hasReceipt: !!r.hasReceipt, coverage: coverage(r.coveredUntil, now), daysLeft: r.coveredUntil ? daysBetween(now, r.coveredUntil) : null }));
+      const rows = await db().selectFrom('purchases as p').leftJoin('members as m', 'm.id', 'p.createdBy').select(['p.id', 'p.item', 'p.type', 'p.store', 'p.location', 'p.purchasedOn', 'p.priceCents', 'p.serial', 'p.model', 'p.orderNo', 'm.name as addedBy',
+        (eb) => eb.selectFrom('warranties as w').select((e) => e.fn.max('w.coveredUntil').as('u')).whereRef('w.purchaseId', '=', 'p.id').as('coveredUntil')])
+        .where('p.deletedAt', 'is', null).orderBy('p.purchasedOn', 'desc').orderBy('p.id').execute();
+      // Only whether there is a receipt, read whole so one someone can't open still counts as there.
+      const ids = rows.map((r) => r.id), withReceipt = new Set(ids.length ? await elevate('system', async () => (await db().selectFrom('documents as d').innerJoin('folders as f', 'f.id', 'd.folderId')
+        .select('f.purchaseId').distinct().where('f.purchaseId', 'in', ids).where('d.kind', '=', 'receipt').where('d.deletedAt', 'is', null).execute()).map((d) => d.purchaseId)) : []);
+      const all = rows.map((r) => ({ ...r, hasReceipt: withReceipt.has(r.id), coverage: coverage(r.coveredUntil, now), daysLeft: r.coveredUntil ? daysBetween(now, r.coveredUntil) : null }));
       const q = i.search?.toLowerCase();
       const found = all.filter((p) => (i.status === 'all' || (i.status === 'no_receipt' ? !p.hasReceipt : i.status === 'covered' ? p.coverage === 'covered' || p.coverage === 'ends_soon' : p.coverage === i.status))
         && (!i.type || p.type === i.type) && (!q || [p.item, p.store, p.location, p.serial, p.model, p.orderNo].some((v) => v.toLowerCase().includes(q))));
@@ -186,8 +187,11 @@ export const contacts = {
       const c = await visible.contact(i.id);
       mayChange(ctx, c);
       const photoKey = i.imageBase64 ? await storePhoto(Buffer.from(i.imageBase64, 'base64')) : null;
+      if (photoKey) onRollback(() => discard(photoKey));
       await db().updateTable('contacts').set({ photoKey }).where('id', '=', c.id).execute();
-      if (c.photoKey) await discard(c.photoKey);
+      // The old photo goes only once nothing can bring its row back.
+      const old = c.photoKey;
+      if (old) afterCommit(() => discard(old));
     },
   }),
   'contacts.add_date': action({
@@ -213,11 +217,19 @@ export const contacts = {
     run: async (ctx, i) => { mayChange(ctx, await ofDate(i.id)); await db().deleteFrom('contactDates').where('id', '=', i.id).execute(); },
   }),
   'dates.upcoming': action({
-    summary: 'The important dates coming up', area: null, effect: 'read', mcp: 'open', input: z.strictObject({ days: z.number().int().min(1).max(366).default(60) }),
-    run: async (ctx, i) => { anyContacts(ctx); return upcomingDates(i.days); },
+    summary: 'The important dates coming up. needsDraft: only those with a nudge on the day and no message drafted for this year yet', area: null, effect: 'read', mcp: 'open',
+    input: z.strictObject({ days: z.number().int().min(1).max(366).default(60), needsDraft: z.boolean().default(false) }),
+    run: async (ctx, i) => {
+      anyContacts(ctx);
+      const dates = await upcomingDates(i.days);
+      if (!i.needsDraft) return dates;
+      // Only what this caller may draft. Past a year out the next occurrence is next year's, which isn't drafted yet.
+      const may = (d: { visibility: string }) => { try { mayChange(ctx, d); return true; } catch { return false; } };
+      return dates.filter((d) => d.dayOfNudge && d.draft === null && d.daysUntil <= 363 && may(d));
+    },
   }),
   'dates.draft_message': action({
-    summary: 'Draft this year’s message for a date. A person sends it', area: null, effect: 'write', mcp: 'open', input: z.strictObject({ id, message: text(1000) }), ownOnly: () => true,
+    summary: 'Draft this year’s message for a date. A person sends it', area: null, effect: 'write', mcp: 'open', input: z.strictObject({ id, message: text(1000).trim().min(1) }), ownOnly: ofPrivate,
     run: async (ctx, i) => {
       const d = await ofDate(i.id);
       mayChange(ctx, d);

@@ -10,7 +10,7 @@ import { actions, registry } from '../actions/registry.ts';
 import { MCP_BLOCKED_KEYS, runAction } from '../core/action.ts';
 import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
-import { ctxForSession } from '../auth/service.ts';
+import { ctxForSession, sessionCookie } from '../auth/service.ts';
 import { db, pool, withAuth, withScope } from '../db/db.ts';
 import { assertServingRole, ownerClient } from '../db/migrate.ts';
 import { createApp } from '../http/app.ts';
@@ -87,7 +87,53 @@ describe('roles', () => {
   });
 });
 
+describe('important dates', () => {
+  it('list the ones that still need a message drafted', async () => {
+    const { today } = await run(owner, 'home.get') as { today: string };
+    const [m, d] = [Number(today.slice(5, 7)), Number(today.slice(8, 10))];
+    const c = await run(owner, 'contacts.create', { name: 'Draft Dana', category: 'Family' });
+    const { id } = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: m, day: d });
+    const needing = async () => (await run(owner, 'dates.upcoming', { days: 7, needsDraft: true })).map((x: { id: string }) => x.id);
+    expect(await needing()).toContain(id);
+    const quiet = await run(owner, 'contacts.create', { name: 'Quiet Quinn', category: 'Plumber' });
+    const off = await run(owner, 'contacts.add_date', { contactId: quiet.id, kind: 'birthday', month: m, day: d, dayOfNudge: false });
+    expect(await needing()).not.toContain(off.id);
+    await expect(run(owner, 'dates.draft_message', { id, message: '   ' })).rejects.toMatchObject({ status: 400 });
+    await run(owner, 'dates.draft_message', { id, message: 'Happy birthday, Dana.' });
+    expect(await needing()).not.toContain(id);
+    expect((await run(owner, 'dates.upcoming', { days: 7 })).map((x: { id: string }) => x.id)).toContain(id);
+  });
+});
+
 describe('tasks', () => {
+  it('keep one order per list: Mine, each person’s own, and Everyone', async () => {
+    const mk = (title: string) => run(owner, 'tasks.create', { title, assigneeId: owner.memberId });
+    const [x, y, z] = [await mk('X'), await mk('Y'), await mk('Z')];
+    const order = async (who: Ctx, view: 'mine' | 'everyone') => (await run(who, 'tasks.list', { view, limit: 200 })).tasks.map((t: any) => t.title).filter((t: string) => ['X', 'Y', 'Z', 'W'].includes(t)).join('');
+    await run(owner, 'tasks.rank', { id: z.id, before: x.id, list: 'mine' });
+    expect([await order(owner, 'mine'), await order(owner, 'everyone')]).toEqual(['ZXY', 'XYZ']);
+    await run(adult, 'tasks.rank', { id: x.id, after: z.id, list: 'everyone' });
+    expect([await order(owner, 'mine'), await order(owner, 'everyone'), await order(adult, 'everyone')]).toEqual(['ZXY', 'YZX', 'YZX']);
+    await run(owner, 'tasks.rank', { id: x.id, after: y.id, list: 'mine' });
+    await mk('W');
+    expect([await order(owner, 'mine'), await order(owner, 'everyone')]).toEqual(['ZYXW', 'YZXW']);
+    // A task someone else adds comes last in my Mine too, though they can't see where I put things.
+    await run(owner, 'tasks.rank', { id: z.id, after: (await run(owner, 'tasks.list', { view: 'mine', limit: 200 })).tasks.at(-1).id, list: 'mine' });
+    await run(owner, 'tasks.rank', { id: y.id, after: z.id, list: 'mine' });
+    await run(adult, 'tasks.create', { title: 'V', assigneeId: owner.memberId });
+    const v = (await run(owner, 'tasks.list', { view: 'mine', limit: 200 })).tasks.map((t: any) => t.title);
+    expect(v.at(-1)).toBe('V');
+    // A repeat keeps its place, and a done task is no place to move to.
+    const weekly = await run(owner, 'tasks.create', { title: 'R', assigneeId: owner.memberId, dueOn: '2026-01-05', repeat: { unit: 'week', every: 1 } });
+    await run(owner, 'tasks.rank', { id: weekly.id, before: y.id, list: 'mine' });
+    const { nextId } = await run(owner, 'tasks.complete', weekly);
+    expect((await run(owner, 'tasks.list', { view: 'mine', limit: 200 })).tasks.map((t: any) => t.id).indexOf(nextId)).toBe(v.indexOf('Y'));
+    expect(v.slice(-3)).toEqual(['Z', 'Y', 'V']);
+    await expect(run(owner, 'tasks.rank', { id: x.id, after: weekly.id, list: 'mine' })).rejects.toMatchObject({ status: 400 });
+    // Someone else's Mine is theirs: it can't be read or written.
+    await expect(as(adult, () => db().insertInto('taskRanks').values({ taskId: y.id, memberId: owner.memberId, rank: 'a0' }).execute())).rejects.toThrow(/row-level security/);
+    expect(await as(adult, () => db().selectFrom('taskRanks').select('id').where('memberId', '=', owner.memberId).execute())).toEqual([]);
+  });
   it('rank by hand, link, and repeat once per completion', async () => {
     const mk = (title: string, more = {}) => run(owner, 'tasks.create', { title, ...more });
     const [a, b, c] = [await mk('A'), await mk('B'), await mk('C')];
@@ -126,7 +172,7 @@ describe('files', () => {
 });
 
 // ── Agents ───────────────────────────────────────────────────────────────────────────
-const call = (path: string, init: RequestInit = {}, cookie = token, proof = csrf) => fetch(base + path, { ...init, headers: { 'content-type': 'application/json', cookie: `lp_session=${cookie}`, origin: 'http://localhost:8080', 'x-csrf-token': proof, ...init.headers } });
+const call = (path: string, init: RequestInit = {}, cookie = token, proof = csrf) => fetch(base + path, { ...init, headers: { 'content-type': 'application/json', cookie: `lp_session=${sessionCookie(cookie)}`, origin: 'http://localhost:8080', 'x-csrf-token': proof, ...init.headers } });
 const form = (path: string, body: Record<string, string>) => fetch(base + path, { method: 'POST', body: new URLSearchParams(body) });
 async function connect(scopes: string[]) {
   const reg = await (await fetch(`${base}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Claude', redirect_uris: ['http://localhost:1234/cb'] }) })).json() as { client_id: string };
@@ -144,6 +190,12 @@ describe('the web API', () => {
     expect((await fetch(`${base}/api/actions/home.get`, { ...body, headers: { 'content-type': 'application/json', origin: 'http://localhost:8080' } })).status).toBe(401);
     expect((await call('/api/actions/home.get', { ...body, headers: { origin: 'https://evil.test' } })).status).toBe(403);
     expect((await call('/api/actions/home.get', body, token, 'nope')).status).toBe(403);
+    // The cookie holds the token sealed: the bare token, or anything the server can't open, is no session at all.
+    for (const cookie of [token, 'junk', sessionCookie(token).replace(/\.(.)/, (_m, c: string) => `.${c === 'A' ? 'B' : 'A'}`)]) {
+      const r = await fetch(`${base}/api/session`, { headers: { cookie: `lp_session=${cookie}` } });
+      expect(r.status).toBe(200);
+      expect((await r.json() as { signedIn: boolean }).signedIn).toBe(false);
+    }
     const good = await call('/api/actions/home.get', body);
     expect(good.status).toBe(200);
     expect(good.headers.get('content-security-policy')).not.toMatch(/script-src[^;]*unsafe/);
@@ -172,6 +224,18 @@ describe('the web API', () => {
   });
 });
 
+describe('backups through the web API', () => {
+  it('log a download', async () => {
+    const { addRecipient, createBackup } = await import('../backup/service.ts');
+    const { generateHybridIdentity, identityToRecipient } = await import('age-encryption');
+    await addRecipient(owner, { recipient: await identityToRecipient(await generateHybridIdentity()), label: 'Download test' });
+    const { fileName } = await createBackup(owner.householdId, 'manual');
+    await withAuth(() => db().updateTable('sessions').set({ reauthenticatedAt: new Date() }).where('id', '=', owner.session!.id).execute());
+    expect((await call(`/api/backups/${fileName}/download`)).status).toBe(200);
+    expect((await run(owner, 'audit.list')).some((l: { event: string; detail: { fileName?: string } }) => l.event === 'backup.downloaded' && l.detail.fileName === fileName)).toBe(true);
+  });
+});
+
 describe('OAuth and MCP', () => {
   it('refuses tampered requests, and ends a connection whose code or token is used twice', async () => {
     const one = await connect(['tasks:write']);
@@ -195,6 +259,10 @@ describe('OAuth and MCP', () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(openActions.map(([n]) => toolName(n)).sort());
     expect(tools.every((t) => /^[a-z_]{1,64}$/.test(t.name) && t.annotations?.readOnlyHint !== undefined)).toBe(true);
+    const { prompts } = await client.listPrompts();
+    expect(prompts.map((p) => p.name)).toEqual(['draft_date_messages']);
+    const prompt = await client.getPrompt({ name: 'draft_date_messages' });
+    expect(JSON.stringify(prompt.messages)).toMatch(/needsDraft.*dates_draft_message/);
     const made = await client.callTool({ name: 'tasks_create', arguments: { title: 'From an agent' } });
     expect(made.isError).toBeFalsy();
     const bad = await client.callTool({ name: 'tasks_create', arguments: { title: "x'); drop table tasks;--", categoryId: 'nope' } });
