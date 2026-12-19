@@ -99,6 +99,19 @@ describe('tasks', () => {
     await run(owner, 'tasks.rank', { id: x.id, after: y.id, list: 'mine' });
     await mk('W');
     expect([await order(owner, 'mine'), await order(owner, 'everyone')]).toEqual(['ZYXW', 'YZXW']);
+    // A task someone else adds comes last in my Mine too, though they can't see where I put things.
+    await run(owner, 'tasks.rank', { id: z.id, after: (await run(owner, 'tasks.list', { view: 'mine', limit: 200 })).tasks.at(-1).id, list: 'mine' });
+    await run(owner, 'tasks.rank', { id: y.id, after: z.id, list: 'mine' });
+    await run(adult, 'tasks.create', { title: 'V', assigneeId: owner.memberId });
+    const v = (await run(owner, 'tasks.list', { view: 'mine', limit: 200 })).tasks.map((t: any) => t.title);
+    expect(v.at(-1)).toBe('V');
+    // A repeat keeps its place, and a done task is no place to move to.
+    const weekly = await run(owner, 'tasks.create', { title: 'R', assigneeId: owner.memberId, dueOn: '2026-01-05', repeat: { unit: 'week', every: 1 } });
+    await run(owner, 'tasks.rank', { id: weekly.id, before: y.id, list: 'mine' });
+    const { nextId } = await run(owner, 'tasks.complete', weekly);
+    expect((await run(owner, 'tasks.list', { view: 'mine', limit: 200 })).tasks.map((t: any) => t.id).indexOf(nextId)).toBe(v.indexOf('Y'));
+    expect(v.slice(-3)).toEqual(['Z', 'Y', 'V']);
+    await expect(run(owner, 'tasks.rank', { id: x.id, after: weekly.id, list: 'mine' })).rejects.toMatchObject({ status: 400 });
     // Someone else's Mine is theirs: it can't be read or written.
     await expect(as(adult, () => db().insertInto('taskRanks').values({ taskId: y.id, memberId: owner.memberId, rank: 'a0' }).execute())).rejects.toThrow(/row-level security/);
     expect(await as(adult, () => db().selectFrom('taskRanks').select('id').where('memberId', '=', owner.memberId).execute())).toEqual([]);

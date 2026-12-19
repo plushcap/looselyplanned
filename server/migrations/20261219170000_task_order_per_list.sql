@@ -15,8 +15,9 @@ CREATE TABLE task_ranks (
 CREATE INDEX task_ranks_member ON task_ranks (member_id);
 ALTER TABLE task_ranks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE task_ranks FORCE ROW LEVEL SECURITY;
--- A place shows when its task does. Someone's Mine is theirs alone to see and change.
+-- A place shows when its task does. Someone's Mine is theirs alone to see and change. Jobs, and work done for everyone in
+-- elevate, see every place: to put a new task last in every list, and to carry places on to a repeat.
 CREATE POLICY task_ranks_read ON task_ranks FOR SELECT USING (in_household(household_id)
-  AND (member_id IS NULL OR member_id = current_member_id()) AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = task_id));
+  AND (member_id IS NULL OR member_id = current_member_id() OR is_system()) AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = task_id));
 CREATE POLICY task_ranks_write ON task_ranks USING (in_household(household_id) AND can_change('tasks')
-  AND (member_id IS NULL OR member_id = current_member_id()) AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = task_id));
+  AND (member_id IS NULL OR member_id = current_member_id() OR is_system()) AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = task_id));
