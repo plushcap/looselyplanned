@@ -67,9 +67,10 @@ export interface Approvals {
   forMemberId: string;
   householdId: Generated<string>;
   id: Generated<string>;
-  input: Json;
+  inputSealed: string;
   operation: string;
   status: Generated<string>;
+  summary: Generated<Json>;
 }
 
 export interface ApprovedDevices {
