@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { z } from 'zod';
@@ -35,7 +35,9 @@ const readCookie = (req: Request, n: string): string | undefined => {
   return undefined;
 };
 const setCookie = (res: Response, n: string, value: string, days: number): void => { res.cookie(cookieName(n), value, { httpOnly: true, secure: secure(), sameSite: 'lax', path: '/', maxAge: days * 86_400_000 }); };
-const limiter = (limit: number, minutes: number): RequestHandler => rateLimit({ windowMs: minutes * 60_000, limit, standardHeaders: 'draft-8', legacyHeaders: false, skip: () => config().NODE_ENV === 'test',
+/** By address unless `key` says otherwise: a person, or an address and the name it tries. */
+const limiter = (limit: number, minutes: number, key?: (req: Request) => string): RequestHandler => rateLimit({ windowMs: minutes * 60_000, limit, standardHeaders: 'draft-8', legacyHeaders: false, skip: () => config().NODE_ENV === 'test',
+  ...(key ? { keyGenerator: key } : {}),
   handler: (_req, _res, next) => next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a few minutes, then try again.')) });
 
 const parse = <T extends z.ZodType>(schema: T, value: unknown): z.output<T> => {
@@ -93,6 +95,10 @@ export function createApp(): express.Express {
     next();
   });
   const json = express.json({ limit: '15mb' }), small = express.json({ limit: '100kb' }), guess = limiter(30, 15);
+  // Wrong passwords for one name from one address stop here, well before the account itself waits.
+  const nameGuess = limiter(5, 15, (req) => `${ipKeyGenerator(req.ip ?? '')}|${String((req.body as { username?: unknown } | undefined)?.username ?? '').trim().toLowerCase()}`);
+  // Signed-in steps count per person, so a household behind one address doesn't share them.
+  const ownGuess = limiter(30, 15, (req) => req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? ''));
   const enter = (res: Response, s: auth.NewSession): void => { setCookie(res, 'lp_session', s.token, config().SESSION_DAYS); res.json({ csrf: auth.csrfToken(s.token), mfaSetupRequired: s.mfaSetupRequired }); };
   const agentOf = (req: Request): string | undefined => req.headers['user-agent'];
 
@@ -103,7 +109,7 @@ export function createApp(): express.Express {
     res.json({ signedIn: true, csrf: auth.csrfToken(req.sessionToken!), mfaSetupRequired: req.mfaSetupRequired, member: { id: ctx.memberId, name: ctx.memberName, role: ctx.role, tint: me.tint, theme: me.theme }, access: ctx.access, today: me.day, household: me.household, mcpUrl: mcpUrl() });
   });
   api.post('/setup', guess, small, async (req, res) => enter(res, await auth.setup(parse(z.strictObject({ code: z.string().max(100), household: name(100), timeZone, name: name(60), username, password }), req.body), agentOf(req))));
-  api.post('/sign-in/password', guess, small, async (req, res) => enter(res, await auth.signInWithPassword(parse(z.strictObject({ username: z.string().max(100), password, code }), req.body), agentOf(req))));
+  api.post('/sign-in/password', guess, small, nameGuess, async (req, res) => enter(res, await auth.signInWithPassword(parse(z.strictObject({ username: z.string().max(100), password, code }), req.body), agentOf(req))));
   api.post('/sign-in/passkey/options', guess, async (_req, res) => { res.json(await auth.passkeySignInOptions()); });
   api.post('/sign-in/passkey', guess, small, async (req, res) => enter(res, await auth.signInWithPasskey(parse(passkeyAnswer, req.body) as never, agentOf(req))));
   api.post('/sign-in/pin', guess, small, async (req, res) => { const b = parse(z.strictObject({ memberId: z.uuid(), pin: z.string().max(20) }), req.body); enter(res, await auth.signInWithPin(readCookie(req, 'lp_device'), b.memberId, b.pin, agentOf(req))); });
@@ -113,17 +119,17 @@ export function createApp(): express.Express {
   // Reachable before a second factor is set up, since this is where one is set up.
   const ok = (fn: (req: Request) => Promise<unknown>): RequestHandler => async (req, res) => { res.json((await fn(req)) ?? { ok: true }); };
   api.get('/security', ok((r) => auth.securityOverview(ctxOf(r))));
-  api.post('/reauth/password', guess, small, ok((r) => auth.reauthWithPassword(ctxOf(r), parse(z.strictObject({ password, code }), r.body))));
+  api.post('/reauth/password', ownGuess, small, ok((r) => auth.reauthWithPassword(ctxOf(r), parse(z.strictObject({ password, code }), r.body))));
   api.post('/reauth/check', recent, ok(async () => undefined));
-  api.post('/reauth/passkey/options', guess, ok((r) => auth.passkeySignInOptions(ctxOf(r))));
-  api.post('/reauth/passkey', guess, small, ok((r) => auth.reauthWithPasskey(ctxOf(r), parse(passkeyAnswer, r.body) as never)));
+  api.post('/reauth/passkey/options', ownGuess, ok((r) => auth.passkeySignInOptions(ctxOf(r))));
+  api.post('/reauth/passkey', ownGuess, small, ok((r) => auth.reauthWithPasskey(ctxOf(r), parse(passkeyAnswer, r.body) as never)));
   api.post('/security/totp', recent, ok((r) => auth.startTotp(ctxOf(r))));
-  api.post('/security/totp/confirm', recent, guess, small, ok((r) => auth.confirmTotp(ctxOf(r), parse(z.strictObject({ code: z.string().max(20) }), r.body).code)));
+  api.post('/security/totp/confirm', recent, ownGuess, small, ok((r) => auth.confirmTotp(ctxOf(r), parse(z.strictObject({ code: z.string().max(20) }), r.body).code)));
   api.delete('/security/totp', recent, ok((r) => auth.removeTotp(ctxOf(r))));
   api.post('/security/passkeys/options', recent, ok((r) => auth.passkeyRegistrationOptions(ctxOf(r))));
   api.post('/security/passkeys', recent, small, ok((r) => auth.registerPasskey(ctxOf(r), parse(passkeyAnswer.extend({ label: name(60) }), r.body) as never)));
   api.delete('/security/passkeys/:id', recent, ok((r) => auth.removePasskey(ctxOf(r), parse(z.uuid(), r.params['id']))));
-  api.post('/security/password', recent, guess, small, ok((r) => auth.changePassword(ctxOf(r), parse(z.strictObject({ password }), r.body).password)));
+  api.post('/security/password', recent, ownGuess, small, ok((r) => auth.changePassword(ctxOf(r), parse(z.strictObject({ password }), r.body).password)));
   api.delete('/security/sessions/:id', ok((r) => auth.revokeSession(ctxOf(r), parse(z.uuid(), r.params['id']))));
 
   api.use(signedIn);

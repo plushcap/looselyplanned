@@ -14,6 +14,12 @@ the areas its connection was given. The app connects as a role that can't bypass
 Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved. Sensitive
 steps, such as showing an ID number or restoring a backup, ask again who you are.
 
+**Guessing.** Five wrong passwords for one name from one address are refused for 15 minutes. An account waits, up to 15
+minutes, only from its tenth wrong password in a row, so locking someone out takes several addresses. Every address gets
+30 sign-in tries in 15 minutes, and a signed-in person gets their own 30 for confirming it is them. A right password with
+a second step still to come says so, as is usual: a reused password can be confirmed this way, but not used without the
+second factor.
+
 **Encryption at rest.** Every file has its own AES-256-GCM key. Those keys, ID numbers, and stored credentials are
 sealed with a key derived from the `data_encryption_key` secret, and tied to the row they belong to. Other fields,
 such as task titles and contact details, aren't encrypted one by one: use an encrypted disk on the server.

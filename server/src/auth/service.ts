@@ -103,8 +103,10 @@ export function checkPassword(password: string, username: string): void {
 }
 /**
  * Count the attempt before checking it, in its own transaction, so parallel guesses can't share
- * one count. From the fifth failure an account waits, up to 15 minutes.
+ * one count. From the tenth failure an account waits, up to 15 minutes. Five wrong tries for one name from one address are
+ * stopped before this (`nameGuess`), so someone else guessing locks the account only from several addresses.
  */
+const LOCK_AFTER = 10;
 async function takeAttempt(where: { username: string } | { memberId: string }) {
   return withAuth(async () => {
     const column = 'username' in where ? 'username' : 'memberId', value = 'username' in where ? where.username : where.memberId;
@@ -114,7 +116,7 @@ async function takeAttempt(where: { username: string } | { memberId: string }) {
     if (!row) return null;
     if (row.lockedUntil && row.lockedUntil > new Date()) return { ...row, locked: true };
     const failed = row.failedAttempts + 1;
-    await db().updateTable('credentials').set({ failedAttempts: failed, lockedUntil: failed >= 5 ? new Date(Date.now() + Math.min(15 * 60_000, 15_000 * 2 ** (failed - 5))) : null }).where('memberId', '=', row.memberId).execute();
+    await db().updateTable('credentials').set({ failedAttempts: failed, lockedUntil: failed >= LOCK_AFTER ? new Date(Date.now() + Math.min(15 * 60_000, 15_000 * 2 ** (failed - LOCK_AFTER))) : null }).where('memberId', '=', row.memberId).execute();
     return { ...row, locked: false };
   });
 }
