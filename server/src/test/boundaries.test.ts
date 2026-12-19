@@ -56,6 +56,20 @@ describe('a private contact', () => {
   });
 });
 
+describe('a Kid on a trip', () => {
+  it('can change it, and its plans, but never delete it', async () => {
+    const trip = await run(owner, 'trips.create', { name: 'Lake' });
+    await run(kid, 'trips.update', { id: trip.id, name: 'Lake house' });
+    const plan = await run(kid, 'trips.add_itinerary_item', { tripId: trip.id, day: '2027-07-01', kind: 'activity', title: 'Swim' });
+    await run(kid, 'trips.remove_itinerary_item', { id: plan.id });
+    await refused(run(kid, 'trips.delete', { id: trip.id }));
+    await expect(as(kid, () => db().updateTable('trips').set({ deletedAt: new Date() }).where('id', '=', trip.id).execute())).rejects.toThrow(/not delete/);
+    await expect(as(kid, () => db().deleteFrom('trips').where('id', '=', trip.id).execute())).rejects.toThrow(/not delete/);
+    expect((await run(owner, 'trips.get', trip)).name).toBe('Lake house');
+    await run(owner, 'trips.delete', { id: trip.id });
+  });
+});
+
 describe('deleting an item with its files', () => {
   it('takes what the person may delete, keeps the rest, and never stops retention', async () => {
     const trip = await run(owner, 'trips.create', { name: 'Coast' }), project = await run(owner, 'projects.create', { name: 'Deck' });
@@ -63,7 +77,7 @@ describe('deleting an item with its files', () => {
     const plan = await run(owner, 'documents.upload', file('plan.pdf', { for: { type: 'project', id: project.id } }));
     const secret = await run(adult, 'documents.upload', file('gift.pdf', { for: { type: 'project', id: project.id }, visibility: 'only_me' }));
     await run(owner, 'documents.create_folder', { name: 'Empty inside', parentId: (await run(owner, 'projects.get', project)).folder.id });
-    await run(kid, 'trips.delete', { id: trip.id, files: 'delete' });
+    await run(teen, 'trips.delete', { id: trip.id, files: 'delete' });
     await run(owner, 'projects.delete', { id: project.id, files: 'delete' });
     expect((await run(owner, 'documents.download', ticket)).name).toBe('ticket.pdf');
     expect((await run(adult, 'documents.download', secret)).name).toBe('gift.pdf');
