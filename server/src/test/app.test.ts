@@ -209,7 +209,7 @@ describe('OAuth and MCP', () => {
   });
 });
 
-describe('the MCP blocklist (SEC-9)', () => {
+describe('the MCP blocklist', () => {
   const secrets: Record<string, { type: string; number: string; fields: Record<string, unknown> }> = {
     passport: { type: 'passport', number: 'PASSNUM-7788', fields: { placeOfBirth: 'BIRTHPLACE-XQ', surname: 'SURNAME-XQ', authority: 'AUTHORITY-XQ', nationality: 'NATION-XQ' } },
     license: { type: 'drivers_license', number: 'LICENSE-4455', fields: { class: 'CLASS-XQ', state: 'STATE-XQ' } },

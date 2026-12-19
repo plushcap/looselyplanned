@@ -57,11 +57,19 @@ docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .
 2. In **Settings › Backups**, make a backup key and keep its private half. Nightly backups start then, and can be
    copied to OneDrive. [docs/backups.md](./docs/backups.md) has the details.
 
+### Or run a published image
+
+Each [release](https://github.com/plushcap/looselyplanned/releases) has an image for amd64 and arm64, and a
+`docker-compose-X.Y.Z.yml` that runs it. Check out the release's tag, put that file in place of `docker-compose.yml`, and
+leave out `--build` above.
+
 ## Update
 
 ```bash
 git pull && docker compose up -d --build
 ```
+
+With a published image, check out the newer tag and use its compose file instead.
 
 Database changes apply by themselves at startup. Make a backup first.
 

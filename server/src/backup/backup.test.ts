@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { generateHybridIdentity, generateX25519Identity, identityToRecipient } from 'age-encryption';
@@ -37,6 +38,14 @@ describe('backups', () => {
     expect(bytes.subarray(0, 21).toString()).toBe('age-encryption.org/v1');
     expect(bytes.includes('Olive') || bytes.includes('a stored file')).toBe(false);
     expect(await listBackups(owner.householdId)).toHaveLength(1);
+  });
+  // CI installs age, and never skips this.
+  it.skipIf(!process.env['AGE_BIN'] && !process.env['CI'])('opens with the age program and tar, without this app', async () => {
+    await writeFile('/tmp/lp-test-identity', identity, { mode: 0o600 });
+    const tar = execFileSync(process.env['AGE_BIN']!, ['-d', '-i', '/tmp/lp-test-identity', backupPath(fileName)], { maxBuffer: 1e9, stdio: ['ignore', 'pipe', 'ignore'] });
+    const members = execFileSync('tar', ['-t'], { input: tar }).toString().split('\n');
+    expect(members).toContain('manifest.json');
+    expect(members.some((m) => m.endsWith('kept'))).toBe(true);
   });
   it('refuses a wrong key, a changed file and a renamed one', async () => {
     const other = await generateHybridIdentity(), key = { identities: [identity] }, bytes = await readFile(backupPath(fileName));

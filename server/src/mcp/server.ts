@@ -24,7 +24,7 @@ export const toolName = (action: string): string => action.replaceAll('.', '_');
 export const openActions = Object.entries(registry).filter(([, a]) => a.mcp === 'open');
 
 export function buildServer(ctx: Ctx): McpServer {
-  const server = new McpServer({ name: 'looselyplanned', title: 'Loosely Planned', version: '1.0.0' }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: 'looselyplanned', title: 'Loosely Planned', version: config().APP_VERSION }, { instructions: INSTRUCTIONS });
   for (const [name, a] of openActions) {
     server.registerTool(toolName(name), { title: a.summary, description: `${a.summary}.`, inputSchema: a.input,
       annotations: { readOnlyHint: a.effect === 'read', destructiveHint: a.effect === 'delete', openWorldHint: false } },

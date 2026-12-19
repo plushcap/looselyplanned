@@ -77,6 +77,15 @@
       "rules": {
         "typescript/no-explicit-any": "off"
       }
+    },
+    {
+      "files": [
+        "scripts/*.mjs"
+      ],
+      "rules": {
+        "no-console": "off",
+        "unicorn/prefer-string-starts-ends-with": "off"
+      }
     }
   ]
 }

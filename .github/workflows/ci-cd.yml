@@ -1,0 +1,153 @@
+name: CI/CD Testing Pipeline
+
+# Tests and lints every pull request that isn't a draft and changes more than documentation.
+# Merging to main runs nothing: the pull request already did. On a release tag only the browser
+# tests run: a tag pushed by hand starts them, and cut-release.yml starts them on the tag it makes.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ['**/*.md', 'docs/**']
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+concurrency: { group: "ci-${{ github.head_ref || github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  code:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run type-check
+      - run: npm run lint
+        if: ${{ !cancelled() }}
+      - name: Start the test database
+        run: scripts/test-db.sh
+      - name: The generated database types match the schema
+        run: npm run db:types -w server && git diff --exit-code server/src/db/schema.generated.ts
+      # Pinned by checksum. The backup tests open a backup with it, as a person without this app
+      # would, and refuse to skip that in CI. Ubuntu's own age can't read post-quantum keys.
+      - name: Install age
+        env:
+          AGE_VERSION: 1.4.0
+          AGE_SHA256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o age.tar.gz "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_SHA256}  age.tar.gz" | sha256sum -c -
+          tar -xzf age.tar.gz
+          echo "AGE_BIN=$RUNNER_TEMP/age/age" >> "$GITHUB_ENV"
+      # Below the floors in a package's vitest.config.ts or vite.config.ts, this fails.
+      - run: npm run test:coverage
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: |
+          # The ${} below are the script's, not the shell's.
+          # shellcheck disable=SC2016
+          for package in shared server web; do
+            file="$PWD/$package/coverage/coverage-summary.json"
+            [ -f "$file" ] || { echo "no $file"; continue; }
+            node -e '
+              const total = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).total;
+              const kinds = ["statements", "branches", "functions", "lines"];
+              console.log(`### Coverage: ${process.argv[2]}\n\n| ${kinds.join(" | ")} |\n|${" ---: |".repeat(4)}\n| ${kinds.map((k) => `${total[k].pct}%`).join(" | ")} |\n`);
+            ' "$file" "$package" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Keep the coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: |
+            */coverage/coverage-summary.json
+            */coverage/lcov.info
+          if-no-files-found: ignore
+          retention-days: 14
+      - run: npm audit --audit-level=high
+        if: ${{ !cancelled() }}
+
+  browser:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium-headless-shell
+      - run: scripts/test-db.sh
+      - run: npx playwright test
+      - name: Keep the traces and screenshots of a failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-results
+          # Never state.json, which holds a session.
+          path: |
+            e2e/results/traces/
+            e2e/shots/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # What the app is deployed with. The linters run from images pinned by digest, bumped by hand.
+  deploy-lint:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: The compose file is valid, and keeps the database in its volume
+        run: |
+          docker compose --env-file .env.example config -q
+          # PostgreSQL keeps its data in a folder of its own version below this one. A volume
+          # any deeper would leave the data in an unnamed volume, lost on the next `down`.
+          target=$(docker compose --env-file .env.example config --format json | jq -r '.services.db.volumes[].target')
+          [ "$target" = /var/lib/postgresql ] || { echo "::error::the database's volume must be at /var/lib/postgresql, not $target"; exit 1; }
+      - name: Scripts and migrations check out with LF line endings on Windows
+        if: ${{ !cancelled() }}
+        run: |
+          checkout="$RUNNER_TEMP/windows"; mkdir -p "$checkout"
+          GIT_INDEX_FILE="$RUNNER_TEMP/windows-index" git -c core.autocrlf=true -c core.eol=crlf --work-tree="$checkout" checkout HEAD -- .
+          crlf=$(git ls-files -z -- '*.sh' '*.sql' '*Dockerfile*' Caddyfile | (cd "$checkout" && xargs -0 grep -l $'\r$' --) || true)
+          [ -z "$crlf" ] || { echo "::error::CRLF line endings (see .gitattributes): $crlf"; exit 1; }
+      - name: shellcheck
+        if: ${{ !cancelled() }}
+        run: |
+          git ls-files -z '*.sh' 'server/src/test/pg-bin/*' | xargs -0 docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
+            koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
+      - name: hadolint
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm -v "$PWD:/mnt:ro" -w /mnt \
+            hadolint/hadolint:v2.17.0@sha256:fcfb13bca1f605f3eb57d6afe57feb3451d1d4cbdfee1d3bdeeb3e7275b0f569 hadolint Dockerfile
+      - name: The Caddyfile is valid
+        if: ${{ !cancelled() }}
+        run: |
+          image=$(docker compose --env-file .env.example config --format json | jq -r .services.caddy.image)
+          docker run --rm -e DOMAIN=localhost -e TLS=internal -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" "$image" caddy validate --config /etc/caddy/Caddyfile
+      - name: Workflows (actionlint, pinned actions, permissions)
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          docker run --rm -v "$PWD:/repo:ro" -w /repo \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -no-color || status=1
+          unpinned=$(grep -nE '^[[:space:]]*(-[[:space:]]+)?uses:' .github/workflows/*.yml \
+            | grep -vE 'uses: ([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v[0-9][0-9A-Za-z.-]*|\./[^ ]+)$' || true)
+          if [ -n "$unpinned" ]; then
+            echo "::error::actions not pinned as owner/repo@<full commit SHA> # vX.Y.Z:"; echo "$unpinned"; status=1
+          fi
+          for file in .github/workflows/*.yml; do
+            grep -q '^permissions:' "$file" || { echo "::error file=$file::no top-level permissions: block"; status=1; }
+          done
+          exit "$status"

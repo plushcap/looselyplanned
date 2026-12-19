@@ -15,10 +15,12 @@
     "build": "npm run build -w shared && npm run build -w server && npm run build -w web",
     "type-check": "npm run build -w shared && npm run type-check -w server && npm run type-check -w web",
     "lint": "oxlint --deny-warnings",
-    "test": "npm run test -w shared && npm run test -w server && npm run test -w web"
+    "test": "npm run test -w shared && npm run test -w server && npm run test -w web",
+    "test:coverage": "npm run test:coverage -w shared && npm run test:coverage -w server && npm run test:coverage -w web"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
+    "@vitest/coverage-v8": "5.1.2",
     "oxlint": "1.98.0",
     "prettier": "3.10.3",
     "typescript": "7.1.2"

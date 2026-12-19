@@ -49,6 +49,7 @@
     "build": "tsc -p tsconfig.build.json",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "dev": "node --watch --env-file=.env src/main.ts",
     "migrate": "node --env-file=.env.test src/scripts/migrate.ts",
     "db:types": "kysely-codegen --url postgres://lp_owner:test-only-owner-password-0123456789abcd@localhost:5440/lp_test --dialect postgres --date-parser string --camel-case --out-file src/db/schema.generated.ts && sed -i -E 's/^export type Int8 = .*/export type Int8 = ColumnType<number, number, number>;/' src/db/schema.generated.ts"

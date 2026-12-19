@@ -146,6 +146,8 @@ scripts/smoke-test.sh           # the production stack, from outside
 ```
 - **Use current versions.** Dependencies are pinned exactly, images by digest. Before finishing a change, run
   `npm outdated` and `npm audit`: both should be empty. Don't add a package for what a few lines can do.
+- `npm run test:coverage` fails below the floors in each package's Vitest settings. Raise them as tests are added. Lowering
+  one is a decision for review.
 - `.npmrc` turns install scripts off. Don't turn them on for a package.
 
 ## Before you finish a change
@@ -159,9 +161,20 @@ scripts/smoke-test.sh           # the production stack, from outside
 ## Pull requests
 - Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
   CI runs when it is marked ready.
-- The tree cites no issue or pull request numbers: say what the change does and why.
+- The tree cites no issue or pull request numbers, and no requirement codes: say what the change does and why.
+  `scripts/check-issue-refs.mjs` fails on one.
+- A change people will notice gets an entry under Unreleased in [CHANGELOG.md](./CHANGELOG.md).
 - Never commit secrets, backups, dumps or real personal data. Fixtures are made up.
   `scripts/check-tracked-files.sh` and gitleaks check this in CI.
+
+## Workflows and releases
+In `.github/workflows/`. Actions are pinned to a full commit SHA with the version as a comment, every workflow has a
+top-level `permissions:`, and text from outside reaches a script through `env:`, never `${{ }}` inside `run:`.
+- `ci-cd.yml`: tests, coverage, browser tests and linters. `docker-images.yml`: the production stack and the README's install.
+- `repository-checks.yml`: secrets, tracked files, stated versions, cited numbers. It also runs for documentation.
+- **To release:** give the changelog's entries a version heading, merge, then run **Cut a release** on `main`. It tags the
+  newest commit and starts `docker-build-deploy.yml`, which publishes the image and the GitHub Release.
+- `release-notes.yml` rewrites a release's notes after its changelog section is corrected.
 
 ## Anti-pattern quick list
 ```text

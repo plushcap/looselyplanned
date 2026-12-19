@@ -9,7 +9,7 @@ import { audit } from '../services/audit.ts';
 
 /**
  * OAuth 2.1 for agents: public clients, PKCE S256, opaque tokens kept as keyed hashes. A
- * connection is one person's agent on one client (MCP-2), and ends on its own.
+ * connection is one person's agent on one client, and ends on its own.
  */
 export const SCOPES = SCOPE_AREAS.flatMap((a) => [`${a}:read`, `${a}:write`]);
 const ACCESS_MS = 3_600_000, REFRESH_MS = 90 * 86_400_000, CODE_MS = 60_000;

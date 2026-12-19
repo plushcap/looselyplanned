@@ -15,7 +15,7 @@ export const agentCtx = (clientId: string): Promise<Ctx | null> => withAuth(asyn
   return { ...ctx, access: narrowAccess(ctx.access, row.scopes), agent: { id: row.agentId, name: row.name, clientId: row.id, clientName: row.clientName, scopes: row.scopes } };
 });
 
-/** AGT-3: approve or decline. An approved call then runs as the agent that asked, with no more access than it had. */
+/** Approve or decline. An approved call then runs as the agent that asked, with no more access than it had. */
 export async function decideApproval(ctx: Ctx, approvalId: string, approve: boolean): Promise<{ status: string }> {
   if (ctx.agent) throw forbidden();
   const system = { kind: 'system', householdId: ctx.householdId } as const;

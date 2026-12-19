@@ -2,7 +2,7 @@ import { dehydrate, hydrate, type DehydratedState } from '@tanstack/react-query'
 import { call, queryClient, send, type SignedIn, type SignedOut } from './api.ts';
 
 /**
- * UI-3: the lists and items last looked at, kept in this browser so they can be read without a
+ * The lists and items last looked at, kept in this browser so they can be read without a
  * connection. Never IDs, files, people's details, settings or backups. Signing out deletes them.
  */
 const KEPT = new Set(['home.get', 'calendar.list', 'tasks.list', 'tasks.get', 'projects.list', 'projects.get', 'trips.list', 'trips.get', 'purchases.list', 'purchases.get', 'contacts.list', 'contacts.get', 'dates.upcoming', 'family.list', 'categories.list']);

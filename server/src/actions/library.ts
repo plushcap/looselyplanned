@@ -132,7 +132,7 @@ export const documents = {
 
 // ── Family and IDs ───────────────────────────────────────────────────────────────────
 const s = text(200).optional();
-/** FAM-2: what each ID's form holds besides its number and dates. Sealed as one. */
+/** What each ID's form holds besides its number and dates. Sealed as one. */
 export const ID_FIELDS = {
   passport: z.strictObject({ form: z.enum(['book', 'card']).optional(), surname: s, givenNames: s, country: s, nationality: s, dateOfBirth: date.optional(), placeOfBirth: s, authority: s }),
   global_entry: z.strictObject({ linkedPassportId: id.optional() }),

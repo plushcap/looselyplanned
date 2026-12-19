@@ -25,6 +25,8 @@ const schema = z.object({
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(500).default(50),
   SESSION_DAYS: z.coerce.number().int().default(30),
   SESSION_IDLE_HOURS: z.coerce.number().int().default(72),
+  /** The release this is, from the image. */
+  APP_VERSION: z.string().default('dev'),
   LOG_LEVEL: z.string().default('info'),
 });
 export type Config = z.infer<typeof schema>;

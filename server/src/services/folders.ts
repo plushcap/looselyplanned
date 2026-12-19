@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
 
-/** DOC-2: the folder of a project, trip, contact, purchase or person, made when its first file arrives. */
+/** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
 export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person'; id: string };
 export const FOLDER_COLUMN = { project: 'projectId', trip: 'tripId', contact: 'contactId', purchase: 'purchaseId', person: 'memberId' } as const;
 const ROOT = { project: 'projects', trip: 'trips', contact: 'contacts', purchase: 'purchases', person: 'family' } as const;
@@ -25,12 +25,12 @@ export const ensureFolder = (o: Owner): Promise<string> => elevate('system', asy
   await db().insertInto('folders').values({ parentId: root.id, name: await folderName(o), [FOLDER_COLUMN[o.type]]: o.id }).onConflict((oc) => oc.column(FOLDER_COLUMN[o.type]).doNothing()).execute();
   return (await findFolder(o))!.id;
 });
-/** DOC-3: renaming an item, or changing its date, renames its folder. */
+/** Renaming an item, or changing its date, renames its folder. */
 export const renameFolder = (o: Owner): Promise<void> => elevate('system', async () => {
   await db().updateTable('folders').set({ name: await folderName(o) }).where(FOLDER_COLUMN[o.type], '=', o.id).execute();
 });
 /**
- * DOC-3: when an item goes, its files go with it, or stay in a folder of their own. 'delete' takes only
+ * When an item goes, its files go with it, or stay in a folder of their own. 'delete' takes only
  * files this person could delete one by one: someone else's private file stays, and so does its folder.
  */
 export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<void> {
