@@ -3,7 +3,7 @@ import { call, queryClient, send, type SignedIn, type SignedOut } from './api.ts
 
 /**
  * The lists and items last looked at, kept in this browser so they can be read without a
- * connection. Never IDs, files, people's details, private contacts, full serial numbers, settings
+ * connection. Never IDs, files, people's details, private contacts' details, full serial numbers, settings
  * or backups. They are encrypted with a key the browser can't export, are readable offline for
  * three days after this device last reached the server, and signing out deletes them.
  */
@@ -24,7 +24,9 @@ const store = <T,>(mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBReq
     tx.onabort = () => { open.result.close(); failed(tx.error); };
   };
 });
-export const forget = (): Promise<unknown> => store('readwrite', (s) => s.clear()).catch(() => undefined);
+/** Moves on each time what is kept is deleted, so a save already under way can't put it back. */
+let generation = 0;
+export const forget = (): Promise<unknown> => { generation++; clearTimeout(timer); return store('readwrite', (s) => s.clear()).catch(() => undefined); };
 /** This browser's own key for what is kept: made here, never exportable, deleted with it. */
 async function deviceKey(): Promise<CryptoKey> {
   const kept = await store<CryptoKey | undefined>('readonly', (s) => s.get('key') as IDBRequest<CryptoKey | undefined>);
@@ -56,9 +58,10 @@ export function keepForOffline(): void {
       const session = queryClient.getQueryData<SignedIn | SignedOut>(['session']);
       if (!session?.signedIn || session.savedAt) return;
       const plain: Plain = { at: Date.now(), session: { ...session, csrf: '' }, state: withoutPrivate(dehydrate(queryClient, { shouldDehydrateQuery: (q) => q.state.status === 'success' && mayKeep(q.queryKey) })) };
+      const started = generation;
       void (async () => {
         const iv = crypto.getRandomValues(new Uint8Array(12)), data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await deviceKey(), new TextEncoder().encode(JSON.stringify(plain)));
-        await store('readwrite', (s) => s.put({ at: plain.at, iv, data } satisfies Sealed, 'last'));
+        if (started === generation) await store('readwrite', (s) => s.put({ at: plain.at, iv, data } satisfies Sealed, 'last'));
       })().catch(() => undefined);
     }, 3000);
   });
@@ -68,8 +71,10 @@ export async function openSaved(): Promise<SignedIn | null> {
   try {
     const saved = await store<Sealed | undefined>('readonly', (s) => s.get('last') as IDBRequest<Sealed | undefined>);
     const key = await store<CryptoKey | undefined>('readonly', (s) => s.get('key') as IDBRequest<CryptoKey | undefined>);
-    if (!saved?.iv || !key || Date.now() - saved.at > OFFLINE_FOR_MS || saved.at > Date.now()) { await forget(); return null; }
+    if (!saved?.iv || !key) { await forget(); return null; }
+    // The age that counts is the one inside what was encrypted: the copy outside can be changed.
     const plain = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: saved.iv }, key, saved.data))) as Plain;
+    if (!(Date.now() - plain.at <= OFFLINE_FOR_MS && plain.at <= Date.now())) { await forget(); return null; }
     hydrate(queryClient, plain.state);
     return { ...plain.session, savedAt: plain.at };
   } catch { await forget(); return null; }
