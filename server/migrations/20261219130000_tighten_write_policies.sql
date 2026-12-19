@@ -2,7 +2,7 @@
 -- these make the database refuse the same things.
 
 -- A person, not an agent acting for them.
-CREATE FUNCTION is_person() RETURNS boolean LANGUAGE sql STABLE
+CREATE OR REPLACE FUNCTION is_person() RETURNS boolean LANGUAGE sql STABLE
   RETURN coalesce(current_setting('app.agent_scopes', true), '') = '';
 
 -- A person changes their own name, colour and theme. Their agent does only with family:write.
