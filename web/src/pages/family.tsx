@@ -4,7 +4,7 @@ import { BookUser, Car, Check, Eye, EyeOff, Globe, IdCard, Pencil, Plus, Shield,
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Dropzone, ItemFiles } from '../files.tsx';
-import { call, errorText, isAdult, uploadFile, useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { call, errorText, isAdult, send, uploadFile, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fullDate, inDays } from '../lib/format.ts';
 import { Avatar, Badge, Confirm, FormDialog, Loading, Modal, PageHead, Problem, SectionHead, Tile, fileHref, toast, type FieldSpec, type Values } from '../ui.tsx';
 import { LinkedTasks } from './tasks.tsx';
@@ -33,6 +33,15 @@ function IdForm({ memberId, type, edit, onClose, passports }: { memberId: string
       if (v['scan']) await uploadFile(v['scan'], { kind: 'id', identityDocumentId: id }).catch((e: unknown) => toast(`The ID is saved, but its scan isn’t: ${errorText(e)}`, { bad: true }));
     }} />;
 }
+/** A scan shows the whole number, so it asks again who you are first. The tab opens at once, so no pop-up blocker stops it. */
+async function openScan(id: string): Promise<void> {
+  const tab = window.open('about:blank', '_blank');
+  if (tab) tab.opener = null;
+  try {
+    await send('POST', '/reauth/check', { body: {} });
+    if (tab) tab.location.href = fileHref(id); else location.assign(fileHref(id));
+  } catch (e) { tab?.close(); toast(errorText(e), { bad: true }); }
+}
 function IdDetails({ id, can, passports, onClose }: { id: string; can: boolean; passports: Id[]; onClose: () => void }) {
   const { data: d, error, refetch } = useAction('ids.get', { id }), go = useDo(), [open, setOpen] = useState<'edit' | 'delete' | null>(null), [place, setPlace] = useState(false);
   if (open === 'edit' && d) return <IdForm memberId={d.memberId} type={d.type as IdType} edit={d} passports={passports} onClose={() => setOpen(null)} />;
@@ -40,7 +49,7 @@ function IdDetails({ id, can, passports, onClose }: { id: string; can: boolean; 
   return <Modal title={d?.label ?? 'ID'} onClose={onClose}>{!d ? error ? <Problem error={error} /> : <Loading /> : <>
     <dl className="kv"><div><dt>{numberName(d.type)}</dt><dd className="mono">{d.hasNumber ? `•••• ${d.numberLast4 ?? ''}` : 'Not given'}</dd></div>{TYPE_FIELDS[d.type as IdType].map((f) => { const v = (d.fields as Values)[f.name]; return v === undefined ? null : <div key={f.name}><dt>{f.label}</dt><dd>{f.name === 'placeOfBirth' && !place ? <button type="button" className="link" onClick={() => setPlace(true)}>Show</button> : f.type === 'check' ? (v ? 'Yes' : 'No') : f.type === 'date' ? fullDate(v) : f.name === 'linkedPassportId' ? passports.find((p) => p.id === v)?.holder ?? 'Another passport' : String(v).replace(/^(book|card)$/, (x) => x[0]!.toUpperCase() + x.slice(1))}</dd></div>; })}
       {d.type !== 'social_security' && <><div><dt>Issued</dt><dd>{fullDate(d.issuedOn)}</dd></div><div><dt>Expires</dt><dd>{fullDate(d.expiresOn)}</dd></div></>}</dl>
-    <h3>Scans</h3>{d.scans.length > 0 && <div className="card list flush">{d.scans.map((s) => <div key={s.id}><a className="grow title" href={fileHref(s.id)} target="_blank" rel="noreferrer">{s.name}</a>{can && <button type="button" className="icon-btn" aria-label={`Delete ${s.name}`} onClick={() => void go('documents.delete', { id: s.id }, 'Scan deleted').then(() => refetch())}><Trash2 aria-hidden /></button>}</div>)}</div>}{can && <Dropzone text="Drop the front, back or photo page" kind="id" to={{ identityDocumentId: id }} onDone={() => void refetch()} />}
+    <h3>Scans</h3>{d.scans.length > 0 && <div className="card list flush">{d.scans.map((s) => <div key={s.id}><button type="button" className="link grow title" onClick={() => void openScan(s.id)}>{s.name}</button>{can && <button type="button" className="icon-btn" aria-label={`Delete ${s.name}`} onClick={() => void go('documents.delete', { id: s.id }, 'Scan deleted').then(() => refetch())}><Trash2 aria-hidden /></button>}</div>)}</div>}{can && <Dropzone text="Drop the front, back or photo page" kind="id" to={{ identityDocumentId: id }} onDone={() => void refetch()} />}
     {can && <div className="dlg-foot"><button type="button" className="btn bad" onClick={() => setOpen('delete')}>Delete</button><button type="button" className="btn primary" onClick={() => setOpen('edit')}><Pencil aria-hidden />Edit</button></div>}</>}</Modal>;
 }
 function IdCardView({ d, can, passports }: { d: Id; can: boolean; passports: Id[] }) {
