@@ -9,6 +9,7 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   and backups in a `worker` service. Restoring a backup is now a command on the server (see docs/backups.md), not a
   button in Settings › Backups.
 - Tasks keep one order per list. Moving a task in Mine no longer moves it in Everyone, or in anyone else's Mine.
+- A contact's photo can be cropped before it is saved: drag the square or move it with the arrow keys, and zoom with the slider.
 - The first version: tasks, projects, trips, purchases and warranties, contacts and important dates, documents, the
   family's IDs, an MCP server for agents, and encrypted backups with copies to OneDrive.
 - Opening an ID scan asks who you are again, as showing an ID number does.
