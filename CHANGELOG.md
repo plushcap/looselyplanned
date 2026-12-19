@@ -5,6 +5,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Every request to the app's API counts toward two ceilings: 6,000 every five minutes from one address, and 3,000 for
+  one signed-in person. The app sends far fewer; a runaway script, a flood or a stolen session is stopped.
 - The app no longer holds the database owner's password. Migrations run in a `migrate` service that stops when done,
   and backups in a `worker` service. Restoring a backup is now a command on the server (see docs/backups.md), not a
   button in Settings › Backups.
@@ -12,8 +14,6 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - A contact's photo can be cropped before it is saved: drag the square or move it with the arrow keys, and zoom with the slider.
 - Agents are told to draft a message for each birthday and anniversary in the coming week, and the MCP server offers a
   `draft_date_messages` prompt that does it. `dates_upcoming` can list only the dates that still need one.
-- The first version: tasks, projects, trips, purchases and warranties, contacts and important dates, documents, the
-  family's IDs, an MCP server for agents, and encrypted backups with copies to OneDrive.
 - Opening an ID scan asks who you are again, as showing an ID number does.
 - Kids can still change trips and their plans, but can no longer delete a trip.
 - The database itself now refuses what the app already refused: an agent deciding an approval or changing its own setup, a Teen approving what adults must, and category edits the household's setting doesn't allow.
@@ -25,3 +25,5 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - PDFs open in Chrome again. A change that fails no longer leaves its file behind, or loses a contact's old photo.
 - The security log now records what people delete and who downloads a backup.
 - An ID kept to "only me" is now kept to the person it belongs to, and only they can choose that. Agents without Family see only names in the household list, and never their person's approval or household notices.
+- The first version: tasks, projects, trips, purchases and warranties, contacts and important dates, documents, the
+  family's IDs, an MCP server for agents, and encrypted backups with copies to OneDrive.

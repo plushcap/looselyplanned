@@ -30,8 +30,7 @@ async function ask<T>(path: string, body: unknown): Promise<T> {
     if (['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH'].includes(code)) throw new AppError(503, 'WORKER_UNREACHABLE', 'The backup service isn’t running. Start it, then try again.');
     throw new AppError(504, 'WORKER_NO_ANSWER', 'The backup service stopped answering. It may still be working: look again in a few minutes.');
   }
-  let data: ({ error?: string; code?: string } & T) | null = null;
-  try { data = JSON.parse(res.text) as typeof data; } catch { /* answered below */ }
+  const data = ((): ({ error?: string; code?: string } & T) | null => { try { return JSON.parse(res.text) as { error?: string; code?: string } & T; } catch { return null; } })();
   // A refusal of the key is the server's set-up, not the person's sign-in.
   if (res.status === 401) throw new AppError(502, 'WORKER_REFUSED', 'The backup service refused the app. Check that both use the same data_encryption_key.');
   if (res.status < 200 || res.status >= 300) throw new AppError(res.status, data?.code ?? 'BACKUP_FAILED', data?.error ?? 'The backup service could not do that. Its log says why.');

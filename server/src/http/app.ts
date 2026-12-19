@@ -85,6 +85,10 @@ export function createApp(): express.Express {
 
   // ── The web app's API: a session cookie, and proof the request came from our own page ──
   const api = express.Router();
+  // Two ceilings on every request. By address first, before the session is looked up or the origin checked, so a flood
+  // costs the database nothing; a household behind one address shares it. Then per person once signed in, so no one page,
+  // script or stolen session can flood the server. Both are well above what the app sends.
+  api.use(limiter(6000, 5));
   api.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   api.use(async (req, _res, next) => {
     const token = readCookie(req, 'lp_session');
@@ -96,6 +100,7 @@ export function createApp(): express.Express {
     }
     next();
   });
+  api.use(limiter(3000, 5, (req) => req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? '')));
   const json = express.json({ limit: '15mb' }), small = express.json({ limit: '100kb' }), guess = limiter(30, 15);
   // Wrong passwords for one name from one address stop here, well before the account itself waits.
   const nameGuess = limiter(5, 15, (req) => `${ipKeyGenerator(req.ip ?? '')}|${String((req.body as { username?: unknown } | undefined)?.username ?? '').trim().toLowerCase()}`);
