@@ -5,6 +5,13 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Contacts are a full address book. A contact is a person or an organization, with first, middle and last names,
+  prefix, suffix and nickname, tags, a favorite star, and an archived status. Each has any number of phones, emails,
+  websites, social profiles and messaging handles; structured addresses; a job history at organizations, which gives
+  the current employer; dated notes and follow-ups; attached documents; and relationships to other contacts, recorded
+  once and read from both ends. Contacts can share a household and its mailing address, and duplicates can be merged.
+  Important dates gain death, work anniversary and met-on, and a date can be kept without reminders. Contacts made
+  before this change are not carried over: the old name, category, phone, email and address fields are gone.
 - The code is formatted with Prettier at 120 columns, and CI checks it. Run `npm run format` before committing.
 - The browser now keeps its session sealed with the server's key, and the page's proof of origin no longer comes from the
   session token. Everyone signs in again once after upgrading.

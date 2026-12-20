@@ -146,7 +146,7 @@ export const projects = {
         await db()
           .selectFrom('projectContacts as l')
           .innerJoin('contacts as x', 'x.id', 'l.contactId')
-          .select(['l.projectId', 'x.id', 'x.name'])
+          .select(['l.projectId', 'x.id', 'x.displayName as name'])
           .where('x.deletedAt', 'is', null)
           .where('l.projectId', 'in', [...ids, sql<string>`null`])
           .execute(),
@@ -185,7 +185,7 @@ export const projects = {
         await db()
           .selectFrom('projectContacts as l')
           .innerJoin('contacts as x', 'x.id', 'l.contactId')
-          .select(['x.id', 'x.name'])
+          .select(['x.id', 'x.displayName as name'])
           .where('x.deletedAt', 'is', null)
           .where('l.projectId', '=', p.id)
           .execute(),
@@ -439,7 +439,7 @@ export const trips = {
       const contacts = await db()
         .selectFrom('tripContacts as l')
         .innerJoin('contacts as x', 'x.id', 'l.contactId')
-        .select(['x.id', 'x.name'])
+        .select(['x.id', 'x.displayName as name'])
         .where('x.deletedAt', 'is', null)
         .where('l.tripId', '=', t.id)
         .execute();

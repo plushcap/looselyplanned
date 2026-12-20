@@ -59,8 +59,10 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         .selectFrom('contactDates as d')
         .innerJoin('contacts as c', 'c.id', 'd.contactId')
         .selectAll('d')
-        .select(['c.name as contactName', 'c.ownerId', 'c.visibility'])
+        .select(['c.displayName as contactName', 'c.ownerId', 'c.visibility'])
         .where('c.deletedAt', 'is', null)
+        .where('c.status', '=', 'active')
+        .where('d.notify', '=', true)
         .execute(),
       ids: await db()
         .selectFrom('identityDocuments as i')
@@ -110,11 +112,11 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
           link: '/',
           sourceKey: `nudge:${d.id}:${year}`,
         });
-      if (d.remindDaysBefore && daysBetween(now, next) === d.remindDaysBefore)
+      if (d.notifyDaysBefore && daysBetween(now, next) === d.notifyDaysBefore)
         await notify(audience, {
           kind: 'date',
           area,
-          title: `${d.contactName}’s ${what} is in ${d.remindDaysBefore} days`,
+          title: `${d.contactName}’s ${what} is in ${d.notifyDaysBefore} days`,
           link: `/contacts/${d.contactId}`,
           sourceKey: `remind:${d.id}:${year}`,
         });
@@ -233,11 +235,16 @@ export async function retention(householdId: string): Promise<void> {
   );
   for (const t of ['identityDocuments', 'tasks', 'projects', 'trips', 'purchases'] as const)
     await alone(householdId, t, () => db().deleteFrom(t).where('deletedAt', '<', old).execute());
-  await andFiles('contacts', async () =>
-    (await db().deleteFrom('contacts').where('deletedAt', '<', old).returning('photoKey').execute()).map(
-      (c) => c.photoKey,
-    ),
-  );
+  await andFiles('contacts', async () => {
+    // A contact merged into one being purged goes with it, photo included.
+    const merged = await db()
+      .deleteFrom('contacts')
+      .where('mergedIntoId', 'in', (eb) => eb.selectFrom('contacts').select('id').where('deletedAt', '<', old))
+      .returning('photoKey')
+      .execute();
+    const purged = await db().deleteFrom('contacts').where('deletedAt', '<', old).returning('photoKey').execute();
+    return [...merged, ...purged].map((c) => c.photoKey);
+  });
   await sweepAuth();
 }
 

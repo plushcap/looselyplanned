@@ -102,7 +102,7 @@ describe('an agent without Family', () => {
 
 describe('a private contact', () => {
   it('keeps its folder and files to its owner, and after it is deleted too', async () => {
-    const c = await run(owner, 'contacts.create', { name: 'Hidden Oncologist', visibility: 'only_me' });
+    const c = await run(owner, 'contacts.create', { displayName: 'Hidden Oncologist', visibility: 'only_me' });
     const doc = await run(owner, 'documents.upload', file('results.pdf', { for: { type: 'contact', id: c.id } }));
     const folder = (await run(owner, 'contacts.get', { id: c.id })).folder.id;
     const inner = await run(owner, 'documents.create_folder', { name: 'Hidden scans', parentId: folder });
@@ -124,7 +124,7 @@ describe('a private contact', () => {
     for (const who of [adult, teen]) await refused(run(who, 'documents.download', doc), 404);
   });
   it('keeps its yearly task to its owner', async () => {
-    const c = await run(owner, 'contacts.create', { name: 'Secret Friend', visibility: 'only_me' });
+    const c = await run(owner, 'contacts.create', { displayName: 'Secret Friend', visibility: 'only_me' });
     await run(owner, 'contacts.add_date', {
       contactId: c.id,
       kind: 'birthday',
@@ -302,7 +302,7 @@ describe('deleting an item with its files', () => {
 
 describe('the daily round', () => {
   it('refuses reminders for strangers, survives a bad row, and leaves removed people alone', async () => {
-    const c = await run(owner, 'contacts.create', { name: 'Uncle Bo' }),
+    const c = await run(owner, 'contacts.create', { displayName: 'Uncle Bo' }),
       nobody = '019b0000-0000-7000-8000-000000000000';
     await refused(
       run(teen, 'contacts.add_date', {
@@ -345,14 +345,45 @@ describe('the daily round', () => {
 describe('a connection given one area, to read', () => {
   it('can’t change anything, or read another area, through any action without an area of its own', async () => {
     const agent = await agentFor(owner, ['trips:read']);
-    const c = await run(owner, 'contacts.create', { name: 'Zed' }),
+    const c = await run(owner, 'contacts.create', { displayName: 'Zed' }),
       cat = (await run(owner, 'categories.list'))[0].id,
       other = (await run(owner, 'categories.list'))[1].id;
     const date = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 1, day: 2 });
+    const org = await run(owner, 'contacts.create', { displayName: 'Zed Co', kind: 'organization' });
+    const type = (await run(owner, 'contacts.list_relationship_types'))[0].id;
+    const method = await run(owner, 'contacts.add_method', { contactId: c.id, kind: 'phone', value: '555 0100' });
+    const address = await run(owner, 'contacts.add_address', { contactId: c.id, city: 'Folly Beach' });
+    const job = await run(owner, 'contacts.add_job', { contactId: c.id, organizationId: org.id });
+    const note = await run(owner, 'contacts.add_note', { contactId: c.id, body: 'Met at the market' });
+    const doc = await run(owner, 'contacts.attach_document', {
+      contactId: c.id,
+      kind: 'other',
+      sourceUrl: 'https://example.com/card',
+    });
+    const rel = await run(owner, 'contacts.relate', { fromContactId: c.id, toContactId: org.id, typeId: type });
     const inputs: Record<string, unknown> = {
+      'contacts.merge': { keepId: org.id, mergeId: c.id },
+      'contacts.add_method': { contactId: c.id, kind: 'email', value: 'zed@example.com' },
+      'contacts.update_method': { id: method.id, label: 'Mobile' },
+      'contacts.remove_method': { id: method.id },
+      'contacts.add_address': { contactId: c.id, city: 'x' },
+      'contacts.update_address': { id: address.id, city: 'x' },
+      'contacts.remove_address': { id: address.id },
+      'contacts.add_job': { contactId: c.id, organizationId: org.id },
+      'contacts.update_job': { id: job.id, jobTitle: 'x' },
+      'contacts.remove_job': { id: job.id },
+      'contacts.add_note': { contactId: c.id, body: 'x' },
+      'contacts.update_note': { id: note.id, body: 'x' },
+      'contacts.remove_note': { id: note.id },
+      'contacts.attach_document': { contactId: c.id, kind: 'other', sourceUrl: 'https://example.com/x' },
+      'contacts.update_document': { id: doc.id, title: 'x' },
+      'contacts.detach_document': { id: doc.id },
+      'contacts.relate': { fromContactId: org.id, toContactId: c.id, typeId: type },
+      'contacts.update_relationship': { id: rel.id, notes: 'x' },
+      'contacts.unrelate': { id: rel.id },
       'family.update_profile': { id: owner.memberId, phone: '1' },
-      'contacts.create': { name: 'x' },
-      'contacts.update': { id: c.id, name: 'x' },
+      'contacts.create': { displayName: 'x' },
+      'contacts.update': { id: c.id, displayName: 'x' },
       'contacts.delete': { id: c.id },
       'contacts.set_photo': { id: c.id, imageBase64: null },
       'contacts.add_date': { contactId: c.id, kind: 'anniversary', month: 1, day: 1 },
@@ -392,7 +423,7 @@ describe('a connection given one area, to read', () => {
     expect([await titles(agent), await titles(owner)]).toEqual([['trips'], ['family', 'private_contacts', 'trips']]);
   });
   it('is held to reading by the database too, where the person’s own access is “own”', async () => {
-    const c = await run(owner, 'contacts.create', { name: 'Own', visibility: 'only_me' });
+    const c = await run(owner, 'contacts.create', { displayName: 'Own', visibility: 'only_me' });
     const changed = await withScope(
       {
         kind: 'member',
@@ -400,7 +431,8 @@ describe('a connection given one area, to read', () => {
         memberId: owner.memberId,
         agentScopes: ['private_contacts:read'],
       },
-      () => db().updateTable('contacts').set({ name: 'Changed' }).where('id', '=', c.id).returning('id').execute(),
+      () =>
+        db().updateTable('contacts').set({ displayName: 'Changed' }).where('id', '=', c.id).returning('id').execute(),
     );
     expect(changed).toEqual([]);
   });
@@ -485,12 +517,12 @@ describe('the security log', () => {
 describe('a Teen’s agent', () => {
   it('asks the Teen, not the adults, about the Teen’s private things', async () => {
     const agent = await agentFor(teen);
-    const c = await run(teen, 'contacts.create', { name: 'Crush', visibility: 'only_me' });
+    const c = await run(teen, 'contacts.create', { displayName: 'Crush', visibility: 'only_me' });
     expect(
       (
         await run(agent, 'contacts.add_date', {
           contactId: c.id,
-          kind: 'custom',
+          kind: 'other',
           month: 2,
           day: 14,
           label: 'First date',
@@ -502,7 +534,7 @@ describe('a Teen’s agent', () => {
     expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain(c.id);
     await refused(decideApproval(adult, share.approvalId, true), 404);
     await decideApproval(teen, share.approvalId, true);
-    expect((await run(adult, 'contacts.get', { id: c.id })).name).toBe('Crush');
+    expect((await run(adult, 'contacts.get', { id: c.id })).displayName).toBe('Crush');
   });
   it('keeps what it asked to do sealed, showing only a short summary', async () => {
     const agent = await agentFor(teen),
@@ -553,7 +585,7 @@ describe('a role that may only look', () => {
     const doc = await run(owner, 'documents.upload', file('view.pdf', { for: { type: 'trip', id: trip.id } }));
     await run(who, 'trips.delete', { id: trip.id, files: 'delete' });
     expect((await run(owner, 'documents.download', doc)).name).toBe('view.pdf');
-    const c = await run(owner, 'contacts.create', { name: 'Looked at' }),
+    const c = await run(owner, 'contacts.create', { displayName: 'Looked at' }),
       d = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 3, day: 3 });
     for (const [n, i] of [
       ['dates.mark_wished', { id: d.id }],
@@ -620,7 +652,7 @@ describe('uploads and devices', () => {
         .png()
         .toBuffer()
     ).toString('base64');
-    const c = await run(owner, 'contacts.create', { name: 'Pictured' });
+    const c = await run(owner, 'contacts.create', { displayName: 'Pictured' });
     await run(owner, 'contacts.set_photo', { id: c.id, imageBase64: png });
     const withPhoto = await count();
     await expect(

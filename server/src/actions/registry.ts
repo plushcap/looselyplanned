@@ -2,7 +2,8 @@ import type { Action } from '../core/action.ts';
 import { documents, family } from './library.ts';
 import { overview } from './overview.ts';
 import { projects, trips } from './plans.ts';
-import { contacts, purchases } from './records.ts';
+import { contacts } from './contacts.ts';
+import { purchases } from './records.ts';
 import { settings } from './settings.ts';
 import { tasks } from './tasks.ts';
 

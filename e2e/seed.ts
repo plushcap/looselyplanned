@@ -34,20 +34,52 @@ export async function seed(page: Page, today: string) {
   const category = (i: number) => categories[i % categories.length].id as string;
   const contact = async (input: object) => (await act(page, 'contacts.create', input)).id as string;
   const gran = await contact({
-    name: 'Ruth Alder',
-    category: 'Family',
-    detail: 'Alex’s grandmother',
-    phones: ['(555) 010-0142'],
-    emails: ['ruth@example.com'],
-    address: '12 Orchard Lane, Dover',
+    displayName: 'Ruth Alder',
+    firstName: 'Ruth',
+    lastName: 'Alder',
+    tags: ['family'],
+    notes: 'Alex’s grandmother',
+    methods: [
+      { kind: 'phone', label: 'Mobile', value: '(555) 010-0142', isPrimary: true },
+      { kind: 'email', value: 'ruth@example.com', isPrimary: true },
+    ],
+  });
+  const company = await contact({
+    displayName: 'Diaz Plumbing and Heating',
+    kind: 'organization',
+    tags: ['home-services'],
+    methods: [{ kind: 'url', value: 'https://plumbing.example.com' }],
   });
   const plumber = await contact({
-    name: 'Marco Diaz',
-    category: 'Plumber',
-    detail: 'Diaz Plumbing and Heating',
-    phones: ['(555) 010-0177'],
+    displayName: 'Marco Diaz',
+    tags: ['home-services'],
+    methods: [{ kind: 'phone', value: '(555) 010-0177', isPrimary: true }],
   });
-  await contact({ name: 'A private friend', category: 'Friend', visibility: 'only_me' });
+  await act(page, 'contacts.add_job', { contactId: plumber, organizationId: company, jobTitle: 'Owner' });
+  await act(page, 'contacts.add_address', {
+    contactId: company,
+    street: '40 Mill Road',
+    city: 'Dover',
+    region: 'Delaware',
+    postalCode: '19901',
+  });
+  const household = (await act(page, 'contacts.save_household', { name: 'The Alder family', cardList: true })).id;
+  await act(page, 'contacts.update', { id: gran, contactHouseholdId: household });
+  await act(page, 'contacts.add_address', {
+    contactHouseholdId: household,
+    street: '12 Orchard Lane',
+    city: 'Dover',
+    region: 'DE',
+    postalCode: '19904',
+    isMailing: true,
+  });
+  const grandpa = await contact({ displayName: 'Walt Alder', tags: ['family'], contactHouseholdId: household });
+  const spouse = (await act(page, 'contacts.list_relationship_types')).find(
+    (t: { key: string }) => t.key === 'spouse-of',
+  ).id;
+  await act(page, 'contacts.relate', { fromContactId: gran, toContactId: grandpa, typeId: spouse });
+  await act(page, 'contacts.add_note', { contactId: gran, noteType: 'gift-idea', body: 'Loves crossword books' });
+  await contact({ displayName: 'A private friend', tags: ['friends'], visibility: 'only_me' });
   await act(page, 'contacts.add_date', {
     contactId: gran,
     kind: 'birthday',
@@ -60,10 +92,10 @@ export async function seed(page: Page, today: string) {
   });
   await act(page, 'contacts.add_date', {
     contactId: plumber,
-    kind: 'custom',
+    kind: 'other',
     label: 'Boiler service',
     ...monthDay(on(12)),
-    remindDaysBefore: 7,
+    notifyDaysBefore: 7,
   });
   const trip = (
     await act(page, 'trips.create', {

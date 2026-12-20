@@ -44,7 +44,7 @@ async function folderName(o: Owner): Promise<string> {
   if (o.type === 'contact') {
     const x = await db()
       .selectFrom('contacts')
-      .select(['name', 'createdAt'])
+      .select(['displayName as name', 'createdAt'])
       .where('id', '=', o.id)
       .executeTakeFirstOrThrow();
     return `${day(x.createdAt)} ${x.name} Contact`;

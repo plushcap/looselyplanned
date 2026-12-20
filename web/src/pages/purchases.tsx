@@ -114,7 +114,7 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
           name: 'claimContactId',
           label: 'Who to call for a claim',
           type: 'select',
-          options: [['', 'Nobody yet'], ...contacts.map((c) => [c.id, c.name] as const)],
+          options: [['', 'Nobody yet'], ...contacts.map((c) => [c.id, c.displayName] as const)],
         },
       ]}
       onSubmit={({ coveredUntil, ...v }) => {

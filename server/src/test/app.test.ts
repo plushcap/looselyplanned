@@ -50,7 +50,7 @@ describe('the database', () => {
       `select relname from pg_class c where relnamespace = 'public'::regnamespace and relkind = 'r' and relname <> 'schema_migrations' and (not relrowsecurity or not relforcerowsecurity or not exists (select 1 from pg_policies p where p.tablename = c.relname))`,
     );
     const ids = await c.query(
-      `select table_name from information_schema.columns where table_schema = 'public' and column_name = 'id' and column_default is distinct from 'uuidv7()'`,
+      `select c.table_name from information_schema.columns c join information_schema.tables t using (table_schema, table_name) where c.table_schema = 'public' and t.table_type = 'BASE TABLE' and c.column_name = 'id' and c.column_default is distinct from 'uuidv7()'`,
     );
     await c.end();
     expect(rows).toEqual([]);
@@ -124,10 +124,13 @@ describe('roles', () => {
     });
   });
   it('keep private contacts to the person who added them, the Owner included', async () => {
-    const { id } = await run(adult, 'contacts.create', { name: 'Surprise Party Planner', visibility: 'only_me' });
+    const { id } = await run(adult, 'contacts.create', {
+      displayName: 'Surprise Party Planner',
+      visibility: 'only_me',
+    });
     await expect(run(owner, 'contacts.get', { id })).rejects.toMatchObject({ status: 404 });
     expect(await run(owner, 'search.all', { search: 'Surprise' })).toEqual([]);
-    const shared = await run(owner, 'contacts.create', { name: 'Plumber' });
+    const shared = await run(owner, 'contacts.create', { displayName: 'Plumber' });
     await expect(run(adult, 'contacts.update', { id: shared.id, visibility: 'only_me' })).rejects.toMatchObject({
       status: 403,
     });
@@ -138,12 +141,12 @@ describe('important dates', () => {
   it('list the ones that still need a message drafted', async () => {
     const { today } = (await run(owner, 'home.get')) as { today: string };
     const [m, d] = [Number(today.slice(5, 7)), Number(today.slice(8, 10))];
-    const c = await run(owner, 'contacts.create', { name: 'Draft Dana', category: 'Family' });
+    const c = await run(owner, 'contacts.create', { displayName: 'Draft Dana', tags: ['family'] });
     const { id } = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: m, day: d });
     const needing = async () =>
       (await run(owner, 'dates.upcoming', { days: 7, needsDraft: true })).map((x: { id: string }) => x.id);
     expect(await needing()).toContain(id);
-    const quiet = await run(owner, 'contacts.create', { name: 'Quiet Quinn', category: 'Plumber' });
+    const quiet = await run(owner, 'contacts.create', { displayName: 'Quiet Quinn', tags: ['home-services'] });
     const off = await run(owner, 'contacts.add_date', {
       contactId: quiet.id,
       kind: 'birthday',
@@ -521,7 +524,7 @@ describe('OAuth and MCP', () => {
     ).toBe(true);
   });
   it('holds a client to the areas it was given, in every cross-area answer too', async () => {
-    await run(owner, 'contacts.create', { name: 'Scopecheck Contact' });
+    await run(owner, 'contacts.create', { displayName: 'Scopecheck Contact' });
     await run(owner, 'tasks.create', { title: 'Scopecheck task', dueOn: '2026-12-20' });
     const reader = await agentFor(owner, ['tasks:read']);
     expect((await run(reader, 'search.all', { search: 'Scopecheck' })).map((r: { type: string }) => r.type)).toEqual([
@@ -531,13 +534,15 @@ describe('OAuth and MCP', () => {
       ['tasks.create', { title: 'x' }],
       ['contacts.list', {}],
       ['trips.list', {}],
-      ['contacts.create', { name: 'x' }],
+      ['contacts.create', { displayName: 'x' }],
     ] as const)
       await expect(run(reader, a, i), a).rejects.toMatchObject({ status: 403 });
     const home = await run(await agentFor(owner, ['trips:read']), 'home.get');
     expect([home.tasks, home.dates, home.needsAttention]).toEqual([[], [], []]);
     const privateReader = await agentFor(owner, ['private_contacts:read']);
-    await expect(run(privateReader, 'contacts.create', { name: 'x', visibility: 'only_me' })).rejects.toMatchObject({
+    await expect(
+      run(privateReader, 'contacts.create', { displayName: 'x', visibility: 'only_me' }),
+    ).rejects.toMatchObject({
       status: 403,
     });
     await expect(
@@ -692,7 +697,7 @@ describe('approvals', () => {
     await expect(decideApproval(adult, asked.approvalId, true)).rejects.toMatchObject({ status: 404 });
     await decideApproval(owner, asked.approvalId, false);
     expect((await run(owner, 'tasks.get', t)).title).toBe('Keep me');
-    const c = await run(owner, 'contacts.create', { name: 'Private', visibility: 'only_me' });
+    const c = await run(owner, 'contacts.create', { displayName: 'Private', visibility: 'only_me' });
     const share = await run(agent, 'contacts.update', { id: c.id, visibility: 'everyone' });
     expect(share.status).toBe('pending_approval');
     await withScope({ kind: 'system', householdId: owner.householdId }, () =>
@@ -717,7 +722,7 @@ describe('approvals', () => {
 
 describe('the daily round', () => {
   it('makes each card task and nudge once a year, and closes what nobody did', async () => {
-    const { id } = await run(owner, 'contacts.create', { name: 'Gran', category: 'Family' });
+    const { id } = await run(owner, 'contacts.create', { displayName: 'Gran', tags: ['family'] });
     await run(owner, 'contacts.add_date', {
       contactId: id,
       kind: 'birthday',

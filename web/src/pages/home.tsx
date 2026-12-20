@@ -1,10 +1,13 @@
 import type { ActionOutput } from '@lp/server/api';
 import {
   Bot,
+  Briefcase,
   CakeSlice,
   Calendar,
   Check,
   Copy,
+  Flower2,
+  Handshake,
   Heart,
   MessageSquare,
   Phone,
@@ -33,7 +36,22 @@ import {
 } from '../ui.tsx';
 import { AddTask } from './tasks.tsx';
 
-export const DATE_ICON: Record<string, LucideIcon> = { birthday: CakeSlice, anniversary: Heart, custom: Calendar };
+export const DATE_ICON: Record<string, LucideIcon> = {
+  birthday: CakeSlice,
+  anniversary: Heart,
+  death: Flower2,
+  'work-anniversary': Briefcase,
+  'met-on': Handshake,
+  other: Calendar,
+};
+export const DATE_KIND_NAME: Record<string, string> = {
+  birthday: 'Birthday',
+  anniversary: 'Anniversary',
+  death: 'Passed away',
+  'work-anniversary': 'Work anniversary',
+  'met-on': 'Met',
+  other: 'Another date',
+};
 type Upcoming = ActionOutput<'dates.upcoming'>[number];
 export const dateTitle = (d: Pick<Upcoming, 'kind' | 'contactName' | 'turning' | 'label'>): string =>
   d.kind === 'birthday'
@@ -42,7 +60,7 @@ export const dateTitle = (d: Pick<Upcoming, 'kind' | 'contactName' | 'turning' |
       : `${d.contactName}’s birthday`
     : d.kind === 'anniversary'
       ? `${d.contactName}’s ${d.turning ? `${ordinal(d.turning)} ` : ''}anniversary`
-      : `${d.contactName}: ${d.label || 'date'}`;
+      : `${d.contactName}: ${d.label || DATE_KIND_NAME[d.kind]?.toLowerCase() || 'date'}`;
 export function DateRow({ d }: { d: Upcoming }) {
   const { today } = useMe(),
     I = DATE_ICON[d.kind]!;
