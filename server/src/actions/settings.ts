@@ -15,138 +15,422 @@ const mayEditCategories = (ctx: Ctx, creating = false): void => {
   requireAccess(ctx, 'tasks', 'change');
   requireWriteScope(ctx, 'tasks');
   const { categoryEditors, agentsMayCreateCategories } = ctx.settings;
-  if (!(ctx.role === 'owner' || (categoryEditors !== 'owner' && ctx.role === 'adult') || (categoryEditors === 'teens' && ctx.role === 'teen'))) throw forbidden('Your household keeps task categories to fewer people.');
-  if (ctx.agent && creating && !agentsMayCreateCategories) throw forbidden('This household doesn’t let agents add task categories.');
+  if (!(
+    ctx.role === 'owner' ||
+    (categoryEditors !== 'owner' && ctx.role === 'adult') ||
+    (categoryEditors === 'teens' && ctx.role === 'teen')
+  ))
+    throw forbidden('Your household keeps task categories to fewer people.');
+  if (ctx.agent && creating && !agentsMayCreateCategories)
+    throw forbidden('This household doesn’t let agents add task categories.');
 };
-const getCategory = async (cid: string) => await db().selectFrom('taskCategories').select(['id', 'visibility', 'createdBy']).where('id', '=', cid).where('deletedAt', 'is', null).executeTakeFirst() ?? (() => { throw notFound('category'); })();
-const categoryFields = { name: name(40), icon: z.string().regex(/^[a-z0-9-]{1,40}$/), defaultPriority: z.enum(PRIORITIES), visibility: z.enum(['everyone', 'owner']).describe("'owner' hides its tasks from everyone but who made them and who does them.") };
+const getCategory = async (cid: string) =>
+  (await db()
+    .selectFrom('taskCategories')
+    .select(['id', 'visibility', 'createdBy'])
+    .where('id', '=', cid)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst()) ??
+  (() => {
+    throw notFound('category');
+  })();
+const categoryFields = {
+  name: name(40),
+  icon: z.string().regex(/^[a-z0-9-]{1,40}$/),
+  defaultPriority: z.enum(PRIORITIES),
+  visibility: z
+    .enum(['everyone', 'owner'])
+    .describe("'owner' hides its tasks from everyone but who made them and who does them."),
+};
 const getAgentFor = async (ctx: Ctx, memberId: string) => {
   if (memberId !== ctx.memberId && ctx.access.settings !== 'all') throw forbidden();
-  const m = await db().selectFrom('members').select(['id', 'role']).where('id', '=', memberId).where('deletedAt', 'is', null).executeTakeFirst();
+  const m = await db()
+    .selectFrom('members')
+    .select(['id', 'role'])
+    .where('id', '=', memberId)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
   if (!m) throw notFound('person');
   if (m.role === 'kid') throw invalid('Kids can’t have an agent.');
   return m;
 };
 
 /** The browsers' own push services. The server sends to these only, never to an address someone makes up. */
-const PUSH_HOSTS = /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
+const PUSH_HOSTS =
+  /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
 export const settings = {
   'categories.list': action({
-    summary: 'List task categories in order', area: null, effect: 'read', mcp: 'open', input: z.strictObject({}),
+    summary: 'List task categories in order',
+    area: null,
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({}),
     run: async (ctx) => {
       if (ctx.agent && ctx.access.tasks === 'none' && ctx.access.projects === 'none') throw forbidden();
-      return (await db().selectFrom('taskCategories as c').select(['c.id', 'c.name', 'c.icon', 'c.defaultPriority', 'c.visibility', (eb) => eb.selectFrom('tasks as t').select((e) => e.fn.countAll<number>().as('n')).whereRef('t.categoryId', '=', 'c.id').where('t.deletedAt', 'is', null).where('t.completedAt', 'is', null).as('openTasks')])
-      .where('c.deletedAt', 'is', null).orderBy('c.rank').execute()).map((c) => ({ ...c, openTasks: Number(c.openTasks) }));
+      return (
+        await db()
+          .selectFrom('taskCategories as c')
+          .select([
+            'c.id',
+            'c.name',
+            'c.icon',
+            'c.defaultPriority',
+            'c.visibility',
+            (eb) =>
+              eb
+                .selectFrom('tasks as t')
+                .select((e) => e.fn.countAll<number>().as('n'))
+                .whereRef('t.categoryId', '=', 'c.id')
+                .where('t.deletedAt', 'is', null)
+                .where('t.completedAt', 'is', null)
+                .as('openTasks'),
+          ])
+          .where('c.deletedAt', 'is', null)
+          .orderBy('c.rank')
+          .execute()
+      ).map((c) => ({ ...c, openTasks: Number(c.openTasks) }));
     },
   }),
   'categories.create': action({
-    summary: 'Add a task category', area: null, effect: 'write', mcp: 'open', input: z.strictObject(categoryFields).partial().required({ name: true }),
+    summary: 'Add a task category',
+    area: null,
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject(categoryFields).partial().required({ name: true }),
     run: async (ctx, i) => {
       mayEditCategories(ctx, true);
       await sql`select pg_advisory_xact_lock(hashtext('lp-category-rank'))`.execute(db());
-      const last = await db().selectFrom('taskCategories').select((eb) => eb.fn.max('rank').as('r')).executeTakeFirst();
-      return db().insertInto('taskCategories').values({ ...given(i), name: i.name, rank: generateKeyBetween(last?.r ?? null, null) }).returning('id').executeTakeFirstOrThrow();
+      const last = await db()
+        .selectFrom('taskCategories')
+        .select((eb) => eb.fn.max('rank').as('r'))
+        .executeTakeFirst();
+      return db()
+        .insertInto('taskCategories')
+        .values({ ...given(i), name: i.name, rank: generateKeyBetween(last?.r ?? null, null) })
+        .returning('id')
+        .executeTakeFirstOrThrow();
     },
   }),
   'categories.update': action({
-    summary: 'Change a task category', area: null, effect: 'write', mcp: 'open', input: z.strictObject({ id, ...z.strictObject(categoryFields).partial().shape }),
+    summary: 'Change a task category',
+    area: null,
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, ...z.strictObject(categoryFields).partial().shape }),
     // Opening a hidden category shows everyone what is in it.
-    consent: async (ctx, i) => (asksToShare(ctx) && i.visibility === 'everyone' && (await getCategory(i.id)).visibility === 'owner' ? 'person' : null),
+    consent: async (ctx, i) =>
+      asksToShare(ctx) && i.visibility === 'everyone' && (await getCategory(i.id)).visibility === 'owner'
+        ? 'person'
+        : null,
     run: async (ctx, { id: cid, ...i }) => {
       mayEditCategories(ctx);
-      const c = await getCategory(cid), set = given(i);
+      const c = await getCategory(cid),
+        set = given(i);
       if (i.visibility && i.visibility !== c.visibility && c.createdBy !== ctx.memberId) {
-        const maker = c.createdBy && await db().selectFrom('members').select('id').where('id', '=', c.createdBy).where('deletedAt', 'is', null).executeTakeFirst();
-        if (maker || ctx.role !== 'owner') throw forbidden('Only the person who added this category can change who sees its tasks.');
+        const maker =
+          c.createdBy &&
+          (await db()
+            .selectFrom('members')
+            .select('id')
+            .where('id', '=', c.createdBy)
+            .where('deletedAt', 'is', null)
+            .executeTakeFirst());
+        if (maker || ctx.role !== 'owner')
+          throw forbidden('Only the person who added this category can change who sees its tasks.');
       }
       if (Object.keys(set).length) await db().updateTable('taskCategories').set(set).where('id', '=', cid).execute();
     },
   }),
   'categories.rank': action({
-    summary: 'Move a category to just after another, or first', area: null, effect: 'write', mcp: 'open', input: z.strictObject({ id, after: id.nullable() }),
+    summary: 'Move a category to just after another, or first',
+    area: null,
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, after: id.nullable() }),
     run: async (ctx, i) => {
       mayEditCategories(ctx);
       await getCategory(i.id);
       await sql`select pg_advisory_xact_lock(hashtext('lp-category-rank'))`.execute(db());
-      const all = (await db().selectFrom('taskCategories').select(['id', 'rank']).where('deletedAt', 'is', null).orderBy('rank').execute()).filter((c) => c.id !== i.id);
+      const all = (
+        await db()
+          .selectFrom('taskCategories')
+          .select(['id', 'rank'])
+          .where('deletedAt', 'is', null)
+          .orderBy('rank')
+          .execute()
+      ).filter((c) => c.id !== i.id);
       const at = i.after ? all.findIndex((c) => c.id === i.after) : -1;
       if (i.after && at < 0) throw notFound('category');
-      await db().updateTable('taskCategories').set({ rank: generateKeyBetween(all[at]?.rank ?? null, all[at + 1]?.rank ?? null) }).where('id', '=', i.id).execute();
+      await db()
+        .updateTable('taskCategories')
+        .set({ rank: generateKeyBetween(all[at]?.rank ?? null, all[at + 1]?.rank ?? null) })
+        .where('id', '=', i.id)
+        .execute();
     },
   }),
   'categories.delete': action({
-    summary: 'Delete a category and move its tasks to another', area: null, effect: 'delete', mcp: 'open', input: z.strictObject({ id, moveTo: id }),
+    summary: 'Delete a category and move its tasks to another',
+    area: null,
+    effect: 'delete',
+    mcp: 'open',
+    input: z.strictObject({ id, moveTo: id }),
     run: async (ctx, i) => {
       mayEditCategories(ctx);
-      if (i.id === i.moveTo || !(await db().selectFrom('taskCategories').select('id').where('id', '=', i.moveTo).where('deletedAt', 'is', null).executeTakeFirst())) throw invalid('Choose another category for its tasks.');
-      const { visibility } = await db().selectFrom('taskCategories').select('visibility').where('id', '=', i.id).executeTakeFirst() ?? (() => { throw notFound('category'); })();
-      if (visibility === 'owner') throw conflict('Show this category to everyone first: some of its tasks may be hidden from you.');
+      if (
+        i.id === i.moveTo ||
+        !(await db()
+          .selectFrom('taskCategories')
+          .select('id')
+          .where('id', '=', i.moveTo)
+          .where('deletedAt', 'is', null)
+          .executeTakeFirst())
+      )
+        throw invalid('Choose another category for its tasks.');
+      const { visibility } =
+        (await db().selectFrom('taskCategories').select('visibility').where('id', '=', i.id).executeTakeFirst()) ??
+        (() => {
+          throw notFound('category');
+        })();
+      if (visibility === 'owner')
+        throw conflict('Show this category to everyone first: some of its tasks may be hidden from you.');
       await db().updateTable('tasks').set({ categoryId: i.moveTo }).where('categoryId', '=', i.id).execute();
       await db().updateTable('projects').set({ categoryId: i.moveTo }).where('categoryId', '=', i.id).execute();
       await db().updateTable('taskCategories').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
   'notifications.list': action({
-    summary: 'Your notifications, newest first', area: null, effect: 'read', mcp: 'open', input: z.strictObject(page),
-    run: async (_ctx, i) => ({ unread: Number((await db().selectFrom('notifications').select((eb) => eb.fn.countAll<number>().as('n')).where('readAt', 'is', null).executeTakeFirstOrThrow()).n), notifications: await db().selectFrom('notifications').select(['id', 'kind', 'title', 'body', 'link', 'readAt', 'createdAt']).orderBy('createdAt', 'desc').limit(i.limit).offset(i.offset).execute() }),
+    summary: 'Your notifications, newest first',
+    area: null,
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject(page),
+    run: async (_ctx, i) => ({
+      unread: Number(
+        (
+          await db()
+            .selectFrom('notifications')
+            .select((eb) => eb.fn.countAll<number>().as('n'))
+            .where('readAt', 'is', null)
+            .executeTakeFirstOrThrow()
+        ).n,
+      ),
+      notifications: await db()
+        .selectFrom('notifications')
+        .select(['id', 'kind', 'title', 'body', 'link', 'readAt', 'createdAt'])
+        .orderBy('createdAt', 'desc')
+        .limit(i.limit)
+        .offset(i.offset)
+        .execute(),
+    }),
   }),
   'notifications.mark_read': action({
-    summary: 'Mark your notifications read', area: null, effect: 'write', mcp: 'open', input: z.strictObject({ ids: z.array(id).max(200).optional().describe('Leave out for all of them.') }), ownOnly: () => true,
-    run: async (ctx, i) => { requireWriteScope(ctx, ...SCOPE_AREAS); await db().updateTable('notifications').set({ readAt: new Date() }).where('readAt', 'is', null).$if(!!i.ids?.length, (q) => q.where('id', 'in', i.ids!)).execute(); },
+    summary: 'Mark your notifications read',
+    area: null,
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ ids: z.array(id).max(200).optional().describe('Leave out for all of them.') }),
+    ownOnly: () => true,
+    run: async (ctx, i) => {
+      requireWriteScope(ctx, ...SCOPE_AREAS);
+      await db()
+        .updateTable('notifications')
+        .set({ readAt: new Date() })
+        .where('readAt', 'is', null)
+        .$if(!!i.ids?.length, (q) => q.where('id', 'in', i.ids!))
+        .execute();
+    },
   }),
   'notifications.subscribe': action({
-    summary: 'Get notifications on this device', area: null, effect: 'write', mcp: 'app_only', input: z.strictObject({ subscription: z.strictObject({ endpoint: z.url({ protocol: /^https$/, hostname: PUSH_HOSTS }).max(2000), expirationTime: z.number().nullable().optional(), keys: z.strictObject({ p256dh: z.string().max(200), auth: z.string().max(100) }) }) }),
+    summary: 'Get notifications on this device',
+    area: null,
+    effect: 'write',
+    mcp: 'app_only',
+    input: z.strictObject({
+      subscription: z.strictObject({
+        endpoint: z.url({ protocol: /^https$/, hostname: PUSH_HOSTS }).max(2000),
+        expirationTime: z.number().nullable().optional(),
+        keys: z.strictObject({ p256dh: z.string().max(200), auth: z.string().max(100) }),
+      }),
+    }),
     run: async (_ctx, i) => {
-      const endpointHash = createHash('sha256').update(i.subscription.endpoint).digest('base64url'), sid = randomUUID();
+      const endpointHash = createHash('sha256').update(i.subscription.endpoint).digest('base64url'),
+        sid = randomUUID();
       // One person per device: whoever turned it on last. The earlier row may be someone else's.
-      await elevate('system', () => db().deleteFrom('pushSubscriptions').where('endpointHash', '=', endpointHash).execute());
-      await db().insertInto('pushSubscriptions').values({ id: sid, endpointHash, subscriptionSealed: seal(JSON.stringify(i.subscription), `push_subscriptions:${sid}`) }).execute();
+      await elevate('system', () =>
+        db().deleteFrom('pushSubscriptions').where('endpointHash', '=', endpointHash).execute(),
+      );
+      await db()
+        .insertInto('pushSubscriptions')
+        .values({
+          id: sid,
+          endpointHash,
+          subscriptionSealed: seal(JSON.stringify(i.subscription), `push_subscriptions:${sid}`),
+        })
+        .execute();
     },
   }),
   'notifications.unsubscribe': action({
-    summary: 'Stop notifications on this device', area: null, effect: 'write', mcp: 'app_only', input: z.strictObject({ endpoint: z.string().max(2000) }),
-    run: async (_ctx, i) => { await db().deleteFrom('pushSubscriptions').where('endpointHash', '=', createHash('sha256').update(i.endpoint).digest('base64url')).execute(); },
+    summary: 'Stop notifications on this device',
+    area: null,
+    effect: 'write',
+    mcp: 'app_only',
+    input: z.strictObject({ endpoint: z.string().max(2000) }),
+    run: async (_ctx, i) => {
+      await db()
+        .deleteFrom('pushSubscriptions')
+        .where('endpointHash', '=', createHash('sha256').update(i.endpoint).digest('base64url'))
+        .execute();
+    },
   }),
   'account.set_theme': action({
-    summary: 'Choose light, dark or match the device', area: null, effect: 'write', mcp: 'app_only', input: z.strictObject({ theme: z.enum(['light', 'dark', 'system']) }),
-    run: async (ctx, i) => { await db().updateTable('members').set({ theme: i.theme }).where('id', '=', ctx.memberId).execute(); },
+    summary: 'Choose light, dark or match the device',
+    area: null,
+    effect: 'write',
+    mcp: 'app_only',
+    input: z.strictObject({ theme: z.enum(['light', 'dark', 'system']) }),
+    run: async (ctx, i) => {
+      await db().updateTable('members').set({ theme: i.theme }).where('id', '=', ctx.memberId).execute();
+    },
   }),
 
   // MCP-P4: roles, agent rules and clients belong to people, in the app.
   'settings.get': action({
-    summary: 'Household settings, the access matrix and agents', area: null, effect: 'read', mcp: 'app_only', input: z.strictObject({}),
+    summary: 'Household settings, the access matrix and agents',
+    area: null,
+    effect: 'read',
+    mcp: 'app_only',
+    input: z.strictObject({}),
     run: async (ctx) => {
       const household = await db().selectFrom('households').select(['name', 'timeZone']).executeTakeFirstOrThrow();
       const rows = await db().selectFrom('roleAccess').select(['role', 'area', 'level']).execute();
-      const members = await db().selectFrom('members as m').leftJoin('agents as a', 'a.memberId', 'm.id').select(['m.id', 'm.name', 'm.role', 'm.tint', 'a.id as agentId', 'a.name as agentName', 'a.enabled as agentEnabled']).where('m.deletedAt', 'is', null).orderBy('m.role').orderBy('m.createdAt').execute();
-      return { ...household, rules: ctx.settings, mayEdit: ctx.access.settings === 'all', members, matrix: AREA_NAMES.map((area) => ({ area, label: AREAS[area].label, levels: [...AREAS[area].levels], byRole: Object.fromEntries(ROLES.map((r) => [r, rows.find((x) => x.role === r && x.area === area)?.level ?? 'none'])) as Record<(typeof ROLES)[number], (typeof ACCESS_LEVELS)[number]> })) };
+      const members = await db()
+        .selectFrom('members as m')
+        .leftJoin('agents as a', 'a.memberId', 'm.id')
+        .select([
+          'm.id',
+          'm.name',
+          'm.role',
+          'm.tint',
+          'a.id as agentId',
+          'a.name as agentName',
+          'a.enabled as agentEnabled',
+        ])
+        .where('m.deletedAt', 'is', null)
+        .orderBy('m.role')
+        .orderBy('m.createdAt')
+        .execute();
+      return {
+        ...household,
+        rules: ctx.settings,
+        mayEdit: ctx.access.settings === 'all',
+        members,
+        matrix: AREA_NAMES.map((area) => ({
+          area,
+          label: AREAS[area].label,
+          levels: [...AREAS[area].levels],
+          byRole: Object.fromEntries(
+            ROLES.map((r) => [r, rows.find((x) => x.role === r && x.area === area)?.level ?? 'none']),
+          ) as Record<(typeof ROLES)[number], (typeof ACCESS_LEVELS)[number]>,
+        })),
+      };
     },
   }),
   'settings.update': action({
-    summary: 'Change the household’s name, time zone and agent rules', area: 'settings', need: 'all', effect: 'write', mcp: 'app_only', reauth: true,
-    input: z.strictObject({ name: name(100).optional(), timeZone: timeZone.optional(), rules: z.strictObject({ agentsAskBeforeDelete: z.boolean(), agentsAskBeforeSharing: z.boolean(), agentsMayCreateCategories: z.boolean(), categoryEditors: z.enum(['owner', 'adults', 'teens']) } satisfies Record<keyof HouseholdSettings, z.ZodType>).partial().optional() }),
+    summary: 'Change the household’s name, time zone and agent rules',
+    area: 'settings',
+    need: 'all',
+    effect: 'write',
+    mcp: 'app_only',
+    reauth: true,
+    input: z.strictObject({
+      name: name(100).optional(),
+      timeZone: timeZone.optional(),
+      rules: z
+        .strictObject({
+          agentsAskBeforeDelete: z.boolean(),
+          agentsAskBeforeSharing: z.boolean(),
+          agentsMayCreateCategories: z.boolean(),
+          categoryEditors: z.enum(['owner', 'adults', 'teens']),
+        } satisfies Record<keyof HouseholdSettings, z.ZodType>)
+        .partial()
+        .optional(),
+    }),
     run: async (ctx, { rules, ...i }) => {
       if (i.timeZone && !(await knowsZone(i.timeZone))) throw invalid('Choose a time zone.');
-      await db().updateTable('households').set({ ...given(i), settings: JSON.stringify({ ...ctx.settings, ...given(rules ?? {}) }) }).where('id', '=', ctx.householdId).execute();
+      await db()
+        .updateTable('households')
+        .set({ ...given(i), settings: JSON.stringify({ ...ctx.settings, ...given(rules ?? {}) }) })
+        .where('id', '=', ctx.householdId)
+        .execute();
       await audit('settings.changed', ctx, { changed: [...Object.keys(i), ...Object.keys(rules ?? {})] });
     },
   }),
   'settings.set_access': action({
-    summary: 'Change what a role can reach', area: 'settings', need: 'all', effect: 'write', mcp: 'app_only', reauth: true, input: z.strictObject({ role: z.enum(['adult', 'teen', 'kid']), area: z.enum(AREA_NAMES as [Area, ...Area[]]), level: z.enum(ACCESS_LEVELS) }),
+    summary: 'Change what a role can reach',
+    area: 'settings',
+    need: 'all',
+    effect: 'write',
+    mcp: 'app_only',
+    reauth: true,
+    input: z.strictObject({
+      role: z.enum(['adult', 'teen', 'kid']),
+      area: z.enum(AREA_NAMES as [Area, ...Area[]]),
+      level: z.enum(ACCESS_LEVELS),
+    }),
     run: async (ctx, i) => {
-      if (!(AREAS[i.area].levels as readonly string[]).includes(i.level) || (i.area === 'settings' && i.level !== 'none') || (i.area === 'agent' && i.role === 'kid' && i.level !== 'none')) throw invalid('That role can’t have that access.');
-      await db().updateTable('roleAccess').set({ level: i.level }).where('role', '=', i.role).where('area', '=', i.area).execute();
+      if (
+        !(AREAS[i.area].levels as readonly string[]).includes(i.level) ||
+        (i.area === 'settings' && i.level !== 'none') ||
+        (i.area === 'agent' && i.role === 'kid' && i.level !== 'none')
+      )
+        throw invalid('That role can’t have that access.');
+      await db()
+        .updateTable('roleAccess')
+        .set({ level: i.level })
+        .where('role', '=', i.role)
+        .where('area', '=', i.area)
+        .execute();
       await audit('access.changed', ctx, i);
     },
   }),
   'members.create': action({
-    summary: 'Add someone to the household', area: 'settings', need: 'all', effect: 'write', mcp: 'app_only', reauth: true, input: z.strictObject({ name: name(60), role: z.enum(['adult', 'teen', 'kid']), tint: z.number().int().min(0).max(4).optional() }),
-    run: async (ctx, i) => { const m = await db().insertInto('members').values({ name: i.name, role: i.role, tint: i.tint ?? 0, createdBy: ctx.memberId }).returning('id').executeTakeFirstOrThrow(); await audit('member.added', ctx, { memberId: m.id, role: i.role }); return m; },
+    summary: 'Add someone to the household',
+    area: 'settings',
+    need: 'all',
+    effect: 'write',
+    mcp: 'app_only',
+    reauth: true,
+    input: z.strictObject({
+      name: name(60),
+      role: z.enum(['adult', 'teen', 'kid']),
+      tint: z.number().int().min(0).max(4).optional(),
+    }),
+    run: async (ctx, i) => {
+      const m = await db()
+        .insertInto('members')
+        .values({ name: i.name, role: i.role, tint: i.tint ?? 0, createdBy: ctx.memberId })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await audit('member.added', ctx, { memberId: m.id, role: i.role });
+      return m;
+    },
   }),
   'members.set_role': action({
-    summary: 'Change someone’s role', area: 'settings', need: 'all', effect: 'write', mcp: 'app_only', reauth: true, input: z.strictObject({ id, role: z.enum(['adult', 'teen', 'kid']) }),
+    summary: 'Change someone’s role',
+    area: 'settings',
+    need: 'all',
+    effect: 'write',
+    mcp: 'app_only',
+    reauth: true,
+    input: z.strictObject({ id, role: z.enum(['adult', 'teen', 'kid']) }),
     run: async (ctx, i) => {
-      const was = await db().selectFrom('members').select('role').where('id', '=', i.id).where('role', '!=', 'owner').where('deletedAt', 'is', null).executeTakeFirst();
+      const was = await db()
+        .selectFrom('members')
+        .select('role')
+        .where('id', '=', i.id)
+        .where('role', '!=', 'owner')
+        .where('deletedAt', 'is', null)
+        .executeTakeFirst();
       if (!was) throw invalid('The Owner’s role can’t change.');
       await db().updateTable('members').set({ role: i.role }).where('id', '=', i.id).execute();
       // Kids use a PIN on a device an adult approved, everyone else a password or passkey: neither carries over.
@@ -155,38 +439,166 @@ export const settings = {
     },
   }),
   'members.remove': action({
-    summary: 'Remove someone from the household. Their sign-ins and agent stop at once', area: 'settings', need: 'all', effect: 'delete', mcp: 'app_only', reauth: true, input: byId,
+    summary: 'Remove someone from the household. Their sign-ins and agent stop at once',
+    area: 'settings',
+    need: 'all',
+    effect: 'delete',
+    mcp: 'app_only',
+    reauth: true,
+    input: byId,
     run: async (ctx, i) => {
-      if (!(await db().updateTable('members').set({ deletedAt: new Date() }).where('id', '=', i.id).where('role', '!=', 'owner').returning('id').executeTakeFirst())) throw invalid('The Owner can’t be removed.');
+      if (
+        !(await db()
+          .updateTable('members')
+          .set({ deletedAt: new Date() })
+          .where('id', '=', i.id)
+          .where('role', '!=', 'owner')
+          .returning('id')
+          .executeTakeFirst())
+      )
+        throw invalid('The Owner can’t be removed.');
       await elevate('auth', () => endAccess(i.id));
       await elevate('system', () => db().deleteFrom('pushSubscriptions').where('memberId', '=', i.id).execute());
       await audit('member.removed', ctx, { memberId: i.id });
     },
   }),
   'agents.save': action({
-    summary: 'Name a person’s agent, or turn it off', area: null, effect: 'write', mcp: 'app_only', reauth: true, input: z.strictObject({ memberId: id, name: name(40), enabled: z.boolean().default(true) }),
-    run: async (ctx, i) => { await getAgentFor(ctx, i.memberId); await db().insertInto('agents').values(i).onConflict((oc) => oc.column('memberId').doUpdateSet({ name: i.name, enabled: i.enabled })).execute(); await audit('agent.saved', ctx, { memberId: i.memberId, enabled: i.enabled }); },
+    summary: 'Name a person’s agent, or turn it off',
+    area: null,
+    effect: 'write',
+    mcp: 'app_only',
+    reauth: true,
+    input: z.strictObject({ memberId: id, name: name(40), enabled: z.boolean().default(true) }),
+    run: async (ctx, i) => {
+      await getAgentFor(ctx, i.memberId);
+      await db()
+        .insertInto('agents')
+        .values(i)
+        .onConflict((oc) => oc.column('memberId').doUpdateSet({ name: i.name, enabled: i.enabled }))
+        .execute();
+      await audit('agent.saved', ctx, { memberId: i.memberId, enabled: i.enabled });
+    },
   }),
   'agents.clients': action({
-    summary: 'The clients connected to agents', area: null, effect: 'read', mcp: 'app_only', input: z.strictObject({}),
-    run: () => db().selectFrom('mcpClients as c').innerJoin('agents as a', 'a.id', 'c.agentId').innerJoin('members as m', 'm.id', 'a.memberId').select(['c.id', 'c.clientName', 'c.scopes', 'c.createdAt', 'c.lastUsedAt', 'a.name as agentName', 'm.name as memberName', 'm.id as memberId']).where('c.revokedAt', 'is', null).orderBy('c.createdAt').execute(),
+    summary: 'The clients connected to agents',
+    area: null,
+    effect: 'read',
+    mcp: 'app_only',
+    input: z.strictObject({}),
+    run: () =>
+      db()
+        .selectFrom('mcpClients as c')
+        .innerJoin('agents as a', 'a.id', 'c.agentId')
+        .innerJoin('members as m', 'm.id', 'a.memberId')
+        .select([
+          'c.id',
+          'c.clientName',
+          'c.scopes',
+          'c.createdAt',
+          'c.lastUsedAt',
+          'a.name as agentName',
+          'm.name as memberName',
+          'm.id as memberId',
+        ])
+        .where('c.revokedAt', 'is', null)
+        .orderBy('c.createdAt')
+        .execute(),
   }),
   'agents.disconnect': action({
-    summary: 'Disconnect one client', area: null, effect: 'delete', mcp: 'app_only', input: byId,
-    run: async (ctx, i) => { if (!(await db().updateTable('mcpClients').set({ revokedAt: new Date() }).where('id', '=', i.id).where('revokedAt', 'is', null).returning('id').executeTakeFirst())) throw notFound('connection'); await audit('client.disconnected', ctx, { clientId: i.id }); },
+    summary: 'Disconnect one client',
+    area: null,
+    effect: 'delete',
+    mcp: 'app_only',
+    input: byId,
+    run: async (ctx, i) => {
+      if (
+        !(await db()
+          .updateTable('mcpClients')
+          .set({ revokedAt: new Date() })
+          .where('id', '=', i.id)
+          .where('revokedAt', 'is', null)
+          .returning('id')
+          .executeTakeFirst())
+      )
+        throw notFound('connection');
+      await audit('client.disconnected', ctx, { clientId: i.id });
+    },
   }),
   'agents.activity': action({
-    summary: 'What agents have done in the last 90 days', area: null, effect: 'read', mcp: 'app_only', input: z.strictObject({ memberId: id.optional(), ...page }),
-    run: (_ctx, i) => db().selectFrom('agentActivity as x').innerJoin('agents as a', 'a.id', 'x.agentId').innerJoin('members as m', 'm.id', 'x.memberId').leftJoin('mcpClients as c', 'c.id', 'x.clientId').select(['x.id', 'x.createdAt', 'x.action', 'x.summary', 'x.outcome', 'x.targetType', 'x.targetId', 'a.name as agentName', 'm.name as memberName', 'c.clientName'])
-      .$if(!!i.memberId, (q) => q.where('x.memberId', '=', i.memberId!)).orderBy('x.createdAt', 'desc').limit(i.limit).offset(i.offset).execute(),
+    summary: 'What agents have done in the last 90 days',
+    area: null,
+    effect: 'read',
+    mcp: 'app_only',
+    input: z.strictObject({ memberId: id.optional(), ...page }),
+    run: (_ctx, i) =>
+      db()
+        .selectFrom('agentActivity as x')
+        .innerJoin('agents as a', 'a.id', 'x.agentId')
+        .innerJoin('members as m', 'm.id', 'x.memberId')
+        .leftJoin('mcpClients as c', 'c.id', 'x.clientId')
+        .select([
+          'x.id',
+          'x.createdAt',
+          'x.action',
+          'x.summary',
+          'x.outcome',
+          'x.targetType',
+          'x.targetId',
+          'a.name as agentName',
+          'm.name as memberName',
+          'c.clientName',
+        ])
+        .$if(!!i.memberId, (q) => q.where('x.memberId', '=', i.memberId!))
+        .orderBy('x.createdAt', 'desc')
+        .limit(i.limit)
+        .offset(i.offset)
+        .execute(),
   }),
   'approvals.list': action({
-    summary: 'What agents are waiting on you for', area: null, effect: 'read', mcp: 'app_only', input: z.strictObject({}),
-    run: (ctx) => db().selectFrom('approvals as p').innerJoin('members as m', 'm.id', 'p.forMemberId').leftJoin('agents as a', 'a.memberId', 'm.id').select(['p.id', 'p.operation', 'p.summary', 'p.audience', 'p.createdAt', 'p.expiresAt', 'm.name as memberName', 'a.name as agentName'])
-      .where('p.status', '=', 'pending').where('p.expiresAt', '>', new Date()).$if(!isAdult(ctx), (q) => q.where('p.audience', '=', 'person')).$if(isAdult(ctx), (q) => q.where((eb) => eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)]))).orderBy('p.createdAt').execute(),
+    summary: 'What agents are waiting on you for',
+    area: null,
+    effect: 'read',
+    mcp: 'app_only',
+    input: z.strictObject({}),
+    run: (ctx) =>
+      db()
+        .selectFrom('approvals as p')
+        .innerJoin('members as m', 'm.id', 'p.forMemberId')
+        .leftJoin('agents as a', 'a.memberId', 'm.id')
+        .select([
+          'p.id',
+          'p.operation',
+          'p.summary',
+          'p.audience',
+          'p.createdAt',
+          'p.expiresAt',
+          'm.name as memberName',
+          'a.name as agentName',
+        ])
+        .where('p.status', '=', 'pending')
+        .where('p.expiresAt', '>', new Date())
+        .$if(!isAdult(ctx), (q) => q.where('p.audience', '=', 'person'))
+        .$if(isAdult(ctx), (q) =>
+          q.where((eb) => eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)])),
+        )
+        .orderBy('p.createdAt')
+        .execute(),
   }),
   'audit.list': action({
-    summary: 'The security log', area: 'settings', need: 'all', effect: 'read', mcp: 'app_only', input: z.strictObject(page),
-    run: (_ctx, i) => db().selectFrom('auditLog as l').leftJoin('members as m', 'm.id', 'l.memberId').select(['l.id', 'l.event', 'l.detail', 'l.createdAt', 'm.name as memberName']).orderBy('l.createdAt', 'desc').limit(i.limit).offset(i.offset).execute(),
+    summary: 'The security log',
+    area: 'settings',
+    need: 'all',
+    effect: 'read',
+    mcp: 'app_only',
+    input: z.strictObject(page),
+    run: (_ctx, i) =>
+      db()
+        .selectFrom('auditLog as l')
+        .leftJoin('members as m', 'm.id', 'l.memberId')
+        .select(['l.id', 'l.event', 'l.detail', 'l.createdAt', 'm.name as memberName'])
+        .orderBy('l.createdAt', 'desc')
+        .limit(i.limit)
+        .offset(i.offset)
+        .execute(),
   }),
 };

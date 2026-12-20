@@ -67,8 +67,14 @@ describe('check-issue-refs: what is a reference', () => {
     // Another repository's form, and links.
     [`see plushcap/looselyplanned${H}123`, [`looselyplanned${H}123`]],
     [`https://${GITHUB}/plushcap/looselyplanned/issues/123`, [`${GITHUB}/plushcap/looselyplanned/issues/123`]],
-    [`<https://${GITHUB}/someone-else/looselyplanned/pull/45/files>`, [`${GITHUB}/someone-else/looselyplanned/pull/45`]],
-    [`[${H}123](https://${GITHUB}/plushcap/looselyplanned/issues/123)`, [`${H}123`, `${GITHUB}/plushcap/looselyplanned/issues/123`]],
+    [
+      `<https://${GITHUB}/someone-else/looselyplanned/pull/45/files>`,
+      [`${GITHUB}/someone-else/looselyplanned/pull/45`],
+    ],
+    [
+      `[${H}123](https://${GITHUB}/plushcap/looselyplanned/issues/123)`,
+      [`${H}123`, `${GITHUB}/plushcap/looselyplanned/issues/123`],
+    ],
   ];
   for (const [text, expected] of REFERENCES) {
     it(`flags ${JSON.stringify(text)}`, () => assert.deepEqual(flagged(text), expected));
@@ -147,7 +153,14 @@ describe('check-issue-refs: the files it reads', () => {
     for (const file of ['package-lock.json', 'frontend/static-server/package-lock.json']) {
       assert.equal(isScanned(file), false, file);
     }
-    for (const file of ['CHANGELOG.md', 'docs/history/2026-bundles.md', 'README.md', 'package.json', 'package-lock.json.bak', 'scripts/check-issue-refs.mjs']) {
+    for (const file of [
+      'CHANGELOG.md',
+      'docs/history/2026-bundles.md',
+      'README.md',
+      'package.json',
+      'package-lock.json.bak',
+      'scripts/check-issue-refs.mjs',
+    ]) {
       assert.equal(isScanned(file), true, file);
     }
   });
@@ -162,7 +175,12 @@ describe('check-issue-refs: the files it reads', () => {
 describe('check-issue-refs: run on a checkout', () => {
   let repo;
   // A git of its own: no user or system settings reach it.
-  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: tmpdir(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const env = {
+    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    HOME: tmpdir(),
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
   const write = (file, text) => {
     mkdirSync(dirname(join(repo, file)), { recursive: true });
     writeFileSync(join(repo, file), text);
@@ -192,7 +210,10 @@ describe('check-issue-refs: run on a checkout', () => {
     const run = check();
     assert.equal(run.status, 1, run.stdout + run.stderr);
     const lines = run.stdout.split('\n').filter((l) => l.includes(': cites '));
-    assert.deepEqual(lines.map((l) => l.replace(/^::error [^:]*::/, '')), [`src/a.ts:2:11: cites ${H}312`, `src/b.ts:1:27: cites UI${D}20`]);
+    assert.deepEqual(
+      lines.map((l) => l.replace(/^::error [^:]*::/, '')),
+      [`src/a.ts:2:11: cites ${H}312`, `src/b.ts:1:27: cites UI${D}20`],
+    );
     assert.match(run.stdout, /2 issue or pull request number\(s\) or requirement code\(s\) in 2 file\(s\)/);
   });
 
@@ -207,7 +228,10 @@ describe('check-issue-refs: run on a checkout', () => {
   it('refuses a directory that is not a checkout', () => {
     const empty = mkdtempSync(join(tmpdir(), 'issue-refs-none-'));
     try {
-      const run = spawnSync(process.execPath, [SCRIPT, empty], { env: { ...env, GIT_CEILING_DIRECTORIES: tmpdir() }, encoding: 'utf8' });
+      const run = spawnSync(process.execPath, [SCRIPT, empty], {
+        env: { ...env, GIT_CEILING_DIRECTORIES: tmpdir() },
+        encoding: 'utf8',
+      });
       assert.equal(run.status, 2, run.stdout + run.stderr);
     } finally {
       rmSync(empty, { recursive: true, force: true });

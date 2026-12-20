@@ -120,7 +120,8 @@ export async function detectBackupFormat(file: string): Promise<BackupFileFormat
   return 'unknown';
 }
 
-export const isBackupFileName = (name: string): boolean => /^looselyplanned_backup_\d{8}_\d{6}_\d{3}\.tar\.age$/.test(name);
+export const isBackupFileName = (name: string): boolean =>
+  /^looselyplanned_backup_\d{8}_\d{6}_\d{3}\.tar\.age$/.test(name);
 
 // ── Keys: recipients ────────────────────────────────────────────────────────────────
 
@@ -156,7 +157,7 @@ export function checkRecipient(recipient: string): RecipientKind {
   } catch {
     // age's own message isn't shown: it can repeat what it was given.
     throw new RecipientProblem(
-      "That public key isn't valid: it may have a typo, or be cut short, or be a plugin's own form (a hardware key needs age 1.3's age1tag1 or age1tagpq1 form)."
+      "That public key isn't valid: it may have a typo, or be cut short, or be a plugin's own form (a hardware key needs age 1.3's age1tag1 or age1tagpq1 form).",
     );
   }
   return recipientKind(recipient);
@@ -175,7 +176,7 @@ export function assertRecipientsCompatible(recipients: readonly string[]): Recip
   const kinds = new Set(recipients.map((r) => checkRecipient(r)));
   if (kinds.size > 1) {
     throw new RecipientProblem(
-      'Post-quantum and classic keys can’t be used together: a classic key in the same file undoes the post-quantum protection. Use keys of one kind.'
+      'Post-quantum and classic keys can’t be used together: a classic key in the same file undoes the post-quantum protection. Use keys of one kind.',
     );
   }
   return [...kinds][0] ?? 'post-quantum';
@@ -199,14 +200,19 @@ const spkiOf = (key: crypto.KeyObject): Buffer => crypto.createPublicKey(key).ex
 /** A signer from a 32-byte seed. */
 export function signerFromSeed(seed: Buffer): BackupSigner {
   if (seed.length !== 32) throw new Error('An ML-DSA seed is 32 bytes');
-  const privateKey = crypto.createPrivateKey({ key: Buffer.concat([ML_DSA_65_PKCS8_SEED_PREFIX, seed]), format: 'der', type: 'pkcs8' });
+  const privateKey = crypto.createPrivateKey({
+    key: Buffer.concat([ML_DSA_65_PKCS8_SEED_PREFIX, seed]),
+    format: 'der',
+    type: 'pkcs8',
+  });
   return { privateKey, publicKey: Buffer.from(spkiOf(privateKey).subarray(-PUBLIC_KEY_BYTES)) };
 }
 /** This server's signer, derived from the data_encryption_key secret: nothing more to store. */
 export const serverSigner = (): BackupSigner => signerFromSeed(deriveSeed('backup-signer'));
 
 /** A signer's name: the SHA-256 of its public key. The bundle carries the key itself. */
-export const signerId = (publicKey: Buffer): string => `mldsa65:${crypto.createHash('sha256').update(publicKey).digest('base64url')}`;
+export const signerId = (publicKey: Buffer): string =>
+  `mldsa65:${crypto.createHash('sha256').update(publicKey).digest('base64url')}`;
 export const isSignerId = (text: string): boolean => /^mldsa65:[A-Za-z0-9_-]{43}$/.test(text);
 
 function signDigest(signer: BackupSigner, digest: Buffer): Buffer {
@@ -232,9 +238,14 @@ const manifestFields = {
   backupId: z.string().regex(BACKUP_ID),
   createdAt: z.iso.datetime({ offset: true }),
   appVersion: z.string().max(200),
-  schemaVersion: z.string().regex(/^\d{14}$/).nullable(),
+  schemaVersion: z
+    .string()
+    .regex(/^\d{14}$/)
+    .nullable(),
   recipients: z.array(z.string().max(64)).max(MAX_BACKUP_RECIPIENTS),
-  members: z.array(z.strictObject({ path: z.string().max(MAX_PATH_BYTES), size: z.number().int().nonnegative() })).max(MAX_MEMBERS),
+  members: z
+    .array(z.strictObject({ path: z.string().max(MAX_PATH_BYTES), size: z.number().int().nonnegative() }))
+    .max(MAX_MEMBERS),
 };
 
 /**
@@ -245,7 +256,11 @@ const rowCountsSchema = z
   .record(z.string().min(1).max(63), z.number().int().nonnegative())
   .refine((counts) => Object.keys(counts).length <= MAX_COUNTED_TABLES, { error: 'too many tables' });
 
-const manifestSchema = z.strictObject({ manifestVersion: z.literal(MANIFEST_VERSION), ...manifestFields, rowCounts: rowCountsSchema });
+const manifestSchema = z.strictObject({
+  manifestVersion: z.literal(MANIFEST_VERSION),
+  ...manifestFields,
+  rowCounts: rowCountsSchema,
+});
 export type BundleManifest = z.infer<typeof manifestSchema>;
 
 // ── Writing ─────────────────────────────────────────────────────────────────────────
@@ -282,7 +297,8 @@ function paxRecord(key: string, value: string): Buffer {
   const body = ` ${key}=${value}\n`;
   // The length counts its own digits.
   let length = Buffer.byteLength(body) + 1;
-  while (String(length).length + Buffer.byteLength(body) !== length) length = String(length).length + Buffer.byteLength(body);
+  while (String(length).length + Buffer.byteLength(body) !== length)
+    length = String(length).length + Buffer.byteLength(body);
   return Buffer.from(`${length}${body}`, 'utf8');
 }
 
@@ -316,7 +332,10 @@ const SIG_SIGNATURE_AT = SIG_SIGNER_AT + SIG_SIGNER_LEN + '\nsignature '.length;
 const SIG_SIGNATURE_LEN = b64Length(SIGNATURE_BYTES);
 
 function signatureData(publicKey: Buffer, signature: Buffer): Buffer {
-  return Buffer.from(`${SIG_LINE_1}signer ${publicKey.toString('base64url')}\nsignature ${signature.toString('base64url')}\n`, 'latin1');
+  return Buffer.from(
+    `${SIG_LINE_1}signer ${publicKey.toString('base64url')}\nsignature ${signature.toString('base64url')}\n`,
+    'latin1',
+  );
 }
 
 /** The end of a bundle: fixed apart from the signer and the signature. */
@@ -387,7 +406,12 @@ export async function listUploads(dir: string): Promise<{ members: SourceMember[
       if (stats.isDirectory()) {
         await walk(rel);
       } else if (stats.isFile() && memberPathProblem(`uploads/${rel}`) === null) {
-        members.push({ path: `uploads/${rel}`, source: full, size: stats.size, mtime: Math.floor(stats.mtimeMs / 1000) });
+        members.push({
+          path: `uploads/${rel}`,
+          source: full,
+          size: stats.size,
+          mtime: Math.floor(stats.mtimeMs / 1000),
+        });
       } else {
         skipped++;
       }
@@ -504,7 +528,7 @@ export function countStanzas(header: Buffer): number {
 export async function encryptToRecipients(
   chunks: AsyncIterable<Buffer>,
   recipients: readonly string[],
-  outPath: string
+  outPath: string,
 ): Promise<{ sha256: string; size: number }> {
   assertRecipientsCompatible(recipients);
   const encrypter = new Encrypter();
@@ -514,7 +538,7 @@ export async function encryptToRecipients(
   await pipeline(
     Readable.fromWeb(encrypted as import('stream/web').ReadableStream<Uint8Array>),
     tap,
-    createWriteStream(outPath, { mode: 0o600, flags: 'wx', flush: true })
+    createWriteStream(outPath, { mode: 0o600, flags: 'wx', flush: true }),
   );
   return { sha256: tap.hash.digest('hex'), size: tap.bytes };
 }
@@ -610,12 +634,15 @@ export function parseIdentityFile(text: string): string[] {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line !== '' && !line.startsWith('#'));
-  if (identities.length === 0) throw new BackupWrongKeyError("That file holds no age private key (a line starting AGE-SECRET-KEY-).");
+  if (identities.length === 0)
+    throw new BackupWrongKeyError('That file holds no age private key (a line starting AGE-SECRET-KEY-).');
   for (const identity of identities) {
     try {
       new Decrypter().addIdentity(identity);
     } catch {
-      throw new BackupWrongKeyError("That isn't a valid age private key: a line of it isn't an AGE-SECRET-KEY-… key, or it has a typo.");
+      throw new BackupWrongKeyError(
+        "That isn't a valid age private key: a line of it isn't an AGE-SECRET-KEY-… key, or it has a typo.",
+      );
     }
   }
   return identities;
@@ -644,7 +671,7 @@ function decrypterFor(key: BundleKey): Decrypter {
 export async function decryptBundle(
   inPath: string,
   key: BundleKey,
-  outPath: string
+  outPath: string,
 ): Promise<{ digest: Buffer; tail: Buffer; size: number }> {
   const decrypter = decrypterFor(key);
   let plaintext: ReadableStream<Uint8Array>;
@@ -661,13 +688,14 @@ export async function decryptBundle(
     await pipeline(
       Readable.fromWeb(plaintext as import('stream/web').ReadableStream<Uint8Array>),
       hash,
-      createWriteStream(outPath, { mode: 0o600, flags: 'wx' })
+      createWriteStream(outPath, { mode: 0o600, flags: 'wx' }),
     );
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     // A local problem (a full disk) is the server's to report, not a damaged backup.
     // Node's own error (the file system's), so it may go on as the cause; age's never does.
-    if (typeof code === 'string' && /^E[A-Z]+$/.test(code)) throw new Error(`Writing the decrypted backup failed (${code})`, { cause: error });
+    if (typeof code === 'string' && /^E[A-Z]+$/.test(code))
+      throw new Error(`Writing the decrypted backup failed (${code})`, { cause: error });
     throw new BackupBundleError('The backup is damaged or cut short: its encrypted data does not check out');
   }
   return hash.result();
@@ -684,7 +712,10 @@ export async function hashBundle(file: string): Promise<{ digest: Buffer; tail: 
  * Copy a bundle the owner decrypted themselves (the restore command's --decrypted) to `outPath`
  * (0600), hashing it in the same pass: what is checked is then the copy that is parsed.
  */
-export async function copyAndHashBundle(file: string, outPath: string): Promise<{ digest: Buffer; tail: Buffer; size: number }> {
+export async function copyAndHashBundle(
+  file: string,
+  outPath: string,
+): Promise<{ digest: Buffer; tail: Buffer; size: number }> {
   const hash = new TailHoldingHash();
   await pipeline(createReadStream(file), hash, createWriteStream(outPath, { mode: 0o600, flags: 'wx' }));
   return hash.result();
@@ -701,10 +732,12 @@ export type BundleSignature = 'valid' | 'invalid' | 'unchecked';
  */
 export function checkSignedTail(
   bundle: { digest: Buffer; tail: Buffer; size: number },
-  trusted: readonly string[]
+  trusted: readonly string[],
 ): { signature: BundleSignature; signer: string } {
   const { tail, size } = bundle;
-  const notOurs = new BackupBundleError("This isn't a Loosely Planned backup, or it was changed: its signature block isn't the one Loosely Planned writes");
+  const notOurs = new BackupBundleError(
+    "This isn't a Loosely Planned backup, or it was changed: its signature block isn't the one Loosely Planned writes",
+  );
   if (tail.length !== SIGNED_TAIL_BYTES || size % BLOCK !== 0 || size < SIGNED_TAIL_BYTES + 2 * BLOCK) throw notOurs;
   const data = tail.subarray(BLOCK, BLOCK + SIG_DATA_LEN);
   const field = (at: number, length: number, bytes: number): Buffer | null => {
@@ -735,7 +768,8 @@ export async function extractBundle(tarPath: string, payloadSize: number, destDi
   await mkdir(destRoot, { recursive: true, mode: 0o700 });
   const seen = new Map<string, number>();
   let manifestText: string | null = null;
-  const refuse = (why: string) => new BackupBundleError(`This backup's contents aren't what a Loosely Planned backup holds: ${why}`);
+  const refuse = (why: string) =>
+    new BackupBundleError(`This backup's contents aren't what a Loosely Planned backup holds: ${why}`);
 
   // A header without ustar's magic is refused (tar-stream's default).
   const extract = tarStream.extract();

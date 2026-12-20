@@ -15,15 +15,24 @@ export async function makeKeyPair(): Promise<{ recipient: string; fileText: stri
 }
 export function identitiesIn(text: string): string[] {
   const keys = text.match(/AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{58}/g) ?? [];
-  if (!keys.length) throw new KeyProblem('That isn’t a backup private key. The file has a line starting AGE-SECRET-KEY-.');
+  if (!keys.length)
+    throw new KeyProblem('That isn’t a backup private key. The file has a line starting AGE-SECRET-KEY-.');
   return keys;
 }
 export async function fileKeyFrom(header: Uint8Array, identities: string[]): Promise<string> {
   const age = await library();
   const d = new age.Decrypter();
-  try { for (const i of identities) d.addIdentity(i); } catch { throw new KeyProblem('That private key has a typo, or part of it is missing.'); }
+  try {
+    for (const i of identities) d.addIdentity(i);
+  } catch {
+    throw new KeyProblem('That private key has a typo, or part of it is missing.');
+  }
   let key: Uint8Array | null;
-  try { key = await d.decryptHeader(header); } catch { throw new KeyProblem('That key doesn’t open this backup.'); }
+  try {
+    key = await d.decryptHeader(header);
+  } catch {
+    throw new KeyProblem('That key doesn’t open this backup.');
+  }
   if (!key) throw new KeyProblem('That key doesn’t open this backup.');
   return btoa(String.fromCharCode(...key));
 }

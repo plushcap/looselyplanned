@@ -3,10 +3,29 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
 import { PASSWORD, addMember, freshHousehold } from '../test/helpers.ts';
-import { acceptInvite, approveDevice, changePassword, confirmTotp, ctxForSession, invite, kidsOnDevice, needsSetup, removeTotp, setKidPin, setup, setupCode, signInWithPassword, signInWithPin, startTotp } from './service.ts';
+import {
+  acceptInvite,
+  approveDevice,
+  changePassword,
+  confirmTotp,
+  ctxForSession,
+  sessionCookie,
+  invite,
+  kidsOnDevice,
+  needsSetup,
+  removeTotp,
+  setKidPin,
+  setup,
+  setupCode,
+  signInWithPassword,
+  signInWithPin,
+  startTotp,
+} from './service.ts';
 
 let owner: Ctx, token: string, totp: TOTP, recovery: string[];
-beforeAll(async () => { ({ owner, token } = await freshHousehold()); });
+beforeAll(async () => {
+  ({ owner, token } = await freshHousehold());
+});
 const signIn = (code?: string, password = PASSWORD) => signInWithPassword({ username: 'Olive', password, code });
 
 describe('sign-in', () => {
@@ -28,13 +47,13 @@ describe('sign-in', () => {
     await expect(signIn(undefined, 'wrong password here')).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
     await expect(signIn()).rejects.toMatchObject({ code: 'CODE_REQUIRED' });
     await expect(signIn(totp.generate())).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
-    expect((await signIn(recovery[0])).token).toMatch(/^lps_/);
+    expect(await ctxForSession(sessionCookie((await signIn(recovery[0])).token))).not.toBeNull();
     await expect(signIn(recovery[0])).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
   });
   it('ends other sign-ins when the password changes', async () => {
     const other = await signIn(recovery[1]);
     await changePassword(owner, 'a different long password');
-    expect(await ctxForSession(other.token)).toBeNull();
+    expect(await ctxForSession(sessionCookie(other.token))).toBeNull();
     expect(await ctxForSession(token)).not.toBeNull();
   });
   it('locks an account after repeated guesses, even sent together', async () => {
@@ -46,15 +65,30 @@ describe('sign-in', () => {
     const adult = await addMember(owner, 'Ash', 'adult');
     await expect(invite(adult, adult.memberId)).rejects.toMatchObject({ status: 403 });
     const inviteToken = (await invite(owner, adult.memberId)).url.split('#')[1]!;
-    await expect(acceptInvite({ token: inviteToken, username: 'olive', password: PASSWORD })).rejects.toMatchObject({ code: 'USERNAME_TAKEN' });
-    expect((await acceptInvite({ token: inviteToken, username: 'ash', password: PASSWORD })).mfaSetupRequired).toBe(true);
-    await expect(acceptInvite({ token: inviteToken, username: 'ash2', password: PASSWORD })).rejects.toMatchObject({ code: 'INVITE_INVALID' });
+    await expect(acceptInvite({ token: inviteToken, username: 'olive', password: PASSWORD })).rejects.toMatchObject({
+      code: 'USERNAME_TAKEN',
+    });
+    expect((await acceptInvite({ token: inviteToken, username: 'ash', password: PASSWORD })).mfaSetupRequired).toBe(
+      true,
+    );
+    await expect(acceptInvite({ token: inviteToken, username: 'ash2', password: PASSWORD })).rejects.toMatchObject({
+      code: 'INVITE_INVALID',
+    });
     await expect(invite(owner, adult.memberId)).rejects.toMatchObject({ code: 'REPLACES_SIGN_IN' });
     const again = (await invite(owner, adult.memberId, true)).url.split('#')[1]!;
-    const told = await withScope({ kind: 'member', householdId: adult.householdId, memberId: adult.memberId }, () => db().selectFrom('notifications').select('title').where('memberId', '=', adult.memberId).execute());
+    const told = await withScope({ kind: 'member', householdId: adult.householdId, memberId: adult.memberId }, () =>
+      db().selectFrom('notifications').select('title').where('memberId', '=', adult.memberId).execute(),
+    );
     expect(told.map((n) => n.title)).toContain(`${owner.memberName} made a new invitation for you`);
     await acceptInvite({ token: again, username: 'ash', password: PASSWORD });
-    const log = await withScope({ kind: 'system', householdId: adult.householdId }, () => db().selectFrom('auditLog').select(['event', 'detail']).where('event', 'in', ['member.invited', 'member.sign_in_replaced']).orderBy('createdAt').execute());
+    const log = await withScope({ kind: 'system', householdId: adult.householdId }, () =>
+      db()
+        .selectFrom('auditLog')
+        .select(['event', 'detail'])
+        .where('event', 'in', ['member.invited', 'member.sign_in_replaced'])
+        .orderBy('createdAt')
+        .execute(),
+    );
     expect(log.map((l) => l.event)).toEqual(['member.invited', 'member.invited', 'member.sign_in_replaced']);
   });
   it('takes a kid PIN only on an approved device', async () => {
@@ -66,6 +100,8 @@ describe('sign-in', () => {
     const device = await approveDevice(owner, 'Kitchen tablet');
     expect(await kidsOnDevice(device)).toHaveLength(1);
     await expect(signInWithPin(device, kid.memberId, '402918')).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
-    expect((await ctxForSession((await signInWithPin(device, kid.memberId, '402917')).token))!.ctx.role).toBe('kid');
+    expect(
+      (await ctxForSession(sessionCookie((await signInWithPin(device, kid.memberId, '402917')).token)))!.ctx.role,
+    ).toBe('kid');
   });
 });

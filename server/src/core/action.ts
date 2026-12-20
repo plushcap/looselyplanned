@@ -33,19 +33,64 @@ export const action = <I extends z.ZodObject, O>(a: Action<I, O>): Action<I, O> 
  * Never in an answer to an agent, wherever it appears. The queries already leave these
  * out for agents; this is the second lock. Not a setting: nothing can open it.
  */
-export const MCP_BLOCKED_KEYS = new Set(['number', 'numberLast4', 'numberSealed', 'fields', 'fieldsSealed', 'birthPlace', 'placeOfBirth', 'ssn', 'keySealed', 'storageKey', 'photoKey', 'passwordHash', 'pinHash', 'tokenHash', 'subscriptionSealed', 'inputSealed']);
+export const MCP_BLOCKED_KEYS = new Set([
+  'number',
+  'numberLast4',
+  'numberSealed',
+  'fields',
+  'fieldsSealed',
+  'birthPlace',
+  'placeOfBirth',
+  'ssn',
+  'keySealed',
+  'storageKey',
+  'photoKey',
+  'passwordHash',
+  'pinHash',
+  'tokenHash',
+  'subscriptionSealed',
+  'inputSealed',
+]);
 export function scrub(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(scrub);
   if (value === null || typeof value !== 'object' || value instanceof Date) return value;
-  return Object.fromEntries(Object.entries(value).filter(([k]) => !MCP_BLOCKED_KEYS.has(k)).map(([k, v]) => [k, scrub(v)]));
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([k]) => !MCP_BLOCKED_KEYS.has(k))
+      .map(([k, v]) => [k, scrub(v)]),
+  );
 }
 
-export interface PendingApproval { status: 'pending_approval'; approvalId: string; message: string }
-const memberScope = (ctx: Ctx) => ({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId, agentScopes: ctx.agent?.scopes }) as const;
+export interface PendingApproval {
+  status: 'pending_approval';
+  approvalId: string;
+  message: string;
+}
+const memberScope = (ctx: Ctx) =>
+  ({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId, agentScopes: ctx.agent?.scopes }) as const;
 
-async function logActivity(ctx: Ctx, name: string, a: Action, input: Record<string, unknown>, outcome: string): Promise<string> {
+async function logActivity(
+  ctx: Ctx,
+  name: string,
+  a: Action,
+  input: Record<string, unknown>,
+  outcome: string,
+): Promise<string> {
   const targetId = typeof input['id'] === 'string' ? input['id'] : null;
-  const row = await db().insertInto('agentActivity').values({ agentId: ctx.agent!.id, memberId: ctx.memberId, clientId: ctx.agent!.clientId, action: name, summary: a.summary, targetType: name.split('.')[0]!, targetId, outcome }).returning('id').executeTakeFirstOrThrow();
+  const row = await db()
+    .insertInto('agentActivity')
+    .values({
+      agentId: ctx.agent!.id,
+      memberId: ctx.memberId,
+      clientId: ctx.agent!.clientId,
+      action: name,
+      summary: a.summary,
+      targetType: name.split('.')[0]!,
+      targetId,
+      outcome,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
   return row.id;
 }
 /** Who must say yes before an agent does this. Sharing something private is its person's to decide, never shown to anyone else. */
@@ -60,7 +105,12 @@ export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSh
 
 /** Deletes that log an event of their own, with more to say. */
 const AUDITS_ITSELF = new Set(['documents.delete', 'ids.delete']);
-export async function runAction(registry: Record<string, Action>, ctx: Ctx, name: string, raw: unknown): Promise<unknown> {
+export async function runAction(
+  registry: Record<string, Action>,
+  ctx: Ctx,
+  name: string,
+  raw: unknown,
+): Promise<unknown> {
   const a = Object.hasOwn(registry, name) ? registry[name] : undefined;
   if (!a) throw new AppError(404, 'UNKNOWN_ACTION', 'There is no such action.');
   if (ctx.agent && a.mcp !== 'open') {
@@ -74,21 +124,26 @@ export async function runAction(registry: Record<string, Action>, ctx: Ctx, name
   const parsed = a.input.safeParse(raw ?? {});
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new AppError(400, 'INVALID', `${issue.path.join('.') || 'The request'}: ${issue.message}`, { fields: parsed.error.issues.map((i) => i.path.join('.')) });
+    throw new AppError(400, 'INVALID', `${issue.path.join('.') || 'The request'}: ${issue.message}`, {
+      fields: parsed.error.issues.map((i) => i.path.join('.')),
+    });
   }
   const input = parsed.data as never;
   try {
     return await withScope(memberScope(ctx), async () => {
       if (a.area) requireAccess(ctx, a.area, a.need ?? (a.effect === 'read' ? 'some' : 'change'));
       // An area read only, by scope: 'own' looks the same for reading and writing, so writes are checked here.
-      if (ctx.agent && a.effect !== 'read' && a.area && !ctx.agent.scopes.includes(`${a.area}:write`)) throw forbidden('This client may only read that.');
+      if (ctx.agent && a.effect !== 'read' && a.area && !ctx.agent.scopes.includes(`${a.area}:write`))
+        throw forbidden('This client may only read that.');
       const audience = await approver(ctx, a, input);
       if (audience && !ctx.approved) return requestApproval(ctx, name, a, input, audience);
       // Roles and items change while a request waits, and with them who may say yes.
-      if (audience && !(audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId)) throw conflict('Someone else has to approve this now. Have the agent ask again.');
+      if (audience && !(audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId))
+        throw conflict('Someone else has to approve this now. Have the agent ask again.');
       const result = await a.run(ctx, input);
       if (!ctx.agent) {
-        if (name.endsWith('.delete') && !AUDITS_ITSELF.has(name)) await audit('item.deleted', ctx, { action: name, id: (input as { id?: unknown }).id ?? null });
+        if (name.endsWith('.delete') && !AUDITS_ITSELF.has(name))
+          await audit('item.deleted', ctx, { action: name, id: (input as { id?: unknown }).id ?? null });
         return result ?? { ok: true };
       }
       await logActivity(ctx, name, a, input, 'done');
@@ -97,7 +152,10 @@ export async function runAction(registry: Record<string, Action>, ctx: Ctx, name
     });
   } catch (error) {
     // In a transaction of its own: the failed one took its log entry with it.
-    if (ctx.agent) await withScope(memberScope(ctx), () => logActivity(ctx, name, a, input, error instanceof AppError && error.status === 403 ? 'refused' : 'failed')).catch(() => undefined);
+    if (ctx.agent)
+      await withScope(memberScope(ctx), () =>
+        logActivity(ctx, name, a, input, error instanceof AppError && error.status === 403 ? 'refused' : 'failed'),
+      ).catch(() => undefined);
     throw friendly(error);
   }
 }
@@ -107,7 +165,8 @@ function friendly(error: unknown): unknown {
   if (code === '42501') return forbidden();
   if (code === '23503') return invalid("Something this links to isn't there any more.");
   if (code === '23505') return new AppError(409, 'CONFLICT', 'That is already there.');
-  if (code === '23514' || code === '22007' || code === '22008') return invalid("Some of those values aren't allowed together.");
+  if (code === '23514' || code === '22007' || code === '22008')
+    return invalid("Some of those values aren't allowed together.");
   return error;
 }
 
@@ -115,16 +174,57 @@ function friendly(error: unknown): unknown {
 export const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
 /** What whoever decides is shown: short plain values, never ids, files or anything agents may not see. */
 export function summarize(input: Record<string, unknown>): [string, string][] {
-  return Object.entries(input).filter(([k, v]) => !/(id|base64)$/i.test(k) && !MCP_BLOCKED_KEYS.has(k) && v !== null && v !== undefined && typeof v !== 'object')
-    .slice(0, 12).map(([k, v]) => [k, String(v).slice(0, 80)]);
+  return Object.entries(input)
+    .filter(
+      ([k, v]) =>
+        !/(id|base64)$/i.test(k) && !MCP_BLOCKED_KEYS.has(k) && v !== null && v !== undefined && typeof v !== 'object',
+    )
+    .slice(0, 12)
+    .map(([k, v]) => [k, String(v).slice(0, 80)]);
 }
-async function requestApproval(ctx: Ctx, name: string, a: Action, input: Record<string, unknown>, audience: 'person' | 'adults'): Promise<PendingApproval> {
+async function requestApproval(
+  ctx: Ctx,
+  name: string,
+  a: Action,
+  input: Record<string, unknown>,
+  audience: 'person' | 'adults',
+): Promise<PendingApproval> {
   const activityId = await logActivity(ctx, name, a, input, 'pending');
-  const { id } = await db().insertInto('approvals').values({ agentActivityId: activityId, forMemberId: ctx.memberId, audience, operation: name, inputSealed: seal(JSON.stringify(input), approvalContext(activityId)),
-    summary: JSON.stringify(summarize(input)), expiresAt: new Date(Date.now() + 86_400_000) }).returning('id').executeTakeFirstOrThrow();
-  const to = audience === 'person' ? [ctx.memberId] : (await db().selectFrom('members').select('id').where('role', 'in', ['owner', 'adult']).where('deletedAt', 'is', null).execute()).map((m) => m.id);
-  await notify(to, { kind: 'approval', title: `${ctx.agent!.name} for ${ctx.memberName} is asking`, body: a.summary, link: '/notifications' });
-  return { status: 'pending_approval', approvalId: id, message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this in the app within 24 hours. Nothing has changed yet. Don't send it again.` };
+  const { id } = await db()
+    .insertInto('approvals')
+    .values({
+      agentActivityId: activityId,
+      forMemberId: ctx.memberId,
+      audience,
+      operation: name,
+      inputSealed: seal(JSON.stringify(input), approvalContext(activityId)),
+      summary: JSON.stringify(summarize(input)),
+      expiresAt: new Date(Date.now() + 86_400_000),
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const to =
+    audience === 'person'
+      ? [ctx.memberId]
+      : (
+          await db()
+            .selectFrom('members')
+            .select('id')
+            .where('role', 'in', ['owner', 'adult'])
+            .where('deletedAt', 'is', null)
+            .execute()
+        ).map((m) => m.id);
+  await notify(to, {
+    kind: 'approval',
+    title: `${ctx.agent!.name} for ${ctx.memberName} is asking`,
+    body: a.summary,
+    link: '/notifications',
+  });
+  return {
+    status: 'pending_approval',
+    approvalId: id,
+    message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this in the app within 24 hours. Nothing has changed yet. Don't send it again.`,
+  };
 }
 
 // ── Inputs most actions share ────────────────────────────────────────────────────────
@@ -133,9 +233,22 @@ export const name = (max = 120) => z.string().trim().min(1, 'Enter a name.').max
 export const text = (max = 10_000) => z.string().max(max);
 export const date = z.iso.date();
 /** 'America/New_York', never '+05:30': PostgreSQL reads the sign of an offset the other way round. */
-export const timeZone = z.string().max(60).refine((v) => { try { new Intl.DateTimeFormat('en', { timeZone: v }); return /^[A-Za-z]/.test(v); } catch { return false; } }, 'Choose a time zone.');
+export const timeZone = z
+  .string()
+  .max(60)
+  .refine((v) => {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: v });
+      return /^[A-Za-z]/.test(v);
+    } catch {
+      return false;
+    }
+  }, 'Choose a time zone.');
 export const cents = z.number().int().min(0).max(100_000_000_000).describe('Whole cents: $12.50 is 1250.');
-export const page = { limit: z.number().int().min(1).max(200).default(100), offset: z.number().int().min(0).default(0) };
+export const page = {
+  limit: z.number().int().min(1).max(200).default(100),
+  offset: z.number().int().min(0).default(0),
+};
 export const byId = z.strictObject({ id });
 export const like = (q: string): string => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
 /** Only the keys that were sent, so a partial update never clears the rest. */

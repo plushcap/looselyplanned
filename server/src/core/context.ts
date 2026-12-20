@@ -15,10 +15,28 @@ export interface Ctx {
   approved?: { memberId: string; adult: boolean };
 }
 /** The areas a person can grant a client, one by one. */
-export const SCOPE_AREAS = ['tasks', 'projects', 'trips', 'purchases', 'shared_contacts', 'private_contacts', 'documents', 'family'] as const satisfies readonly Area[];
+export const SCOPE_AREAS = [
+  'tasks',
+  'projects',
+  'trips',
+  'purchases',
+  'shared_contacts',
+  'private_contacts',
+  'documents',
+  'family',
+] as const satisfies readonly Area[];
 /** A person's access, narrowed to what they granted one client. access_to() in the database does the same. */
 export function narrowAccess(access: Ctx['access'], scopes: readonly string[]): Ctx['access'] {
-  const level = (area: Area): AccessLevel => area === 'agent' ? access[area] : scopes.includes(`${area}:write`) ? access[area] : !scopes.includes(`${area}:read`) ? 'none' : access[area] === 'all' ? 'view' : access[area];
+  const level = (area: Area): AccessLevel =>
+    area === 'agent'
+      ? access[area]
+      : scopes.includes(`${area}:write`)
+        ? access[area]
+        : !scopes.includes(`${area}:read`)
+          ? 'none'
+          : access[area] === 'all'
+            ? 'view'
+            : access[area];
   return Object.fromEntries((Object.keys(access) as Area[]).map((a) => [a, level(a)])) as Ctx['access'];
 }
 export const isAdult = (ctx: Ctx): boolean => ctx.role === 'owner' || ctx.role === 'adult';
@@ -32,5 +50,6 @@ export function requireAccess(ctx: Ctx, area: Area, need: Need): void {
 }
 /** For actions that pick their area as they run: an agent's client must have been granted changes there. */
 export function requireWriteScope(ctx: Ctx, ...areas: Area[]): void {
-  if (ctx.agent && !areas.some((a) => ctx.agent!.scopes.includes(`${a}:write`))) throw forbidden('This client may only read that.');
+  if (ctx.agent && !areas.some((a) => ctx.agent!.scopes.includes(`${a}:write`)))
+    throw forbidden('This client may only read that.');
 }

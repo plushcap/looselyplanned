@@ -20,15 +20,64 @@ export type Area = keyof typeof AREAS;
 export const AREA_NAMES = Object.keys(AREAS) as Area[];
 
 export const DEFAULT_ACCESS: Record<Role, Record<Area, AccessLevel>> = {
-  owner: { tasks: 'all', projects: 'all', trips: 'all', purchases: 'all', shared_contacts: 'all', private_contacts: 'own', documents: 'all', family: 'all', agent: 'all', settings: 'all' },
-  adult: { tasks: 'all', projects: 'all', trips: 'all', purchases: 'all', shared_contacts: 'all', private_contacts: 'own', documents: 'all', family: 'all', agent: 'all', settings: 'none' },
-  teen: { tasks: 'all', projects: 'all', trips: 'all', purchases: 'view', shared_contacts: 'all', private_contacts: 'own', documents: 'own', family: 'own', agent: 'asks', settings: 'none' },
-  kid: { tasks: 'own', projects: 'none', trips: 'all', purchases: 'none', shared_contacts: 'none', private_contacts: 'none', documents: 'none', family: 'none', agent: 'none', settings: 'none' },
+  owner: {
+    tasks: 'all',
+    projects: 'all',
+    trips: 'all',
+    purchases: 'all',
+    shared_contacts: 'all',
+    private_contacts: 'own',
+    documents: 'all',
+    family: 'all',
+    agent: 'all',
+    settings: 'all',
+  },
+  adult: {
+    tasks: 'all',
+    projects: 'all',
+    trips: 'all',
+    purchases: 'all',
+    shared_contacts: 'all',
+    private_contacts: 'own',
+    documents: 'all',
+    family: 'all',
+    agent: 'all',
+    settings: 'none',
+  },
+  teen: {
+    tasks: 'all',
+    projects: 'all',
+    trips: 'all',
+    purchases: 'view',
+    shared_contacts: 'all',
+    private_contacts: 'own',
+    documents: 'own',
+    family: 'own',
+    agent: 'asks',
+    settings: 'none',
+  },
+  kid: {
+    tasks: 'own',
+    projects: 'none',
+    trips: 'all',
+    purchases: 'none',
+    shared_contacts: 'none',
+    private_contacts: 'none',
+    documents: 'none',
+    family: 'none',
+    agent: 'none',
+    settings: 'none',
+  },
 };
 
 export const PRIORITIES = ['high', 'medium', 'low'] as const;
 export const ID_TYPES = {
-  passport: 'Passport', global_entry: 'Global Entry', drivers_license: "Driver's license", social_security: 'Social Security', state_id: 'State ID', other: 'Other ID',
+  passport: 'Passport',
+  global_entry: 'Global Entry',
+  drivers_license: "Driver's license",
+  social_security: 'Social Security',
+  state_id: 'State ID',
+  other: 'Other ID',
 } as const;
 export type IdType = keyof typeof ID_TYPES;
 export const DEFAULT_CATEGORIES = ['Household', 'Work', 'Trips', 'Errands', 'School', 'Health'] as const;
@@ -38,4 +87,9 @@ export interface HouseholdSettings {
   agentsMayCreateCategories: boolean;
   categoryEditors: 'owner' | 'adults' | 'teens';
 }
-export const DEFAULT_SETTINGS: HouseholdSettings = { agentsAskBeforeDelete: true, agentsAskBeforeSharing: true, agentsMayCreateCategories: false, categoryEditors: 'adults' };
+export const DEFAULT_SETTINGS: HouseholdSettings = {
+  agentsAskBeforeDelete: true,
+  agentsAskBeforeSharing: true,
+  agentsMayCreateCategories: false,
+  categoryEditors: 'adults',
+};

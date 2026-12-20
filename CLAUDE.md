@@ -142,6 +142,7 @@ scripts/test-db.sh [--fresh]    # PostgreSQL 19 for the tests, in Docker, on por
 npm test                        # unit and database tests
 npx playwright test             # the built app in a real browser
 npm run lint && npm run type-check
+npm run format                  # Prettier, 120 columns: CI fails on code it would change
 scripts/smoke-test.sh           # the production stack, from outside
 ```
 - **Use current versions.** Dependencies are pinned exactly, images by digest. Before finishing a change, run

@@ -5,13 +5,22 @@ import { addDays, addMonths, toUtc } from './dates.ts';
 export const repeatRule = z.strictObject({
   unit: z.enum(['day', 'week', 'month', 'year']),
   every: z.number().int().min(1).max(365).default(1),
-  day: z.number().int().min(1).max(31).optional().describe('Month and year rules: the day of the month. Short months use their last day.'),
+  day: z
+    .number()
+    .int()
+    .min(1)
+    .max(31)
+    .optional()
+    .describe('Month and year rules: the day of the month. Short months use their last day.'),
   weekday: z.number().int().min(0).max(6).optional().describe('Week rules: the weekday, 0 is Sunday.'),
 });
 export type RepeatRule = z.infer<typeof repeatRule>;
 
 /** A month or year rule with its day written in, so the 31st comes back after a short month. */
-export const keepDay = (rule: RepeatRule, from: string): RepeatRule => rule.day === undefined && (rule.unit === 'month' || rule.unit === 'year') ? { ...rule, day: Number(from.slice(8)) } : rule;
+export const keepDay = (rule: RepeatRule, from: string): RepeatRule =>
+  rule.day === undefined && (rule.unit === 'month' || rule.unit === 'year')
+    ? { ...rule, day: Number(from.slice(8)) }
+    : rule;
 /** The next date strictly after `from`. */
 export function nextDate(rule: RepeatRule, from: string): string {
   if (rule.unit === 'day') return addDays(from, rule.every);
@@ -22,7 +31,8 @@ export function nextDate(rule: RepeatRule, from: string): string {
   return addMonths(from, rule.unit === 'month' ? rule.every : 12 * rule.every, rule.day ?? Number(from.slice(8)));
 }
 export function previewDates(rule: RepeatRule, from: string, count = 3, until?: string | null): string[] {
-  const dates: string[] = [], kept = keepDay(rule, from);
+  const dates: string[] = [],
+    kept = keepDay(rule, from);
   let d = from;
   while (dates.length < count) {
     d = nextDate(kept, d);

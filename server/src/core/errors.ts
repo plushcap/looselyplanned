@@ -11,9 +11,13 @@ export class AppError extends Error {
     this.details = details;
   }
 }
-export const notFound = (what: string): AppError => new AppError(404, 'NOT_FOUND', `That ${what} isn't here. It may have been deleted, or it isn't shared with you.`);
-export const forbidden = (message = "Your role doesn't allow that."): AppError => new AppError(403, 'FORBIDDEN', message);
+export const notFound = (what: string): AppError =>
+  new AppError(404, 'NOT_FOUND', `That ${what} isn't here. It may have been deleted, or it isn't shared with you.`);
+export const forbidden = (message = "Your role doesn't allow that."): AppError =>
+  new AppError(403, 'FORBIDDEN', message);
 export const invalid = (message: string, code = 'INVALID'): AppError => new AppError(400, code, message);
 export const conflict = (message: string, code = 'CONFLICT'): AppError => new AppError(409, code, message);
-export const unauthorized = (message = 'Sign in to continue.', code = 'SIGN_IN_REQUIRED'): AppError => new AppError(401, code, message);
-export const reauthRequired = (): AppError => new AppError(403, 'REAUTH_REQUIRED', 'Confirm it is you, then try again.');
+export const unauthorized = (message = 'Sign in to continue.', code = 'SIGN_IN_REQUIRED'): AppError =>
+  new AppError(401, code, message);
+export const reauthRequired = (): AppError =>
+  new AppError(403, 'REAUTH_REQUIRED', 'Confirm it is you, then try again.');

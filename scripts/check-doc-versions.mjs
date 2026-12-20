@@ -13,8 +13,19 @@ const dependency = (pkg, name) => {
 
 /** The name a document uses, and every place that sets its major version. */
 const IN_USE = {
-  Node: [['.nvmrc', major(read('.nvmrc'))], ...all('Dockerfile', /^FROM (?:--platform=\S+ )?node:(\d+)/gm), ...['shared', 'server', 'web'].map((p) => [`${p}/package.json`, major(JSON.parse(read(`${p}/package.json`)).engines.node)])],
-  PostgreSQL: [...all('docker-compose.yml', /image: postgres:(\d+)/g), ...all('Dockerfile', /postgresql(\d+)-client/g), ...all('scripts/test-db.sh', /postgres:(\d+)/g)],
+  Node: [
+    ['.nvmrc', major(read('.nvmrc'))],
+    ...all('Dockerfile', /^FROM (?:--platform=\S+ )?node:(\d+)/gm),
+    ...['shared', 'server', 'web'].map((p) => [
+      `${p}/package.json`,
+      major(JSON.parse(read(`${p}/package.json`)).engines.node),
+    ]),
+  ],
+  PostgreSQL: [
+    ...all('docker-compose.yml', /image: postgres:(\d+)/g),
+    ...all('Dockerfile', /postgresql(\d+)-client/g),
+    ...all('scripts/test-db.sh', /postgres:(\d+)/g),
+  ],
   Express: [dependency('server', 'express')],
   React: [dependency('web', 'react'), dependency('web', 'react-dom')],
   Vite: [dependency('web', 'vite')],
@@ -25,14 +36,20 @@ const problems = [];
 let stated = 0;
 for (const [name, places] of Object.entries(IN_USE)) {
   const versions = new Set(places.map(([, v]) => v));
-  if (versions.size !== 1 || versions.has(undefined)) { problems.push(`${name}'s version differs: ${places.map(([file, v]) => `${file} has ${v}`).join(', ')}`); continue; }
+  if (versions.size !== 1 || versions.has(undefined)) {
+    problems.push(`${name}'s version differs: ${places.map(([file, v]) => `${file} has ${v}`).join(', ')}`);
+    continue;
+  }
   const [version] = versions;
-  for (const doc of DOCS) read(doc).split('\n').forEach((line, i) => {
-    for (const m of line.matchAll(new RegExp(`\\b${name}(?:\\.js)? (\\d+)`, 'g'))) {
-      stated += 1;
-      if (m[1] !== version) problems.push(`${doc}:${i + 1} says ${m[0]}, and ${version} is in use`);
-    }
-  });
+  for (const doc of DOCS)
+    read(doc)
+      .split('\n')
+      .forEach((line, i) => {
+        for (const m of line.matchAll(new RegExp(`\\b${name}(?:\\.js)? (\\d+)`, 'g'))) {
+          stated += 1;
+          if (m[1] !== version) problems.push(`${doc}:${i + 1} says ${m[0]}, and ${version} is in use`);
+        }
+      });
 }
 if (!stated) problems.push('no document states a version: has the wording changed?');
 for (const p of problems) console.log(process.env.GITHUB_ACTIONS ? `::error::${p}` : p);

@@ -5,8 +5,16 @@ test.use({ storageState: 'e2e/results/state.json', viewport: { width: 1440, heig
 test('a long list goes on past the first hundred', async ({ page }) => {
   await page.goto('/purchases');
   await page.evaluate(async () => {
-    const { csrf } = await (await fetch('/api/session')).json() as { csrf: string };
-    await Promise.all(Array.from({ length: 105 }, (_, i) => fetch('/api/actions/purchases.create', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf }, body: JSON.stringify({ item: `Shelf ${i}` }) })));
+    const { csrf } = (await (await fetch('/api/session')).json()) as { csrf: string };
+    await Promise.all(
+      Array.from({ length: 105 }, (_, i) =>
+        fetch('/api/actions/purchases.create', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+          body: JSON.stringify({ item: `Shelf ${i}` }),
+        }),
+      ),
+    );
   });
   await page.reload();
   await expect(page.locator('tbody tr')).toHaveCount(100);
@@ -16,11 +24,18 @@ test('a long list goes on past the first hundred', async ({ page }) => {
 });
 test('a backup is made by the worker and checked with a key the server never sees', async ({ page }) => {
   const sent: string[] = [];
-  page.on('request', (r) => { const b = r.postData(); if (b) sent.push(b); });
+  page.on('request', (r) => {
+    const b = r.postData();
+    if (b) sent.push(b);
+  });
   await page.goto('/settings/backups');
   await page.getByRole('button', { name: 'Make a key' }).click();
-  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save the private key' }).first().click()]);
-  const keyFile = await download.path(), key = readFileSync(keyFile, 'utf8').match(/AGE-SECRET-KEY-\S+/)![0];
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Save the private key' }).first().click(),
+  ]);
+  const keyFile = await download.path(),
+    key = readFileSync(keyFile, 'utf8').match(/AGE-SECRET-KEY-\S+/)![0];
   await page.getByLabel('Name this key').fill('In the safe');
   await page.getByRole('button', { name: 'Add this key' }).click();
   await expect(page.getByText('Post-quantum')).toBeVisible();

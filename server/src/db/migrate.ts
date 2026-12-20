@@ -6,7 +6,13 @@ import { config, secret } from '../core/config.ts';
 const DIR = new URL('../../migrations/', import.meta.url);
 
 export const ownerClient = (database = config().DB_NAME): pg.Client =>
-  new pg.Client({ host: config().DB_HOST, port: config().DB_PORT, database, user: config().DB_OWNER, password: secret('db_owner_password') });
+  new pg.Client({
+    host: config().DB_HOST,
+    port: config().DB_PORT,
+    database,
+    user: config().DB_OWNER,
+    password: secret('db_owner_password'),
+  });
 
 /** Apply pending migrations as the owner, then give the serving role its login and only the rights it needs. */
 export async function migrate(database = config().DB_NAME): Promise<string[]> {
@@ -14,17 +20,29 @@ export async function migrate(database = config().DB_NAME): Promise<string[]> {
   await client.connect();
   try {
     await client.query(`select pg_advisory_lock(hashtext('lp-migrate'))`);
-    await client.query(`create table if not exists schema_migrations (version text primary key, checksum text not null, applied_at timestamptz not null default now())`);
-    const done = new Map((await client.query<{ version: string; checksum: string }>('select version, checksum from schema_migrations')).rows.map((r) => [r.version, r.checksum]));
+    await client.query(
+      `create table if not exists schema_migrations (version text primary key, checksum text not null, applied_at timestamptz not null default now())`,
+    );
+    const done = new Map(
+      (
+        await client.query<{ version: string; checksum: string }>('select version, checksum from schema_migrations')
+      ).rows.map((r) => [r.version, r.checksum]),
+    );
     const files = (await readdir(DIR)).filter((f) => /^\d{14}_\w+\.sql$/.test(f)).sort();
     const versions = new Set(files.map((f) => f.slice(0, 14)));
-    for (const v of done.keys()) if (!versions.has(v)) throw new Error(`The database has migration ${v}, which this version doesn't know. Run the newer version, or restore a backup.`);
+    for (const v of done.keys())
+      if (!versions.has(v))
+        throw new Error(
+          `The database has migration ${v}, which this version doesn't know. Run the newer version, or restore a backup.`,
+        );
     const applied: string[] = [];
     for (const file of files) {
       const text = (await readFile(new URL(file, DIR), 'utf8')).replaceAll('\r\n', '\n');
-      const version = file.slice(0, 14), checksum = createHash('sha256').update(text).digest('hex');
+      const version = file.slice(0, 14),
+        checksum = createHash('sha256').update(text).digest('hex');
       if (done.has(version)) {
-        if (done.get(version) !== checksum) throw new Error(`Migration ${file} was changed after it was applied. Add a new migration instead.`);
+        if (done.get(version) !== checksum)
+          throw new Error(`Migration ${file} was changed after it was applied. Add a new migration instead.`);
         continue;
       }
       await client.query('begin');
@@ -59,7 +77,9 @@ async function grantServingRole(client: pg.Client): Promise<void> {
 /** Migrations this version has that the database doesn't, read as the serving role: the migrate service applies them. */
 export async function pendingMigrations(pool: pg.Pool): Promise<string[]> {
   const files = (await readdir(DIR)).filter((f) => /^\d{14}_\w+\.sql$/.test(f)).sort();
-  const done = new Set((await pool.query<{ version: string }>('select version from schema_migrations')).rows.map((r) => r.version));
+  const done = new Set(
+    (await pool.query<{ version: string }>('select version from schema_migrations')).rows.map((r) => r.version),
+  );
   return files.filter((f) => !done.has(f.slice(0, 14)));
 }
 
@@ -68,5 +88,6 @@ export async function assertServingRole(pool: pg.Pool): Promise<void> {
   const { rows } = await pool.query<{ bad: boolean }>(`select (rolsuper or rolbypassrls or exists (
     select 1 from pg_class c where c.relnamespace = 'public'::regnamespace and pg_has_role(current_user, c.relowner, 'MEMBER'))) as bad
     from pg_roles where rolname = current_user`);
-  if (rows[0]?.bad !== false) throw new Error('The serving database role can bypass row-level security. Serve as lp_app.');
+  if (rows[0]?.bad !== false)
+    throw new Error('The serving database role can bypass row-level security. Serve as lp_app.');
 }

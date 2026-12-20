@@ -40,7 +40,8 @@ function fencedLines(lines) {
       if (fence && !(fence[1][0] === '`' && fence[2].includes('`'))) open = fence[1];
       return open !== null;
     }
-    if (fence && fence[1][0] === open[0] && fence[1].length >= open.length && /^ {0,3}[`~]+\s*$/.test(line)) open = null;
+    if (fence && fence[1][0] === open[0] && fence[1].length >= open.length && /^ {0,3}[`~]+\s*$/.test(line))
+      open = null;
     return true;
   });
 }
@@ -54,7 +55,10 @@ function sectionUnder(changelog, heading) {
   if (start === -1) return null;
   let end = lines.findIndex((_, i) => i > start && isHeading(i, (line) => /^## /.test(line)));
   if (end === -1) end = lines.length;
-  return lines.slice(start + 1, end).join('\n').trim();
+  return lines
+    .slice(start + 1, end)
+    .join('\n')
+    .trim();
 }
 
 /** A version's section: the text under "## X.Y.Z (…)", or null. */
@@ -116,8 +120,14 @@ export function unwrap(markdown) {
     const previous = out[out.length - 1];
     const previousKind = kinds[kinds.length - 1];
     const carriesOn =
-      i > 0 && previous !== undefined && previousKind === 'text' && !ends(previous) &&
-      !fenced[i] && !code[i] && !blank(line) && !opensBlock(line);
+      i > 0 &&
+      previous !== undefined &&
+      previousKind === 'text' &&
+      !ends(previous) &&
+      !fenced[i] &&
+      !code[i] &&
+      !blank(line) &&
+      !opensBlock(line);
     if (carriesOn) {
       out[out.length - 1] = `${previous.trimEnd()} ${line.trim()}`;
       return;
@@ -125,7 +135,9 @@ export function unwrap(markdown) {
     out.push(line);
     // What a following line may join: a paragraph's or a list item's text.
     const item = /^\s*(?:[-*+] |\d+[.)] )/.test(line);
-    kinds.push(!fenced[i] && !code[i] && !blank(line) && (item || !opensBlock(line)) && !line.includes('|') ? 'text' : 'other');
+    kinds.push(
+      !fenced[i] && !code[i] && !blank(line) && (item || !opensBlock(line)) && !line.includes('|') ? 'text' : 'other',
+    );
   });
   return out.join('\n');
 }
@@ -165,7 +177,8 @@ export function releaseNotesBlock(changelog, version, pullRequests = '', { stric
   let block = prs ? `${withoutPrs}\n\n### Pull requests\n\n${prs}` : withoutPrs;
   // Too long for GitHub: the pull requests go first, then the entries give way to a link.
   if (block.length > MAX_BLOCK) block = withoutPrs;
-  if (block.length > MAX_BLOCK) block = `### What changed\n\n_Too long for this description: see ${version} in CHANGELOG.md._`;
+  if (block.length > MAX_BLOCK)
+    block = `### What changed\n\n_Too long for this description: see ${version} in CHANGELOG.md._`;
   return `${START}\n${block}\n${END}`;
 }
 
@@ -229,7 +242,15 @@ function main(argv) {
 
 // Run as a command (not imported by the tests), through a symlink too: Node gives
 // import.meta.url its real path.
-const invoked = process.argv[1] ? (() => { try { return realpathSync(process.argv[1]); } catch { return null; } })() : null;
+const invoked = process.argv[1]
+  ? (() => {
+      try {
+        return realpathSync(process.argv[1]);
+      } catch {
+        return null;
+      }
+    })()
+  : null;
 if (invoked !== null && invoked === fileURLToPath(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }

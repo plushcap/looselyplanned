@@ -16,7 +16,9 @@
     "type-check": "npm run build -w shared && npm run type-check -w server && npm run type-check -w web",
     "lint": "oxlint --deny-warnings",
     "test": "npm run test -w shared && npm run test -w server && npm run test -w web",
-    "test:coverage": "npm run test:coverage -w shared && npm run test:coverage -w server && npm run test:coverage -w web"
+    "test:coverage": "npm run test:coverage -w shared && npm run test:coverage -w server && npm run test:coverage -w web",
+    "format": "prettier --write \"{server,shared,web}/src/**/*.{ts,tsx,css}\" \"e2e/**/*.ts\" \"scripts/**/*.mjs\" playwright.config.ts \"*/vite*.config.ts\" \"*/vitest.config.ts\"",
+    "format:check": "prettier --check \"{server,shared,web}/src/**/*.{ts,tsx,css}\" \"e2e/**/*.ts\" \"scripts/**/*.mjs\" playwright.config.ts \"*/vite*.config.ts\" \"*/vitest.config.ts\""
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
