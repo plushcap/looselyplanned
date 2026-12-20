@@ -50,6 +50,8 @@ export const MCP_BLOCKED_KEYS = new Set([
   'tokenHash',
   'subscriptionSealed',
   'inputSealed',
+  'accessTokenSealed',
+  'refreshTokenSealed',
 ]);
 export function scrub(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(scrub);

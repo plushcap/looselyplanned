@@ -5,6 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Whoop in Health: a new Daily tab shows each day's recovery, heart rate variability, resting heart rate, sleep, strain,
+  steps and workouts, with a chart of any marker against the person's usual value over the month before. The Owner adds
+  a Whoop app once in Settings › Whoop; each person who wears one connects their own account from Health › Daily. The
+  first read brings the whole history, then the server reads every hour (or on Sync now). Whoop readings are private to
+  the person until they choose who else sees them, and they can disconnect or delete what Whoop brought in.
 - Health visits: plan a doctor's visit, see the prep sheet before it (open questions, what the person takes, results
   since the last visit), and mark it done with what the doctor said, the answer to each question, and the draws,
   prescriptions and reports that came from it. A follow-up date makes a private task to book it. Each person has a care

@@ -12,6 +12,7 @@ import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
 import { discard } from './files.ts';
 import { notify } from './notify.ts';
+import { halt as haltWhoop, syncDue as whoopDue } from './whoop.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'system', householdId }, fn);
@@ -275,6 +276,7 @@ export async function retention(householdId: string): Promise<void> {
         eb.not(
           eb.or([
             eb.exists(eb.selectFrom('healthResults as r').select('r.id').whereRef('r.biomarkerId', '=', 'b.id')),
+            eb.exists(eb.selectFrom('healthReadings as d').select('d.id').whereRef('d.biomarkerId', '=', 'b.id')),
             eb.exists(
               eb.selectFrom('healthBiomarkerTargets as t').select('t.id').whereRef('t.biomarkerId', '=', 'b.id'),
             ),
@@ -387,6 +389,8 @@ export interface JobKinds {
   household: boolean;
   backups: boolean;
 }
+/** Whoop reads take minutes the first time: they run beside the clock, never in its way, one round at a time. */
+let whoopRound: Promise<void> | null = null;
 async function tick(kinds: JobKinds): Promise<void> {
   const h = await withAuth(() => db().selectFrom('households').select(['id', 'timeZone']).executeTakeFirst());
   if (!h) return;
@@ -395,6 +399,11 @@ async function tick(kinds: JobKinds): Promise<void> {
   if (kinds.household) {
     await run('approvals', () => expireApprovals(h.id));
     await run('push', () => sendPushes(h.id));
+    whoopRound ??= whoopDue(h.id)
+      .catch((err: unknown) => logger.error({ err, job: 'whoop' }, 'A job failed'))
+      .finally(() => {
+        whoopRound = null;
+      });
   }
   const [day, hour] = new Intl.DateTimeFormat('sv-SE', { timeZone: h.timeZone, dateStyle: 'short', timeStyle: 'short' })
     .format()
@@ -444,5 +453,7 @@ export function startJobs(kinds: JobKinds = { household: true, backups: true }):
   return async () => {
     clearInterval(timer);
     await running;
+    await haltWhoop();
+    await whoopRound;
   };
 }

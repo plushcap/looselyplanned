@@ -12,6 +12,7 @@ import { addDocument, readDocument } from '../actions/library.ts';
 import { addHealthDocument, healthDocumentInput, readHealthDocument } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
+import * as whoop from '../services/whoop.ts';
 import { readAgeHeader } from '../backup/format.ts';
 import { checkBackup, makeBackup } from '../backup/worker-client.ts';
 import { runAction, timeZone } from '../core/action.ts';
@@ -749,6 +750,78 @@ export function createApp(): express.Express {
     ok((r) => mail.sendTestEmail(ctxOf(r), parse(z.strictObject({ email }), r.body).email)),
   );
   api.use('/email', m);
+
+  // ── Whoop: the Owner's app registration, and each person's own connection ─────────────
+  const w = express.Router();
+  w.get(
+    '/app',
+    ownerOnly,
+    ok((r) => whoop.appStatus(ctxOf(r).householdId)),
+  );
+  w.put(
+    '/app',
+    ownerOnly,
+    recent,
+    small,
+    ok((r) =>
+      whoop.saveApp(
+        ctxOf(r),
+        parse(
+          z.strictObject({
+            clientId: z
+              .string()
+              .trim()
+              .regex(/^[A-Za-z0-9._-]{1,200}$/, 'Use the client ID from the Whoop app.'),
+            clientSecret: z.string().trim().min(1).max(500).optional(),
+          }),
+          r.body,
+        ),
+      ),
+    ),
+  );
+  w.get(
+    '/',
+    ok((r) => whoop.myStatus(ctxOf(r))),
+  );
+  w.post(
+    '/connect',
+    recent,
+    ok(async (r) => ({ url: await whoop.authorizationUrl(ctxOf(r)) })),
+  );
+  w.get('/callback', async (req, res) => {
+    const q = z.object({ code: z.string().max(4000), state: z.string().max(200) }).safeParse(req.query);
+    let outcome = 'declined';
+    if (q.success)
+      outcome = await whoop.finishConnecting(ctxOf(req), q.data.code, q.data.state).then(
+        () => 'connected',
+        (err: unknown) => {
+          logger.warn({ err }, 'Whoop did not connect');
+          return err instanceof AppError && err.code === 'WHOOP_TAKEN' ? 'taken' : 'failed';
+        },
+      );
+    res.redirect(`/wellness/daily?whoop=${outcome}`);
+  });
+  w.post(
+    '/sync',
+    ok((r) => whoop.syncNow(ctxOf(r))),
+  );
+  w.put(
+    '/visibility',
+    small,
+    ok((r) =>
+      whoop.setVisibility(
+        ctxOf(r),
+        parse(z.strictObject({ visibility: z.enum(['only_me', 'person_and_adults', 'adults', 'everyone']) }), r.body)
+          .visibility,
+      ),
+    ),
+  );
+  w.delete(
+    '/',
+    recent,
+    ok((r) => whoop.disconnect(ctxOf(r))),
+  );
+  api.use('/whoop', w);
   api.use(() => {
     throw new AppError(404, 'NOT_FOUND', 'There is nothing here.');
   });

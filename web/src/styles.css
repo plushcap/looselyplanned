@@ -1647,3 +1647,18 @@ th.eye {
 .med > .row {
   margin-left: auto;
 }
+/* The Daily tab's latest values: each one picks the chart below it. */
+.daily-stat {
+  text-align: start;
+  cursor: pointer;
+  font: inherit;
+  border: 1px solid var(--hairline);
+}
+.daily-stat .stat-value {
+  font-size: 26px;
+  line-height: 30px;
+}
+.daily-stat.chosen {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}

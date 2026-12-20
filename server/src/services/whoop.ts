@@ -1,0 +1,984 @@
+import { randomBytes } from 'node:crypto';
+import { fromUtc } from '@lp/shared';
+import { sql } from 'kysely';
+import { config } from '../core/config.ts';
+import type { Ctx } from '../core/context.ts';
+import { openSealed, seal } from '../core/crypto.ts';
+import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
+import { logger } from '../core/logger.ts';
+import { db, today, withScope } from '../db/db.ts';
+import { audit } from './audit.ts';
+import { notify } from './notify.ts';
+
+/**
+ * Whoop, through its official API (v2). The Owner saves one app registration for the household; each person who wears
+ * a Whoop connects their own account; the job reads each connection every hour. Plain fetch: four list calls, a token
+ * call and a profile call need no SDK. The server is not on the public internet, so Whoop's webhooks can't reach it,
+ * and the sync reads the last few days again each time instead, which also catches what Whoop re-scored.
+ */
+const AUTH = 'https://api.prod.whoop.com/oauth/oauth2';
+const API = 'https://api.prod.whoop.com/developer';
+// offline is what makes Whoop give a refresh token: without it a connection ends after an hour.
+const SCOPES = 'offline read:recovery read:cycles read:sleep read:workout read:profile read:body_measurement';
+/** How often each connection is read, and how far back each read looks again. */
+export const SYNC_EVERY_MS = 60 * 60_000;
+const LOOK_BACK_DAYS = 3;
+const PAGE = 25;
+
+const system = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
+  withScope({ kind: 'system', householdId }, fn);
+export const redirectUri = (): string => new URL('/api/whoop/callback', config().APP_URL).href;
+
+let send: typeof fetch = (...args) => fetch(...args);
+/** For tests: a stand-in for Whoop. */
+export const setWhoopFetch = (f: typeof fetch): void => {
+  send = f;
+};
+let pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** For tests: no waiting between calls. */
+export const setWhoopPause = (f: (ms: number) => Promise<void>): void => {
+  pause = f;
+};
+
+/** Whoop allows 100 calls a minute: a call at most every 700 ms keeps well under it, whatever else is running. */
+let nextSlot = 0,
+  halted = false;
+async function paced(): Promise<void> {
+  if (halted) throw new AppError(503, 'WHOOP_STOPPED', 'The server is stopping.');
+  const now = Date.now(),
+    at = Math.max(now, nextSlot);
+  nextSlot = at + 700;
+  if (at > now) await pause(at - now);
+}
+async function request(url: string, init: RequestInit, attempts = 4): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    await paced();
+    const wait = 1000 * 2 ** (attempt - 1);
+    try {
+      const response = await send(url, { ...init, signal: AbortSignal.timeout(60_000), redirect: 'error' });
+      if ((response.status !== 429 && response.status < 500) || attempt >= attempts) return response;
+      const after = Number(response.headers.get('retry-after'));
+      await pause(Math.min(after > 0 ? after * 1000 : wait, 60_000));
+    } catch (error) {
+      if (attempt >= attempts) throw error;
+      await pause(wait);
+    }
+  }
+}
+
+// ── App registration ─────────────────────────────────────────────────────────────────
+interface App {
+  clientId: string;
+  clientSecret: string;
+}
+const APP_CONTEXT = 'system_settings:whoop_app';
+async function readApp(): Promise<App | null> {
+  const row = await db().selectFrom('systemSettings').select('value').where('key', '=', 'whoop_app').executeTakeFirst();
+  return row ? (JSON.parse(openSealed((row.value as { sealed: string }).sealed, APP_CONTEXT).toString()) as App) : null;
+}
+export const saveApp = (ctx: Ctx, input: { clientId: string; clientSecret?: string | undefined }): Promise<void> =>
+  system(ctx.householdId, async () => {
+    const clientSecret = input.clientSecret || (await readApp())?.clientSecret;
+    if (!clientSecret) throw invalid('Enter the client secret from the Whoop app.');
+    const value = JSON.stringify({
+      sealed: seal(JSON.stringify({ clientId: input.clientId, clientSecret }), APP_CONTEXT),
+    });
+    await db()
+      .insertInto('systemSettings')
+      .values({ key: 'whoop_app', value })
+      .onConflict((oc) => oc.column('key').doUpdateSet({ value }))
+      .execute();
+    await audit('whoop.app_saved', ctx);
+  });
+/** The Owner's view of the registration: never the secret. */
+export const appStatus = (householdId: string) =>
+  system(householdId, async () => {
+    const app = await readApp();
+    const people = await db()
+      .selectFrom('healthDeviceConnections as c')
+      .innerJoin('members as m', 'm.id', 'c.memberId')
+      .select(['m.name', 'c.status', 'c.lastSyncedAt'])
+      .where('c.provider', '=', 'whoop')
+      .orderBy('m.name')
+      .execute();
+    return { configured: !!app, clientId: app?.clientId ?? null, redirectUri: redirectUri(), people };
+  });
+
+// ── A person's connection ────────────────────────────────────────────────────────────
+/** Whether this person may bring their own health in: anyone with Health who may change it. */
+function mayConnect(ctx: Ctx): void {
+  if (ctx.agent) throw forbidden('An agent can’t connect a Whoop account.');
+  if (ctx.access.health !== 'all' && ctx.access.health !== 'own') throw forbidden('Your role doesn’t include Health.');
+}
+const running = new Map<string, Promise<void>>();
+export const myStatus = (ctx: Ctx) =>
+  system(ctx.householdId, async () => {
+    const app = await readApp();
+    const c = await db()
+      .selectFrom('healthDeviceConnections')
+      .select(['id', 'status', 'visibility', 'lastSyncedAt', 'backfilledAt', 'lastErrorCode', 'createdAt'])
+      .where('memberId', '=', ctx.memberId)
+      .where('provider', '=', 'whoop')
+      .executeTakeFirst();
+    return {
+      configured: !!app,
+      connected: !!c,
+      status: c?.status ?? null,
+      visibility: c?.visibility ?? 'only_me',
+      lastSyncedAt: c?.lastSyncedAt ?? null,
+      backfilled: !!c?.backfilledAt,
+      lastErrorCode: c?.lastErrorCode ?? null,
+      connectedAt: c?.createdAt ?? null,
+      syncing: !!c && running.has(c.id),
+    };
+  });
+
+/** Each state works once, for ten minutes, for the person it was given to. */
+const states = new Map<string, { memberId: string; expires: number }>();
+export async function authorizationUrl(ctx: Ctx): Promise<string> {
+  mayConnect(ctx);
+  const app = await system(ctx.householdId, readApp);
+  if (!app) throw conflict('The Owner hasn’t set up Whoop yet.', 'WHOOP_NOT_SET_UP');
+  for (const [k, v] of states) if (v.expires < Date.now()) states.delete(k);
+  const state = randomBytes(32).toString('base64url');
+  states.set(state, { memberId: ctx.memberId, expires: Date.now() + 600_000 });
+  return `${AUTH}/auth?${new URLSearchParams({ client_id: app.clientId, response_type: 'code', redirect_uri: redirectUri(), scope: SCOPES, state })}`;
+}
+interface Tokens {
+  access_token: string;
+  refresh_token?: string;
+  expires_in: number;
+}
+async function tokenRequest(app: App, params: Record<string, string>): Promise<Tokens> {
+  const response = await request(`${AUTH}/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: app.clientId, client_secret: app.clientSecret, ...params }),
+  });
+  // Whoop's error text isn't logged or shown: it can repeat parts of the request.
+  if (!response.ok)
+    throw new AppError(
+      response.status >= 500 ? 502 : 409,
+      'WHOOP_REFUSED',
+      `Whoop refused the connection (${response.status}).`,
+    );
+  const t = (await response.json()) as Partial<Tokens>;
+  if (typeof t.access_token !== 'string' || typeof t.expires_in !== 'number')
+    throw new AppError(502, 'WHOOP_REFUSED', 'Whoop answered with no access token.');
+  return t as Tokens;
+}
+const sealTokens = (id: string, t: Tokens, refresh: string) => ({
+  accessTokenSealed: seal(t.access_token, `health_device_connections:${id}:access`),
+  refreshTokenSealed: seal(refresh, `health_device_connections:${id}:refresh`),
+  tokenExpiresAt: new Date(Date.now() + t.expires_in * 1000),
+});
+export async function finishConnecting(ctx: Ctx, code: string, state: string): Promise<void> {
+  const known = states.get(state);
+  states.delete(state);
+  if (!known || known.expires < Date.now() || known.memberId !== ctx.memberId)
+    throw invalid('That sign-in took too long or was already used. Connect again.', 'WHOOP_STATE');
+  mayConnect(ctx);
+  const app = await system(ctx.householdId, readApp);
+  if (!app) throw conflict('The Owner hasn’t set up Whoop yet.', 'WHOOP_NOT_SET_UP');
+  const tokens = await tokenRequest(app, { code, redirect_uri: redirectUri(), grant_type: 'authorization_code' });
+  if (!tokens.refresh_token)
+    throw new AppError(
+      409,
+      'WHOOP_REFUSED',
+      'Whoop didn’t allow lasting access. Connect again and allow every permission.',
+    );
+  const me = await request(`${API}/v2/user/profile/basic`, {
+    headers: { authorization: `Bearer ${tokens.access_token}` },
+  });
+  const userId = me.ok ? ((await me.json()) as { user_id?: unknown }).user_id : undefined;
+  if (typeof userId !== 'number' && typeof userId !== 'string')
+    throw new AppError(502, 'WHOOP_REFUSED', 'Whoop didn’t say whose account it is. Connect again.');
+  const id = await system(ctx.householdId, async () => {
+    const other = await db()
+      .selectFrom('healthDeviceConnections')
+      .select('memberId')
+      .where('provider', '=', 'whoop')
+      .where('externalUserId', '=', String(userId))
+      .executeTakeFirst();
+    if (other && other.memberId !== ctx.memberId)
+      throw conflict('That Whoop account is already connected for someone else here.', 'WHOOP_TAKEN');
+    const old = await db()
+      .selectFrom('healthDeviceConnections')
+      .select(['id', 'externalUserId', 'visibility'])
+      .where('memberId', '=', ctx.memberId)
+      .where('provider', '=', 'whoop')
+      .executeTakeFirst();
+    // Connecting again keeps the row, and with it what was already read: unless it's another account.
+    if (old && old.externalUserId !== String(userId))
+      await db().deleteFrom('healthDeviceConnections').where('id', '=', old.id).execute();
+    const keep = old && old.externalUserId === String(userId) ? old : undefined;
+    // The id is known before the row is written, since the tokens are sealed to it.
+    const rowId = keep?.id ?? (await sql<{ id: string }>`select uuidv7() as id`.execute(db())).rows[0]!.id;
+    const values = {
+      ...sealTokens(rowId, tokens, tokens.refresh_token!),
+      status: 'active' as const,
+      lastErrorCode: null,
+    };
+    if (keep) await db().updateTable('healthDeviceConnections').set(values).where('id', '=', keep.id).execute();
+    else
+      await db()
+        .insertInto('healthDeviceConnections')
+        .values({ id: rowId, memberId: ctx.memberId, provider: 'whoop', externalUserId: String(userId), ...values })
+        .execute();
+    await audit('whoop.connected', ctx);
+    return rowId;
+  });
+  // The whole history can take minutes: the person isn't kept waiting for it.
+  void syncConnection(ctx.householdId, id);
+}
+
+/** Ends the connection: Whoop is told first, where it still answers, and the readings stay unless deleted apart. */
+export async function disconnect(ctx: Ctx): Promise<void> {
+  const c = await system(ctx.householdId, () =>
+    db()
+      .selectFrom('healthDeviceConnections')
+      .selectAll()
+      .where('memberId', '=', ctx.memberId)
+      .where('provider', '=', 'whoop')
+      .executeTakeFirst(),
+  );
+  if (!c) return;
+  await running.get(c.id)?.catch(() => undefined);
+  try {
+    const token = openSealed(c.accessTokenSealed, `health_device_connections:${c.id}:access`).toString();
+    if (c.tokenExpiresAt.getTime() > Date.now())
+      await request(`${API}/v2/user/access`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } }, 1);
+  } catch (err) {
+    logger.warn({ err }, 'Whoop was not told about the disconnect');
+  }
+  await system(ctx.householdId, async () => {
+    await db().deleteFrom('healthDeviceConnections').where('id', '=', c.id).execute();
+    await audit('whoop.disconnected', ctx);
+  });
+}
+
+/** Who sees what Whoop brings in: the person's to choose, and it applies to everything already there. */
+export const setVisibility = (ctx: Ctx, visibility: 'only_me' | 'person_and_adults' | 'adults' | 'everyone') =>
+  system(ctx.householdId, async () => {
+    mayConnect(ctx);
+    const c = await db()
+      .updateTable('healthDeviceConnections')
+      .set({ visibility })
+      .where('memberId', '=', ctx.memberId)
+      .where('provider', '=', 'whoop')
+      .returning('id')
+      .executeTakeFirst();
+    if (!c) throw conflict('Whoop isn’t connected.', 'WHOOP_NOT_CONNECTED');
+    for (const t of ['healthReadings', 'healthWorkouts'] as const)
+      await db()
+        .updateTable(t)
+        .set({ visibility })
+        .where('memberId', '=', ctx.memberId)
+        .where('source', '=', 'whoop')
+        .execute();
+    await audit('whoop.visibility', ctx, { visibility });
+  });
+
+/** Read one person's Whoop now, from the Sync now button: answers at once, as a first read can take minutes. */
+export async function syncNow(ctx: Ctx): Promise<void> {
+  mayConnect(ctx);
+  const c = await system(ctx.householdId, () =>
+    db()
+      .selectFrom('healthDeviceConnections')
+      .select(['id', 'status'])
+      .where('memberId', '=', ctx.memberId)
+      .where('provider', '=', 'whoop')
+      .executeTakeFirst(),
+  );
+  if (!c) throw conflict('Whoop isn’t connected.', 'WHOOP_NOT_CONNECTED');
+  if (c.status !== 'active') throw conflict('Connect Whoop again first.', 'WHOOP_RECONNECT');
+  void syncConnection(ctx.householdId, c.id);
+}
+
+// ── Reading ──────────────────────────────────────────────────────────────────────────
+class NeedsReconnect extends Error {}
+async function accessToken(householdId: string, id: string): Promise<string> {
+  const c = await system(householdId, () =>
+    db().selectFrom('healthDeviceConnections').selectAll().where('id', '=', id).executeTakeFirst(),
+  );
+  if (!c) throw new NeedsReconnect('gone');
+  if (c.tokenExpiresAt.getTime() - Date.now() > 5 * 60_000)
+    return openSealed(c.accessTokenSealed, `health_device_connections:${id}:access`).toString();
+  const app = await system(householdId, readApp);
+  if (!app) throw new NeedsReconnect('no app');
+  const old = openSealed(c.refreshTokenSealed, `health_device_connections:${id}:refresh`).toString();
+  let t: Tokens;
+  try {
+    // A refresh replaces the refresh token too: the new pair is saved before it is used.
+    t = await tokenRequest(app, { refresh_token: old, grant_type: 'refresh_token', scope: 'offline' });
+  } catch (error) {
+    if (error instanceof AppError && error.status === 409) throw new NeedsReconnect('refresh refused');
+    throw error;
+  }
+  await system(householdId, () =>
+    db()
+      .updateTable('healthDeviceConnections')
+      .set(sealTokens(id, t, t.refresh_token ?? old))
+      .where('id', '=', id)
+      .execute(),
+  );
+  return t.access_token;
+}
+
+interface Scored<S> {
+  score_state?: string;
+  score?: S | null;
+}
+export interface Cycle extends Scored<{ strain?: number; kilojoule?: number; max_heart_rate?: number }> {
+  id: number;
+  start: string;
+  end?: string | null;
+  timezone_offset?: string | null;
+  step_count?: number | null;
+}
+export interface Sleep extends Scored<{
+  stage_summary?: Record<string, number | undefined>;
+  respiratory_rate?: number;
+  sleep_performance_percentage?: number;
+  sleep_consistency_percentage?: number;
+  sleep_efficiency_percentage?: number;
+}> {
+  id: string;
+  cycle_id?: number;
+  start: string;
+  end: string;
+  timezone_offset?: string | null;
+  nap?: boolean;
+}
+export interface Recovery extends Scored<{
+  recovery_score?: number;
+  resting_heart_rate?: number;
+  hrv_rmssd_milli?: number;
+  spo2_percentage?: number;
+  skin_temp_celsius?: number;
+}> {
+  cycle_id: number;
+  sleep_id?: string;
+  created_at: string;
+}
+export interface Workout extends Scored<{
+  strain?: number;
+  average_heart_rate?: number;
+  max_heart_rate?: number;
+  kilojoule?: number;
+  percent_recorded?: number;
+  distance_meter?: number | null;
+  altitude_gain_meter?: number | null;
+  zone_durations?: Record<string, number | undefined>;
+}> {
+  id: string;
+  start: string;
+  end: string;
+  timezone_offset?: string | null;
+  sport_name?: string;
+}
+
+async function list<T>(token: string, path: string, start: Date | null): Promise<T[]> {
+  const out: T[] = [];
+  let next: string | undefined;
+  do {
+    const q = new URLSearchParams({ limit: String(PAGE) });
+    if (start) q.set('start', start.toISOString());
+    if (next) q.set('nextToken', next);
+    const r = await request(`${API}${path}?${q}`, { headers: { authorization: `Bearer ${token}` } });
+    if (r.status === 401) throw new NeedsReconnect('unauthorized');
+    if (!r.ok) throw new AppError(502, 'WHOOP_UNAVAILABLE', `Whoop didn’t answer (${r.status}).`);
+    const page = (await r.json()) as { records?: T[]; next_token?: string | null };
+    out.push(...(page.records ?? []));
+    next = page.next_token ?? undefined;
+  } while (next);
+  return out;
+}
+
+// ── Turning records into readings ────────────────────────────────────────────────────
+/** The markers Whoop feeds, by the catalogue's keys: the ones a Coralbase import brings, and Whoop's own. */
+export const WHOOP_MARKERS = {
+  'recovery-score': {
+    name: 'Recovery Score',
+    unit: 'score',
+    category: 'recovery',
+    domain: 'vital_sign',
+    direction: 'higher_is_better',
+    agg: 'daily_avg',
+  },
+  'heart-rate-variability': {
+    name: 'Heart Rate Variability (RMSSD)',
+    unit: 'ms',
+    category: 'recovery',
+    domain: 'vital_sign',
+    direction: 'higher_is_better',
+    agg: 'daily_avg',
+  },
+  'resting-heart-rate': {
+    name: 'Resting Heart Rate',
+    unit: 'bpm',
+    category: 'cardiorespiratory',
+    domain: 'vital_sign',
+    direction: 'lower_is_better',
+    agg: 'daily_min',
+  },
+  spo2: {
+    name: 'Blood Oxygen Saturation',
+    unit: '%',
+    category: 'cardiorespiratory',
+    domain: 'vital_sign',
+    direction: 'higher_is_better',
+    agg: 'daily_avg',
+  },
+  'skin-temperature': {
+    name: 'Skin Temperature',
+    unit: 'C',
+    category: 'recovery',
+    domain: 'vital_sign',
+    direction: 'in_range',
+    agg: 'daily_avg',
+  },
+  'respiratory-rate': {
+    name: 'Respiratory Rate',
+    unit: 'breaths/min',
+    category: 'cardiorespiratory',
+    domain: 'vital_sign',
+    direction: 'in_range',
+    agg: 'daily_avg',
+  },
+  'sleep-duration': {
+    name: 'Sleep Duration',
+    unit: 'min',
+    category: 'sleep',
+    domain: 'vital_sign',
+    direction: 'in_range',
+    agg: 'daily_sum',
+  },
+  'light-sleep-duration': {
+    name: 'Light Sleep Duration',
+    unit: 'min',
+    category: 'sleep',
+    domain: 'vital_sign',
+    direction: 'in_range',
+    agg: 'daily_sum',
+  },
+  'deep-sleep-duration': {
+    name: 'Deep Sleep Duration',
+    unit: 'min',
+    category: 'sleep',
+    domain: 'vital_sign',
+    direction: 'higher_is_better',
+    agg: 'daily_sum',
+  },
+  'rem-sleep-duration': {
+    name: 'REM Sleep Duration',
+    unit: 'min',
+    category: 'sleep',
+    domain: 'vital_sign',
+    direction: 'higher_is_better',
+    agg: 'daily_sum',
+  },
+  'awake-time': {
+    name: 'Wake After Sleep Onset',
+    unit: 'min',
+    category: 'sleep',
+    domain: 'vital_sign',
+    direction: 'lower_is_better',
+    agg: 'daily_sum',
+  },
+  'sleep-efficiency': {
+    name: 'Sleep Efficiency',
+    unit: '%',
+    category: 'sleep',
+    domain: 'vital_sign',
+    direction: 'higher_is_better',
+    agg: 'daily_avg',
+  },
+  'sleep-performance': {
+    name: 'Sleep Performance',
+    unit: '%',
+    category: 'sleep',
+    domain: 'vital_sign',
+    direction: 'higher_is_better',
+    agg: 'daily_avg',
+  },
+  'sleep-consistency': {
+    name: 'Sleep Consistency',
+    unit: '%',
+    category: 'sleep',
+    domain: 'vital_sign',
+    direction: 'higher_is_better',
+    agg: 'daily_avg',
+  },
+  'day-strain': {
+    name: 'Day Strain',
+    unit: 'score',
+    category: 'activity',
+    domain: 'fitness',
+    direction: 'in_range',
+    agg: 'daily_max',
+  },
+  'total-calories': {
+    name: 'Total Calories Burned',
+    unit: 'kcal',
+    category: 'activity',
+    domain: 'fitness',
+    direction: 'in_range',
+    agg: 'daily_sum',
+  },
+  'max-heart-rate': {
+    name: 'Maximum Heart Rate',
+    unit: 'bpm',
+    category: 'cardiorespiratory',
+    domain: 'vital_sign',
+    direction: 'in_range',
+    agg: 'daily_max',
+  },
+  steps: {
+    name: 'Steps',
+    unit: 'steps',
+    category: 'activity',
+    domain: 'fitness',
+    direction: 'higher_is_better',
+    agg: 'daily_sum',
+  },
+  weight: {
+    name: 'Body Weight',
+    unit: 'lb',
+    category: 'body_composition',
+    domain: 'body_composition',
+    direction: 'in_range',
+    agg: 'point',
+  },
+} as const;
+export type WhoopMarker = keyof typeof WHOOP_MARKERS;
+export interface Reading {
+  key: WhoopMarker;
+  externalId: string;
+  measuredOn: string;
+  measuredAt: Date;
+  value: number;
+}
+
+/** The calendar day an instant fell on where the person was, by the offset Whoop recorded with it. */
+export function localDay(iso: string, offset: string | null | undefined): string {
+  const m = /^([+-])(\d{2}):(\d{2})$/.exec(offset ?? '');
+  const minutes = m ? (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : 0;
+  return fromUtc(new Date(Date.parse(iso) + minutes * 60_000));
+}
+const minutes = (ms: number | undefined): number | null => (typeof ms === 'number' ? Math.round(ms / 6000) / 10 : null);
+const scored = <S>(r: Scored<S>): S | null => (r.score_state === 'SCORED' && r.score ? r.score : null);
+
+/** Every reading in a batch of records. A night's sleep, its recovery and the day after it all go on the day woken. */
+export function toReadings(cycles: Cycle[], sleeps: Sleep[], recoveries: Recovery[]): Reading[] {
+  const out: Reading[] = [];
+  const add = (key: WhoopMarker, externalId: string, measuredOn: string, at: string, v: number | null | undefined) => {
+    if (typeof v === 'number' && Number.isFinite(v))
+      out.push({ key, externalId, measuredOn, measuredAt: new Date(at), value: v });
+  };
+  const mainSleep = new Map<number, Sleep>(),
+    sleepById = new Map<string, Sleep>();
+  for (const s of sleeps) {
+    sleepById.set(s.id, s);
+    if (!s.nap && s.cycle_id !== undefined) mainSleep.set(s.cycle_id, s);
+  }
+  const cycleDay = new Map<number, string>();
+  for (const c of cycles) {
+    const s = mainSleep.get(c.id);
+    // A cycle starts as its sleep does: without that sleep, the morning after its start stands for it.
+    const day = s
+      ? localDay(s.end, s.timezone_offset)
+      : localDay(new Date(Date.parse(c.start) + 6 * 3_600_000).toISOString(), c.timezone_offset);
+    cycleDay.set(c.id, day);
+    const sc = scored(c),
+      id = `cycle:${c.id}`;
+    add('day-strain', id, day, c.start, sc?.strain);
+    add('total-calories', id, day, c.start, sc?.kilojoule !== undefined ? Math.round(sc.kilojoule / 4.184) : null);
+    add('max-heart-rate', id, day, c.start, sc?.max_heart_rate);
+    add('steps', id, day, c.start, c.step_count);
+  }
+  for (const s of sleeps) {
+    const sc = scored(s);
+    if (s.nap || !sc) continue;
+    const day = localDay(s.end, s.timezone_offset),
+      id = `sleep:${s.id}`,
+      st = sc.stage_summary ?? {};
+    const light = st['total_light_sleep_time_milli'],
+      deep = st['total_slow_wave_sleep_time_milli'],
+      rem = st['total_rem_sleep_time_milli'];
+    add(
+      'sleep-duration',
+      id,
+      day,
+      s.start,
+      [light, deep, rem].every((x) => typeof x === 'number') ? minutes(light! + deep! + rem!) : null,
+    );
+    add('light-sleep-duration', id, day, s.start, minutes(light));
+    add('deep-sleep-duration', id, day, s.start, minutes(deep));
+    add('rem-sleep-duration', id, day, s.start, minutes(rem));
+    add('awake-time', id, day, s.start, minutes(st['total_awake_time_milli']));
+    add('respiratory-rate', id, day, s.start, sc.respiratory_rate);
+    add('sleep-efficiency', id, day, s.start, sc.sleep_efficiency_percentage);
+    add('sleep-performance', id, day, s.start, sc.sleep_performance_percentage);
+    add('sleep-consistency', id, day, s.start, sc.sleep_consistency_percentage);
+  }
+  for (const r of recoveries) {
+    const sc = scored(r);
+    if (!sc) continue;
+    const s = r.sleep_id ? sleepById.get(r.sleep_id) : undefined;
+    const day = cycleDay.get(r.cycle_id) ?? (s ? localDay(s.end, s.timezone_offset) : localDay(r.created_at, null)),
+      at = s?.start ?? r.created_at,
+      id = `recovery:${r.cycle_id}`;
+    add('recovery-score', id, day, at, sc.recovery_score);
+    add('heart-rate-variability', id, day, at, sc.hrv_rmssd_milli);
+    add('resting-heart-rate', id, day, at, sc.resting_heart_rate);
+    add('spo2', id, day, at, sc.spo2_percentage);
+    add('skin-temperature', id, day, at, sc.skin_temp_celsius);
+  }
+  return out;
+}
+export interface WorkoutRow {
+  externalId: string;
+  sport: string;
+  measuredOn: string;
+  startedAt: Date;
+  endedAt: Date;
+  strain: number | null;
+  energyKcal: number | null;
+  averageHeartRate: number | null;
+  maxHeartRate: number | null;
+  distanceM: number | null;
+  altitudeGainM: number | null;
+  zoneSeconds: number[] | null;
+  percentRecorded: number | null;
+}
+const ZONES = ['zero', 'one', 'two', 'three', 'four', 'five'];
+const n = (v: number | null | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+export function toWorkouts(workouts: Workout[]): WorkoutRow[] {
+  return workouts.flatMap((w) => {
+    const sc = scored(w);
+    if (!sc) return [];
+    const z = sc.zone_durations;
+    return [
+      {
+        externalId: w.id,
+        sport: (w.sport_name ?? 'activity').slice(0, 100).replace(/[-_]/g, ' ') || 'activity',
+        measuredOn: localDay(w.start, w.timezone_offset),
+        startedAt: new Date(w.start),
+        endedAt: new Date(w.end),
+        strain: n(sc.strain),
+        energyKcal: sc.kilojoule !== undefined ? Math.round(sc.kilojoule / 4.184) : null,
+        averageHeartRate: n(sc.average_heart_rate),
+        maxHeartRate: n(sc.max_heart_rate),
+        distanceM: n(sc.distance_meter),
+        altitudeGainM: n(sc.altitude_gain_meter),
+        zoneSeconds: z ? ZONES.map((k) => Math.round((z[`zone_${k}_milli`] ?? 0) / 1000)) : null,
+        percentRecorded: n(sc.percent_recorded),
+      },
+    ];
+  });
+}
+
+// ── Writing ──────────────────────────────────────────────────────────────────────────
+/** The catalogue's marker for each key, made where the household has none: by key, else by name, as an import matches. */
+async function markerIds(): Promise<Map<WhoopMarker, { id: string; unit: string | null }>> {
+  const keys = Object.keys(WHOOP_MARKERS) as WhoopMarker[];
+  const found = await db()
+    .selectFrom('healthBiomarkers')
+    .select(['id', 'key', 'name', 'canonicalUnit'])
+    .where('deletedAt', 'is', null)
+    .where((eb) =>
+      eb.or([
+        eb('key', 'in', keys),
+        eb(
+          sql`lower(name)`,
+          'in',
+          keys.map((k) => WHOOP_MARKERS[k].name.toLowerCase()),
+        ),
+      ]),
+    )
+    .execute();
+  const out = new Map<WhoopMarker, { id: string; unit: string | null }>();
+  for (const k of keys) {
+    const m = WHOOP_MARKERS[k];
+    const hit = found.find((f) => f.key === k) ?? found.find((f) => f.name.toLowerCase() === m.name.toLowerCase());
+    if (hit) {
+      out.set(k, { id: hit.id, unit: hit.canonicalUnit });
+      continue;
+    }
+    const row = await db()
+      .insertInto('healthBiomarkers')
+      .values({
+        key: k,
+        name: m.name,
+        domain: m.domain,
+        category: m.category,
+        canonicalUnit: m.unit,
+        cadence: 'daily',
+        defaultAggregation: m.agg,
+        baselineType: 'personal_baseline',
+        direction: m.direction,
+        description: 'Read from Whoop each day.',
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    out.set(k, { id: row.id, unit: m.unit });
+  }
+  return out;
+}
+/** Whoop's value in the catalogue's unit, where the household keeps that marker in another one. */
+export function inUnit(value: number, from: string, to: string | null): number {
+  if (!to || to === from) return value;
+  if (from === 'C' && to === 'F') return Math.round(((value * 9) / 5) * 100 + 3200) / 100;
+  if (from === 'lb' && to === 'kg') return Math.round((value / 2.20462) * 100) / 100;
+  return value;
+}
+
+const CHUNK = 500;
+interface Batch {
+  readings: Reading[];
+  workouts: WorkoutRow[];
+  weightKg: number | null;
+  /** Every record Whoop still has in the window, scored or not, so nothing it only re-scores is deleted. */
+  seen: { readings: Set<string>; workouts: Set<string>; cycles: number };
+  /** Rows from here on that Whoop no longer has are deleted; null for the whole history. */
+  since: Date | null;
+}
+async function write(householdId: string, c: { id: string; memberId: string; visibility: string }, b: Batch) {
+  const markers = await system(householdId, markerIds);
+  const vis = c.visibility as 'only_me';
+  for (let i = 0; i < b.readings.length; i += CHUNK)
+    await system(householdId, async () => {
+      await db()
+        .insertInto('healthReadings')
+        .values(
+          b.readings.slice(i, i + CHUNK).map((r) => {
+            const m = markers.get(r.key)!,
+              unit = WHOOP_MARKERS[r.key].unit;
+            return {
+              memberId: c.memberId,
+              biomarkerId: m.id,
+              measuredOn: r.measuredOn,
+              measuredAt: r.measuredAt,
+              value: String(inUnit(r.value, unit, m.unit)),
+              unit: m.unit ?? unit,
+              source: 'whoop' as const,
+              externalId: r.externalId,
+              visibility: vis,
+            };
+          }),
+        )
+        .onConflict((oc) =>
+          oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet((eb) => ({
+            measuredOn: eb.ref('excluded.measuredOn'),
+            measuredAt: eb.ref('excluded.measuredAt'),
+            value: eb.ref('excluded.value'),
+            unit: eb.ref('excluded.unit'),
+          })),
+        )
+        .execute();
+    });
+  for (let i = 0; i < b.workouts.length; i += CHUNK)
+    await system(householdId, async () => {
+      await db()
+        .insertInto('healthWorkouts')
+        .values(
+          b.workouts.slice(i, i + CHUNK).map((w) => ({
+            memberId: c.memberId,
+            source: 'whoop' as const,
+            visibility: vis,
+            ...w,
+            strain: w.strain === null ? null : String(w.strain),
+            energyKcal: w.energyKcal === null ? null : String(w.energyKcal),
+            distanceM: w.distanceM === null ? null : String(w.distanceM),
+            altitudeGainM: w.altitudeGainM === null ? null : String(w.altitudeGainM),
+            percentRecorded: w.percentRecorded === null ? null : String(w.percentRecorded),
+          })),
+        )
+        .onConflict((oc) =>
+          oc.columns(['memberId', 'source', 'externalId']).doUpdateSet((eb) => ({
+            sport: eb.ref('excluded.sport'),
+            measuredOn: eb.ref('excluded.measuredOn'),
+            startedAt: eb.ref('excluded.startedAt'),
+            endedAt: eb.ref('excluded.endedAt'),
+            strain: eb.ref('excluded.strain'),
+            energyKcal: eb.ref('excluded.energyKcal'),
+            averageHeartRate: eb.ref('excluded.averageHeartRate'),
+            maxHeartRate: eb.ref('excluded.maxHeartRate'),
+            distanceM: eb.ref('excluded.distanceM'),
+            altitudeGainM: eb.ref('excluded.altitudeGainM'),
+            zoneSeconds: eb.ref('excluded.zoneSeconds'),
+            percentRecorded: eb.ref('excluded.percentRecorded'),
+          })),
+        )
+        .execute();
+    });
+  await system(householdId, async () => {
+    // Deleted at Whoop: what it no longer lists in the window goes here too. Half a day of margin, as Whoop and this
+    // server may draw the window's edge a little differently.
+    const edge = b.since ? new Date(b.since.getTime() + 12 * 3_600_000) : null;
+    // Every day has a cycle: an answer with none is Whoop having a bad moment, not a deleted history.
+    if (!b.seen.cycles) return;
+    let readings = db()
+      .deleteFrom('healthReadings')
+      .where('memberId', '=', c.memberId)
+      .where('source', '=', 'whoop')
+      .where('externalId', 'not like', 'body:%');
+    if (edge) readings = readings.where('measuredAt', '>=', edge);
+    if (b.seen.readings.size)
+      readings = readings.where(sql<boolean>`external_id <> all(${[...b.seen.readings]}::text[])`);
+    await readings.execute();
+    let workouts = db().deleteFrom('healthWorkouts').where('memberId', '=', c.memberId).where('source', '=', 'whoop');
+    if (edge) workouts = workouts.where('startedAt', '>=', edge);
+    if (b.seen.workouts.size)
+      workouts = workouts.where(sql<boolean>`external_id <> all(${[...b.seen.workouts]}::text[])`);
+    await workouts.execute();
+    // Weight has no history at Whoop, only today's: kept as a reading each day it changes.
+    if (b.weightKg !== null) {
+      const lb = Math.round(b.weightKg * 2.20462 * 10) / 10,
+        m = markers.get('weight')!,
+        value = inUnit(lb, 'lb', m.unit);
+      const last = await db()
+        .selectFrom('healthReadings')
+        .select('value')
+        .where('memberId', '=', c.memberId)
+        .where('biomarkerId', '=', m.id)
+        .where('source', '=', 'whoop')
+        .orderBy('measuredOn', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (!last || Number(last.value) !== value) {
+        const on = await today();
+        await db()
+          .insertInto('healthReadings')
+          .values({
+            memberId: c.memberId,
+            biomarkerId: m.id,
+            measuredOn: on,
+            measuredAt: new Date(),
+            value: String(value),
+            unit: m.unit ?? 'lb',
+            source: 'whoop',
+            externalId: `body:${on}`,
+            visibility: vis,
+          })
+          .onConflict((oc) =>
+            oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet({ value: String(value) }),
+          )
+          .execute();
+      }
+    }
+  });
+}
+
+/** Read one connection now: the whole history the first time, the last few days after. One read of a person at a time. */
+export function syncConnection(householdId: string, id: string): Promise<void> {
+  const already = running.get(id);
+  if (already) return already;
+  const work = readAndWrite(householdId, id)
+    .catch((err: unknown) => logger.error({ err }, 'Whoop sync failed'))
+    .finally(() => running.delete(id));
+  running.set(id, work);
+  return work;
+}
+async function readAndWrite(householdId: string, id: string): Promise<void> {
+  const c = await system(householdId, () =>
+    db()
+      .selectFrom('healthDeviceConnections')
+      .select(['id', 'memberId', 'visibility', 'lastSyncedAt', 'backfilledAt', 'status'])
+      .where('id', '=', id)
+      .executeTakeFirst(),
+  );
+  if (!c || c.status !== 'active') return;
+  const startedAt = new Date();
+  const since =
+    c.backfilledAt && c.lastSyncedAt ? new Date(c.lastSyncedAt.getTime() - LOOK_BACK_DAYS * 86_400_000) : null;
+  try {
+    const token = await accessToken(householdId, id);
+    const cycles = await list<Cycle>(token, '/v2/cycle', since);
+    const sleeps = await list<Sleep>(token, '/v2/activity/sleep', since);
+    const recoveries = await list<Recovery>(token, '/v2/recovery', since);
+    const workouts = await list<Workout>(token, '/v2/activity/workout', since);
+    const body = await request(`${API}/v2/user/measurement/body`, { headers: { authorization: `Bearer ${token}` } });
+    const weight = body.ok ? ((await body.json()) as { weight_kilogram?: number }).weight_kilogram : undefined;
+    const readings = toReadings(cycles, sleeps, recoveries);
+    await write(householdId, c, {
+      readings,
+      workouts: toWorkouts(workouts),
+      weightKg: typeof weight === 'number' && weight > 0 && weight < 700 ? weight : null,
+      seen: {
+        readings: new Set([
+          ...cycles.map((x) => `cycle:${x.id}`),
+          ...sleeps.map((x) => `sleep:${x.id}`),
+          ...recoveries.map((x) => `recovery:${x.cycle_id}`),
+        ]),
+        workouts: new Set(workouts.map((w) => w.id)),
+        cycles: cycles.length,
+      },
+      since,
+    });
+    await system(householdId, () =>
+      db()
+        .updateTable('healthDeviceConnections')
+        .set({ lastSyncedAt: startedAt, lastErrorCode: null, ...(c.backfilledAt ? {} : { backfilledAt: startedAt }) })
+        .where('id', '=', id)
+        .execute(),
+    );
+    logger.info({ connectionId: id, readings: readings.length, workouts: workouts.length }, 'Whoop synced');
+  } catch (error) {
+    const reconnect = error instanceof NeedsReconnect;
+    await system(householdId, async () => {
+      const row = await db()
+        .updateTable('healthDeviceConnections')
+        .set({
+          lastErrorCode: reconnect ? 'WHOOP_RECONNECT' : error instanceof AppError ? error.code : 'WHOOP_FAILED',
+          ...(reconnect ? { status: 'needs_reconnect' as const } : {}),
+        })
+        .where('id', '=', id)
+        .returning('memberId')
+        .executeTakeFirst();
+      if (row && reconnect)
+        await notify([row.memberId], {
+          kind: 'whoop',
+          title: 'Connect Whoop again',
+          body: 'Whoop stopped accepting this server’s access, so new readings aren’t coming in.',
+          link: '/wellness/daily',
+          sourceKey: `whoop:reconnect:${await today()}`,
+          area: 'health',
+        });
+    });
+    if (!reconnect) throw error;
+  } finally {
+    lastTried.set(id, Date.now());
+  }
+}
+
+/** When each connection was last tried in this process, so a failing one waits an hour rather than a minute. */
+const lastTried = new Map<string, number>();
+/** The hourly read, from the job clock: every active connection whose last read is an hour old. */
+export async function syncDue(householdId: string): Promise<void> {
+  const due = await system(householdId, () =>
+    db()
+      .selectFrom('healthDeviceConnections as c')
+      .innerJoin('members as m', 'm.id', 'c.memberId')
+      .select(['c.id', 'c.lastSyncedAt'])
+      .where('c.status', '=', 'active')
+      .where('m.deletedAt', 'is', null)
+      .execute(),
+  );
+  const cutoff = Date.now() - SYNC_EVERY_MS + 60_000;
+  for (const c of due)
+    if ((c.lastSyncedAt?.getTime() ?? 0) < cutoff && (lastTried.get(c.id) ?? 0) < cutoff)
+      await syncConnection(householdId, c.id);
+}
+/** For tests: forget when each connection was tried. */
+export const forgetTries = (): void => lastTried.clear();
+/** Waits for every read under way: for tests. */
+export const settled = async (): Promise<void> => {
+  await Promise.all(running.values());
+};
+/** For a clean stop: reads under way end at their next call to Whoop, keeping what they wrote, and the next start reads on. */
+export async function halt(): Promise<void> {
+  halted = true;
+  await settled();
+}
