@@ -7,7 +7,7 @@ import { invalid } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import { listIds } from './library.ts';
 import { trips } from './plans.ts';
-import { upcomingDates } from './records.ts';
+import { upcomingDates } from './contacts.ts';
 import { listTasks } from './tasks.ts';
 
 export const CALENDAR_KINDS = ['task', 'trip', 'date', 'expiry', 'project'] as const;
@@ -35,8 +35,8 @@ export async function calendarItems(
       union all select i.day, 'trip', i.title, false, 'trip', i.trip_id, i.starts_at, null from itinerary_items i join trips t on t.id = i.trip_id, range where t.deleted_at is null and i.day between a and b
       union all select d.on_day, 'date', d.title, false, 'contact', d.contact_id, null, null from (
           select make_date(y::int, d.month, least(d.day, extract(day from (make_date(y::int, d.month, 1) + interval '1 month - 1 day'))::int)) as on_day, d.contact_id,
-            c.name || case d.kind when 'birthday' then ' · birthday' when 'anniversary' then ' · anniversary' else ' · ' || d.label end as title
-          from contact_dates d join contacts c on c.id = d.contact_id, range, generate_series(extract(year from a), extract(year from b)) y where c.deleted_at is null) d, range where d.on_day between a and b
+            c.display_name || ' · ' || coalesce(nullif(d.label, ''), replace(d.kind, '-', ' ')) as title
+          from contact_dates d join contacts c on c.id = d.contact_id, range, generate_series(extract(year from a), extract(year from b)) y where c.deleted_at is null and c.status = 'active' and d.notify) d, range where d.on_day between a and b
       union all select i.expires_on, 'expiry', m.name || ' · ' || replace(i.type, '_', ' ') || ' expires', false, 'person', i.member_id, null, null from identity_documents i join members m on m.id = i.member_id, range where i.deleted_at is null and i.expires_on between a and b
       union all select w.covered_until, 'expiry', p.item || ' · ' || w.name || ' ends', false, 'purchase', p.id, null, null from warranties w join purchases p on p.id = w.purchase_id, range where p.deleted_at is null and w.covered_until between a and b
       union all select d.expires_on, 'expiry', d.name || ' expires', false, 'document', d.id, null, null from documents d, range where d.deleted_at is null and d.identity_document_id is null and d.expires_on between a and b
@@ -68,8 +68,8 @@ async function birthdayCards(ctx: Ctx) {
     )
     .execute();
   const details = await db()
-    .selectFrom('contacts')
-    .select(['id', 'phones'])
+    .selectFrom('contactDirectory')
+    .select(['id', 'phone'])
     .where(
       'id',
       'in',
@@ -103,7 +103,7 @@ async function birthdayCards(ctx: Ctx) {
         belated: c.belated,
         year: c.year,
         age: c.turning === null ? null : c.year - Number(c.on.slice(0, 4)) + c.turning,
-        phone: details.find((d) => d.id === c.contactId)?.phones[0] ?? null,
+        phone: details.find((d) => d.id === c.contactId)?.phone ?? null,
         draftBy: draft?.draftBy ?? null,
         message:
           draft?.draftMessage ??
@@ -196,7 +196,7 @@ export const overview = {
       }>`select * from (
         (select 'purchase' as type, id, item as title, created_at from purchases where deleted_at is null order by created_at desc limit 5) union all
         (select 'document', id, name, created_at from documents where deleted_at is null and identity_document_id is null order by created_at desc limit 5) union all
-        (select 'contact', id, name, created_at from contacts where deleted_at is null order by created_at desc limit 5) union all
+        (select 'contact', id, display_name, created_at from contacts where deleted_at is null and status = 'active' order by created_at desc limit 5) union all
         (select 'project', id, name, created_at from projects where deleted_at is null order by created_at desc limit 5) union all
         (select 'trip', id, name, created_at from trips where deleted_at is null order by created_at desc limit 5)) r order by created_at desc limit 5`.execute(
         db(),
@@ -245,7 +245,7 @@ export const overview = {
         (select 'project', id, name, '' from projects where deleted_at is null and (name ilike ${q} or notes ilike ${q}) limit 10) union all
         (select 'trip', id, name, destination from trips where deleted_at is null and (name ilike ${q} or destination ilike ${q}) limit 10) union all
         (select 'purchase', id, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
-        (select 'contact', id, name, category from contacts where deleted_at is null and (name ilike ${q} or detail ilike ${q} or notes ilike ${q}) limit 10) union all
+        (select 'contact', c.id, c.display_name, coalesce(c.nickname, '') from contacts c where c.deleted_at is null and c.status <> 'merged' and (c.display_name ilike ${q} or c.nickname ilike ${q} or c.notes ilike ${q} or exists (select 1 from contact_methods m where m.contact_id = c.id and m.value ilike ${q})) limit 10) union all
         (select 'document', id, name, kind from documents where deleted_at is null and identity_document_id is null and name ilike ${q} limit 10) union all
         (select 'folder', id, name, '' from folders where deleted_at is null and root is null and name ilike ${q} limit 10)`.execute(
         db(),

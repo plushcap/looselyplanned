@@ -264,7 +264,7 @@ test('a contact’s photo is cropped to the square chosen, by keyboard', async (
     .png()
     .toBuffer();
   await page.goto('/contacts');
-  const { id } = (await act(page, 'contacts.create', { name: 'Cropped Carol' })) as { id: string };
+  const { id } = (await act(page, 'contacts.create', { displayName: 'Cropped Carol' })) as { id: string };
   await page.goto(`/contacts/${id}`);
   await page
     .locator('input[type=file][accept^="image"]')

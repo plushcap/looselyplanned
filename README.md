@@ -10,7 +10,8 @@ the server enforces.
 - **Projects** with progress, a budget, people and files
 - **Trips** with an itinerary, packing list, bookings and budget
 - **Purchases** with receipts, serial numbers and warranties that warn before they end
-- **Contacts**, shared or private, with birthdays and reminders
+- **Contacts**, people and organizations, shared or private: ways to reach them, addresses, jobs, households,
+  relationships, notes, birthdays and reminders
 - **Documents** that file themselves with the item they belong to
 - **Family** profiles and IDs, with encrypted numbers and renewal reminders
 - **A calendar** of everything that has a date
@@ -25,6 +26,7 @@ You need a server with Docker and Docker Compose.
 ```bash
 git clone https://github.com/plushcap/looselyplanned.git && cd looselyplanned
 ```
+
 ```bash
 scripts/bootstrap.sh
 ```
@@ -39,6 +41,7 @@ Then start it, and get the code that lets you set up the household:
 ```bash
 docker compose up -d --build
 ```
+
 ```bash
 scripts/setup-code.sh
 ```

@@ -81,6 +81,37 @@ export const ID_TYPES = {
 } as const;
 export type IdType = keyof typeof ID_TYPES;
 export const DEFAULT_CATEGORIES = ['Household', 'Work', 'Trips', 'Errands', 'School', 'Health'] as const;
+/** The contact tags a new household starts with. */
+export const DEFAULT_CONTACT_TAGS = [
+  ['family', 'Family'],
+  ['friends', 'Friends'],
+  ['neighbors', 'Neighbors'],
+  ['work', 'Work'],
+  ['school', 'School'],
+  ['medical', 'Medical'],
+  ['home-services', 'Home services'],
+] as const;
+/** The kinds of relationship a new household starts with: key, label, inverse key, category. Read "<from> is the <label> <to>". */
+export const DEFAULT_RELATIONSHIP_TYPES = [
+  ['parent-of', 'Parent of', 'child-of', 'family'],
+  ['child-of', 'Child of', 'parent-of', 'family'],
+  ['sibling-of', 'Sibling of', 'sibling-of', 'family'],
+  ['spouse-of', 'Spouse of', 'spouse-of', 'family'],
+  ['partner-of', 'Partner of', 'partner-of', 'family'],
+  ['grandparent-of', 'Grandparent of', 'grandchild-of', 'family'],
+  ['grandchild-of', 'Grandchild of', 'grandparent-of', 'family'],
+  ['aunt-uncle-of', 'Aunt or uncle of', 'niece-nephew-of', 'family'],
+  ['niece-nephew-of', 'Niece or nephew of', 'aunt-uncle-of', 'family'],
+  ['cousin-of', 'Cousin of', 'cousin-of', 'family'],
+  ['in-law-of', 'In-law of', 'in-law-of', 'family'],
+  ['step-parent-of', 'Step-parent of', 'step-child-of', 'family'],
+  ['step-child-of', 'Step-child of', 'step-parent-of', 'family'],
+  ['friend-of', 'Friend of', 'friend-of', 'social'],
+  ['neighbor-of', 'Neighbor of', 'neighbor-of', 'social'],
+  ['coworker-of', 'Coworker of', 'coworker-of', 'professional'],
+  ['provider-of', 'Service provider to', 'client-of', 'service'],
+  ['client-of', 'Client of', 'provider-of', 'service'],
+] as const;
 export interface HouseholdSettings {
   agentsAskBeforeDelete: boolean;
   agentsAskBeforeSharing: boolean;

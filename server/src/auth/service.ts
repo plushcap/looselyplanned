@@ -11,6 +11,8 @@ import {
   AREA_NAMES,
   DEFAULT_ACCESS,
   DEFAULT_CATEGORIES,
+  DEFAULT_CONTACT_TAGS,
+  DEFAULT_RELATIONSHIP_TYPES,
   DEFAULT_SETTINGS,
   ROLES,
   type AccessLevel,
@@ -92,6 +94,23 @@ export async function setup(
     await db()
       .insertInto('taskCategories')
       .values(DEFAULT_CATEGORIES.map((name, i) => ({ name, rank: ranks[i]! })))
+      .execute();
+    await db()
+      .insertInto('contactTags')
+      .values(DEFAULT_CONTACT_TAGS.map(([key, label], i) => ({ key, label, sortOrder: (i + 1) * 10 })))
+      .execute();
+    await db()
+      .insertInto('contactRelationshipTypes')
+      .values(
+        DEFAULT_RELATIONSHIP_TYPES.map(([key, label, inverseKey, category], i) => ({
+          key,
+          label,
+          inverseKey,
+          category,
+          isSymmetric: key === inverseKey,
+          sortOrder: (i + 1) * 10,
+        })),
+      )
       .execute();
     const roots = {
       projects: 'Projects',

@@ -138,6 +138,27 @@ export interface BudgetLines {
   tripId: string | null;
 }
 
+export interface ContactAddresses {
+  city: Generated<string>;
+  contactHouseholdId: string | null;
+  contactId: string | null;
+  country: string | null;
+  createdAt: Generated<Timestamp>;
+  extended: Generated<string>;
+  formatted: Generated<string>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isMailing: Generated<boolean>;
+  isPrimary: Generated<boolean>;
+  label: Generated<string>;
+  notes: Generated<string>;
+  poBox: Generated<string>;
+  postalCode: Generated<string>;
+  region: Generated<string>;
+  street: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
 export interface ContactDates {
   contactId: string;
   createdAt: Generated<Timestamp>;
@@ -151,8 +172,10 @@ export interface ContactDates {
   kind: string;
   label: Generated<string>;
   month: number;
+  notes: Generated<string>;
+  notify: Generated<boolean>;
+  notifyDaysBefore: number | null;
   partnerName: Generated<string>;
-  remindDaysBefore: number | null;
   remindMemberIds: Generated<string[]>;
   taskAssigneeId: string | null;
   taskLeadDays: number | null;
@@ -161,23 +184,168 @@ export interface ContactDates {
   year: number | null;
 }
 
+export interface ContactDirectory {
+  city: string | null;
+  displayName: string | null;
+  email: string | null;
+  employer: string | null;
+  hasPhoto: boolean | null;
+  household: string | null;
+  id: string | null;
+  isFavorite: boolean | null;
+  jobTitle: string | null;
+  key: string | null;
+  kind: string | null;
+  methodCount: number | null;
+  nickname: string | null;
+  phone: string | null;
+  tags: string[] | null;
+  visibility: string | null;
+}
+
+export interface ContactDocuments {
+  capturedOn: string | null;
+  contactId: string;
+  createdAt: Generated<Timestamp>;
+  documentId: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isPrimary: Generated<boolean>;
+  kind: string;
+  notes: Generated<string>;
+  sourceUrl: string | null;
+  title: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface ContactEmployment {
+  contactId: string;
+  createdAt: Generated<Timestamp>;
+  department: Generated<string>;
+  description: Generated<string>;
+  employmentType: string | null;
+  endedOn: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isCurrent: Generated<boolean>;
+  jobTitle: Generated<string>;
+  location: Generated<string>;
+  notes: Generated<string>;
+  organizationId: string;
+  source: Generated<string>;
+  sourceUrl: string | null;
+  startedOn: string | null;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface ContactHouseholds {
+  cardList: Generated<boolean>;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  key: string;
+  name: string;
+  notes: Generated<string>;
+  sortName: string | null;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface ContactMethods {
+  contactId: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isPrimary: Generated<boolean>;
+  kind: string;
+  label: Generated<string>;
+  notes: Generated<string>;
+  sortOrder: number | null;
+  updatedAt: Generated<Timestamp>;
+  value: string;
+  valueNormalized: string;
+}
+
+export interface ContactNotes {
+  body: string;
+  contactId: string;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  followUpOn: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  notedOn: string;
+  noteType: Generated<string>;
+  status: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface ContactRelationships {
+  createdAt: Generated<Timestamp>;
+  endedOn: string | null;
+  fromContactId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  notes: Generated<string>;
+  startedOn: string | null;
+  toContactId: string;
+  typeId: string;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface ContactRelationshipTypes {
+  category: string | null;
+  createdAt: Generated<Timestamp>;
+  description: Generated<string>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  inverseKey: string;
+  isSymmetric: Generated<boolean>;
+  key: string;
+  label: string;
+  sortOrder: number | null;
+  updatedAt: Generated<Timestamp>;
+}
+
 export interface Contacts {
-  address: Generated<string>;
-  category: Generated<string>;
+  contactHouseholdId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
-  detail: Generated<string>;
-  emails: Generated<string[]>;
+  displayName: string;
+  firstName: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
-  name: string;
+  isFavorite: Generated<boolean>;
+  key: string;
+  kind: Generated<string>;
+  lastName: string | null;
+  memberId: string | null;
+  mergedIntoId: string | null;
+  middleName: string | null;
+  nickname: string | null;
   notes: Generated<string>;
   ownerId: Generated<string>;
-  phones: Generated<string[]>;
   photoKey: string | null;
+  prefix: string | null;
+  source: Generated<string>;
+  sourceRef: string | null;
+  status: Generated<string>;
+  suffix: string | null;
+  tags: Generated<string[]>;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<string>;
+}
+
+export interface ContactTags {
+  color: string | null;
+  createdAt: Generated<Timestamp>;
+  description: Generated<string>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  key: string;
+  label: string;
+  sortOrder: number | null;
+  updatedAt: Generated<Timestamp>;
 }
 
 export interface Credentials {
@@ -655,8 +823,18 @@ export interface DB {
   backupRecipients: BackupRecipients;
   backupRuns: BackupRuns;
   budgetLines: BudgetLines;
+  contactAddresses: ContactAddresses;
   contactDates: ContactDates;
+  contactDirectory: ContactDirectory;
+  contactDocuments: ContactDocuments;
+  contactEmployment: ContactEmployment;
+  contactHouseholds: ContactHouseholds;
+  contactMethods: ContactMethods;
+  contactNotes: ContactNotes;
+  contactRelationships: ContactRelationships;
+  contactRelationshipTypes: ContactRelationshipTypes;
   contacts: Contacts;
+  contactTags: ContactTags;
   credentials: Credentials;
   dateWishes: DateWishes;
   documents: Documents;

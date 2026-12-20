@@ -96,7 +96,7 @@ export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> 
     db()
       .selectFrom('taskContacts as l')
       .innerJoin('contacts as x', 'x.id', 'l.contactId')
-      .select(['l.taskId', 'x.id', 'x.name'])
+      .select(['l.taskId', 'x.id', 'x.displayName as name'])
       .where('x.deletedAt', 'is', null)
       .where('l.taskId', 'in', taskIds)
       .execute(),

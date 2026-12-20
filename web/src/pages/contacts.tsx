@@ -1,6 +1,30 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { Bell, Camera, Check, ListTodo, Lock, Mail, Pencil, Phone, Plus, Trash2, Users } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Bell,
+  Briefcase,
+  Building2,
+  Camera,
+  Check,
+  FileText,
+  GitMerge,
+  Home,
+  Link2,
+  ListTodo,
+  Lock,
+  Mail,
+  MapPin,
+  MessageSquare,
+  Pencil,
+  Phone,
+  Plus,
+  Star,
+  StickyNote,
+  Tag,
+  Trash2,
+  Users,
+  type LucideIcon,
+} from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
 import { errorText, useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
@@ -8,9 +32,11 @@ import { dueIn, inDays, ordinal, plural, shortDate } from '../lib/format.ts';
 import {
   Avatar,
   Back,
+  Badge,
   Confirm,
   Empty,
   FormDialog,
+  ItemLink,
   ItemRow,
   Loading,
   Modal,
@@ -22,16 +48,24 @@ import {
   ShowMore,
   TYPE_NAME,
   Tile,
+  fileHref,
   toast,
   usePeople,
   useSettled,
   type FieldSpec,
+  type Values,
 } from '../ui.tsx';
-import { DATE_ICON, dateTitle } from './home.tsx';
+import { DATE_ICON, DATE_KIND_NAME, dateTitle } from './home.tsx';
 import { LinkedTasks } from './tasks.tsx';
 
 type Contact = ActionOutput<'contacts.get'>;
 type ContactDate = Contact['dates'][number];
+type Method = Contact['methods'][number];
+type Address = Contact['addresses'][number];
+type Job = Contact['jobs'][number];
+type Note = Contact['notesLog'][number];
+type Doc = Contact['documents'][number];
+type Relationship = Contact['relationships'][number];
 const MONTHS = [
   'January',
   'February',
@@ -46,36 +80,218 @@ const MONTHS = [
   'November',
   'December',
 ];
+const METHOD_KINDS = [
+  ['phone', 'Phone'],
+  ['email', 'Email'],
+  ['url', 'Website'],
+  ['social', 'Social profile'],
+  ['messaging', 'Messaging'],
+  ['other', 'Other'],
+] as const;
+const METHOD_ICON: Record<string, LucideIcon> = {
+  phone: Phone,
+  email: Mail,
+  url: Link2,
+  social: Users,
+  messaging: MessageSquare,
+  other: Link2,
+};
+const NOTE_TYPES = [
+  ['general', 'Note'],
+  ['interaction', 'Talked'],
+  ['gift-idea', 'Gift idea'],
+  ['follow-up', 'Follow-up'],
+  ['other', 'Other'],
+] as const;
+const EMPLOYMENT_TYPES = [
+  ['full-time', 'Full time'],
+  ['part-time', 'Part time'],
+  ['contract', 'Contract'],
+  ['internship', 'Internship'],
+  ['self-employed', 'Self-employed'],
+  ['volunteer', 'Volunteer'],
+  ['board', 'Board'],
+  ['other', 'Other'],
+] as const;
+const DOCUMENT_KINDS = [
+  ['business-card', 'Business card'],
+  ['correspondence', 'Correspondence'],
+  ['document', 'Document'],
+  ['other', 'Other'],
+] as const;
+const nameOf = (list: readonly (readonly [string, string])[], key: string | null) =>
+  list.find(([k]) => k === key)?.[1] ?? key ?? '';
+/** A link for a way to reach someone, where there is a sensible one. */
+const hrefOf = (m: { kind: string; value: string; valueNormalized: string }) =>
+  m.kind === 'phone'
+    ? `tel:${m.valueNormalized}`
+    : m.kind === 'email'
+      ? `mailto:${m.valueNormalized}`
+      : /^https?:\/\//i.test(m.value)
+        ? m.value
+        : null;
+/** Empty text is no value at all, for the fields that can be missing. */
+const orNull = (v: Values, keys: string[]) =>
+  Object.fromEntries(Object.entries(v).map(([k, x]) => [k, keys.includes(k) && x === '' ? null : x]));
+const yearsOf = (from: string | null, to: string | null) =>
+  [from?.slice(0, 4), to?.slice(0, 4)].filter(Boolean).join(' to ') || '';
+
+/** A titled part of the contact, with its rows and a way to add one. */
+function Part({
+  title,
+  icon,
+  onAdd,
+  add,
+  empty,
+  children,
+}: {
+  title: string;
+  icon: LucideIcon;
+  onAdd?: (() => void) | undefined;
+  add?: string;
+  empty: boolean;
+  children?: ReactNode;
+}) {
+  const I = icon;
+  if (empty && !onAdd) return null;
+  return (
+    <section className="card clip" aria-label={title}>
+      <div className="row between" style={{ padding: '14px 20px' }}>
+        <h2 className="row">
+          <I aria-hidden />
+          {title}
+        </h2>
+        {onAdd && (
+          <button type="button" className="link" onClick={onAdd}>
+            <Plus aria-hidden />
+            {add ?? 'Add'}
+          </button>
+        )}
+      </div>
+      {!empty && (
+        <>
+          <hr className="hr" />
+          <div className="list">{children}</div>
+        </>
+      )}
+    </section>
+  );
+}
+/** A row of a part: what it is, a line about it, and an edit button for whoever may change it. */
+function Line({
+  icon,
+  title,
+  meta,
+  edit,
+  label,
+  children,
+}: {
+  icon?: LucideIcon;
+  title: ReactNode;
+  meta?: ReactNode;
+  edit?: (() => void) | undefined;
+  label: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="top" style={{ padding: '12px 20px' }}>
+      {icon && <Tile icon={icon} />}
+      <div className="grow stack sm" style={{ gap: 2, minWidth: 0 }}>
+        <span className="strong" style={{ overflowWrap: 'anywhere' }}>
+          {title}
+        </span>
+        {meta && <span className="meta">{meta}</span>}
+        {children}
+      </div>
+      {edit && (
+        <button type="button" className="icon-btn" aria-label={`Edit ${label}`} onClick={edit}>
+          <Pencil aria-hidden />
+        </button>
+      )}
+    </div>
+  );
+}
+/** A remove link for the bottom of an edit dialog. */
+const Remove = ({ what, onClick }: { what: string; onClick: () => void }) => (
+  <button type="button" className="link danger" onClick={onClick}>
+    <Trash2 aria-hidden />
+    Remove this {what}
+  </button>
+);
 function ContactForm({
   id,
   initial,
   onClose,
 }: {
   id?: string;
-  initial?: Record<string, unknown>;
+  initial?: Partial<Contact>;
   onClose: (id?: string) => void;
 }) {
   const act = useAct(),
-    { access } = useMe();
-  const shared = access.shared_contacts === 'all',
-    own = access.private_contacts === 'own';
+    { access, member } = useMe(),
+    households = useAction('contacts.list_households', {}).data ?? [];
+  // Only the person who added a contact can change who sees it, and a family member's card is always shared.
+  const mine = !id || initial?.ownerId === member.id;
+  const shared = access.shared_contacts === 'all' && (mine || initial?.visibility === 'everyone'),
+    own = access.private_contacts === 'own' && (mine || initial?.visibility === 'only_me') && !initial?.memberId;
+  const person = (v: Values) => v['kind'] !== 'organization';
   const fields: FieldSpec[] = [
-    { name: 'name', label: 'Name', required: true, max: 100 },
-    { name: 'category', label: 'Category', max: 40, half: true, placeholder: 'Family, Doctor, Plumber' },
-    { name: 'detail', label: 'In a few words', max: 200, half: true, placeholder: 'Josh’s grandmother' },
-    { name: 'phones', label: 'Phone numbers', type: 'lines', half: true, help: 'One on each line' },
-    { name: 'emails', label: 'Email addresses', type: 'lines', half: true, help: 'One on each line' },
-    { name: 'address', label: 'Address', max: 500 },
+    {
+      name: 'kind',
+      label: 'This is',
+      type: 'select',
+      options: [
+        ['person', 'A person'],
+        ['organization', 'An organization'],
+      ],
+    },
+    { name: 'displayName', label: 'Name, as it shows', required: true, max: 120 },
+    { name: 'prefix', label: 'Prefix', max: 20, half: true, placeholder: 'Dr., Rev.', when: person },
+    { name: 'firstName', label: 'First name', max: 80, half: true, when: person },
+    { name: 'middleName', label: 'Middle name', max: 80, half: true, when: person },
+    { name: 'lastName', label: 'Last name', max: 80, half: true, when: person },
+    { name: 'suffix', label: 'Suffix', max: 20, half: true, placeholder: 'Jr., III', when: person },
+    { name: 'nickname', label: 'Goes by', max: 80, half: true, when: person },
+    ...(id
+      ? []
+      : ([
+          { name: 'phone', label: 'Phone', type: 'tel', half: true },
+          { name: 'email', label: 'Email', half: true, autoComplete: 'off' },
+        ] satisfies FieldSpec[])),
+    {
+      name: 'contactHouseholdId',
+      label: 'Household',
+      type: 'select',
+      half: true,
+      help: households.length ? undefined : 'Add households from a contact’s Household part.',
+      options: [['', 'None'], ...households.map((h) => [h.id, h.name] as const)],
+    },
     {
       name: 'visibility',
       label: 'Who can see it',
       type: 'select',
+      half: true,
       options: [
         ...(shared ? [['everyone', 'Everyone in the household'] as const] : []),
         ...(own ? [['only_me', 'Only me'] as const] : []),
       ],
     },
-    { name: 'notes', label: 'Notes', type: 'textarea' },
+    ...(id
+      ? ([
+          {
+            name: 'status',
+            label: 'Status',
+            type: 'select',
+            half: true,
+            options: [
+              ['active', 'Active'],
+              ['archived', 'Archived: kept, but not listed'],
+            ],
+          },
+        ] satisfies FieldSpec[])
+      : []),
+    { name: 'isFavorite', label: 'Favorite', type: 'check' },
+    { name: 'notes', label: 'About them', type: 'textarea', help: 'What they are to you. Dated notes go in Notes.' },
   ];
   return (
     <FormDialog
@@ -83,13 +299,511 @@ function ContactForm({
       submit={id ? 'Save' : 'Add contact'}
       onClose={() => onClose()}
       fields={fields}
-      initial={initial ?? {}}
-      onSubmit={async (v) => {
+      initial={{ kind: 'person', status: 'active', ...initial }}
+      onSubmit={async (values) => {
+        const { phone, email, ...v } = orNull(values, [
+          'prefix',
+          'firstName',
+          'middleName',
+          'lastName',
+          'suffix',
+          'nickname',
+        ]) as Values;
+        if (v['kind'] === 'organization')
+          Object.assign(v, {
+            prefix: null,
+            firstName: null,
+            middleName: null,
+            lastName: null,
+            suffix: null,
+            nickname: null,
+          });
         if (id) await act('contacts.update', { id, ...v });
         else {
-          const r = await act('contacts.create', v as ActionInput<'contacts.create'>);
+          const methods = [
+            ...(phone ? [{ kind: 'phone' as const, value: String(phone), isPrimary: true }] : []),
+            ...(email ? [{ kind: 'email' as const, value: String(email), isPrimary: true }] : []),
+          ];
+          const r = await act('contacts.create', { ...v, methods } as ActionInput<'contacts.create'>);
           onClose(r.id);
         }
+      }}
+    />
+  );
+}
+function TagsForm({ contact, onClose }: { contact: Contact; onClose: () => void }) {
+  const act = useAct(),
+    me = useMe(),
+    tags = useAction('contacts.list_tags', {}).data,
+    [chosen, setChosen] = useState<string[]>(contact.tags),
+    [label, setLabel] = useState(''),
+    [error, setError] = useState<unknown>(null);
+  const keeps = me.access.shared_contacts === 'all';
+  const add = async () => {
+    const name = label.trim();
+    if (!name) return;
+    const key =
+      name
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'tag';
+    try {
+      await act('contacts.save_tag', { key, label: name });
+      setChosen((c) => [...new Set([...c, key])]);
+      setLabel('');
+    } catch (e) {
+      setError(e);
+    }
+  };
+  return (
+    <Modal title="Tags" onClose={onClose} narrow>
+      <div className="stack">
+        {!tags ? (
+          <Loading />
+        ) : (
+          <div className="row wrap" role="group" aria-label="Tags">
+            {tags.map((t) => (
+              <label key={t.key} className="row chip">
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(t.key)}
+                  onChange={(e) => setChosen((c) => (e.target.checked ? [...c, t.key] : c.filter((k) => k !== t.key)))}
+                />
+                {t.label}
+              </label>
+            ))}
+          </div>
+        )}
+        {keeps && (
+          <div className="row">
+            <input
+              className="input grow"
+              aria-label="A new tag"
+              placeholder="A new tag"
+              maxLength={40}
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void add();
+                }
+              }}
+            />
+            <button type="button" className="btn" onClick={() => void add()}>
+              Add tag
+            </button>
+          </div>
+        )}
+        {error !== null && <Problem error={error} />}
+        <div className="dlg-foot">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() =>
+              void act('contacts.update', { id: contact.id, tags: chosen }).then(onClose, (e: unknown) => setError(e))
+            }
+          >
+            Save
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+function MethodForm({ contact, method, onClose }: { contact: Contact; method?: Method; onClose: () => void }) {
+  const act = useAct(),
+    go = useDo();
+  return (
+    <FormDialog
+      title={method ? 'Edit a way to reach them' : `A way to reach ${contact.displayName}`}
+      submit={method ? 'Save' : 'Add'}
+      onClose={onClose}
+      fields={[
+        { name: 'kind', label: 'Kind', type: 'select', half: true, options: METHOD_KINDS },
+        { name: 'label', label: 'Label', max: 40, half: true, placeholder: 'Mobile, Work, LinkedIn' },
+        { name: 'value', label: 'Number, address or handle', required: true, max: 500 },
+        { name: 'isPrimary', label: 'The one to use first', type: 'check' },
+        { name: 'notes', label: 'Notes', max: 1000 },
+      ]}
+      initial={method ?? { kind: 'phone', isPrimary: !contact.methods.length }}
+      intro={
+        method && (
+          <Remove
+            what="way to reach them"
+            onClick={() => void go('contacts.remove_method', { id: method.id }, 'Removed').then(onClose)}
+          />
+        )
+      }
+      onSubmit={(v) =>
+        method
+          ? act('contacts.update_method', { id: method.id, ...v })
+          : act('contacts.add_method', { contactId: contact.id, ...v } as ActionInput<'contacts.add_method'>)
+      }
+    />
+  );
+}
+function AddressForm({
+  contact,
+  address,
+  household,
+  onClose,
+}: {
+  contact: Contact;
+  address?: Address;
+  household?: boolean;
+  onClose: () => void;
+}) {
+  const act = useAct(),
+    go = useDo();
+  const forHousehold = address ? address.fromHousehold : !!household;
+  return (
+    <FormDialog
+      title={
+        address
+          ? 'Edit address'
+          : forHousehold
+            ? `Mailing address for ${contact.household?.name ?? 'the household'}`
+            : `Address for ${contact.displayName}`
+      }
+      submit={address ? 'Save' : 'Add address'}
+      onClose={onClose}
+      fields={[
+        { name: 'label', label: 'Label', max: 40, half: true, placeholder: 'Home, Work' },
+        { name: 'street', label: 'Street', max: 200 },
+        { name: 'extended', label: 'Apartment or suite', max: 200, half: true },
+        { name: 'poBox', label: 'PO box', max: 40, half: true },
+        { name: 'city', label: 'City', max: 100, half: true },
+        { name: 'region', label: 'State or province', max: 40, half: true, help: 'A US state is kept as SC, NY…' },
+        { name: 'postalCode', label: 'Postal code', max: 20, half: true },
+        { name: 'country', label: 'Country', max: 60, half: true, placeholder: 'US' },
+        { name: 'isPrimary', label: 'The main address', type: 'check' },
+        { name: 'isMailing', label: 'Send mail here', type: 'check' },
+        { name: 'notes', label: 'Notes', max: 1000 },
+      ]}
+      initial={address ?? { country: 'US', isPrimary: !contact.addresses.length, isMailing: forHousehold }}
+      intro={
+        address && (
+          <Remove
+            what="address"
+            onClick={() => void go('contacts.remove_address', { id: address.id }, 'Address removed').then(onClose)}
+          />
+        )
+      }
+      onSubmit={(values) => {
+        const v = { ...orNull(values, ['country']), formatted: '' };
+        return address
+          ? act('contacts.update_address', { id: address.id, ...v })
+          : act('contacts.add_address', {
+              ...(forHousehold ? { contactHouseholdId: contact.contactHouseholdId! } : { contactId: contact.id }),
+              ...v,
+            } as ActionInput<'contacts.add_address'>);
+      }}
+    />
+  );
+}
+function JobForm({ contact, job, onClose }: { contact: Contact; job?: Job; onClose: () => void }) {
+  const act = useAct(),
+    go = useDo(),
+    orgs = useAction('contacts.list', { kind: 'organization', limit: 200 }).data?.contacts;
+  if (!orgs) return null;
+  if (!orgs.length && !job)
+    return (
+      <Modal title="Add a job" onClose={onClose} narrow>
+        <p>First add the employer as a contact, as an organization. Then come back to add the job.</p>
+      </Modal>
+    );
+  return (
+    <FormDialog
+      title={job ? 'Edit job' : `A job for ${contact.displayName}`}
+      submit={job ? 'Save' : 'Add job'}
+      onClose={onClose}
+      fields={[
+        {
+          name: 'organizationId',
+          label: 'Organization',
+          type: 'select',
+          required: true,
+          options: orgs.filter((o) => o.id !== contact.id).map((o) => [o.id, o.displayName] as const),
+        },
+        { name: 'jobTitle', label: 'Title', max: 120, half: true },
+        { name: 'department', label: 'Department', max: 120, half: true },
+        {
+          name: 'employmentType',
+          label: 'Kind of work',
+          type: 'select',
+          half: true,
+          options: [['', 'Not set'], ...EMPLOYMENT_TYPES],
+        },
+        { name: 'location', label: 'Where', max: 120, half: true },
+        { name: 'startedOn', label: 'Started', type: 'date', half: true },
+        { name: 'endedOn', label: 'Ended', type: 'date', half: true },
+        { name: 'isCurrent', label: 'Still there', type: 'check', when: (v) => !v['endedOn'] },
+        { name: 'sourceUrl', label: 'Where this came from', max: 2000, placeholder: 'https://' },
+        { name: 'description', label: 'What they do', type: 'textarea' },
+      ]}
+      initial={job ?? { isCurrent: true, organizationId: orgs[0]?.id }}
+      intro={
+        job && (
+          <Remove
+            what="job"
+            onClick={() => void go('contacts.remove_job', { id: job.id }, 'Job removed').then(onClose)}
+          />
+        )
+      }
+      onSubmit={(values) => {
+        const v = orNull(values, ['sourceUrl']);
+        if (v['endedOn']) v['isCurrent'] = false;
+        return job
+          ? act('contacts.update_job', { id: job.id, ...v })
+          : act('contacts.add_job', { contactId: contact.id, ...v } as ActionInput<'contacts.add_job'>);
+      }}
+    />
+  );
+}
+function NoteForm({ contact, note, onClose }: { contact: Contact; note?: Note; onClose: () => void }) {
+  const act = useAct(),
+    go = useDo(),
+    { today } = useMe();
+  return (
+    <FormDialog
+      title={note ? 'Edit note' : `A note about ${contact.displayName}`}
+      submit={note ? 'Save' : 'Add note'}
+      onClose={onClose}
+      fields={[
+        { name: 'noteType', label: 'Kind', type: 'select', half: true, options: NOTE_TYPES },
+        { name: 'notedOn', label: 'On', type: 'date', half: true, required: true },
+        { name: 'body', label: 'Note', type: 'textarea', required: true, max: 10_000 },
+        {
+          name: 'followUpOn',
+          label: 'Follow up on',
+          type: 'date',
+          half: true,
+          when: (v) => v['noteType'] === 'follow-up',
+        },
+        {
+          name: 'status',
+          label: 'Follow-up',
+          type: 'select',
+          half: true,
+          options: [
+            ['open', 'Still to do'],
+            ['closed', 'Done'],
+          ],
+          when: (v) => v['noteType'] === 'follow-up',
+        },
+      ]}
+      initial={note ?? { noteType: 'general', notedOn: today, status: 'open' }}
+      intro={
+        note && (
+          <Remove
+            what="note"
+            onClick={() => void go('contacts.remove_note', { id: note.id }, 'Note removed').then(onClose)}
+          />
+        )
+      }
+      onSubmit={(v) =>
+        note
+          ? act('contacts.update_note', { id: note.id, ...v })
+          : act('contacts.add_note', { contactId: contact.id, ...v } as ActionInput<'contacts.add_note'>)
+      }
+    />
+  );
+}
+function DocumentForm({ contact, doc, onClose }: { contact: Contact; doc?: Doc; onClose: () => void }) {
+  const act = useAct(),
+    go = useDo(),
+    me = useMe(),
+    files = useAction('documents.search', { search: '', limit: 200 }, me.access.documents !== 'none').data?.files ?? [];
+  return (
+    <FormDialog
+      title={doc ? 'Edit document' : `Attach a document to ${contact.displayName}`}
+      submit={doc ? 'Save' : 'Attach'}
+      onClose={onClose}
+      fields={[
+        { name: 'kind', label: 'Kind', type: 'select', half: true, options: DOCUMENT_KINDS },
+        { name: 'title', label: 'Title', max: 200, half: true },
+        {
+          name: 'documentId',
+          label: 'File from Documents',
+          type: 'select',
+          options: [['', 'None'], ...files.map((f) => [f.id, f.name] as const)],
+          help: 'Upload it under Files below, then choose it here.',
+        },
+        { name: 'sourceUrl', label: 'Or where it is online', max: 2000, placeholder: 'https://' },
+        { name: 'capturedOn', label: 'Dated', type: 'date', half: true },
+        { name: 'isPrimary', label: 'The main one', type: 'check' },
+        { name: 'notes', label: 'Notes', max: 1000 },
+      ]}
+      initial={doc ?? { kind: 'business-card' }}
+      intro={
+        doc && (
+          <Remove
+            what="document"
+            onClick={() => void go('contacts.detach_document', { id: doc.id }, 'Document taken off').then(onClose)}
+          />
+        )
+      }
+      onSubmit={(values) => {
+        const v = orNull(values, ['sourceUrl']);
+        return doc
+          ? act('contacts.update_document', { id: doc.id, ...v })
+          : act('contacts.attach_document', { contactId: contact.id, ...v } as ActionInput<'contacts.attach_document'>);
+      }}
+    />
+  );
+}
+function RelationshipForm({
+  contact,
+  relationship,
+  onClose,
+}: {
+  contact: Contact;
+  relationship?: Relationship;
+  onClose: () => void;
+}) {
+  const act = useAct(),
+    go = useDo(),
+    types = useAction('contacts.list_relationship_types', {}).data,
+    others = useAction('contacts.list', { limit: 200 }).data?.contacts;
+  if (!types || !others) return null;
+  return (
+    <FormDialog
+      title={relationship ? 'Edit relationship' : `How ${contact.displayName} is related`}
+      submit={relationship ? 'Save' : 'Add'}
+      onClose={onClose}
+      fields={[
+        ...(relationship
+          ? []
+          : ([
+              {
+                name: 'typeId',
+                label: `${contact.displayName} is the`,
+                type: 'select',
+                half: true,
+                options: types.map((t) => [t.id, t.label.toLowerCase()] as const),
+              },
+              {
+                name: 'toContactId',
+                label: 'Of',
+                type: 'select',
+                half: true,
+                required: true,
+                options: others.filter((o) => o.id !== contact.id).map((o) => [o.id, o.displayName] as const),
+              },
+            ] satisfies FieldSpec[])),
+        { name: 'startedOn', label: 'Since', type: 'date', half: true },
+        { name: 'endedOn', label: 'Until', type: 'date', half: true },
+        { name: 'notes', label: 'Notes', max: 1000 },
+      ]}
+      initial={relationship ?? { typeId: types[0]?.id }}
+      intro={
+        relationship && (
+          <Remove
+            what="relationship"
+            onClick={() => void go('contacts.unrelate', { id: relationship.id }, 'Removed').then(onClose)}
+          />
+        )
+      }
+      onSubmit={({ toContactId, ...v }) =>
+        relationship
+          ? act('contacts.update_relationship', { id: relationship.id, ...v })
+          : act('contacts.relate', {
+              fromContactId: contact.id,
+              toContactId,
+              ...v,
+            } as ActionInput<'contacts.relate'>)
+      }
+    />
+  );
+}
+function HouseholdForm({ contact, onClose }: { contact: Contact; onClose: () => void }) {
+  const act = useAct(),
+    go = useDo(),
+    h = contact.household,
+    households = useAction('contacts.list_households', {}).data ?? [];
+  return (
+    <FormDialog
+      title={h ? `Edit ${h.name}` : 'Household'}
+      submit="Save"
+      onClose={onClose}
+      fields={[
+        ...(h
+          ? []
+          : ([
+              {
+                name: 'join',
+                label: 'Join a household',
+                type: 'select',
+                options: [['', 'A new one'], ...households.map((x) => [x.id, x.name] as const)],
+              },
+            ] satisfies FieldSpec[])),
+        { name: 'name', label: 'Name', max: 120, placeholder: 'The Ruiz family', when: (v) => !v['join'] },
+        { name: 'sortName', label: 'Sort as', max: 120, placeholder: 'Ruiz', when: (v) => !v['join'] },
+        { name: 'cardList', label: 'Gets a holiday card', type: 'check', when: (v) => !v['join'] },
+      ]}
+      initial={h ? { name: h.name, cardList: h.cardList } : { join: '' }}
+      intro={
+        h && (
+          <button
+            type="button"
+            className="link danger"
+            onClick={() =>
+              void go('contacts.update', { id: contact.id, contactHouseholdId: null }, 'Left the household').then(
+                onClose,
+              )
+            }
+          >
+            <Trash2 aria-hidden />
+            Take {contact.displayName} out of it
+          </button>
+        )
+      }
+      onSubmit={async ({ join, name, sortName, cardList }) => {
+        if (h) return act('contacts.save_household', { id: h.id, name, sortName: sortName || null, cardList });
+        const hid =
+          join ||
+          (
+            await act('contacts.save_household', {
+              name: name || `The ${contact.lastName ?? contact.displayName} household`,
+              sortName: sortName || null,
+              cardList,
+            })
+          ).id;
+        return act('contacts.update', { id: contact.id, contactHouseholdId: hid });
+      }}
+    />
+  );
+}
+function MergeForm({ contact, onClose }: { contact: Contact; onClose: () => void }) {
+  const act = useAct(),
+    others = useAction('contacts.list', { kind: contact.kind as 'person' | 'organization', limit: 200 }).data?.contacts;
+  if (!others) return null;
+  return (
+    <FormDialog
+      title={`Merge a duplicate into ${contact.displayName}`}
+      submit="Merge"
+      onClose={onClose}
+      intro="Everything on the duplicate moves here: ways to reach them, addresses, jobs, notes, dates, relationships and links. The duplicate is kept as merged, pointing here."
+      fields={[
+        {
+          name: 'mergeId',
+          label: 'The duplicate',
+          type: 'select',
+          required: true,
+          options: others.filter((o) => o.id !== contact.id).map((o) => [o.id, o.displayName] as const),
+        },
+      ]}
+      initial={{}}
+      onSubmit={async ({ mergeId }) => {
+        await act('contacts.merge', { keepId: contact.id, mergeId });
+        toast('Merged');
       }}
     />
   );
@@ -100,6 +814,7 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
     me = useMe(),
     people = usePeople(),
     here = (id: string) => people.some((p) => p.id === id);
+  const kind = (v: Values) => (date?.kind ?? v['kind']) as string;
   const fields: FieldSpec[] = [
     ...(date
       ? []
@@ -108,30 +823,27 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
             name: 'kind',
             label: 'What is it',
             type: 'select',
-            options: [
-              ['birthday', 'Birthday'],
-              ['anniversary', 'Anniversary'],
-              ['custom', 'Another date'],
-            ],
+            options: Object.entries(DATE_KIND_NAME),
           } satisfies FieldSpec,
         ]),
-    { name: 'label', label: 'Name it', max: 80, required: true, when: (v) => (date?.kind ?? v['kind']) === 'custom' },
+    { name: 'label', label: 'Name it', max: 80, required: true, when: (v) => kind(v) === 'other' },
     { name: 'month', label: 'Month', type: 'select', options: MONTHS.map((m, i) => [String(i + 1), m]), half: true },
     { name: 'day', label: 'Day', type: 'number', required: true, half: true },
     { name: 'year', label: 'Year, if you know it', type: 'number', half: true },
+    { name: 'partnerName', label: 'With', max: 120, half: true, when: (v) => kind(v) === 'anniversary' },
+    { name: 'notify', label: 'Remind people, and show it on Home and the calendar', type: 'check' },
     {
-      name: 'partnerName',
-      label: 'With',
-      max: 120,
-      half: true,
-      when: (v) => (date?.kind ?? v['kind']) === 'anniversary',
+      name: 'dayOfNudge',
+      label: 'Remind me on the day, with a message ready to send',
+      type: 'check',
+      when: (v) => !!v['notify'],
     },
-    { name: 'dayOfNudge', label: 'Remind me on the day, with a message ready to send', type: 'check' },
     {
-      name: 'remindDaysBefore',
+      name: 'notifyDaysBefore',
       label: 'Also remind this many days before',
       type: 'number',
       help: 'Leave it empty for none.',
+      when: (v) => !!v['notify'],
     },
     ...(contact.visibility === 'everyone'
       ? [
@@ -140,16 +852,23 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
             label: 'Who to remind',
             type: 'people',
             help: 'Choose nobody to remind whoever added this contact.',
+            when: (v: Values) => !!v['notify'],
           } satisfies FieldSpec,
         ]
       : []),
-    { name: 'taskTitle', label: 'Make a task each year', max: 200, placeholder: 'Send a card' },
+    {
+      name: 'taskTitle',
+      label: 'Make a task each year',
+      max: 200,
+      placeholder: 'Send a card',
+      when: (v) => !!v['notify'],
+    },
     {
       name: 'taskLeadDays',
       label: 'Days before to add it',
       type: 'number',
       half: true,
-      when: (v) => !!v['taskTitle'],
+      when: (v) => !!v['notify'] && !!v['taskTitle'],
       required: true,
     },
     {
@@ -158,12 +877,17 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
       type: 'select',
       half: true,
       options: people.map((p) => [p.id, p.name]),
-      when: (v) => !!v['taskTitle'],
+      when: (v) => !!v['notify'] && !!v['taskTitle'],
     },
+    { name: 'notes', label: 'Notes', max: 1000 },
   ];
   return (
     <FormDialog
-      title={date ? `Edit ${date.kind === 'custom' ? date.label : date.kind}` : `Add a date for ${contact.name}`}
+      title={
+        date
+          ? `Edit ${date.kind === 'other' ? date.label : DATE_KIND_NAME[date.kind]?.toLowerCase()}`
+          : `Add a date for ${contact.displayName}`
+      }
       submit={date ? 'Save' : 'Add date'}
       onClose={onClose}
       fields={fields}
@@ -176,22 +900,19 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
               taskAssigneeId: date.taskAssigneeId && here(date.taskAssigneeId) ? date.taskAssigneeId : me.member.id,
             }
           : {
-              kind: contact.dates.some((d) => d.kind === 'birthday') ? 'custom' : 'birthday',
-              dayOfNudge: /^(family|friends?)$/i.test(contact.category),
+              kind: contact.dates.some((d) => d.kind === 'birthday') ? 'other' : 'birthday',
+              notify: true,
+              dayOfNudge: contact.tags.some((t) => t === 'family' || t === 'friends'),
               taskLeadDays: 10,
               taskAssigneeId: me.member.id,
             }
       }
       intro={
         date && (
-          <button
-            type="button"
-            className="link danger"
+          <Remove
+            what="date"
             onClick={() => void go('contacts.remove_date', { id: date.id }, 'Date removed').then(onClose)}
-          >
-            <Trash2 aria-hidden />
-            Remove this date
-          </button>
+          />
         )
       }
       onSubmit={({ month, taskTitle, ...v }) => {
@@ -382,50 +1103,51 @@ function Cropper({
 function DateCard({ d, edit }: { d: ContactDate; edit: (() => void) | undefined }) {
   const { today } = useMe(),
     people = usePeople(),
-    I = DATE_ICON[d.kind]!,
+    I = DATE_ICON[d.kind] ?? DATE_ICON['other']!,
     n = d.next;
   const about = [
     n?.turning
       ? d.kind === 'birthday'
         ? `Turns ${n.turning}`
-        : d.kind === 'anniversary'
+        : d.kind === 'anniversary' || d.kind === 'work-anniversary'
           ? `${ordinal(n.turning)} year`
           : plural(n.turning, 'year')
       : '',
     n && inDays(n.daysUntil),
     d.partnerName && `with ${d.partnerName}`,
-    d.year && (d.kind === 'birthday' ? `born ${d.year}` : `since ${d.year}`),
+    d.year && (d.kind === 'birthday' ? `born ${d.year}` : d.kind === 'death' ? `died ${d.year}` : `since ${d.year}`),
   ]
     .filter(Boolean)
     .join(' · ');
+  const title = d.kind === 'other' ? d.label : (DATE_KIND_NAME[d.kind] ?? d.kind);
   return (
     <div className="top">
       <Tile icon={I} tint="rose" />
       <div className="grow stack sm" style={{ gap: 4 }}>
         <div className="row between">
-          <span className="strong">
-            {d.kind === 'custom' ? d.label : d.kind === 'birthday' ? 'Birthday' : 'Anniversary'}
-          </span>
+          <span className="strong">{title}</span>
           <span>{n ? shortDate(n.on, today) : ''}</span>
         </div>
         <span className="meta">{about}</span>
-        {d.dayOfNudge && (
+        {!d.notify && <span className="row small">No reminders</span>}
+        {d.notify && d.dayOfNudge && (
           <span className="row small">
             <Bell aria-hidden style={{ width: 16 }} />A nudge on the day, with a message
           </span>
         )}
-        {d.remindDaysBefore !== null && d.remindDaysBefore > 0 && (
+        {d.notify && d.notifyDaysBefore !== null && d.notifyDaysBefore > 0 && (
           <span className="row small">
-            <Bell aria-hidden style={{ width: 16 }} />A reminder {plural(d.remindDaysBefore, 'day')} before
+            <Bell aria-hidden style={{ width: 16 }} />A reminder {plural(d.notifyDaysBefore, 'day')} before
           </span>
         )}
-        {d.taskTitle && (
+        {d.notify && d.taskTitle && (
           <span className="row small">
             <ListTodo aria-hidden style={{ width: 16 }} />
             {plural(d.taskLeadDays ?? 0, 'day')} before: “{d.taskTitle}” for{' '}
             {people.find((p) => p.id === d.taskAssigneeId)?.name ?? 'whoever added this'}
           </span>
         )}
+        {d.notes && <span className="small">{d.notes}</span>}
         {d.wished.length > 0 && (
           <span className="row small success">
             <Check aria-hidden style={{ width: 16 }} />
@@ -438,18 +1160,34 @@ function DateCard({ d, edit }: { d: ContactDate; edit: (() => void) | undefined 
         )}
       </div>
       {edit && (
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={`Edit ${d.kind === 'custom' ? d.label : d.kind}`}
-          onClick={edit}
-        >
+        <button type="button" className="icon-btn" aria-label={`Edit ${title}`} onClick={edit}>
           <Pencil aria-hidden />
         </button>
       )}
     </div>
   );
 }
+type Open =
+  | 'edit'
+  | 'delete'
+  | 'date'
+  | 'tags'
+  | 'method'
+  | 'address'
+  | 'householdAddress'
+  | 'job'
+  | 'note'
+  | 'document'
+  | 'relationship'
+  | 'household'
+  | 'merge'
+  | { date: ContactDate }
+  | { method: Method }
+  | { address: Address }
+  | { job: Job }
+  | { note: Note }
+  | { document: Doc }
+  | { relationship: Relationship };
 function ContactPanel({ id }: { id: string }) {
   const { data: c, error } = useAction('contacts.get', { id }),
     me = useMe(),
@@ -458,7 +1196,7 @@ function ContactPanel({ id }: { id: string }) {
     nav = useNavigate(),
     file = useRef<HTMLInputElement>(null),
     [picked, setPicked] = useState<File | null>(null),
-    [open, setOpen] = useState<'edit' | 'delete' | 'date' | ContactDate | null>(null);
+    [open, setOpen] = useState<Open | null>(null);
   if (!c || c.id !== id)
     return error ? (
       <div className="stack">
@@ -468,33 +1206,81 @@ function ContactPanel({ id }: { id: string }) {
     ) : (
       <Loading />
     );
-  const can = c.visibility === 'everyone' ? me.access.shared_contacts === 'all' : true,
+  const can = (c.visibility === 'everyone' ? me.access.shared_contacts === 'all' : true) && c.status !== 'merged',
+    keepsLists = me.access.shared_contacts === 'all',
+    close = () => setOpen(null),
+    edit = (o: Open) => (can ? () => setOpen(o) : undefined),
+    primary = (kind: string) => c.methods.find((m) => m.kind === kind),
+    phone = primary('phone'),
+    email = primary('email'),
+    current = c.jobs.find((j) => j.isCurrent),
     links = [
       ...c.trips.map((x) => ({ type: 'trip', ...x })),
       ...c.projects.map((x) => ({ type: 'project', ...x })),
       ...c.purchases.map((x) => ({ type: 'purchase', ...x })),
     ];
+  const subtitle = [
+    c.kind === 'organization' ? 'Organization' : '',
+    current ? [current.jobTitle, current.organizationName].filter(Boolean).join(' at ') : '',
+    c.nickname ? `Goes by ${c.nickname}` : '',
+    c.status === 'archived' ? 'Archived' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const fullName = [c.prefix, c.firstName, c.middleName, c.lastName, c.suffix].filter(Boolean).join(' ');
   return (
     <div className="stack">
       <Back to="/contacts">Contacts</Back>
-      <section className="card clip" aria-label={c.name}>
+      {c.status === 'merged' && (
+        <p className="card pad row">
+          <GitMerge aria-hidden />
+          <span>
+            This contact was merged into{' '}
+            {c.mergedInto ? <Link to={`/contacts/${c.mergedInto.id}`}>{c.mergedInto.displayName}</Link> : 'another'}.
+          </span>
+        </p>
+      )}
+      <section className="card clip" aria-label={c.displayName}>
         <div className="stack" style={{ padding: 20 }}>
           <div className="row" style={{ gap: 16 }}>
-            <Avatar key={c.updatedAt} name={c.name} photo={c.hasPhoto && c.id} size="lg" />
-            <div>
-              <h2>{c.name}</h2>
-              <p className="meta">{[c.category, c.detail].filter(Boolean).join(' · ')}</p>
+            <Avatar key={c.updatedAt.toString()} name={c.displayName} photo={c.hasPhoto && c.id} size="lg" />
+            <div className="grow">
+              <h2>{c.displayName}</h2>
+              {subtitle && <p className="meta">{subtitle}</p>}
             </div>
+            {can && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-pressed={c.isFavorite}
+                aria-label={c.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                onClick={() => void go('contacts.update', { id, isFavorite: !c.isFavorite })}
+              >
+                <Star aria-hidden fill={c.isFavorite ? 'currentColor' : 'none'} />
+              </button>
+            )}
           </div>
           <div className="row wrap">
-            {c.phones[0] && (
-              <a className="btn" href={`tel:${c.phones[0]}`}>
+            {c.tags.map((t) => (
+              <Badge key={t} icon={Tag}>
+                {t.replaceAll('-', ' ')}
+              </Badge>
+            ))}
+            {can && (
+              <button type="button" className="link" onClick={() => setOpen('tags')}>
+                {c.tags.length ? 'Change tags' : 'Add tags'}
+              </button>
+            )}
+          </div>
+          <div className="row wrap">
+            {phone && (
+              <a className="btn" href={`tel:${phone.valueNormalized}`}>
                 <Phone aria-hidden />
                 Call
               </a>
             )}
-            {c.emails[0] && (
-              <a className="btn" href={`mailto:${c.emails[0]}`}>
+            {email && (
+              <a className="btn" href={`mailto:${email.valueNormalized}`}>
                 <Mail aria-hidden />
                 Email
               </a>
@@ -536,26 +1322,20 @@ function ContactPanel({ id }: { id: string }) {
           </div>
         </div>
         <dl className="kv lines">
-          {c.phones.map((p) => (
-            <div key={p}>
-              <dt>Phone</dt>
-              <dd>
-                <a href={`tel:${p}`}>{p}</a>
-              </dd>
-            </div>
-          ))}
-          {c.emails.map((e) => (
-            <div key={e}>
-              <dt>Email</dt>
-              <dd>
-                <a href={`mailto:${e}`}>{e}</a>
-              </dd>
-            </div>
-          ))}
-          {c.address && (
+          {fullName && fullName !== c.displayName && (
             <div>
-              <dt>Address</dt>
-              <dd>{c.address}</dd>
+              <dt>Full name</dt>
+              <dd>{fullName}</dd>
+            </div>
+          )}
+          {c.member && (
+            <div>
+              <dt>In the family</dt>
+              <dd>
+                <ItemLink type="person" id={c.member.id}>
+                  {c.member.name}
+                </ItemLink>
+              </dd>
             </div>
           )}
           <div>
@@ -581,7 +1361,8 @@ function ContactPanel({ id }: { id: string }) {
             <p style={{ padding: 20, whiteSpace: 'pre-wrap' }}>{c.notes}</p>
           </>
         )}
-        <hr className="hr" />
+      </section>
+      <section className="card clip" aria-label="Important dates">
         <div style={{ padding: '20px 0 0' }}>
           <h3 className="overline" style={{ padding: '0 20px' }}>
             Important dates
@@ -589,7 +1370,7 @@ function ContactPanel({ id }: { id: string }) {
           {c.dates.length > 0 && (
             <div className="list">
               {c.dates.map((d) => (
-                <DateCard key={d.id} d={d} edit={can ? () => setOpen(d) : undefined} />
+                <DateCard key={d.id} d={d} edit={edit({ date: d })} />
               ))}
             </div>
           )}
@@ -605,7 +1386,188 @@ function ContactPanel({ id }: { id: string }) {
           </div>
         </div>
       </section>
-      <LinkedTasks tasks={c.tasks} link={{ type: 'contact', id }} name={c.name} />
+      <Part title="Ways to reach" icon={Phone} onAdd={edit('method')} add="Add" empty={!c.methods.length}>
+        {c.methods.map((m) => {
+          const href = hrefOf(m);
+          return (
+            <Line
+              key={m.id}
+              icon={METHOD_ICON[m.kind] ?? Link2}
+              label={m.value}
+              title={
+                href ? (
+                  <a href={href} {...(href.startsWith('http') ? { target: '_blank', rel: 'noreferrer noopener' } : {})}>
+                    {m.value}
+                  </a>
+                ) : (
+                  m.value
+                )
+              }
+              meta={[m.label || nameOf(METHOD_KINDS, m.kind), m.isPrimary ? 'First choice' : '', m.notes]
+                .filter(Boolean)
+                .join(' · ')}
+              edit={edit({ method: m })}
+            />
+          );
+        })}
+      </Part>
+      <Part title="Addresses" icon={MapPin} onAdd={edit('address')} add="Add" empty={!c.addresses.length}>
+        {c.addresses.map((a) => (
+          <Line
+            key={a.id}
+            icon={a.fromHousehold ? Home : MapPin}
+            label="address"
+            title={<span style={{ whiteSpace: 'pre-line' }}>{a.formatted || 'No address yet'}</span>}
+            meta={[
+              a.fromHousehold ? `${c.household?.name ?? 'Household'}` : a.label,
+              a.isPrimary ? 'Main' : '',
+              a.isMailing ? 'Mail goes here' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            edit={a.fromHousehold ? (keepsLists ? () => setOpen({ address: a }) : undefined) : edit({ address: a })}
+          />
+        ))}
+      </Part>
+      <Part
+        title={c.kind === 'organization' ? 'People who work here' : 'Work'}
+        icon={c.kind === 'organization' ? Building2 : Briefcase}
+        onAdd={c.kind === 'person' ? edit('job') : undefined}
+        add="Add a job"
+        empty={!c.jobs.length && !c.employees.length}
+      >
+        {c.jobs.map((j) => (
+          <Line
+            key={j.id}
+            icon={Briefcase}
+            label={`job at ${j.organizationName}`}
+            title={
+              <>
+                {j.jobTitle ? `${j.jobTitle} at ` : ''}
+                <Link to={`/contacts/${j.organizationId}`}>{j.organizationName}</Link>
+              </>
+            }
+            meta={[
+              j.isCurrent ? 'Now' : 'Before',
+              yearsOf(j.startedOn, j.endedOn),
+              j.department,
+              nameOf(EMPLOYMENT_TYPES, j.employmentType),
+              j.source === 'google-contacts' ? 'Unconfirmed, from an import' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            edit={edit({ job: j })}
+          >
+            {j.description && <span className="small">{j.description}</span>}
+          </Line>
+        ))}
+        {c.employees.map((e) => (
+          <ItemRow
+            key={e.id}
+            type="contact"
+            id={e.contactId}
+            title={e.contactName}
+            meta={[e.jobTitle, e.isCurrent ? '' : 'Before'].filter(Boolean).join(' · ')}
+          />
+        ))}
+      </Part>
+      <Part
+        title="Household"
+        icon={Home}
+        onAdd={can && keepsLists ? () => setOpen('household') : undefined}
+        add={c.household ? 'Edit' : 'Set'}
+        empty={!c.household}
+      >
+        {c.household && (
+          <Line
+            icon={Home}
+            label="household"
+            title={c.household.name}
+            meta={[
+              c.household.members.length
+                ? `With ${c.household.members.map((m) => m.displayName).join(', ')}`
+                : 'Just them',
+              c.household.cardList ? 'Gets a holiday card' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          >
+            {keepsLists && !c.addresses.some((a) => a.fromHousehold) && (
+              <button type="button" className="link" onClick={() => setOpen('householdAddress')}>
+                <Plus aria-hidden />
+                Add the household’s mailing address
+              </button>
+            )}
+          </Line>
+        )}
+      </Part>
+      <Part title="Relationships" icon={Users} onAdd={edit('relationship')} add="Add" empty={!c.relationships.length}>
+        {c.relationships.map((r) => (
+          <Line
+            key={`${r.id}:${r.derived}`}
+            icon={Users}
+            label={`relationship with ${r.contactName}`}
+            title={
+              <>
+                {r.label} <Link to={`/contacts/${r.contactId}`}>{r.contactName}</Link>
+              </>
+            }
+            meta={[yearsOf(r.startedOn, r.endedOn), r.notes].filter(Boolean).join(' · ')}
+            // A relationship is changed from the contact it was recorded on.
+            edit={r.derived ? undefined : edit({ relationship: r })}
+          />
+        ))}
+      </Part>
+      <Part title="Notes" icon={StickyNote} onAdd={edit('note')} add="Add a note" empty={!c.notesLog.length}>
+        {c.notesLog.map((n) => (
+          <Line
+            key={n.id}
+            label="note"
+            title={<span style={{ whiteSpace: 'pre-wrap', fontWeight: 'normal' }}>{n.body}</span>}
+            meta={[
+              shortDate(n.notedOn, me.today),
+              nameOf(NOTE_TYPES, n.noteType),
+              n.noteType === 'follow-up'
+                ? n.status === 'closed'
+                  ? 'Done'
+                  : n.followUpOn
+                    ? `Follow up ${dueIn(n.followUpOn, 0, me.today)}`
+                    : 'To follow up'
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            edit={edit({ note: n })}
+          />
+        ))}
+      </Part>
+      <Part title="Documents" icon={FileText} onAdd={edit('document')} add="Attach" empty={!c.documents.length}>
+        {c.documents.map((d) => (
+          <Line
+            key={d.id}
+            icon={FileText}
+            label={d.title || d.documentName || 'document'}
+            title={
+              d.documentId ? (
+                <a href={fileHref(d.documentId)} target="_blank" rel="noreferrer noopener">
+                  {d.title || d.documentName}
+                </a>
+              ) : d.sourceUrl ? (
+                <a href={d.sourceUrl} target="_blank" rel="noreferrer noopener">
+                  {d.title || d.sourceUrl}
+                </a>
+              ) : (
+                d.title
+              )
+            }
+            meta={[nameOf(DOCUMENT_KINDS, d.kind), d.capturedOn && shortDate(d.capturedOn, me.today), d.notes]
+              .filter(Boolean)
+              .join(' · ')}
+            edit={edit({ document: d })}
+          />
+        ))}
+      </Part>
+      <LinkedTasks tasks={c.tasks} link={{ type: 'contact', id }} name={c.displayName} />
       {links.length > 0 && (
         <section className="card">
           <h2 style={{ padding: '14px 20px' }}>Linked to</h2>
@@ -617,16 +1579,42 @@ function ContactPanel({ id }: { id: string }) {
           </div>
         </section>
       )}
-      <ItemFiles of={{ type: 'contact', id }} folder={c.folder} root="Contacts" hint="Drop files about this person" />
+      <ItemFiles of={{ type: 'contact', id }} folder={c.folder} root="Contacts" hint="Drop files about this contact" />
       {can && (
-        <button type="button" className="link danger" onClick={() => setOpen('delete')}>
-          <Trash2 aria-hidden />
-          Delete contact
-        </button>
+        <div className="row wrap between">
+          <button type="button" className="link" onClick={() => setOpen('merge')}>
+            <GitMerge aria-hidden />
+            Merge a duplicate into this
+          </button>
+          <button type="button" className="link danger" onClick={() => setOpen('delete')}>
+            <Trash2 aria-hidden />
+            Delete contact
+          </button>
+        </div>
       )}
-      {open === 'edit' && <ContactForm id={id} initial={c} onClose={() => setOpen(null)} />}
-      {open === 'date' && <DateForm contact={c} onClose={() => setOpen(null)} />}
-      {open && typeof open === 'object' && <DateForm contact={c} date={open} onClose={() => setOpen(null)} />}
+      {open === 'edit' && <ContactForm id={id} initial={c} onClose={close} />}
+      {open === 'tags' && <TagsForm contact={c} onClose={close} />}
+      {open === 'method' && <MethodForm contact={c} onClose={close} />}
+      {open === 'address' && <AddressForm contact={c} onClose={close} />}
+      {open === 'householdAddress' && <AddressForm contact={c} household onClose={close} />}
+      {open === 'job' && <JobForm contact={c} onClose={close} />}
+      {open === 'note' && <NoteForm contact={c} onClose={close} />}
+      {open === 'document' && <DocumentForm contact={c} onClose={close} />}
+      {open === 'relationship' && <RelationshipForm contact={c} onClose={close} />}
+      {open === 'household' && <HouseholdForm contact={c} onClose={close} />}
+      {open === 'merge' && <MergeForm contact={c} onClose={close} />}
+      {open === 'date' && <DateForm contact={c} onClose={close} />}
+      {open && typeof open === 'object' && (
+        <>
+          {'date' in open && <DateForm contact={c} date={open.date} onClose={close} />}
+          {'method' in open && <MethodForm contact={c} method={open.method} onClose={close} />}
+          {'address' in open && <AddressForm contact={c} address={open.address} onClose={close} />}
+          {'job' in open && <JobForm contact={c} job={open.job} onClose={close} />}
+          {'note' in open && <NoteForm contact={c} note={open.note} onClose={close} />}
+          {'document' in open && <DocumentForm contact={c} doc={open.document} onClose={close} />}
+          {'relationship' in open && <RelationshipForm contact={c} relationship={open.relationship} onClose={close} />}
+        </>
+      )}
       {picked && (
         <PhotoCrop
           key={`${picked.name}:${picked.lastModified}:${picked.size}`}
@@ -649,15 +1637,15 @@ function ContactPanel({ id }: { id: string }) {
       {open === 'delete' && (
         <Confirm
           files={!!c.folder}
-          title={`Delete ${c.name}`}
+          title={`Delete ${c.displayName}`}
           action="Delete"
-          onClose={() => setOpen(null)}
+          onClose={close}
           onConfirm={async (files) => {
             await nav('/contacts');
             await go('contacts.delete', { id, files }, 'Contact deleted');
           }}
         >
-          Their dates go too. Their tasks stay on your lists.
+          Their dates, notes and ways to reach them go too. Their tasks stay on your lists.
         </Confirm>
       )}
     </div>
@@ -668,19 +1656,30 @@ export default function Contacts() {
     me = useMe(),
     nav = useNavigate(),
     [view, setView] = useState<'all' | 'shared' | 'private'>('all'),
-    [category, setCategory] = useState(''),
+    [tag, setTag] = useState(''),
+    [kind, setKind] = useState<'' | 'person' | 'organization'>(''),
+    [favorites, setFavorites] = useState(false),
+    [archived, setArchived] = useState(false),
     [q, setQ] = useState(''),
     search = useSettled(q.trim()),
     [adding, setAdding] = useState(false);
   const { pages, error, more } = useActionPages(
       'contacts.list',
-      { view, ...(category ? { category } : {}), ...(search ? { search } : {}) },
+      {
+        view,
+        favorites,
+        status: archived ? 'archived' : 'active',
+        ...(tag ? { tag } : {}),
+        ...(kind ? { kind } : {}),
+        ...(search ? { search } : {}),
+      },
       (p) => p.contacts.length,
     ),
     data = pages?.[0],
     contacts = pages?.flatMap((p) => p.contacts) ?? [],
     soon = useAction('dates.upcoming', { days: 60 }).data?.slice(0, 3) ?? [];
   const canAdd = me.access.shared_contacts === 'all' || me.access.private_contacts === 'own';
+  const filtered = !!(search || tag || kind || favorites || archived || view !== 'all');
   return (
     <>
       <PageHead title="Contacts" sub={data ? plural(data.total, 'contact') : ' '}>
@@ -725,19 +1724,34 @@ export default function Contacts() {
                   ['private', 'Private'],
                 ]}
               />
-              {(data?.categories.length ?? 0) > 0 && (
-                <select
-                  className="input slim"
-                  aria-label="Category"
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                >
-                  <option value="">Any category</option>
-                  {data!.categories.map((c) => (
-                    <option key={c}>{c}</option>
+              <select
+                className="input slim"
+                aria-label="People or organizations"
+                value={kind}
+                onChange={(e) => setKind(e.target.value as typeof kind)}
+              >
+                <option value="">People and organizations</option>
+                <option value="person">People</option>
+                <option value="organization">Organizations</option>
+              </select>
+              {(data?.tags.length ?? 0) > 0 && (
+                <select className="input slim" aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value)}>
+                  <option value="">Any tag</option>
+                  {data!.tags.map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {t.label}
+                    </option>
                   ))}
                 </select>
               )}
+              <label className="row small">
+                <input type="checkbox" checked={favorites} onChange={(e) => setFavorites(e.target.checked)} />
+                Favorites
+              </label>
+              <label className="row small">
+                <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
+                Archived
+              </label>
             </div>
             <SearchBox label="Search contacts" value={q} onChange={setQ} />
             <p className="row meta">
@@ -758,19 +1772,29 @@ export default function Contacts() {
                         aria-current={c.id === id ? 'true' : undefined}
                         style={c.id === id ? { background: 'var(--sunken)' } : {}}
                       >
-                        <Avatar name={c.name} photo={c.hasPhoto && c.id} size="md" />
-                        <span className="grow">
-                          <span className="title">{c.name}</span>
-                          <span className="meta">{[c.category, c.phones[0]].filter(Boolean).join(' · ')}</span>
+                        <Avatar name={c.displayName} photo={c.hasPhoto && c.id} size="md" />
+                        <span className="grow" style={{ minWidth: 0 }}>
+                          <span className="title row">
+                            {c.displayName}
+                            {c.isFavorite && <Star aria-label="Favorite" style={{ width: 14 }} fill="currentColor" />}
+                          </span>
+                          <span className="meta">
+                            {[
+                              c.kind === 'organization' ? 'Organization' : '',
+                              c.jobTitle && c.employer ? `${c.jobTitle} at ${c.employer}` : (c.employer ?? ''),
+                              c.phone ?? c.email ?? '',
+                              c.city ?? '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
                         </span>
                         <span style={{ textAlign: 'right' }} className="meta">
                           {c.nextDate && (
                             <span style={{ display: 'block' }}>
-                              {c.nextDate.kind === 'custom'
+                              {c.nextDate.kind === 'other'
                                 ? c.nextDate.label
-                                : c.nextDate.kind === 'birthday'
-                                  ? 'Birthday'
-                                  : 'Anniversary'}{' '}
+                                : (DATE_KIND_NAME[c.nextDate.kind] ?? c.nextDate.kind)}{' '}
                               {shortDate(c.nextDate.on, me.today)}
                             </span>
                           )}
@@ -785,11 +1809,8 @@ export default function Contacts() {
                     ))}
                   </div>
                 ) : (
-                  <Empty
-                    icon={Users}
-                    title={search || category || view !== 'all' ? 'No contacts match' : 'No contacts yet'}
-                  >
-                    Family, friends, the dentist, the plumber.
+                  <Empty icon={Users} title={filtered ? 'No contacts match' : 'No contacts yet'}>
+                    Family, friends, the dentist, the plumber, and the places they work.
                   </Empty>
                 )}
               </div>
