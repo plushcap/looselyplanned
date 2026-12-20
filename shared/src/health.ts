@@ -23,25 +23,23 @@ export const BIOMARKER_CATEGORIES = {
   vitals: 'Vitals',
   other: 'Other',
 } as const;
-export type BiomarkerCategory = keyof typeof BIOMARKER_CATEGORIES;
-export const BIOMARKER_DOMAINS = [
-  'blood',
-  'urine',
-  'saliva',
-  'stool',
-  'vital_sign',
-  'body_composition',
-  'fitness',
-  'imaging',
-  'genetic',
-  'other',
-] as const;
+export const BIOMARKER_DOMAINS = {
+  blood: 'Blood',
+  urine: 'Urine',
+  vital_sign: 'Vital sign',
+  body_composition: 'Body composition',
+  fitness: 'Fitness',
+  saliva: 'Saliva',
+  stool: 'Stool',
+  imaging: 'Imaging',
+  genetic: 'Genetic',
+  other: 'Other',
+} as const;
 export const DIRECTIONS = {
   in_range: 'In a range',
   lower_is_better: 'Lower is better',
   higher_is_better: 'Higher is better',
 } as const;
-export type Direction = keyof typeof DIRECTIONS;
 
 export const PROVIDER_KINDS = {
   performing_lab: 'Lab',

@@ -1,8 +1,10 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import {
   BIOMARKER_CATEGORIES,
+  BIOMARKER_DOMAINS,
   CONDITION_STATUSES,
   COURSE_STATUSES,
+  DIRECTIONS,
   HEALTH_DOCUMENT_TYPES,
   MEDICATION_KINDS,
   NOTE_STATUSES,
@@ -29,9 +31,10 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
-import { errorText, queryClient, send, useAct, useAction, useMe } from '../lib/api.ts';
+import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
 import {
+  Back,
   Badge,
   Confirm,
   Empty,
@@ -43,13 +46,16 @@ import {
   SectionHead,
   Segmented,
   Tile,
-  toast,
   type FieldSpec,
   type Tint,
   type Values,
 } from '../ui.tsx';
 
 type Result = ActionOutput<'health.get_test'>['results'][number];
+/** A stored value's label, or the value itself when the list has none for it. */
+const label = (o: Record<string, string>, v: string): string => o[v] ?? v;
+/** A Health page for one person. */
+const healthPath = (tab: string, memberId: string) => `/wellness/${tab}?p=${memberId}`;
 const opts = (o: Record<string, string>) => Object.entries(o) as [string, string][];
 const VISIBILITY: [string, string][] = [
   ['person_and_adults', 'The person and the adults'],
@@ -129,7 +135,7 @@ export default function Health() {
   const person = people.find((p) => p.id === memberId);
   const link = (t: string) => `/wellness${t ? `/${t}` : ''}${params.get('p') ? `?p=${params.get('p')}` : ''}`;
   return (
-    <div className="stack lg">
+    <div className="stack lg health">
       <PageHead title="Health" sub={person && memberId !== me.member.id ? `${person.name}’s records` : 'Your records'}>
         {people.length > 1 && (
           <Segmented
@@ -140,7 +146,7 @@ export default function Health() {
           />
         )}
       </PageHead>
-      <nav className="row wrap subnav" aria-label="Health">
+      <nav className="row wrap" aria-label="Health">
         {TABS.map(([t, name]) => (
           <Link key={t} className="filter" aria-current={tab === t ? 'page' : undefined} to={link(t)}>
             {name}
@@ -172,7 +178,7 @@ function Overview({ memberId, link }: { memberId: string; link: (t: string) => s
         <Stat label="In range" value={s.counts.inRange} />
         <Stat label="Out of range" value={s.counts.outOfRange} tint="rose" />
       </div>
-      <div className="two-col">
+      <div className="split even">
         <section className="card stack">
           <div className="pad-x">
             <SectionHead title="Out of range" sub="Each marker’s latest result" />
@@ -180,11 +186,7 @@ function Overview({ memberId, link }: { memberId: string; link: (t: string) => s
           {s.outOfRange.length ? (
             <div className="list flush">
               {s.outOfRange.map((r) => (
-                <Link
-                  key={r.id}
-                  className="item"
-                  to={`${link('results').replace('/results', `/results/${r.biomarkerKey}`)}`}
-                >
+                <Link key={r.id} className="item" to={link(`results/${r.biomarkerKey}`)}>
                   <Tile icon={Activity} tint="rose" />
                   <span className="grow">
                     <span className="title">{r.biomarkerName}</span>
@@ -270,7 +272,7 @@ function Overview({ memberId, link }: { memberId: string; link: (t: string) => s
           <dl className="facts-grid">
             {s.conditions.map((c) => (
               <div key={c.id}>
-                <dt>{CONDITION_STATUSES[c.status as keyof typeof CONDITION_STATUSES] ?? c.status}</dt>
+                <dt>{label(CONDITION_STATUSES, c.status)}</dt>
                 <dd>{c.name}</dd>
               </div>
             ))}
@@ -321,14 +323,18 @@ function Results({ memberId, can, link }: { memberId: string; can: boolean; link
     [open, setOpen] = useState<'draw' | 'marker' | null>(null),
     act = useAct(),
     nav = useNavigate();
-  const markers = useAction('health.list_biomarkers', {
-      memberId,
-      measuredOnly: all === 'measured',
-      ...(q ? { search: q } : {}),
-    }),
+  // The whole catalogue once; searching and the Measured/All choice filter it here, with no request a keystroke.
+  const markers = useAction('health.list_biomarkers', { memberId }),
     tests = useAction('health.list_tests', { memberId });
-  const groups = new Map<string, NonNullable<typeof markers.data>>();
-  for (const m of markers.data ?? []) groups.set(m.category, [...(groups.get(m.category) ?? []), m]);
+  const needle = q.trim().toLowerCase();
+  const groups = Map.groupBy(
+    (markers.data ?? []).filter(
+      (m) =>
+        (all === 'all' || m.latest) &&
+        (!needle || [m.name, m.key, m.shortCode ?? ''].some((v) => v.toLowerCase().includes(needle))),
+    ),
+    (m) => m.category,
+  );
   return (
     <div className="stack lg">
       <section className="stack">
@@ -403,9 +409,7 @@ function Results({ memberId, can, link }: { memberId: string; can: boolean; link
         ) : (
           [...groups].map(([cat, list]) => (
             <section key={cat} className="card clip">
-              <h3 className="pad-x card-title">
-                {BIOMARKER_CATEGORIES[cat as keyof typeof BIOMARKER_CATEGORIES] ?? cat}
-              </h3>
+              <h3 className="pad-x card-title">{label(BIOMARKER_CATEGORIES, cat)}</h3>
               <div className="table-wrap">
                 <table className="adapt">
                   <thead>
@@ -490,27 +494,12 @@ function MarkerForm({ onClose, edit }: { onClose: () => void; edit?: Values }) {
         half('category', 'Group', { type: 'select', options: opts(BIOMARKER_CATEGORIES) }),
         half('domain', 'Measured in', {
           type: 'select',
-          options: [
-            ['blood', 'Blood'],
-            ['urine', 'Urine'],
-            ['vital_sign', 'Vital sign'],
-            ['body_composition', 'Body composition'],
-            ['fitness', 'Fitness'],
-            ['saliva', 'Saliva'],
-            ['stool', 'Stool'],
-            ['imaging', 'Imaging'],
-            ['genetic', 'Genetic'],
-            ['other', 'Other'],
-          ],
+          options: opts(BIOMARKER_DOMAINS),
         }),
         half('canonicalUnit', 'Unit', { max: 40 }),
         half('direction', 'Better is', {
           type: 'select',
-          options: [
-            ['in_range', 'In a range'],
-            ['lower_is_better', 'Lower'],
-            ['higher_is_better', 'Higher'],
-          ],
+          options: opts(DIRECTIONS),
         }),
         decimal('defaultOptimalLow', 'Optimal from'),
         decimal('defaultOptimalHigh', 'Optimal to'),
@@ -533,6 +522,7 @@ function MarkerForm({ onClose, edit }: { onClose: () => void; edit?: Values }) {
 function Marker({ memberId, id, can }: { memberId: string; id: string; can: boolean }) {
   const me = useMe(),
     act = useAct(),
+    run = useDo(),
     { data: g, error } = useAction('health.get_biomarker', { memberId, key: id }),
     [open, setOpen] = useState<'target' | 'edit' | 'note' | null>(null),
     colors = useChartColors();
@@ -563,16 +553,10 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
     <div className="stack lg">
       <div className="page-head">
         <div>
-          <Link className="back" to={`/wellness/results?p=${memberId}`}>
-            Results
-          </Link>
-          <h2 className="big-h2">{b.name}</h2>
+          <Back to={healthPath('results', memberId)}>Results</Back>
+          <h2>{b.name}</h2>
           <p className="meta">
-            {[
-              BIOMARKER_CATEGORIES[b.category as keyof typeof BIOMARKER_CATEGORIES],
-              unit,
-              b.loincCode && `LOINC ${b.loincCode}`,
-            ]
+            {[label(BIOMARKER_CATEGORIES, b.category), unit, b.loincCode && `LOINC ${b.loincCode}`]
               .filter(Boolean)
               .join(' · ')}
           </p>
@@ -688,11 +672,7 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
                     type="button"
                     className="icon-btn"
                     aria-label="Delete target"
-                    onClick={() =>
-                      void act('health.delete_target', { id: t.id }).catch((e: unknown) =>
-                        toast(errorText(e), { bad: true }),
-                      )
-                    }
+                    onClick={() => void run('health.delete_target', { id: t.id }, 'Target deleted')}
                   >
                     <Trash2 aria-hidden />
                   </button>
@@ -753,23 +733,20 @@ function Draw({ id, can }: { id: string; can: boolean }) {
     nav = useNavigate(),
     [open, setOpen] = useState<'edit' | 'result' | 'delete' | 'upload' | 'note' | Result | null>(null);
   if (!t) return error ? <Problem error={error} /> : <Loading />;
-  const panels = new Map<string, Result[]>();
-  for (const r of t.results) panels.set(r.panel ?? 'Results', [...(panels.get(r.panel ?? 'Results') ?? []), r]);
+  const panels = Map.groupBy(t.results, (r) => r.panel ?? 'Results');
   return (
     <div className="stack lg">
       <div className="page-head">
         <div>
-          <Link className="back" to={`/wellness/results?p=${t.memberId}`}>
-            Results
-          </Link>
-          <h2 className="big-h2">{t.name ?? 'Lab draw'}</h2>
+          <Back to={healthPath('results', t.memberId)}>Results</Back>
+          <h2>{t.name ?? 'Lab draw'}</h2>
           <p className="meta">
             {[
               fullDate(t.collectedOn),
               t.performingLab,
               t.orderingProvider && `Ordered by ${t.orderingProvider}`,
               t.fasting && 'Fasting',
-              SOURCE_TYPES[t.sourceType as keyof typeof SOURCE_TYPES],
+              label(SOURCE_TYPES, t.sourceType),
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -817,7 +794,7 @@ function Draw({ id, can }: { id: string; can: boolean }) {
                 {rs.map((r) => (
                   <tr key={r.id}>
                     <td className="lead">
-                      <Link className="title" to={`/wellness/results/${r.biomarkerKey}?p=${t.memberId}`}>
+                      <Link className="title" to={healthPath(`results/${r.biomarkerKey}`, t.memberId)}>
                         {r.biomarkerName}
                       </Link>
                       {r.notes && <span className="meta">{r.notes}</span>}
@@ -866,7 +843,12 @@ function Draw({ id, can }: { id: string; can: boolean }) {
         />
       )}
       {(open === 'result' || (open && typeof open === 'object')) && (
-        <ResultForm testId={id} edit={typeof open === 'object' ? open : undefined} onClose={() => setOpen(null)} />
+        <ResultForm
+          testId={id}
+          memberId={t.memberId}
+          edit={typeof open === 'object' ? open : undefined}
+          onClose={() => setOpen(null)}
+        />
       )}
       {open === 'upload' && <UploadForm memberId={t.memberId} testId={id} onClose={() => setOpen(null)} />}
       {open === 'note' && <NoteForm memberId={t.memberId} target={{ testId: id }} onClose={() => setOpen(null)} />}
@@ -877,7 +859,7 @@ function Draw({ id, can }: { id: string; can: boolean }) {
           onClose={() => setOpen(null)}
           onConfirm={async () => {
             await act('health.delete_test', { id });
-            void nav(`/wellness/results?p=${t.memberId}`);
+            void nav(healthPath('results', t.memberId));
           }}
         >
           Its {plural(t.results.length, 'result')} go with it.
@@ -886,9 +868,19 @@ function Draw({ id, can }: { id: string; can: boolean }) {
     </div>
   );
 }
-function ResultForm({ testId, edit, onClose }: { testId: string; edit?: Result | undefined; onClose: () => void }) {
+function ResultForm({
+  testId,
+  memberId,
+  edit,
+  onClose,
+}: {
+  testId: string;
+  memberId: string;
+  edit?: Result | undefined;
+  onClose: () => void;
+}) {
   const act = useAct(),
-    markers = useAction('health.list_biomarkers', {}).data ?? [];
+    markers = useAction('health.list_biomarkers', { memberId }).data ?? [];
   return (
     <FormDialog
       title={edit ? `Edit ${edit.biomarkerName}` : 'Add a result'}
@@ -948,11 +940,11 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
         <span className="title">{c.medication}</span>
         <span className="meta">
           {[
-            MEDICATION_KINDS[c.kind as keyof typeof MEDICATION_KINDS],
+            label(MEDICATION_KINDS, c.kind),
             doseText(c),
             c.isAsNeeded && 'As needed',
             `${fullDate(c.startedOn)} to ${c.endedOn ? fullDate(c.endedOn) : 'now'}`,
-            !now.includes(c) && COURSE_STATUSES[c.status as keyof typeof COURSE_STATUSES],
+            !now.includes(c) && label(COURSE_STATUSES, c.status),
             c.prescriber && `Prescribed by ${c.prescriber}`,
           ]
             .filter(Boolean)
@@ -1067,11 +1059,7 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
             half('endedOn', 'Last day', { type: 'date', required: true }),
             half('status', 'Because', {
               type: 'select',
-              options: [
-                ['stopped', 'Stopped'],
-                ['completed', 'Finished the course'],
-                ['paused', 'Paused'],
-              ],
+              options: opts(COURSE_STATUSES).filter(([k]) => ['stopped', 'completed', 'paused'].includes(k)),
             }),
             f('stopReason', 'Why', { placeholder: 'Side effect, did not help, the doctor stopped it', max: 500 }),
           ]}
@@ -1091,9 +1079,7 @@ function Eyes({ memberId, can }: { memberId: string; can: boolean }) {
     providers = useProviders(),
     [open, setOpen] = useState(false);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
-  const exams = new Map<string, typeof data>();
-  for (const v of data)
-    exams.set(`${v.examinedOn}:${v.rxType}`, [...(exams.get(`${v.examinedOn}:${v.rxType}`) ?? []), v]);
+  const exams = Map.groupBy(data, (v) => `${v.examinedOn}:${v.rxType}`);
   return (
     <div className="stack lg">
       <SectionHead title="Prescriptions" sub="Each exam, one row per eye">
@@ -1113,7 +1099,7 @@ function Eyes({ memberId, can }: { memberId: string; can: boolean }) {
         <section key={k} className="card clip">
           <div className="pad-x card-title row between wrap">
             <h3>
-              {fullDate(rows[0]!.examinedOn)} · {RX_TYPES[rows[0]!.rxType as keyof typeof RX_TYPES]}
+              {fullDate(rows[0]!.examinedOn)} · {label(RX_TYPES, rows[0]!.rxType)}
             </h3>
             <span className="meta">
               {[
@@ -1224,11 +1210,11 @@ const NoteRow = ({ n, end }: { n: Note; end?: ReactNode }) => (
       tint={n.noteType === 'question_for_doctor' ? 'amber' : 'quiet'}
     />
     <span className="grow">
-      <span className="title">{n.title ?? NOTE_TYPES[n.noteType as keyof typeof NOTE_TYPES]}</span>
+      <span className="title">{n.title ?? label(NOTE_TYPES, n.noteType)}</span>
       <span className="pre">{n.body}</span>
       <span className="meta">
-        {fullDate(n.notedOn)} · {NOTE_TYPES[n.noteType as keyof typeof NOTE_TYPES]}
-        {n.status !== 'open' && ` · ${NOTE_STATUSES[n.status as keyof typeof NOTE_STATUSES]}`}
+        {fullDate(n.notedOn)} · {label(NOTE_TYPES, n.noteType)}
+        {n.status !== 'open' && ` · ${label(NOTE_STATUSES, n.status)}`}
       </span>
     </span>
     {end}
@@ -1272,7 +1258,7 @@ function NoteForm({
 }
 function Notes({ memberId, can }: { memberId: string; can: boolean }) {
   const [kind, setKind] = useState<'all' | 'question_for_doctor'>('all'),
-    act = useAct(),
+    run = useDo(),
     { data, error } = useAction('health.list_notes', {
       memberId,
       ...(kind === 'all' ? {} : { noteType: kind, status: 'open' as const }),
@@ -1315,12 +1301,7 @@ function Notes({ memberId, can }: { memberId: string; can: boolean }) {
                         type="button"
                         className="icon-btn"
                         aria-label="Delete note"
-                        onClick={() =>
-                          void act('health.delete_note', { id: n.id }).then(
-                            () => toast('Note deleted'),
-                            (e: unknown) => toast(errorText(e), { bad: true }),
-                          )
-                        }
+                        onClick={() => void run('health.delete_note', { id: n.id }, 'Note deleted')}
                       >
                         <Trash2 aria-hidden />
                       </button>
@@ -1342,7 +1323,7 @@ function Notes({ memberId, can }: { memberId: string; can: boolean }) {
 
 type Doc = ActionOutput<'health.list_documents'>[number];
 function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
-  const act = useAct();
+  const run = useDo();
   return (
     <div className="card list">
       {docs.map((d) => (
@@ -1353,11 +1334,7 @@ function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
               {d.title ?? d.name}
             </a>
             <span className="meta">
-              {[
-                HEALTH_DOCUMENT_TYPES[d.documentType as keyof typeof HEALTH_DOCUMENT_TYPES],
-                d.datedOn && fullDate(d.datedOn),
-                fileSize(d.sizeBytes),
-              ]
+              {[label(HEALTH_DOCUMENT_TYPES, d.documentType), d.datedOn && fullDate(d.datedOn), fileSize(d.sizeBytes)]
                 .filter(Boolean)
                 .join(' · ')}
             </span>
@@ -1367,12 +1344,7 @@ function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
               type="button"
               className="icon-btn"
               aria-label={`Delete ${d.title ?? d.name}`}
-              onClick={() =>
-                void act('health.delete_document', { id: d.id }).then(
-                  () => toast('Document deleted'),
-                  (e: unknown) => toast(errorText(e), { bad: true }),
-                )
-              }
+              onClick={() => void run('health.delete_document', { id: d.id }, 'Document deleted')}
             >
               <Trash2 aria-hidden />
             </button>

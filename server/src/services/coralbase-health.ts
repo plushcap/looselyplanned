@@ -10,11 +10,11 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { registry } from '../actions/registry.ts';
-import type { Ctx } from '../core/context.ts';
-import { seal } from '../core/crypto.ts';
+import { insertHealthFile } from '../actions/health.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
-import { db, onRollback } from '../db/db.ts';
-import { discard, prepareUpload, store } from './files.ts';
+import { db } from '../db/db.ts';
+import { sniff } from './files.ts';
 
 type Row = Record<string, unknown>;
 const TABLES = [
@@ -44,7 +44,7 @@ export const mappingSchema = z.strictObject({
 export type Mapping = z.infer<typeof mappingSchema>;
 
 /** Reads an export folder: <table>.json for each table, mapping.json, and files/<file id>. */
-export async function readExport(dir: string): Promise<{ data: Export; mapping: Mapping; files: Map<string, Buffer> }> {
+export async function readExport(dir: string): Promise<{ data: Export; mapping: Mapping; files: Map<string, string> }> {
   const data = {} as Export;
   for (const t of TABLES) {
     const raw: unknown = JSON.parse(await readFile(join(dir, `${t}.json`), 'utf8').catch(() => '[]'));
@@ -57,9 +57,10 @@ export async function readExport(dir: string): Promise<{ data: Export; mapping: 
     data[t] = rows as Row[];
   }
   const mapping = mappingSchema.parse(JSON.parse(await readFile(join(dir, 'mapping.json'), 'utf8')));
-  const files = new Map<string, Buffer>();
+  // Each file's path by its id: a file is read only when its document is imported, never all at once.
+  const files = new Map<string, string>();
   for (const f of await readdir(join(dir, 'files')).catch(() => [] as string[]))
-    files.set(f.replace(/\.[a-z0-9]+$/i, ''), await readFile(join(dir, 'files', f)));
+    files.set(f.replace(/\.[a-z0-9]+$/i, ''), join(dir, 'files', f));
   return { data, mapping, files };
 }
 
@@ -152,15 +153,17 @@ export async function importCoralbaseHealth(
   ctx: Ctx,
   data: Export,
   mapping: Mapping,
-  files: Map<string, Buffer>,
+  files: Map<string, string>,
 ): Promise<ImportReport> {
   const report: ImportReport = { added: {}, kept: {}, contactsMade: 0, problems: [] };
   const count = (t: string, added: boolean) => {
     const into = added ? report.added : report.kept;
     into[t] = (into[t] ?? 0) + 1;
   };
+  // Inside this one transaction, so not through runAction (which opens its own): the same access check first.
   const call = async (name: string, input: unknown): Promise<{ id: string }> => {
     const a = registry[name]!;
+    if (a.area) requireAccess(ctx, a.area, a.need ?? 'change');
     return (await a.run(ctx, a.input.parse(input))) as { id: string };
   };
 
@@ -269,6 +272,7 @@ export async function importCoralbaseHealth(
   }
 
   // Catalogues, then each person's records, in the order their references need.
+  const testsById = new Map(data.health_test.map((x) => [x['id'] as string, x]));
   for (const t of Object.keys(TARGET) as (keyof typeof TARGET)[]) {
     for (const row of data[t]) {
       const values = columns(row, RENAME[t] ?? {}, people);
@@ -276,7 +280,7 @@ export async function importCoralbaseHealth(
         for (const k of ['baseHorizontal', 'baseVertical'])
           if (typeof values[k] === 'string') values[k] = (values[k] as string).toLowerCase();
       if (t === 'health_result') {
-        const test = data.health_test.find((x) => x['id'] === row['test']);
+        const test = testsById.get(row['test'] as string);
         if (test && test['collection_date'] !== row['collection_date'])
           report.problems.push(`Result ${row['id'] as string} is dated apart from its draw: the draw's date is kept.`);
       }
@@ -302,30 +306,20 @@ export async function importCoralbaseHealth(
       count('healthDocuments', false);
       continue;
     }
-    const plain = files.get(row['file'] as string);
-    if (!plain) {
+    const path = files.get(row['file'] as string);
+    if (!path) {
       report.problems.push(`The file for document ${row['id'] as string} isn't in the export: skipped.`);
       continue;
     }
-    const { bytes, mime } = await prepareUpload(plain);
-    const { storageKey, key } = await store(bytes);
-    onRollback(() => discard(storageKey));
-    const documentId = row['id'] as string;
+    const plain = await readFile(path);
     const name =
       (row['source_document'] as string | null) ??
-      `${(row['title'] as string | null) ?? 'Document'}${mime === 'application/pdf' ? '.pdf' : ''}`;
-    await db()
-      .insertInto('healthDocuments')
-      .values({
-        ...columns(row, RENAME.health_document!, people),
-        id: documentId,
-        name: name.slice(0, 200),
-        mime,
-        sizeBytes: bytes.length,
-        storageKey,
-        keySealed: seal(key, `health_documents.key:${documentId}`),
-      } as never)
-      .execute();
+      `${(row['title'] as string | null) ?? 'Document'}${sniff(plain) === 'application/pdf' ? '.pdf' : ''}`;
+    await insertHealthFile(
+      { ...columns(row, RENAME.health_document!, people), name: name.slice(0, 200) },
+      plain,
+      row['id'] as string,
+    );
     count('healthDocuments', true);
   }
   return report;

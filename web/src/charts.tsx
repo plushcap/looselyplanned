@@ -16,7 +16,6 @@ export interface ChartColors {
   accent: string;
   good: string;
   warning: string;
-  bad: string;
   nivo: Theme;
 }
 const ROLES = {
@@ -28,7 +27,6 @@ const ROLES = {
   accent: '--accent',
   good: '--success',
   warning: '--warning',
-  bad: '--danger',
 } as const;
 
 function read(): ChartColors {
@@ -64,36 +62,33 @@ function read(): ChartColors {
           outlineOpacity: 0,
         },
       },
-      tooltip: {
-        container: {
-          background: c.panel,
-          color: c.ink,
-          fontSize: 13,
-          borderRadius: 8,
-          border: `1px solid ${c.grid}`,
-          boxShadow: 'var(--overlay)',
-        },
-      },
       crosshair: { line: { stroke: c.text } },
     },
   };
 }
 let cached: ChartColors | null = null;
 const listeners = new Set<() => void>();
+const changed = () => {
+  cached = null;
+  for (const l of listeners) l();
+};
+let observer: MutationObserver | null = null,
+  media: MediaQueryList | null = null;
+// One watcher of the theme for every chart on the page, there while any chart is.
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  const changed = () => {
-    cached = null;
-    for (const l of listeners) l();
-  };
-  const observer = new MutationObserver(changed);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  const media = matchMedia('(prefers-color-scheme: dark)');
-  media.addEventListener('change', changed);
+  if (!observer) {
+    observer = new MutationObserver(changed);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    media = matchMedia('(prefers-color-scheme: dark)');
+    media.addEventListener('change', changed);
+  }
   return () => {
     listeners.delete(listener);
-    observer.disconnect();
-    media.removeEventListener('change', changed);
+    if (listeners.size) return;
+    observer?.disconnect();
+    media?.removeEventListener('change', changed);
+    observer = media = null;
   };
 }
 export const useChartColors = (): ChartColors => useSyncExternalStore(subscribe, () => (cached ??= read()));

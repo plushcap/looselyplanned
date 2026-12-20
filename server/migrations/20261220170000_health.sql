@@ -121,7 +121,7 @@ CREATE UNIQUE INDEX health_biomarkers_name ON health_biomarkers (household_id, l
 CREATE TABLE health_medications (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
-  key text NOT NULL CHECK (key ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND length(key) <= 80),
+  key text NOT NULL CHECK (key ~ '^[a-z0-9]+([_-][a-z0-9]+)*$' AND length(key) <= 80),
   name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   kind text NOT NULL CHECK (kind IN ('prescription', 'otc', 'supplement', 'vaccine', 'device', 'other')),
   brand_names text[] NOT NULL DEFAULT '{}' CHECK (cardinality(brand_names) <= 50),
@@ -432,6 +432,28 @@ CREATE TABLE health_documents (
     ON DELETE SET NULL (medication_course_id)
 );
 CREATE INDEX health_documents_member ON health_documents (member_id, dated_on) WHERE deleted_at IS NULL;
+
+-- What names a record, so its page finds them, and deleting it (or retention) never scans a whole table.
+CREATE INDEX health_providers_contact ON health_providers (contact_id) WHERE contact_id IS NOT NULL;
+CREATE INDEX health_medication_ingredients_biomarker ON health_medication_ingredients (biomarker_id) WHERE biomarker_id IS NOT NULL;
+CREATE INDEX health_tests_performing_lab ON health_tests (performing_lab_id) WHERE performing_lab_id IS NOT NULL;
+CREATE INDEX health_tests_ordering_provider ON health_tests (ordering_provider_id) WHERE ordering_provider_id IS NOT NULL;
+CREATE INDEX health_results_biomarker ON health_results (biomarker_id);
+CREATE INDEX health_biomarker_targets_biomarker ON health_biomarker_targets (biomarker_id);
+CREATE INDEX health_medication_courses_medication ON health_medication_courses (medication_id);
+CREATE INDEX health_medication_courses_prescriber ON health_medication_courses (prescriber_id) WHERE prescriber_id IS NOT NULL;
+CREATE INDEX health_vision_prescriptions_provider ON health_vision_prescriptions (provider_id) WHERE provider_id IS NOT NULL;
+CREATE INDEX health_conditions_provider ON health_conditions (provider_id) WHERE provider_id IS NOT NULL;
+CREATE INDEX health_notes_biomarker ON health_notes (biomarker_id) WHERE biomarker_id IS NOT NULL;
+CREATE INDEX health_notes_test ON health_notes (test_id) WHERE test_id IS NOT NULL;
+CREATE INDEX health_notes_result ON health_notes (result_id) WHERE result_id IS NOT NULL;
+CREATE INDEX health_notes_medication ON health_notes (medication_id) WHERE medication_id IS NOT NULL;
+CREATE INDEX health_notes_medication_course ON health_notes (medication_course_id) WHERE medication_course_id IS NOT NULL;
+CREATE INDEX health_notes_vision_prescription ON health_notes (vision_prescription_id) WHERE vision_prescription_id IS NOT NULL;
+CREATE INDEX health_notes_provider ON health_notes (provider_id) WHERE provider_id IS NOT NULL;
+CREATE INDEX health_documents_test ON health_documents (test_id) WHERE test_id IS NOT NULL;
+CREATE INDEX health_documents_vision_prescription ON health_documents (vision_prescription_id) WHERE vision_prescription_id IS NOT NULL;
+CREATE INDEX health_documents_medication_course ON health_documents (medication_course_id) WHERE medication_course_id IS NOT NULL;
 
 -- Two targets for one marker never apply on the same day. The trigger sees what its caller sees; targets are changed by
 -- those who see every target of the person (the person, or an adult with Health), so none hides from it.

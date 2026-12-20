@@ -16,7 +16,7 @@ import { readAgeHeader } from '../backup/format.ts';
 import { checkBackup, makeBackup } from '../backup/worker-client.ts';
 import { runAction, timeZone } from '../core/action.ts';
 import { config, mcpUrl } from '../core/config.ts';
-import { requireAccess, type Ctx } from '../core/context.ts';
+import type { Ctx } from '../core/context.ts';
 import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
@@ -516,11 +516,19 @@ export function createApp(): express.Express {
     const ctx = ctxOf(req);
     return withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, () => fn(ctx));
   };
+  /** A file's bytes as the body, up to the upload limit. */
+  const rawUpload = (req: Request, res: Response, next: NextFunction): void => {
+    express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024 })(req, res, next);
+  };
+  /** express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out. */
+  const bodyBytes = (req: Request): Buffer => {
+    const body: unknown = req.body;
+    if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
+    return Buffer.from(body);
+  };
   api.post(
     '/files',
-    (req, res, next) => {
-      express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024 })(req, res, next);
-    },
+    rawUpload,
     ok((r) => {
       const q = parse(
         z.strictObject({
@@ -535,10 +543,7 @@ export function createApp(): express.Express {
         }),
         r.query,
       );
-      // express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out.
-      const body: unknown = r.body;
-      if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
-      const bytes = Buffer.from(body);
+      const bytes = bodyBytes(r);
       return member(r, (ctx) =>
         addDocument(ctx, { ...q, bytes, for: q.forType && q.forId ? { type: q.forType, id: q.forId } : undefined }),
       );
@@ -570,17 +575,13 @@ export function createApp(): express.Express {
   // Health reports and scans: kept and shown by Health's rules, never in Documents.
   api.post(
     '/health-files',
-    (req, res, next) => {
-      express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024 })(req, res, next);
-    },
+    rawUpload,
     ok((r) => {
       const q = parse(
         healthDocumentInput.omit({ isPrimary: true }).extend({ isPrimary: z.enum(['true', 'false']).optional() }),
         r.query,
       );
-      const body: unknown = r.body;
-      if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
-      const bytes = Buffer.from(body);
+      const bytes = bodyBytes(r);
       const { isPrimary, ...meta } = q;
       return member(r, (ctx) =>
         addHealthDocument(ctx, { ...meta, ...(isPrimary ? { isPrimary: isPrimary === 'true' } : {}) }, bytes),
@@ -588,14 +589,7 @@ export function createApp(): express.Express {
     }),
   );
   api.get('/health-files/:id', async (req, res) =>
-    sendFile(
-      req,
-      res,
-      await member(req, async (ctx) => {
-        requireAccess(ctx, 'health', 'some');
-        return readHealthDocument(parse(z.uuid(), req.params['id']));
-      }),
-    ),
+    sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
   );
   api.get('/contacts/:id/photo', async (req, res) => {
     const key = await member(

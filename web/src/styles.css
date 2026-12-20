@@ -733,7 +733,8 @@ a.card:hover {
   font-size: 15px;
   white-space: nowrap;
 }
-.filter[aria-pressed='true'] {
+.filter[aria-pressed='true'],
+.filter[aria-current='page'] {
   background: light-dark(#22152e, #fff6f1);
   color: light-dark(#fff, #22152e);
   border-color: transparent;
@@ -1549,14 +1550,6 @@ dialog form {
 }
 
 /* Health */
-.subnav {
-  gap: 8px;
-}
-.filter[aria-current='page'] {
-  background: light-dark(#22152e, #fff6f1);
-  color: light-dark(#fff, #22152e);
-  border-color: transparent;
-}
 .pad-x {
   padding-inline: 16px;
   padding-top: 16px;
@@ -1567,10 +1560,6 @@ dialog form {
   font-weight: 600;
   padding-bottom: 8px;
 }
-.big-h2 {
-  font-size: 24px;
-  line-height: 30px;
-}
 .pre {
   display: block;
   white-space: pre-line;
@@ -1578,22 +1567,11 @@ dialog form {
 .card > .pad-x:last-child {
   padding-bottom: 16px;
 }
-.grow > .meta {
+.health .grow > .meta {
   display: block;
 }
-.two-col {
-  display: grid;
-  gap: 24px;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-}
-@media (width >= 1024px) {
-  .two-col {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
 .health-stats {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
 }
 .stat {
   display: grid;

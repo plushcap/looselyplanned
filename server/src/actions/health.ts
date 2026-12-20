@@ -1,9 +1,27 @@
 import { randomUUID } from 'node:crypto';
-import { judge, type Range } from '@lp/shared';
+import {
+  BIOMARKER_CATEGORIES,
+  BIOMARKER_DOMAINS,
+  CONDITION_STATUSES,
+  COURSE_STATUSES,
+  DIRECTIONS,
+  HEALTH_DOCUMENT_TYPES,
+  MEDICATION_KINDS,
+  NOTE_STATUSES,
+  NOTE_TYPES,
+  PROVIDER_KINDS,
+  ROUTES,
+  RX_TYPES,
+  SOURCE_TYPES,
+  SPECIMEN_TYPES,
+  addDays,
+  judge,
+  type Range,
+} from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksToShare, byId, date, id, like, name, page, text } from '../core/action.ts';
-import type { Ctx } from '../core/context.ts';
+import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, onRollback, today } from '../db/db.ts';
@@ -24,27 +42,14 @@ const decimal = z.number().finite().min(-1e9).max(1e9);
 const optNum = decimal.nullable().optional();
 const list = (max: number, each = 200) => z.array(z.string().trim().min(1).max(each)).max(max).optional();
 const comparator = z.enum(['lt', 'lte', 'gt', 'gte', 'eq']);
-const route = z.enum([
-  'oral',
-  'sublingual',
-  'topical',
-  'injection',
-  'inhaled',
-  'nasal',
-  'ophthalmic',
-  'otic',
-  'rectal',
-  'transdermal',
-  'other',
-]);
+const route = z.enum(ROUTES);
+/** The values of a shared label map, for z.enum. */
+const keys = <T extends Record<string, string>>(o: T) => Object.keys(o) as [keyof T & string, ...(keyof T & string)[]];
 const person = { memberId: id.optional().describe('Whose health. Leave it out for your own.') };
 
 /** numeric arrives as text, so it keeps every digit; the app works in numbers. */
 const num = (v: string | number | null | undefined): number | null =>
   v === null || v === undefined || v === '' ? null : Number(v);
-/** Only the keys that were sent, numbers as text for numeric columns. */
-const given = <T extends Record<string, unknown>>(values: T): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined));
 
 // ── Who and what ──────────────────────────────────────────────────────────────────────
 
@@ -286,15 +291,7 @@ async function latestResults(memberId: string) {
 // ── Documents ─────────────────────────────────────────────────────────────────────────
 
 const docMeta = {
-  documentType: z.enum([
-    'lab_report',
-    'eye_exam',
-    'medication_label',
-    'imaging',
-    'visit_summary',
-    'insurance',
-    'other',
-  ]),
+  documentType: z.enum(keys(HEALTH_DOCUMENT_TYPES)),
   datedOn: date.nullable().optional(),
   title: opt(200),
   panelName: opt(100),
@@ -312,27 +309,20 @@ const oneTarget = (i: { testId?: unknown; visionPrescriptionId?: unknown; medica
     throw invalid('A document belongs to one record at most.');
 };
 
-/** Every health file comes through here: the web app's upload and health.upload_document alike. */
-export async function addHealthDocument(
-  ctx: Ctx,
-  i: z.infer<typeof healthDocumentInput>,
+/** Every health file is stored this way: re-encoded, under a key of its own, sealed to its row. */
+export async function insertHealthFile(
+  values: Record<string, unknown>,
   plain: Buffer,
+  documentId: string = randomUUID(),
 ): Promise<{ id: string }> {
-  if (ctx.access.health !== 'all' && ctx.access.health !== 'own') throw forbidden();
-  const memberId = await personOf(ctx, i.memberId);
-  checkPrivate(ctx, memberId, i.visibility);
-  oneTarget(i);
   const { bytes, mime } = await prepareUpload(plain);
-  const documentId = randomUUID(),
-    { storageKey, key: fileKey } = await store(bytes);
+  const { storageKey, key: fileKey } = await store(bytes);
   onRollback(() => discard(storageKey));
-  const { memberId: _m, ...meta } = i;
   await db()
     .insertInto('healthDocuments')
     .values({
-      ...(given(meta) as object),
+      ...values,
       id: documentId,
-      memberId,
       mime,
       sizeBytes: bytes.length,
       storageKey,
@@ -341,14 +331,34 @@ export async function addHealthDocument(
     .execute();
   return { id: documentId };
 }
-export async function readHealthDocument(documentId: string): Promise<{ name: string; mime: string; bytes: Buffer }> {
+/** The web app's upload and health.upload_document alike. */
+export async function addHealthDocument(
+  ctx: Ctx,
+  i: z.infer<typeof healthDocumentInput>,
+  plain: Buffer,
+): Promise<{ id: string }> {
+  requireAccess(ctx, 'health', 'change');
+  const memberId = await personOf(ctx, i.memberId);
+  checkPrivate(ctx, memberId, i.visibility);
+  oneTarget(i);
+  const { memberId: _m, ...meta } = i;
+  return insertHealthFile({ ...given(meta), memberId }, plain);
+}
+/** A file as Health's rules let the caller see it; larger than maxBytes is refused before it is read. */
+export async function readHealthDocument(
+  ctx: Ctx,
+  documentId: string,
+  maxBytes = Infinity,
+): Promise<{ name: string; mime: string; bytes: Buffer }> {
+  requireAccess(ctx, 'health', 'some');
   const d = await db()
     .selectFrom('healthDocuments')
-    .select(['id', 'name', 'mime', 'storageKey', 'keySealed'])
+    .select(['id', 'name', 'mime', 'sizeBytes', 'storageKey', 'keySealed'])
     .where('id', '=', documentId)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!d) throw notFound('document');
+  if (d.sizeBytes > maxBytes) throw invalid('That file is too large to read this way. Open it in the app.');
   return {
     name: d.name,
     mime: d.mime,
@@ -388,14 +398,9 @@ const testFields = {
   accessionNumber: opt(80),
   labRefNumber: opt(80),
   requisitionNumber: opt(80),
-  specimenType: z
-    .enum(['whole_blood', 'serum', 'plasma', 'urine', 'saliva', 'stool', 'tissue', 'none'])
-    .nullable()
-    .optional(),
+  specimenType: z.enum(SPECIMEN_TYPES).nullable().optional(),
   fasting: z.boolean().nullable().optional(),
-  sourceType: z
-    .enum(['clinical_lab', 'direct_to_consumer', 'home_kit', 'in_office', 'device', 'self_reported'])
-    .optional(),
+  sourceType: z.enum(keys(SOURCE_TYPES)).optional(),
   status: z.enum(['final', 'preliminary', 'corrected', 'amended']).nullable().optional(),
   sourceDocument: opt(300),
   sourceUrl: z
@@ -434,47 +439,14 @@ const biomarkerFields = {
     .regex(/^[0-9]{1,7}-[0-9]$/)
     .nullable()
     .optional(),
-  domain: z.enum([
-    'blood',
-    'urine',
-    'saliva',
-    'stool',
-    'vital_sign',
-    'body_composition',
-    'fitness',
-    'imaging',
-    'genetic',
-    'other',
-  ]),
-  category: z.enum([
-    'lipids',
-    'hematology',
-    'metabolic',
-    'thyroid',
-    'hormones',
-    'vitamins_minerals',
-    'liver',
-    'kidney',
-    'electrolytes',
-    'inflammation',
-    'cardiovascular',
-    'cancer_screening',
-    'immune',
-    'toxins',
-    'body_composition',
-    'cardiorespiratory',
-    'activity',
-    'sleep',
-    'recovery',
-    'vitals',
-    'other',
-  ]),
+  domain: z.enum(keys(BIOMARKER_DOMAINS)),
+  category: z.enum(keys(BIOMARKER_CATEGORIES)),
   defaultPanel: opt(200),
   valueType: z.enum(['numeric', 'qualitative', 'ratio', 'calculated']).optional(),
   canonicalUnit: opt(40),
   unitConversions: z.record(z.string().max(40), decimal.positive()).optional(),
   decimalPlaces: z.number().int().min(0).max(6).nullable().optional(),
-  direction: z.enum(['in_range', 'lower_is_better', 'higher_is_better']).optional(),
+  direction: z.enum(keys(DIRECTIONS)).optional(),
   conventionalLow: optNum,
   conventionalHigh: optNum,
   defaultOptimalLow: optNum,
@@ -491,7 +463,7 @@ const courseFields = {
   medicationId: id,
   startedOn: date,
   endedOn: date.nullable().optional(),
-  status: z.enum(['active', 'completed', 'superseded', 'stopped', 'paused', 'planned']).optional(),
+  status: z.enum(keys(COURSE_STATUSES)).optional(),
   doseAmount: decimal.min(0).nullable().optional(),
   doseUnit: opt(20),
   doseFormCount: decimal.positive().nullable().optional(),
@@ -525,7 +497,7 @@ const visionFields = {
   eye: z.enum(['right', 'left']),
   examinedOn: date,
   expiresOn: date.nullable().optional(),
-  rxType: z.enum(['spectacles', 'contact_lens', 'reading', 'computer', 'safety', 'other']).optional(),
+  rxType: z.enum(keys(RX_TYPES)).optional(),
   purpose: opt(120),
   sphere: z.number().min(-30).max(30).nullable().optional(),
   cylinder: z.number().min(-15).max(15).nullable().optional(),
@@ -557,25 +529,11 @@ const noteTargets = {
 };
 const noteFields = {
   notedOn: date,
-  noteType: z
-    .enum([
-      'observation',
-      'symptom',
-      'side_effect',
-      'question_for_doctor',
-      'answer_from_doctor',
-      'decision',
-      'adherence',
-      'lifestyle_change',
-      'source_excerpt',
-      'reminder',
-      'other',
-    ])
-    .optional(),
+  noteType: z.enum(keys(NOTE_TYPES)).optional(),
   title: opt(200),
   body: z.string().trim().min(1, 'Write the note.').max(20_000),
   ...noteTargets,
-  status: z.enum(['open', 'answered', 'resolved', 'archived']).optional(),
+  status: z.enum(keys(NOTE_STATUSES)).optional(),
   followUpOn: date.nullable().optional(),
   tags: list(20, 40),
   sourceDocument: opt(300),
@@ -584,7 +542,7 @@ const noteFields = {
 };
 const conditionFields = {
   name: name(200),
-  status: z.enum(['active', 'managed', 'resolved', 'watching']).optional(),
+  status: z.enum(keys(CONDITION_STATUSES)).optional(),
   diagnosedOn: date.nullable().optional(),
   resolvedOn: date.nullable().optional(),
   icd10Code: z
@@ -600,7 +558,7 @@ const targetFields = {
   biomarkerId: id,
   optimalLow: optNum,
   optimalHigh: optNum,
-  direction: z.enum(['in_range', 'lower_is_better', 'higher_is_better']).nullable().optional(),
+  direction: z.enum(keys(DIRECTIONS)).nullable().optional(),
   startsOn: date,
   endsOn: date.nullable().optional(),
   source: opt(300),
@@ -608,10 +566,7 @@ const targetFields = {
   notes,
   visibility: visibility.optional(),
 };
-const partial = <T extends z.ZodRawShape>(shape: T) =>
-  Object.fromEntries(Object.entries(shape).map(([k, v]) => [k, (v as z.ZodType).optional()])) as unknown as {
-    [K in keyof T]: z.ZodOptional<T[K]>;
-  };
+const partial = <T extends z.ZodRawShape>(shape: T) => z.object(shape).partial().shape;
 
 /** Saves one of a person's records: a new one when no id is given, else only the fields sent. */
 async function saveRecord(
@@ -641,8 +596,6 @@ async function saveRecord(
     .returning('id')
     .executeTakeFirstOrThrow();
 }
-const numericKeys = (o: Record<string, unknown>, keys: string[]): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(o).map(([k, v]) => [k, keys.includes(k) && typeof v === 'number' ? String(v) : v]));
 
 export const health = {
   'health.people': action({
@@ -651,19 +604,16 @@ export const health = {
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({}),
-    run: async (ctx) => {
-      const level = ctx.access.health;
-      const rows = await db()
+    // The same rule the policies keep, so the list can never offer someone whose records it can't show.
+    run: () =>
+      db()
         .selectFrom('members as m')
         .leftJoin('memberProfiles as p', 'p.memberId', 'm.id')
         .select(['m.id', 'm.name', 'm.role', 'p.birthDate', 'p.biologicalSex'])
         .where('m.deletedAt', 'is', null)
+        .where(sql<boolean>`can_see_health(m.id, 'person_and_adults')`)
         .orderBy('m.createdAt')
-        .execute();
-      return rows.filter((m) =>
-        ctx.agent || level === 'own' ? m.id === ctx.memberId : m.id === ctx.memberId || level !== 'none',
-      );
-    },
+        .execute(),
   }),
   'health.summary': action({
     summary: 'One person’s health at a glance: latest draw, results out of range, what they take, open questions',
@@ -846,12 +796,7 @@ export const health = {
       return !!testId && (await recordOf('healthTests', testId)).memberId === ctx.memberId;
     },
     run: async (_ctx, { id: rid, testId, value, ...v }) => {
-      const values = numericKeys({ ...v, valueNumeric: value }, [
-        'valueNumeric',
-        'valueCanonical',
-        'refLow',
-        'refHigh',
-      ]);
+      const values = { ...v, valueNumeric: value };
       if (rid) {
         const set = given(values);
         if (!(await db().selectFrom('healthResults').select('id').where('id', '=', rid).executeTakeFirst()))
@@ -1035,7 +980,15 @@ export const health = {
         .where((eb) =>
           eb.or([
             eb('biomarkerId', '=', m.id),
-            eb('resultId', 'in', results.length ? results.map((r) => r.id) : [randomUUID()]),
+            eb(
+              'resultId',
+              'in',
+              eb
+                .selectFrom('healthResults')
+                .select('id')
+                .where('memberId', '=', memberId)
+                .where('biomarkerId', '=', m.id),
+            ),
           ]),
         )
         .orderBy('notedOn')
@@ -1064,10 +1017,7 @@ export const health = {
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...partial(biomarkerFields) }),
     run: async (_ctx, { id: bid, unitConversions, ...v }) => {
-      const values = numericKeys(
-        { ...v, ...(unitConversions ? { unitConversions: JSON.stringify(unitConversions) } : {}) },
-        ['conventionalLow', 'conventionalHigh', 'defaultOptimalLow', 'defaultOptimalHigh'],
-      );
+      const values = { ...v, ...(unitConversions ? { unitConversions: JSON.stringify(unitConversions) } : {}) };
       if (bid) {
         const set = given(values);
         if (
@@ -1105,12 +1055,7 @@ export const health = {
     consent: shares('healthBiomarkerTargets'),
     run: (ctx, { id: tid, memberId, ...v }) => {
       if (!tid && (!v.biomarkerId || !v.startsOn)) throw invalid('Give the marker and the day it starts.');
-      return saveRecord(
-        ctx,
-        'healthBiomarkerTargets',
-        { id: tid, memberId, visibility: v.visibility },
-        numericKeys(v, ['optimalLow', 'optimalHigh']),
-      );
+      return saveRecord(ctx, 'healthBiomarkerTargets', { id: tid, memberId, visibility: v.visibility }, v);
     },
   }),
   'health.delete_target': action({
@@ -1163,7 +1108,7 @@ export const health = {
       id: id.optional(),
       key: key.optional(),
       name: name(200).optional(),
-      kind: z.enum(['performing_lab', 'physician', 'clinic', 'program', 'device', 'self']).optional(),
+      kind: z.enum(keys(PROVIDER_KINDS)).optional(),
       contactId: id.nullable().optional(),
       cliaNumber: opt(20),
       aliases: list(50),
@@ -1292,7 +1237,7 @@ export const health = {
         ...m,
         labelServingCount: num(m.labelServingCount),
         ingredients: ingredients.map((g) => ({ ...g, amount: num(g.amount), percentDv: num(g.percentDv) })),
-        courses: (await coursesOf(memberId)).filter((c) => c.medicationId === m.id),
+        courses: await coursesOf(memberId, { medicationId: m.id }),
       };
     },
   }),
@@ -1304,13 +1249,9 @@ export const health = {
     mcp: 'open',
     input: z.strictObject({
       id: id.optional(),
-      key: z
-        .string()
-        .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/)
-        .max(80)
-        .optional(),
+      key: key.optional(),
       name: name(200).optional(),
-      kind: z.enum(['prescription', 'otc', 'supplement', 'vaccine', 'device', 'other']).optional(),
+      kind: z.enum(keys(MEDICATION_KINDS)).optional(),
       brandNames: list(50),
       aliases: list(50),
       rxnormCode: z
@@ -1330,7 +1271,7 @@ export const health = {
       active: z.boolean().optional(),
     }),
     run: async (_ctx, { id: mid, ...v }) => {
-      const values = numericKeys(v, ['labelServingCount']);
+      const values = v;
       if (mid) {
         const set = given(values);
         if (
@@ -1382,7 +1323,7 @@ export const health = {
       notes,
     }),
     run: async (_ctx, { id: gid, ...v }) => {
-      const values = numericKeys(v, ['amount', 'percentDv']);
+      const values = v;
       if (gid) {
         const set = given(values);
         delete set['medicationId'];
@@ -1435,12 +1376,7 @@ export const health = {
     consent: shares('healthMedicationCourses'),
     run: (ctx, { id: cid, memberId, ...v }) => {
       if (!cid && (!v.medicationId || !v.startedOn)) throw invalid('Give what it is and the day it started.');
-      return saveRecord(
-        ctx,
-        'healthMedicationCourses',
-        { id: cid, memberId, visibility: v.visibility },
-        numericKeys(v, ['doseAmount', 'doseFormCount', 'dailyDose', 'quantityDispensed']),
-      );
+      return saveRecord(ctx, 'healthMedicationCourses', { id: cid, memberId, visibility: v.visibility }, v);
     },
   }),
   'health.change_dose': action({
@@ -1470,11 +1406,9 @@ export const health = {
       if (!c) throw notFound('course');
       if (c.endedOn && c.endedOn < startsOn) throw invalid('That course had already ended. Start a new one.');
       if (startsOn <= c.startedOn) throw invalid('The new dose starts after the course did.');
-      const dayBefore = new Date(`${startsOn}T00:00:00Z`);
-      dayBefore.setUTCDate(dayBefore.getUTCDate() - 1);
       await db()
         .updateTable('healthMedicationCourses')
-        .set({ endedOn: dayBefore.toISOString().slice(0, 10), status: 'superseded', stopReason: 'Dose changed' })
+        .set({ endedOn: addDays(startsOn, -1), status: 'superseded', stopReason: 'Dose changed' })
         .where('id', '=', cid)
         .execute();
       const { id: _i, createdAt: _c, updatedAt: _u, createdBy: _b, deletedAt: _d, ...rest } = c;
@@ -1482,7 +1416,7 @@ export const health = {
         .insertInto('healthMedicationCourses')
         .values({
           ...rest,
-          ...numericKeys(given(dose), ['doseAmount', 'doseFormCount', 'dailyDose']),
+          ...given(dose),
           startedOn: startsOn,
           endedOn: c.endedOn,
           status: c.status === 'superseded' ? 'superseded' : c.status === 'active' || !c.endedOn ? 'active' : c.status,
@@ -1545,21 +1479,7 @@ export const health = {
     consent: shares('healthVisionPrescriptions'),
     run: (ctx, { id: vid, memberId, ...v }) => {
       if (!vid && (!v.eye || !v.examinedOn)) throw invalid('Give the eye and the day of the exam.');
-      return saveRecord(
-        ctx,
-        'healthVisionPrescriptions',
-        { id: vid, memberId, visibility: v.visibility },
-        numericKeys(v, [
-          'sphere',
-          'cylinder',
-          'addPower',
-          'addPower2',
-          'prismHorizontal',
-          'prismVertical',
-          'pdDistance',
-          'pdNear',
-        ]),
-      );
+      return saveRecord(ctx, 'healthVisionPrescriptions', { id: vid, memberId, visibility: v.visibility }, v);
     },
   }),
   'health.delete_vision': action({
@@ -1702,16 +1622,8 @@ export const health = {
     effect: 'read',
     mcp: 'open',
     input: byId,
-    run: async (_ctx, i) => {
-      const d = await db()
-        .selectFrom('healthDocuments')
-        .select('sizeBytes')
-        .where('id', '=', i.id)
-        .where('deletedAt', 'is', null)
-        .executeTakeFirst();
-      if (!d) throw notFound('document');
-      if (d.sizeBytes > 10 * 1024 * 1024) throw invalid('That file is too large to read this way. Open it in the app.');
-      const f = await readHealthDocument(i.id);
+    run: async (ctx, i) => {
+      const f = await readHealthDocument(ctx, i.id, 10 * 1024 * 1024);
       return { name: f.name, mime: f.mime, contentBase64: f.bytes.toString('base64') };
     },
   }),
@@ -1727,8 +1639,11 @@ export const health = {
       oneTarget(v);
       const set = given(v);
       // Pointing it at one record lets go of any other.
-      if (['testId', 'visionPrescriptionId', 'medicationCourseId'].some((k) => set[k]))
-        for (const k of ['testId', 'visionPrescriptionId', 'medicationCourseId']) set[k] ??= null;
+      if (set.testId || set.visionPrescriptionId || set.medicationCourseId) {
+        set.testId ??= null;
+        set.visionPrescriptionId ??= null;
+        set.medicationCourseId ??= null;
+      }
       await saveRecord(ctx, 'healthDocuments', { id: did, visibility: v.visibility }, set);
     },
   }),
@@ -1745,17 +1660,23 @@ export const health = {
 
 // ── Courses, as they read ─────────────────────────────────────────────────────────────
 
-async function coursesOf(memberId: string) {
-  const rows = await db()
+/** A person's courses, all of them, of one medicine, or those taken on a day. */
+async function coursesOf(memberId: string, only: { medicationId?: string; activeOn?: string } = {}) {
+  let q = db()
     .selectFrom('healthMedicationCourses as c')
     .innerJoin('healthMedications as m', 'm.id', 'c.medicationId')
     .selectAll('c')
     .select(['m.name as medication', 'm.kind'])
     .select(providerName('c.prescriberId').as('prescriber'))
     .where('c.memberId', '=', memberId)
-    .where('c.deletedAt', 'is', null)
-    .orderBy('c.startedOn', 'desc')
-    .execute();
+    .where('c.deletedAt', 'is', null);
+  if (only.medicationId) q = q.where('c.medicationId', '=', only.medicationId);
+  if (only.activeOn)
+    q = q
+      .where('c.status', '=', 'active')
+      .where('c.startedOn', '<=', only.activeOn)
+      .where((eb) => eb.or([eb('c.endedOn', 'is', null), eb('c.endedOn', '>=', only.activeOn!)]));
+  const rows = await q.orderBy('c.startedOn', 'desc').execute();
   return rows.map((c) => ({
     ...c,
     doseAmount: num(c.doseAmount),
@@ -1766,18 +1687,5 @@ async function coursesOf(memberId: string) {
 }
 /** What a person takes now. A course's status decides it, not a missing end date: an as-needed cream with no end may be stopped. */
 async function activeCourses(memberId: string, on: string) {
-  return (await coursesOf(memberId))
-    .filter((c) => c.status === 'active' && c.startedOn <= on && (!c.endedOn || c.endedOn >= on))
-    .map((c) => ({
-      id: c.id,
-      medicationId: c.medicationId,
-      medication: c.medication,
-      kind: c.kind,
-      doseAmount: c.doseAmount,
-      doseUnit: c.doseUnit,
-      frequency: c.frequency,
-      dailyDose: c.dailyDose,
-      isAsNeeded: c.isAsNeeded,
-      startedOn: c.startedOn,
-    }));
+  return coursesOf(memberId, { activeOn: on });
 }
