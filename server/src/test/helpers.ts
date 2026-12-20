@@ -2,6 +2,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { config } from '../core/config.ts';
 import { csrfToken, ctxForSession, loadCtx, sessionCookie, setup, setupCode } from '../auth/service.ts';
 import type { Ctx } from '../core/context.ts';
+import { ensureFolder } from '../services/folders.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
 import { ownerClient } from '../db/migrate.ts';
 import { agentCtx } from '../services/approvals.ts';
@@ -36,9 +37,12 @@ export async function freshHousehold(): Promise<{ owner: Ctx; token: string; csr
   return { owner, token, csrf: csrfToken(owner.session!.id) };
 }
 export async function addMember(owner: Ctx, name: string, role: Exclude<Role, 'owner'>): Promise<Ctx> {
-  const { id } = await withScope({ kind: 'system', householdId: owner.householdId }, () =>
-    db().insertInto('members').values({ name, role }).returning('id').executeTakeFirstOrThrow(),
-  );
+  // As members.create makes them: with their folder in Health.
+  const { id } = await withScope({ kind: 'system', householdId: owner.householdId }, async () => {
+    const m = await db().insertInto('members').values({ name, role }).returning('id').executeTakeFirstOrThrow();
+    await ensureFolder({ type: 'health', id: m.id });
+    return m;
+  });
   return (await withAuth(() => loadCtx(id)))!;
 }
 export const as = <T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> =>

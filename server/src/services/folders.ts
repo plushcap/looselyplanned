@@ -2,13 +2,14 @@ import { sql } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
 
 /** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
-export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person'; id: string };
+export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'health'; id: string };
 export const FOLDER_COLUMN = {
   project: 'projectId',
   trip: 'tripId',
   contact: 'contactId',
   purchase: 'purchaseId',
   person: 'memberId',
+  health: 'healthMemberId',
 } as const;
 const ROOT = {
   project: 'projects',
@@ -16,6 +17,7 @@ const ROOT = {
   contact: 'contacts',
   purchase: 'purchases',
   person: 'family',
+  health: 'health',
 } as const;
 
 async function folderName(o: Owner): Promise<string> {
@@ -23,7 +25,7 @@ async function folderName(o: Owner): Promise<string> {
     { timeZone } = await db().selectFrom('households').select('timeZone').executeTakeFirstOrThrow();
   const day = (d: string | Date | null): string =>
     (d instanceof Date ? new Intl.DateTimeFormat('en-CA', { timeZone }).format(d) : (d ?? now)).replaceAll('-', '.');
-  if (o.type === 'person')
+  if (o.type === 'person' || o.type === 'health')
     return (await db().selectFrom('members').select('name').where('id', '=', o.id).executeTakeFirstOrThrow()).name;
   if (o.type === 'project') {
     const x = await db()
@@ -139,6 +141,21 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
       .execute();
   });
 }
+/** The person whose Health folder holds this folder, itself or through one it is in. */
+export const healthPersonOf = (id: string | null): Promise<string | null> =>
+  !id
+    ? Promise.resolve(null)
+    : elevate(
+        'system',
+        async () =>
+          (
+            await sql<{
+              person: string | null;
+            }>`with recursive up as (select id, parent_id, health_member_id from folders where id = ${id} and deleted_at is null
+  union all select p.id, p.parent_id, p.health_member_id from folders p join up on p.id = up.parent_id where p.deleted_at is null)
+  select (select health_member_id from up where health_member_id is not null limit 1) as person`.execute(db())
+          ).rows[0]?.person ?? null,
+      );
 /** Whether a folder is one person's alone, itself or through one it is in. */
 export const isPrivateFolder = (id: string | null): Promise<boolean> =>
   !id

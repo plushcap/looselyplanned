@@ -27,6 +27,7 @@ import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, onRollback, today } from '../db/db.ts';
 import type { DB } from '../db/schema.generated.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
+import { ensureFolder, healthPersonOf } from '../services/folders.ts';
 import { slugify } from './contacts.ts';
 
 // ── Inputs ────────────────────────────────────────────────────────────────────────────
@@ -136,7 +137,17 @@ export function checkPrivate(ctx: Ctx, memberId: string, vis: Visibility | undef
 }
 export async function softDelete(t: Record_, rid: string): Promise<void> {
   await recordOf(t, rid);
-  await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
+  // The policies leave out, without a word, a record the caller sees but may not change.
+  const done = await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
+  if (!done.numAffectedRows) throw notFound('record');
+  // A health file goes from Documents with its record.
+  if (t === 'healthDocuments')
+    await db()
+      .updateTable('documents')
+      .set({ deletedAt: new Date() })
+      .where('healthDocumentId', '=', rid)
+      .where('deletedAt', 'is', null)
+      .execute();
 }
 
 /** A provider's name beside a record, as far as the caller sees providers. */
@@ -328,34 +339,53 @@ const docMeta = {
   notes,
   visibility: visibility.optional(),
 };
-export const healthDocumentInput = z.strictObject({ ...person, name: name(200), ...docMeta });
+export const healthDocumentInput = z.strictObject({
+  ...person,
+  name: name(200),
+  folderId: id.optional().describe('A folder in the person’s Health folder in Documents. Leave it out for theirs'),
+  ...docMeta,
+});
 const oneTarget = (i: Partial<Record<HangsOnColumn, unknown>>) => {
   if (HANGS_ON_COLUMNS.filter((k) => i[k]).length > 1) throw invalid('A document belongs to one record at most.');
 };
 
-/** Every health file is stored this way: re-encoded, under a key of its own, sealed to its row. */
+/**
+ * Every health file is stored this way: re-encoded, under a key of its own, in Documents, in the person's Health folder
+ * or one of theirs below it. Its Health row comes first, since the file shows and changes by that row's rules.
+ */
 export async function insertHealthFile(
-  values: Record<string, unknown>,
-  plain: Buffer,
+  values: Record<string, unknown> & { memberId: string; visibility?: Visibility | undefined },
+  file: { name: string; plain: Buffer; folderId?: string | undefined },
   documentId: string = randomUUID(),
 ): Promise<{ id: string }> {
-  const { bytes, mime } = await prepareUpload(plain);
+  const folderId = file.folderId ?? (await ensureFolder({ type: 'health', id: values.memberId }));
+  if (file.folderId && (await healthPersonOf(file.folderId)) !== values.memberId)
+    throw invalid('Choose a folder in this person’s Health folder.');
+  const { bytes, mime } = await prepareUpload(file.plain);
   const { storageKey, key: fileKey } = await store(bytes);
   onRollback(() => discard(storageKey));
   await db()
     .insertInto('healthDocuments')
+    .values({ ...values, id: documentId } as never)
+    .execute();
+  await db()
+    .insertInto('documents')
     .values({
-      ...values,
       id: documentId,
+      folderId,
+      healthDocumentId: documentId,
+      name: file.name,
+      kind: 'health',
       mime,
       sizeBytes: bytes.length,
       storageKey,
-      keySealed: seal(fileKey, `health_documents.key:${documentId}`),
-    } as never)
+      keySealed: seal(fileKey, `documents.key:${documentId}`),
+      visibility: values.visibility ?? 'person_and_adults',
+    })
     .execute();
   return { id: documentId };
 }
-/** The web app's upload and health.upload_document alike. */
+/** The web app's upload, health.upload_document and an upload to a Health folder in Documents alike. */
 export async function addHealthDocument(
   ctx: Ctx,
   i: z.infer<typeof healthDocumentInput>,
@@ -366,8 +396,8 @@ export async function addHealthDocument(
   oneTarget(i);
   const visibility = await privateWith(i, i.visibility);
   checkPrivate(ctx, memberId, visibility);
-  const { memberId: _m, ...meta } = i;
-  return insertHealthFile({ ...given({ ...meta, visibility }), memberId }, plain);
+  const { memberId: _m, name: fileName, folderId, ...meta } = i;
+  return insertHealthFile({ ...given({ ...meta, visibility }), memberId }, { name: fileName, plain, folderId });
 }
 /** A file as Health's rules let the caller see it; larger than maxBytes is refused before it is read. */
 export async function readHealthDocument(
@@ -377,39 +407,71 @@ export async function readHealthDocument(
 ): Promise<{ name: string; mime: string; bytes: Buffer }> {
   requireAccess(ctx, 'health', 'some');
   const d = await db()
-    .selectFrom('healthDocuments')
-    .select(['id', 'name', 'mime', 'sizeBytes', 'storageKey', 'keySealed'])
-    .where('id', '=', documentId)
-    .where('deletedAt', 'is', null)
+    .selectFrom('healthDocuments as h')
+    .innerJoin('documents as f', 'f.healthDocumentId', 'h.id')
+    .select(['f.id', 'f.name', 'f.mime', 'f.sizeBytes', 'f.storageKey', 'f.keySealed'])
+    .where('h.id', '=', documentId)
+    .where('h.deletedAt', 'is', null)
+    .where('f.deletedAt', 'is', null)
     .executeTakeFirst();
   if (!d) throw notFound('document');
   if (d.sizeBytes > maxBytes) throw invalid('That file is too large to read this way. Open it in the app.');
   return {
     name: d.name,
     mime: d.mime,
-    bytes: await load(d.storageKey, openSealed(d.keySealed, `health_documents.key:${d.id}`)),
+    bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)),
   };
 }
-export const documentColumns = [
-  'id',
-  'memberId',
-  'documentType',
-  'datedOn',
-  'title',
-  'panelName',
-  'sourceDocument',
-  'testId',
-  'visionPrescriptionId',
-  'medicationCourseId',
-  'visitId',
-  'isPrimary',
-  'notes',
-  'name',
-  'mime',
-  'sizeBytes',
-  'visibility',
-  'createdAt',
-] as const;
+/** Rename a health file, or move it within its person's Health folder. The caller may change its record. */
+export async function refileHealthFile(
+  did: string,
+  to: { name?: string | undefined; folderId?: string | undefined },
+): Promise<void> {
+  const { memberId } = await recordOf('healthDocuments', did);
+  if (to.folderId && (await healthPersonOf(to.folderId)) !== memberId)
+    throw invalid('A health file stays in its person’s Health folder.');
+  const moved = await db()
+    .updateTable('documents')
+    .set(given(to))
+    .where('healthDocumentId', '=', did)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+  if (!moved.numUpdatedRows) throw notFound('document');
+}
+/** Whether the caller may change what is in this person's Health folder: what Health lets them change. */
+export function requireHealthChange(ctx: Ctx, memberId: string): void {
+  requireAccess(ctx, 'health', 'change');
+  if ((ctx.agent || ctx.access.health !== 'all') && memberId !== ctx.memberId)
+    throw forbidden('You can change only your own health folder.');
+}
+/** A person's health files as Health shows them: what Health knows of each, and the file's name, type and size. */
+export const healthFiles = () =>
+  db()
+    .selectFrom('healthDocuments as h')
+    .innerJoin('documents as f', 'f.healthDocumentId', 'h.id')
+    .select([
+      'h.id',
+      'h.memberId',
+      'h.documentType',
+      'h.datedOn',
+      'h.title',
+      'h.panelName',
+      'h.sourceDocument',
+      'h.testId',
+      'h.visionPrescriptionId',
+      'h.medicationCourseId',
+      'h.visitId',
+      'h.isPrimary',
+      'h.notes',
+      'f.name',
+      'f.mime',
+      'f.sizeBytes',
+      'f.folderId',
+      'h.visibility',
+      'h.createdAt',
+    ])
+    .where('h.deletedAt', 'is', null)
+    .where('f.deletedAt', 'is', null);
 
 // ── The actions ───────────────────────────────────────────────────────────────────────
 
@@ -877,12 +939,7 @@ export const health = {
           .orderBy('b.sortOrder')
           .orderBy('b.name')
           .execute(),
-        db()
-          .selectFrom('healthDocuments')
-          .select(documentColumns)
-          .where('testId', '=', t.id)
-          .where('deletedAt', 'is', null)
-          .execute(),
+        healthFiles().where('h.testId', '=', t.id).execute(),
         db()
           .selectFrom('healthNotes')
           .select(['id', 'notedOn', 'noteType', 'title', 'body', 'status'])
@@ -1749,13 +1806,10 @@ export const health = {
     input: z.strictObject({ ...person, ...page }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
-      return db()
-        .selectFrom('healthDocuments')
-        .select(documentColumns)
-        .where('memberId', '=', memberId)
-        .where('deletedAt', 'is', null)
-        .orderBy(sql`dated_on desc nulls last`)
-        .orderBy('createdAt', 'desc')
+      return healthFiles()
+        .where('h.memberId', '=', memberId)
+        .orderBy(sql`h.dated_on desc nulls last`)
+        .orderBy('h.createdAt', 'desc')
         .limit(i.limit)
         .offset(i.offset)
         .execute();
@@ -1786,11 +1840,17 @@ export const health = {
     area: 'health',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, name: name(200).optional(), ...partial(docMeta) }),
+    input: z.strictObject({
+      id,
+      name: name(200).optional(),
+      folderId: id.optional().describe('Move it to another folder in the person’s Health folder in Documents'),
+      ...partial(docMeta),
+    }),
     ownOnly: ownRecord('healthDocuments'),
     consent: shares('healthDocuments'),
-    run: async (ctx, { id: did, ...v }) => {
+    run: async (ctx, { id: did, name: fileName, folderId, ...v }) => {
       oneTarget(v);
+      if (fileName || folderId) await refileHealthFile(did, { name: fileName, folderId });
       const set = given(v);
       // Pointing it at one record lets go of any other.
       const pointed = HANGS_ON_COLUMNS.some((k) => set[k]);

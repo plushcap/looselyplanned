@@ -573,7 +573,7 @@ export function createApp(): express.Express {
   api.get('/files/:id', async (req, res) =>
     sendFile(req, res, await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])))),
   );
-  // Health reports and scans: kept and shown by Health's rules, never in Documents.
+  // Health reports and scans: filed in Documents, in the person's Health folder, and shown by Health's rules.
   api.post(
     '/health-files',
     rawUpload,

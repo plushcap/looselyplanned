@@ -1,4 +1,15 @@
-import { FileText, Folder, FolderInput, FolderOpen, Image, ReceiptText, Shield, Trash2, Upload } from 'lucide-react';
+import {
+  FileText,
+  Folder,
+  FolderInput,
+  FolderOpen,
+  HeartPulse,
+  Image,
+  ReceiptText,
+  Shield,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { Link } from 'react-router';
@@ -13,10 +24,14 @@ export const FILE_KINDS = [
   ['manual', 'Manual'],
   ['photo', 'Photo'],
 ] as const;
-const ICON = { receipt: ReceiptText, warranty: Shield, manual: FileText, photo: Image, other: FileText } as Record<
-  string,
-  typeof FileText
->;
+const ICON = {
+  receipt: ReceiptText,
+  warranty: Shield,
+  manual: FileText,
+  photo: Image,
+  health: HeartPulse,
+  other: FileText,
+} as Record<string, typeof FileText>;
 export function Dropzone({
   text,
   kind,
@@ -146,6 +161,7 @@ export function FileRow({ f, canEdit }: { f: FileLine; canEdit: boolean }) {
             f.addedBy && `Added by ${f.addedBy}`,
             moment(f.createdAt).split(',').slice(0, 2).join(','),
             f.expiresOn && `Expires ${fullDate(f.expiresOn)}`,
+            f.kind === 'health' && 'Health record',
             f.visibility === 'adults' ? 'Adults only' : f.visibility === 'only_me' ? 'Only you' : '',
           ]
             .filter(Boolean)
@@ -170,18 +186,23 @@ export function FileRow({ f, canEdit }: { f: FileLine; canEdit: boolean }) {
           initial={f}
           fields={[
             { name: 'name', label: 'Name', required: true, max: 200 },
-            { name: 'kind', label: 'What it is', type: 'select', options: FILE_KINDS, half: true },
-            { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
-            {
-              name: 'visibility',
-              label: 'Who can see it',
-              type: 'select',
-              options: [
-                ['everyone', 'Everyone with Documents'],
-                ...(adult ? [['adults', 'Adults only'] as const] : []),
-                ['only_me', 'Only me'],
-              ],
-            },
+            // What a health file is, and who sees it, is changed in Health.
+            ...(f.kind === 'health'
+              ? []
+              : ([
+                  { name: 'kind', label: 'What it is', type: 'select', options: FILE_KINDS, half: true },
+                  { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
+                  {
+                    name: 'visibility',
+                    label: 'Who can see it',
+                    type: 'select',
+                    options: [
+                      ['everyone', 'Everyone with Documents'],
+                      ...(adult ? [['adults', 'Adults only'] as const] : []),
+                      ['only_me', 'Only me'],
+                    ],
+                  },
+                ] as const)),
           ]}
           intro={
             <button type="button" className="link" onClick={() => setOpen('move')}>
@@ -189,7 +210,9 @@ export function FileRow({ f, canEdit }: { f: FileLine; canEdit: boolean }) {
               Move to another folder
             </button>
           }
-          onSubmit={(v) => act('documents.update', { id: f.id, ...v })}
+          onSubmit={(v) =>
+            act('documents.update', f.kind === 'health' ? { id: f.id, name: v['name'] } : { id: f.id, ...v })
+          }
         />
       )}
       {open === 'move' && <MoveFile f={f} onClose={() => setOpen(null)} />}

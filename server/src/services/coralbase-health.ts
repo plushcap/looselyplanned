@@ -315,7 +315,7 @@ export async function importCoralbaseHealth(
     }
   }
 
-  // Documents, with their files sealed as any other.
+  // Documents, with their files sealed as any other, in each person's Health folder.
   for (const row of data.health_document) {
     if (await already('healthDocuments', row['id'] as string)) {
       count('healthDocuments', false);
@@ -331,8 +331,8 @@ export async function importCoralbaseHealth(
       (row['source_document'] as string | null) ??
       `${(row['title'] as string | null) ?? 'Document'}${sniff(plain) === 'application/pdf' ? '.pdf' : ''}`;
     await insertHealthFile(
-      keepPrivate({ ...columns(row, RENAME.health_document!, people), name: name.slice(0, 200) }),
-      plain,
+      keepPrivate(columns(row, RENAME.health_document!, people)) as Parameters<typeof insertHealthFile>[0],
+      { name: name.slice(0, 200), plain },
       row['id'] as string,
     );
     count('healthDocuments', true);

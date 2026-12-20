@@ -29,6 +29,7 @@ import { hashPassword, hashToken, newToken, openSealed, sameText, seal, verifyPa
 import { AppError, conflict, forbidden, invalid, unauthorized } from '../core/errors.ts';
 import { db, withAuth, withScope, knowsZone } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
+import { ensureFolder } from '../services/folders.ts';
 import { sendEmail } from '../services/email.ts';
 import { inviteEmail, whenIn } from '../services/email-templates.ts';
 import { notify } from '../services/notify.ts';
@@ -120,11 +121,13 @@ export async function setup(
       trips: 'Trips',
       contacts: 'Contacts',
       family: 'Family',
+      health: 'Health',
     } as const;
     await db()
       .insertInto('folders')
       .values(Object.entries(roots).map(([root, name]) => ({ root, name })))
       .execute();
+    await ensureFolder({ type: 'health', id: memberId });
   });
   return withAuth(() => startSession(memberId, 'password', userAgent, true));
 }

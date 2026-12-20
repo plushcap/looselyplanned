@@ -322,6 +322,26 @@ test('a file moves to another folder, and an old link to approvals still leads s
   await page.goto('/approvals');
   await expect(page.getByRole('heading', { name: 'Notifications', level: 1 })).toBeVisible();
 });
+test('a file dropped in a person’s Health folder is one of their health records', async ({ page }) => {
+  await page.goto('/documents');
+  const main = page.getByRole('main');
+  await main.getByRole('link', { name: /^Health/ }).click();
+  await main.getByRole('link', { name: /^Alex/ }).click();
+  await expect(page.getByRole('heading', { name: 'Alex', level: 1 })).toBeVisible();
+  await page.getByRole('button', { name: 'New folder' }).click();
+  await page.getByRole('dialog').getByLabel('Name').fill('Allergist');
+  await page.getByRole('dialog').getByRole('button', { name: 'Add folder' }).click();
+  await main.getByRole('link', { name: /^Allergist/ }).click();
+  await expect(page.getByRole('heading', { name: 'Allergist', level: 1 })).toBeVisible();
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'allergy-letter.txt', mimeType: 'text/plain', buffer: Buffer.from('Peanuts') });
+  await expect(page.getByRole('link', { name: /allergy-letter/ })).toContainText('Health record');
+  await page.getByRole('link', { name: 'Open in Health' }).click();
+  await expect(page.getByRole('link', { name: 'allergy-letter.txt' })).toBeVisible();
+  await page.getByRole('link', { name: 'Open the folder allergy-letter.txt is in' }).click();
+  await expect(page.getByRole('heading', { name: 'Allergist', level: 1 })).toBeVisible();
+});
 test('a contact’s photo is cropped to the square chosen, by keyboard', async ({ page }) => {
   const sharp = createRequire(new URL('../server/package.json', import.meta.url))('sharp') as typeof import('sharp');
   const half = (r: number, b: number) => ({

@@ -5,6 +5,12 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health files live in Documents. A Health folder holds a folder for each person, made with them, and people can add
+  their own folders inside theirs. Every file in a person's Health folder is one of their health records, whether it was
+  added from Health or dropped into the folder in Documents, and it shows by Health's rules: to the person and adults
+  unless changed, never to a Kid, and to an agent only for its own person. A health file can be renamed and moved within
+  its person's folder from Documents; what it is, its record and who sees it are changed on its Health page. Health
+  files kept before this release move into their person's folder when the server is updated.
 - Whoop in Health: a new Daily tab shows each day's recovery, heart rate variability, resting heart rate, sleep, strain,
   steps and workouts, with a chart of any marker against the person's usual value over the month before. The Owner adds
   a Whoop app once in Settings › Whoop; each person who wears one connects their own account from Health › Daily. The

@@ -5,7 +5,7 @@ import { pool } from './db/db.ts';
 import { assertServingRole, migrate, pendingMigrations } from './db/migrate.ts';
 import { needsSetup } from './auth/service.ts';
 import { createApp } from './http/app.ts';
-import { startJobs } from './services/jobs.ts';
+import { resealMovedFiles, startJobs } from './services/jobs.ts';
 
 const problems = startupProblems();
 if (problems.length) {
@@ -26,6 +26,9 @@ if (config().SERVICE === 'all') {
   }
 }
 await assertServingRole(pool);
+// Before anyone can ask for a file a migration moved.
+const resealed = await resealMovedFiles();
+if (resealed) logger.info({ resealed }, 'Moved files sealed to their new rows');
 const server = createApp().listen(config().PORT, () =>
   logger.info({ port: config().PORT, version: config().APP_VERSION }, 'Loosely Planned is up'),
 );
