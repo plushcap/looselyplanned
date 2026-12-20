@@ -394,11 +394,13 @@ function WhoopCard() {
                   });
                 }}
               >
-                {VISIBILITY.map(([v, name]) => (
-                  <option key={v} value={v}>
-                    {name}
-                  </option>
-                ))}
+                {VISIBILITY.filter(([v]) => v !== 'adults' || ['owner', 'adult'].includes(me.member.role)).map(
+                  ([v, name]) => (
+                    <option key={v} value={v}>
+                      {name}
+                    </option>
+                  ),
+                )}
               </select>
             </label>
             <div className="row wrap">
@@ -423,8 +425,8 @@ function WhoopCard() {
             await client.invalidateQueries({ queryKey: ['health.list_workouts'] });
           }}
         >
-          Every daily reading and workout Whoop brought in is deleted. The next read brings back only the last few days;
-          disconnect and connect again to read the whole history once more.
+          Every daily reading and workout Whoop brought in is deleted. While Whoop stays connected, new days keep coming
+          in; disconnect first to stop them.
         </Confirm>
       )}
       {off === 'connection' && (

@@ -790,9 +790,9 @@ export function createApp(): express.Express {
   );
   w.get('/callback', async (req, res) => {
     const q = z.object({ code: z.string().max(4000), state: z.string().max(200) }).safeParse(req.query);
-    let outcome = 'declined';
-    if (q.success)
-      outcome = await whoop.finishConnecting(ctxOf(req), q.data.code, q.data.state).then(
+    let outcome = req.ctx ? 'declined' : 'failed';
+    if (q.success && req.ctx)
+      outcome = await whoop.finishConnecting(req.ctx, q.data.code, q.data.state).then(
         () => 'connected',
         (err: unknown) => {
           logger.warn({ err }, 'Whoop did not connect');

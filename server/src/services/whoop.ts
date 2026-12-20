@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { fromUtc } from '@lp/shared';
 import { sql } from 'kysely';
 import { config } from '../core/config.ts';
-import type { Ctx } from '../core/context.ts';
+import { isAdult, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
@@ -34,17 +34,29 @@ let send: typeof fetch = (...args) => fetch(...args);
 export const setWhoopFetch = (f: typeof fetch): void => {
   send = f;
 };
-let pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Ends every wait and call to Whoop at once, for a clean stop. */
+const stopping = new AbortController();
+let pause = (ms: number): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    stopping.signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t);
+        reject(new AppError(503, 'WHOOP_STOPPED', 'The server is stopping.'));
+      },
+      { once: true },
+    );
+  });
 /** For tests: no waiting between calls. */
 export const setWhoopPause = (f: (ms: number) => Promise<void>): void => {
   pause = f;
 };
 
 /** Whoop allows 100 calls a minute: a call at most every 700 ms keeps well under it, whatever else is running. */
-let nextSlot = 0,
-  halted = false;
+let nextSlot = 0;
 async function paced(): Promise<void> {
-  if (halted) throw new AppError(503, 'WHOOP_STOPPED', 'The server is stopping.');
+  if (stopping.signal.aborted) throw new AppError(503, 'WHOOP_STOPPED', 'The server is stopping.');
   const now = Date.now(),
     at = Math.max(now, nextSlot);
   nextSlot = at + 700;
@@ -55,7 +67,11 @@ async function request(url: string, init: RequestInit, attempts = 4): Promise<Re
     await paced();
     const wait = 1000 * 2 ** (attempt - 1);
     try {
-      const response = await send(url, { ...init, signal: AbortSignal.timeout(60_000), redirect: 'error' });
+      const response = await send(url, {
+        ...init,
+        signal: AbortSignal.any([stopping.signal, AbortSignal.timeout(60_000)]),
+        redirect: 'error',
+      });
       if ((response.status !== 429 && response.status < 500) || attempt >= attempts) return response;
       const after = Number(response.headers.get('retry-after'));
       await pause(Math.min(after > 0 ? after * 1000 : wait, 60_000));
@@ -150,16 +166,23 @@ interface Tokens {
   expires_in: number;
 }
 async function tokenRequest(app: App, params: Record<string, string>): Promise<Tokens> {
-  const response = await request(`${AUTH}/token`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: app.clientId, client_secret: app.clientSecret, ...params }),
-  });
-  // Whoop's error text isn't logged or shown: it can repeat parts of the request.
+  // Sent once: a refresh that Whoop carried out but whose answer was lost can't be sent again, as the old refresh token
+  // is spent by then. A failure that isn't a refusal leaves the saved pair as it was, for the next hour to try.
+  const response = await request(
+    `${AUTH}/token`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: app.clientId, client_secret: app.clientSecret, ...params }),
+    },
+    1,
+  );
+  // Whoop's error text isn't logged or shown: it can repeat parts of the request. Only a 400 or 401 is a refusal; a
+  // rate limit or an outage is not the person's access ending.
   if (!response.ok)
     throw new AppError(
-      response.status >= 500 ? 502 : 409,
-      'WHOOP_REFUSED',
+      response.status === 400 || response.status === 401 ? 409 : 502,
+      response.status === 400 || response.status === 401 ? 'WHOOP_REFUSED' : 'WHOOP_UNAVAILABLE',
       `Whoop refused the connection (${response.status}).`,
     );
   const t = (await response.json()) as Partial<Tokens>;
@@ -193,6 +216,16 @@ export async function finishConnecting(ctx: Ctx, code: string, state: string): P
   const userId = me.ok ? ((await me.json()) as { user_id?: unknown }).user_id : undefined;
   if (typeof userId !== 'number' && typeof userId !== 'string')
     throw new AppError(502, 'WHOOP_REFUSED', 'Whoop didn’t say whose account it is. Connect again.');
+  // A read still under way holds the old tokens: it finishes before the new ones are saved, so it can't overwrite them.
+  const before = await system(ctx.householdId, () =>
+    db()
+      .selectFrom('healthDeviceConnections')
+      .select('id')
+      .where('memberId', '=', ctx.memberId)
+      .where('provider', '=', 'whoop')
+      .executeTakeFirst(),
+  );
+  if (before) await running.get(before.id);
   const id = await system(ctx.householdId, async () => {
     const other = await db()
       .selectFrom('healthDeviceConnections')
@@ -261,6 +294,8 @@ export async function disconnect(ctx: Ctx): Promise<void> {
 export const setVisibility = (ctx: Ctx, visibility: 'only_me' | 'person_and_adults' | 'adults' | 'everyone') =>
   system(ctx.householdId, async () => {
     mayConnect(ctx);
+    if (visibility === 'adults' && !isAdult(ctx))
+      throw invalid('“Adults only” would hide your readings from you. Choose another.');
     const c = await db()
       .updateTable('healthDeviceConnections')
       .set({ visibility })
@@ -297,12 +332,12 @@ export async function syncNow(ctx: Ctx): Promise<void> {
 
 // ── Reading ──────────────────────────────────────────────────────────────────────────
 class NeedsReconnect extends Error {}
-async function accessToken(householdId: string, id: string): Promise<string> {
+async function accessToken(householdId: string, id: string, fresh = false): Promise<string> {
   const c = await system(householdId, () =>
     db().selectFrom('healthDeviceConnections').selectAll().where('id', '=', id).executeTakeFirst(),
   );
   if (!c) throw new NeedsReconnect('gone');
-  if (c.tokenExpiresAt.getTime() - Date.now() > 5 * 60_000)
+  if (!fresh && c.tokenExpiresAt.getTime() - Date.now() > 5 * 60_000)
     return openSealed(c.accessTokenSealed, `health_device_connections:${id}:access`).toString();
   const app = await system(householdId, readApp);
   if (!app) throw new NeedsReconnect('no app');
@@ -378,14 +413,22 @@ export interface Workout extends Scored<{
   sport_name?: string;
 }
 
-async function list<T>(token: string, path: string, start: Date | null): Promise<T[]> {
+/** The access token for a read, refreshed once if Whoop stops taking it before its time. */
+type Token = (fresh?: boolean) => Promise<string>;
+async function list<T>(token: Token, path: string, start: Date | null): Promise<T[]> {
   const out: T[] = [];
-  let next: string | undefined;
+  let next: string | undefined,
+    refreshed = false;
   do {
     const q = new URLSearchParams({ limit: String(PAGE) });
     if (start) q.set('start', start.toISOString());
     if (next) q.set('nextToken', next);
-    const r = await request(`${API}${path}?${q}`, { headers: { authorization: `Bearer ${token}` } });
+    const r = await request(`${API}${path}?${q}`, { headers: { authorization: `Bearer ${await token()}` } });
+    if (r.status === 401 && !refreshed) {
+      refreshed = true;
+      await token(true);
+      continue;
+    }
     if (r.status === 401) throw new NeedsReconnect('unauthorized');
     if (!r.ok) throw new AppError(502, 'WHOOP_UNAVAILABLE', `Whoop didn’t answer (${r.status}).`);
     const page = (await r.json()) as { records?: T[]; next_token?: string | null };
@@ -726,12 +769,15 @@ async function markerIds(): Promise<Map<WhoopMarker, { id: string; unit: string 
   }
   return out;
 }
-/** Whoop's value in the catalogue's unit, where the household keeps that marker in another one. */
-export function inUnit(value: number, from: string, to: string | null): number {
+/** Whoop's value in the catalogue's unit, where the household keeps that marker in another one; null when there's no way. */
+export function inUnit(value: number, from: string, to: string | null): number | null {
+  const round = (v: number) => Math.round(v * 100) / 100;
   if (!to || to === from) return value;
-  if (from === 'C' && to === 'F') return Math.round(((value * 9) / 5) * 100 + 3200) / 100;
-  if (from === 'lb' && to === 'kg') return Math.round((value / 2.20462) * 100) / 100;
-  return value;
+  if (from === 'C' && to === 'F') return round((value * 9) / 5 + 32);
+  if (from === 'lb' && to === 'kg') return round(value / 2.20462);
+  if (from === 'min' && to === 'h') return round(value / 60);
+  if (from === 'kcal' && to === 'kJ') return round(value * 4.184);
+  return null;
 }
 
 const CHUNK = 500;
@@ -739,34 +785,55 @@ interface Batch {
   readings: Reading[];
   workouts: WorkoutRow[];
   weightKg: number | null;
-  /** Every record Whoop still has in the window, scored or not, so nothing it only re-scores is deleted. */
-  seen: { readings: Set<string>; workouts: Set<string>; cycles: number };
+  /** Every record Whoop still has in the window, scored or not, by kind, so nothing it only re-scores is deleted. */
+  seen: { readings: Record<'cycle' | 'sleep' | 'recovery', Set<string>>; workouts: Set<string> };
+  /** The earliest cycle Whoop listed, or null when it listed none. */
+  firstCycleAt: Date | null;
   /** Rows from here on that Whoop no longer has are deleted; null for the whole history. */
   since: Date | null;
 }
-async function write(householdId: string, c: { id: string; memberId: string; visibility: string }, b: Batch) {
+/**
+ * Who sees what is written, read in the writing transaction under a share lock: a change of it (which updates the row)
+ * waits for the write, or the write for it, so nothing comes in under the choice it replaced.
+ */
+async function visibilityNow(id: string): Promise<'only_me' | 'person_and_adults' | 'adults' | 'everyone' | null> {
+  const row = await db()
+    .selectFrom('healthDeviceConnections')
+    .select('visibility')
+    .where('id', '=', id)
+    .forShare()
+    .executeTakeFirst();
+  return (row?.visibility as 'only_me' | undefined) ?? null;
+}
+async function write(householdId: string, c: { id: string; memberId: string }, b: Batch) {
   const markers = await system(householdId, markerIds);
-  const vis = c.visibility as 'only_me';
-  for (let i = 0; i < b.readings.length; i += CHUNK)
+  // A marker the household keeps in a unit Whoop's can't be turned into is left alone rather than mislabelled.
+  const rows = b.readings.flatMap((r) => {
+    const m = markers.get(r.key)!,
+      unit = WHOOP_MARKERS[r.key].unit,
+      value = inUnit(r.value, unit, m.unit);
+    return value === null ? [] : [{ r, m, unit, value }];
+  });
+  const skipped = new Set(b.readings.filter((r) => !rows.some((x) => x.r === r)).map((r) => r.key));
+  if (skipped.size) logger.warn({ markers: [...skipped] }, 'Whoop readings left out: the marker keeps another unit');
+  for (let i = 0; i < rows.length; i += CHUNK)
     await system(householdId, async () => {
+      const visibility = await visibilityNow(c.id);
+      if (!visibility) return;
       await db()
         .insertInto('healthReadings')
         .values(
-          b.readings.slice(i, i + CHUNK).map((r) => {
-            const m = markers.get(r.key)!,
-              unit = WHOOP_MARKERS[r.key].unit;
-            return {
-              memberId: c.memberId,
-              biomarkerId: m.id,
-              measuredOn: r.measuredOn,
-              measuredAt: r.measuredAt,
-              value: String(inUnit(r.value, unit, m.unit)),
-              unit: m.unit ?? unit,
-              source: 'whoop' as const,
-              externalId: r.externalId,
-              visibility: vis,
-            };
-          }),
+          rows.slice(i, i + CHUNK).map(({ r, m, unit, value }) => ({
+            memberId: c.memberId,
+            biomarkerId: m.id,
+            measuredOn: r.measuredOn,
+            measuredAt: r.measuredAt,
+            value: String(value),
+            unit: m.unit ?? unit,
+            source: 'whoop' as const,
+            externalId: r.externalId,
+            visibility,
+          })),
         )
         .onConflict((oc) =>
           oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet((eb) => ({
@@ -774,19 +841,22 @@ async function write(householdId: string, c: { id: string; memberId: string; vis
             measuredAt: eb.ref('excluded.measuredAt'),
             value: eb.ref('excluded.value'),
             unit: eb.ref('excluded.unit'),
+            visibility: eb.ref('excluded.visibility'),
           })),
         )
         .execute();
     });
   for (let i = 0; i < b.workouts.length; i += CHUNK)
     await system(householdId, async () => {
+      const visibility = await visibilityNow(c.id);
+      if (!visibility) return;
       await db()
         .insertInto('healthWorkouts')
         .values(
           b.workouts.slice(i, i + CHUNK).map((w) => ({
             memberId: c.memberId,
             source: 'whoop' as const,
-            visibility: vis,
+            visibility,
             ...w,
             strain: w.strain === null ? null : String(w.strain),
             energyKcal: w.energyKcal === null ? null : String(w.energyKcal),
@@ -809,35 +879,18 @@ async function write(householdId: string, c: { id: string; memberId: string; vis
             altitudeGainM: eb.ref('excluded.altitudeGainM'),
             zoneSeconds: eb.ref('excluded.zoneSeconds'),
             percentRecorded: eb.ref('excluded.percentRecorded'),
+            visibility: eb.ref('excluded.visibility'),
           })),
         )
         .execute();
     });
   await system(householdId, async () => {
-    // Deleted at Whoop: what it no longer lists in the window goes here too. Half a day of margin, as Whoop and this
-    // server may draw the window's edge a little differently.
-    const edge = b.since ? new Date(b.since.getTime() + 12 * 3_600_000) : null;
-    // Every day has a cycle: an answer with none is Whoop having a bad moment, not a deleted history.
-    if (!b.seen.cycles) return;
-    let readings = db()
-      .deleteFrom('healthReadings')
-      .where('memberId', '=', c.memberId)
-      .where('source', '=', 'whoop')
-      .where('externalId', 'not like', 'body:%');
-    if (edge) readings = readings.where('measuredAt', '>=', edge);
-    if (b.seen.readings.size)
-      readings = readings.where(sql<boolean>`external_id <> all(${[...b.seen.readings]}::text[])`);
-    await readings.execute();
-    let workouts = db().deleteFrom('healthWorkouts').where('memberId', '=', c.memberId).where('source', '=', 'whoop');
-    if (edge) workouts = workouts.where('startedAt', '>=', edge);
-    if (b.seen.workouts.size)
-      workouts = workouts.where(sql<boolean>`external_id <> all(${[...b.seen.workouts]}::text[])`);
-    await workouts.execute();
+    const visibility = await visibilityNow(c.id);
+    if (!visibility) return;
     // Weight has no history at Whoop, only today's: kept as a reading each day it changes.
-    if (b.weightKg !== null) {
-      const lb = Math.round(b.weightKg * 2.20462 * 10) / 10,
-        m = markers.get('weight')!,
-        value = inUnit(lb, 'lb', m.unit);
+    const m = markers.get('weight')!,
+      value = b.weightKg === null ? null : inUnit(Math.round(b.weightKg * 2.20462 * 10) / 10, 'lb', m.unit);
+    if (value !== null) {
       const last = await db()
         .selectFrom('healthReadings')
         .select('value')
@@ -860,13 +913,41 @@ async function write(householdId: string, c: { id: string; memberId: string; vis
             unit: m.unit ?? 'lb',
             source: 'whoop',
             externalId: `body:${on}`,
-            visibility: vis,
+            visibility,
           })
           .onConflict((oc) =>
             oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet({ value: String(value) }),
           )
           .execute();
       }
+    }
+    // Deleted at Whoop: what it no longer lists in the window goes here too. The window starts half a day after the
+    // read's start, as Whoop and this server may draw its edge a little differently; a whole-history read starts at the
+    // first cycle Whoop has, so what an account connected before brought in stays.
+    const first = b.firstCycleAt;
+    if (!first) return; // Every day has a cycle: an answer with none is Whoop having a bad moment.
+    const edge = b.since ? new Date(b.since.getTime() + 12 * 3_600_000) : first;
+    for (const [kind, seen] of Object.entries(b.seen.readings)) {
+      // An empty list of one kind is trusted only where cycles show the window is there and Whoop answered it.
+      if (!seen.size && kind !== 'cycle') continue;
+      let q = db()
+        .deleteFrom('healthReadings')
+        .where('memberId', '=', c.memberId)
+        .where('source', '=', 'whoop')
+        .where('externalId', 'like', `${kind}:%`)
+        .where('measuredAt', '>=', edge);
+      if (seen.size) q = q.where(sql<boolean>`external_id <> all(${[...seen]}::text[])`);
+      await q.execute();
+    }
+    // Workouts are often none in a few days, but a whole history without one is more likely a bad answer.
+    if (b.seen.workouts.size || b.since) {
+      let q = db()
+        .deleteFrom('healthWorkouts')
+        .where('memberId', '=', c.memberId)
+        .where('source', '=', 'whoop')
+        .where('startedAt', '>=', edge);
+      if (b.seen.workouts.size) q = q.where(sql<boolean>`external_id <> all(${[...b.seen.workouts]}::text[])`);
+      await q.execute();
     }
   });
 }
@@ -894,12 +975,16 @@ async function readAndWrite(householdId: string, id: string): Promise<void> {
   const since =
     c.backfilledAt && c.lastSyncedAt ? new Date(c.lastSyncedAt.getTime() - LOOK_BACK_DAYS * 86_400_000) : null;
   try {
-    const token = await accessToken(householdId, id);
+    let current: string | undefined;
+    const token: Token = async (fresh = false) =>
+      (current = !fresh && current ? current : await accessToken(householdId, id, fresh));
     const cycles = await list<Cycle>(token, '/v2/cycle', since);
     const sleeps = await list<Sleep>(token, '/v2/activity/sleep', since);
     const recoveries = await list<Recovery>(token, '/v2/recovery', since);
     const workouts = await list<Workout>(token, '/v2/activity/workout', since);
-    const body = await request(`${API}/v2/user/measurement/body`, { headers: { authorization: `Bearer ${token}` } });
+    const body = await request(`${API}/v2/user/measurement/body`, {
+      headers: { authorization: `Bearer ${await token()}` },
+    });
     const weight = body.ok ? ((await body.json()) as { weight_kilogram?: number }).weight_kilogram : undefined;
     const readings = toReadings(cycles, sleeps, recoveries);
     await write(householdId, c, {
@@ -907,14 +992,14 @@ async function readAndWrite(householdId: string, id: string): Promise<void> {
       workouts: toWorkouts(workouts),
       weightKg: typeof weight === 'number' && weight > 0 && weight < 700 ? weight : null,
       seen: {
-        readings: new Set([
-          ...cycles.map((x) => `cycle:${x.id}`),
-          ...sleeps.map((x) => `sleep:${x.id}`),
-          ...recoveries.map((x) => `recovery:${x.cycle_id}`),
-        ]),
+        readings: {
+          cycle: new Set(cycles.map((x) => `cycle:${x.id}`)),
+          sleep: new Set(sleeps.map((x) => `sleep:${x.id}`)),
+          recovery: new Set(recoveries.map((x) => `recovery:${x.cycle_id}`)),
+        },
         workouts: new Set(workouts.map((w) => w.id)),
-        cycles: cycles.length,
       },
+      firstCycleAt: cycles.length ? new Date(Math.min(...cycles.map((x) => Date.parse(x.start)))) : null,
       since,
     });
     await system(householdId, () =>
@@ -926,6 +1011,8 @@ async function readAndWrite(householdId: string, id: string): Promise<void> {
     );
     logger.info({ connectionId: id, readings: readings.length, workouts: workouts.length }, 'Whoop synced');
   } catch (error) {
+    // Stopping isn't a failure: the next start reads on from what was kept.
+    if (stopping.signal.aborted) return;
     const reconnect = error instanceof NeedsReconnect;
     await system(householdId, async () => {
       const row = await db()
@@ -968,7 +1055,7 @@ export async function syncDue(householdId: string): Promise<void> {
   );
   const cutoff = Date.now() - SYNC_EVERY_MS + 60_000;
   for (const c of due)
-    if ((c.lastSyncedAt?.getTime() ?? 0) < cutoff && (lastTried.get(c.id) ?? 0) < cutoff)
+    if (!stopping.signal.aborted && (c.lastSyncedAt?.getTime() ?? 0) < cutoff && (lastTried.get(c.id) ?? 0) < cutoff)
       await syncConnection(householdId, c.id);
 }
 /** For tests: forget when each connection was tried. */
@@ -979,6 +1066,6 @@ export const settled = async (): Promise<void> => {
 };
 /** For a clean stop: reads under way end at their next call to Whoop, keeping what they wrote, and the next start reads on. */
 export async function halt(): Promise<void> {
-  halted = true;
+  stopping.abort();
   await settled();
 }

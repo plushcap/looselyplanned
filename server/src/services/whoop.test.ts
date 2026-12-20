@@ -43,12 +43,25 @@ const fake = {
   userId: 1001,
   tokens: 0,
   refuseRefresh: false,
+  /** A status the token call answers a refresh with, after rotating the pair as Whoop would. */
+  refreshStatus: 0,
+  /** An access token Whoop stops taking before its time. */
+  rejectToken: '',
   expiresIn: 3600,
   calls: [] as string[],
   starts: [] as (string | null)[],
 };
 function reset(): void {
-  Object.assign(fake, { tokens: 0, refuseRefresh: false, expiresIn: 3600, calls: [], starts: [], userId: 1001 });
+  Object.assign(fake, {
+    tokens: 0,
+    refuseRefresh: false,
+    refreshStatus: 0,
+    rejectToken: '',
+    expiresIn: 3600,
+    calls: [],
+    starts: [],
+    userId: 1001,
+  });
 }
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -65,10 +78,11 @@ setWhoopFetch(async (input, init) => {
     )
       return json({ error: 'invalid_grant' }, 400);
     fake.tokens++;
+    if (body.get('grant_type') === 'refresh_token' && fake.refreshStatus) return json({}, fake.refreshStatus);
     return json({ access_token: `a${fake.tokens}`, refresh_token: `r${fake.tokens}`, expires_in: fake.expiresIn });
   }
-  if (!init?.headers || !String((init.headers as Record<string, string>)['authorization']).startsWith('Bearer a'))
-    return json({}, 401);
+  const bearer = String((init?.headers as Record<string, string> | undefined)?.['authorization']);
+  if (!bearer.startsWith('Bearer a') || bearer === `Bearer ${fake.rejectToken}`) return json({}, 401);
   const page = <T>(all: T[]) => {
     fake.starts.push(url.searchParams.get('start'));
     const from = Number(url.searchParams.get('nextToken') ?? 0),
@@ -420,6 +434,118 @@ describe('the hourly read', () => {
     const c = (await connection(adult.memberId))!;
     expect(c.status).toBe('active');
     expect(fake.starts.every((s) => s !== null)).toBe(true);
+  });
+});
+
+describe('when Whoop misbehaves', () => {
+  const due = () =>
+    system(() =>
+      db()
+        .updateTable('healthDeviceConnections')
+        .set({ lastSyncedAt: new Date(Date.now() - 2 * 3_600_000), lastErrorCode: null })
+        .execute(),
+    );
+  const expiring = () =>
+    system(() =>
+      db()
+        .updateTable('healthDeviceConnections')
+        .set({ tokenExpiresAt: new Date(Date.now() + 60_000) })
+        .execute(),
+    );
+  it('keeps the connection when a refresh fails for a reason that isn’t a refusal, and sends it once', async () => {
+    for (const status of [502, 429]) {
+      reset();
+      await due();
+      await expiring();
+      fake.refreshStatus = status;
+      await syncNow(adult);
+      await settled();
+      expect(fake.calls.filter((x) => x === 'POST /oauth/oauth2/token')).toHaveLength(1);
+      expect(await connection(adult.memberId)).toMatchObject({ status: 'active', lastErrorCode: 'WHOOP_UNAVAILABLE' });
+    }
+  });
+  it('refreshes once when Whoop stops taking a token before its time', async () => {
+    await due();
+    const c = (await connection(adult.memberId))!;
+    fake.tokens = 50;
+    fake.rejectToken = (await import('../core/crypto.ts'))
+      .openSealed(c.accessTokenSealed, `health_device_connections:${c.id}:access`)
+      .toString();
+    await syncNow(adult);
+    await settled();
+    expect(fake.calls.filter((x) => x === 'POST /oauth/oauth2/token')).toHaveLength(1);
+    expect(await connection(adult.memberId)).toMatchObject({ status: 'active', lastErrorCode: null });
+  });
+  it('writes with the visibility the person has chosen now', async () => {
+    await due();
+    await system(() => db().updateTable('healthDeviceConnections').set({ visibility: 'person_and_adults' }).execute());
+    await syncNow(adult);
+    await settled();
+    // Within the window the rows follow the connection; the person's own setting puts the rest right.
+    expect((await run(owner, 'health.daily', { memberId: adult.memberId, days: 3650 })).markers.length).toBeGreaterThan(
+      5,
+    );
+    await setVisibility(adult, 'only_me');
+    expect((await run(owner, 'health.daily', { memberId: adult.memberId, days: 3650 })).markers).toEqual([]);
+  });
+  it('doesn’t let a Teen hide their own readings from themselves', async () => {
+    await expect(setVisibility(teen, 'adults')).rejects.toMatchObject({ status: 400 });
+  });
+  it('keeps the sleeps when Whoop lists cycles but no sleeps', async () => {
+    await due();
+    const saved = fake.sleeps;
+    fake.sleeps = [];
+    try {
+      await syncNow(adult);
+      await settled();
+    } finally {
+      fake.sleeps = saved;
+    }
+    const sleep = (await run(adult, 'health.daily', { days: 3650 })).markers.find(
+      (m: { key: string }) => m.key === 'sleep-duration',
+    );
+    expect(sleep.days.find((d: { on: string }) => d.on === '2026-12-10')).toBeDefined();
+  });
+  it('leaves out a marker kept in a unit Whoop’s can’t be turned into, rather than mislabel it', async () => {
+    await due();
+    await system(() =>
+      db().updateTable('healthBiomarkers').set({ canonicalUnit: 'sec' }).where('key', '=', 'awake-time').execute(),
+    );
+    try {
+      await syncNow(adult);
+      await settled();
+    } finally {
+      await system(() =>
+        db().updateTable('healthBiomarkers').set({ canonicalUnit: 'min' }).where('key', '=', 'awake-time').execute(),
+      );
+    }
+    const units = await system(() =>
+      db()
+        .selectFrom('healthReadings as r')
+        .innerJoin('healthBiomarkers as b', 'b.id', 'r.biomarkerId')
+        .select('r.unit')
+        .distinct()
+        .where('b.key', '=', 'awake-time')
+        .execute(),
+    );
+    expect(units).toEqual([{ unit: 'min' }]);
+  });
+  it('keeps what an earlier account brought in when the person connects another', async () => {
+    const saved = { cycles: fake.cycles, sleeps: fake.sleeps, recoveries: fake.recoveries };
+    fake.userId = 2002;
+    fake.cycles = saved.cycles.filter((c) => c.start >= '2026-12-05');
+    fake.sleeps = saved.sleeps.filter((x) => x.start >= '2026-12-05');
+    fake.recoveries = saved.recoveries.filter((x) => x.created_at >= '2026-12-05');
+    try {
+      await connect(adult);
+    } finally {
+      Object.assign(fake, saved);
+    }
+    expect(await connection(adult.memberId)).toMatchObject({ externalUserId: '2002' });
+    const recovery = (await run(adult, 'health.daily', { days: 3650 })).markers.find(
+      (m: { key: string }) => m.key === 'recovery-score',
+    );
+    expect(recovery.days.find((d: { on: string }) => d.on === '2026-11-01')).toBeDefined();
   });
 });
 

@@ -39,7 +39,9 @@ export const healthDaily = {
           'b.direction',
           'b.canonicalUnit as unit',
           'r.measuredOn as on',
-          sql<string>`avg(r.value)`.as('value'),
+          // Two of a marker on one day (two cycles, a reading by hand) add up, or give the day's least or most, as the marker says.
+          sql<string>`case b.default_aggregation when 'daily_sum' then sum(r.value) when 'daily_min' then min(r.value)
+            when 'daily_max' then max(r.value) else avg(r.value) end`.as('value'),
         ])
         .where('r.memberId', '=', memberId)
         .where('r.measuredOn', '>=', from)
@@ -128,7 +130,8 @@ export const healthDaily = {
     },
   }),
   'health.delete_device_data': action({
-    summary: 'Delete every daily reading and workout a tracker brought in for you. Connecting again reads them back.',
+    summary:
+      'Delete every daily reading and workout a tracker brought in for you. While it is connected, it keeps bringing in new days.',
     area: 'health',
     effect: 'delete',
     mcp: 'open',
