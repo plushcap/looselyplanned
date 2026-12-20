@@ -78,9 +78,74 @@ Database changes apply by themselves at startup, in the `migrate` service, befor
 
 ## Connect an agent
 
-In **Settings › MCP connections**, copy the endpoint and add it to your client as a remote MCP server or custom
-connector. A page opens where you name the agent and choose what it may see and change. A hosted client can only
-reach a server that is on the internet with a public certificate.
+Each person but a Kid can have one named agent. A client connects as that agent, limited to the areas you choose, and
+never more than you can do yourself. There are two ways to connect one, both in **Settings › MCP connections**.
+
+**With a token** (for a server on your home network). Hosted connectors can't reach a server that isn't on the internet,
+so make a token instead: **Create a token**, name the client and your agent, choose what it may see and change, and how
+long it lasts (30 days, 90 days or a year). Creating one asks you to confirm it's you. The token is shown once, with the
+setup for each client filled in. You can change what it reaches later, from **Change access**, and it follows on its
+next call; disconnecting it stops it at once. The setups, with your server's address in place of `<endpoint>` (shown on
+that page, ending in `/mcp`):
+
+- **Claude Code** speaks HTTP itself. Run once on the computer that connects, then check it with `claude mcp list`:
+
+  ```bash
+  claude mcp add --transport http --scope user looselyplanned <endpoint> \
+    --header "Authorization: Bearer <token>"
+  ```
+
+- **Claude Code, one project.** A `.mcp.json` in the folder, with the token in the environment
+  (`export LOOSELY_PLANNED_TOKEN=<token>`), so the file can be shared without it:
+
+  ```json
+  {
+    "mcpServers": {
+      "looselyplanned": {
+        "type": "http",
+        "url": "<endpoint>",
+        "headers": { "Authorization": "Bearer ${LOOSELY_PLANNED_TOKEN}" }
+      }
+    }
+  }
+  ```
+
+- **Claude Desktop** loads local servers from `claude_desktop_config.json` (Settings › Developer › Edit config), so it
+  reaches this one through the `mcp-remote` bridge, which needs Node.js on that computer. The token is in `env`, not the
+  arguments, so other users of the computer can't read it in the process list. Add `"--allow-http"` to `args` when the
+  endpoint is plain `http://` on your network (the page adds it for you); for `https://` with a certificate from your own
+  authority, add `"NODE_EXTRA_CA_CERTS": "/path/to/root.pem"` to `env`. Restart Claude after saving.
+
+  ```json
+  {
+    "mcpServers": {
+      "looselyplanned": {
+        "command": "npx",
+        "args": [
+          "-y",
+          "mcp-remote@0.19.0",
+          "<endpoint>",
+          "--transport",
+          "http-only",
+          "--no-oauth",
+          "--header",
+          "Authorization:${AUTH_HEADER}"
+        ],
+        "env": { "AUTH_HEADER": "Bearer <token>" }
+      }
+    }
+  }
+  ```
+
+- **Any other client** that sends a bearer token over streamable HTTP: the endpoint, and the header
+  `Authorization: Bearer <token>`.
+
+**With OAuth** (for a client that can reach the server). Copy the endpoint and add it to your client as a remote MCP
+server or custom connector. A page opens where you name the agent and choose what it may see and change. A hosted
+client can only reach a server that is on the internet with a public certificate.
+
+Whichever way it connects, an agent never sees ID numbers, scans, birth places, Social Security records or passwords,
+deletes wait for your approval unless the Owner turns that off, and everything it does is in **Agent activity**.
 
 ## Develop
 

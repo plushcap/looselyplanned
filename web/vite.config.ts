@@ -21,7 +21,7 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     // The pages are tested in a real browser, by e2e/.
     coverage: {
-      include: ['src/lib/format.ts'],
+      include: ['src/lib/format.ts', 'src/lib/mcp-setup.ts'],
       exclude: ['src/**/*.test.ts'],
       reporter: ['text-summary', 'json-summary', 'lcov'],
       reportOnFailure: true,

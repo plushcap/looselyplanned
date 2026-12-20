@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFile, readdir } from 'node:fs/promises';
@@ -548,6 +548,132 @@ describe('OAuth and MCP', () => {
     await expect(
       run(await agentFor(owner, ['family:read']), 'family.update_profile', { id: owner.memberId, phone: '1' }),
     ).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('tokens for MCP clients that can’t use OAuth', () => {
+  /** Someone who confirmed it is them a moment ago. */
+  const justConfirmed = (who: Ctx): Ctx =>
+    ({ ...who, session: { ...(who.session ?? { id: randomUUID() }), reauthenticatedAt: new Date() } }) as Ctx;
+  const mcp = async (bearer: string) => {
+    const client = new Client({ name: 'token-test', version: '1' });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${bearer}` } },
+      }),
+    );
+    return client;
+  };
+  const post = (bearer: string) =>
+    fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${bearer}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+  const make = (who: Ctx, scopes: string[], days = 30) =>
+    run(who, 'agents.create_token', { clientName: 'Claude Code', agentName: 'Atlas', scopes, days });
+
+  it('makes a token shown once, which a real client uses within its areas until its access changes', async () => {
+    const made = await make(owner, ['tasks:read']);
+    expect(made.token).toMatch(/^lppat_[\w-]{43}$/);
+    expect(new Date(made.expiresAt).getTime() - Date.now()).toBeGreaterThan(29 * 86_400_000);
+    const listed = await run(owner, 'agents.clients');
+    expect(listed.find((c: { id: string }) => c.id === made.id)).toMatchObject({
+      kind: 'token',
+      clientName: 'Claude Code',
+      scopes: ['tasks:read'],
+    });
+    expect(JSON.stringify(listed)).not.toContain(made.token);
+    const stored = await withAuth(() =>
+      db().selectFrom('oauthTokens').select(['tokenHash', 'kind']).where('mcpClientId', '=', made.id).execute(),
+    );
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.kind).toBe('personal');
+    expect(stored[0]!.tokenHash).not.toContain(made.token.slice(6));
+
+    const client = await mcp(made.token);
+    expect((await client.callTool({ name: 'tasks_list', arguments: {} })).isError).toBeFalsy();
+    expect((await client.callTool({ name: 'tasks_create', arguments: { title: 'Not yet' } })).isError).toBe(true);
+    expect((await client.callTool({ name: 'contacts_list', arguments: {} })).isError).toBe(true);
+    // More access takes a fresh confirmation; the same client follows it on its next call, without connecting again.
+    await expect(
+      run({ ...owner, session: { ...owner.session!, reauthenticatedAt: null } } as Ctx, 'agents.set_client_access', {
+        id: made.id,
+        scopes: ['tasks:write'],
+      }),
+    ).rejects.toMatchObject({ code: 'REAUTH_REQUIRED' });
+    await run(justConfirmed(owner), 'agents.set_client_access', { id: made.id, scopes: ['tasks:write'] });
+    expect((await client.callTool({ name: 'tasks_create', arguments: { title: 'By token' } })).isError).toBeFalsy();
+    await client.close();
+    expect(
+      (await run(owner, 'agents.activity')).some(
+        (x: { action: string; clientName: string }) => x.action === 'tasks.create' && x.clientName === 'Claude Code',
+      ),
+    ).toBe(true);
+    // A token is never a refresh token.
+    const refreshed = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: made.token, client_id: made.id }),
+    });
+    expect(refreshed.status).toBe(400);
+    await run(owner, 'agents.disconnect', { id: made.id });
+    expect((await post(made.token)).status).toBe(401);
+  });
+  it('lets anyone narrow a client at once, and only its own person widen it', async () => {
+    const ash = justConfirmed(adult),
+      made = await make(ash, ['tasks:write', 'trips:read']);
+    await expect(
+      run(justConfirmed(owner), 'agents.set_client_access', { id: made.id, scopes: ['tasks:write', 'trips:write'] }),
+    ).rejects.toMatchObject({ status: 403 });
+    await run(adult, 'agents.set_client_access', {
+      id: made.id,
+      scopes: ['tasks:read'],
+    });
+    await run(owner, 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] });
+    expect((await run(owner, 'agents.clients')).find((c: { id: string }) => c.id === made.id).scopes).toEqual([
+      'tasks:read',
+    ]);
+    // Another person's client is not theirs to see.
+    await expect(
+      run(justConfirmed(teen), 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+  it('refuses what the role can’t do, a Kid, no confirmation, and an empty or unknown area', async () => {
+    await expect(make(justConfirmed(kid), ['tasks:read'])).rejects.toMatchObject({ status: 403 });
+    await expect(make(adult, ['tasks:read'])).rejects.toMatchObject({
+      code: 'REAUTH_REQUIRED',
+    });
+    const beyond = SCOPES.find((x) => {
+      const [area, verb] = x.split(':') as [keyof Ctx['access'], string];
+      return teen.access[area] === 'none' || (verb === 'write' && teen.access[area] === 'view');
+    })!;
+    await expect(make(justConfirmed(teen), [beyond])).rejects.toMatchObject({ status: 400 });
+    await expect(make(justConfirmed(teen), [])).rejects.toMatchObject({ status: 400 });
+    await expect(make(justConfirmed(teen), ['settings:write'])).rejects.toMatchObject({ status: 400 });
+    await expect(
+      run(justConfirmed(teen), 'agents.create_token', {
+        clientName: 'x',
+        agentName: 'x',
+        scopes: ['tasks:read'],
+        days: 3650,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+  it('ends with its expiry, and its connection with it', async () => {
+    const made = await make(owner, ['tasks:read']);
+    expect((await post(made.token)).status).toBe(200);
+    const past = new Date(Date.now() - 1000);
+    await withAuth(async () => {
+      await db().updateTable('oauthTokens').set({ expiresAt: past }).where('mcpClientId', '=', made.id).execute();
+      await db().updateTable('mcpClients').set({ expiresAt: past }).where('id', '=', made.id).execute();
+    });
+    expect((await post(made.token)).status).toBe(401);
+    expect((await run(owner, 'agents.clients')).some((c: { id: string }) => c.id === made.id)).toBe(false);
   });
 });
 

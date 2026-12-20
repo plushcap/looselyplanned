@@ -208,6 +208,73 @@ test('an MCP client connects through the consent page with less than it asked fo
   await page.goto('/settings/mcp');
   await expect(page.getByRole('cell', { name: 'Test client', exact: true })).toBeVisible();
 });
+test('a token for a client on the home network: shown once with its setup, held to its areas, then changed', async ({
+  page,
+}) => {
+  /** Answers the step-up dialog with the password when it comes up: the session may be older than five minutes. */
+  const confirmIfAsked = async () => {
+    const dialog = page.getByRole('dialog', { name: 'Confirm it is you' });
+    if (await dialog.isVisible({ timeout: 1500 }).catch(() => false)) {
+      await dialog.getByLabel('Password').fill('correct horse battery staple');
+      await dialog.getByRole('button', { name: 'Confirm' }).click();
+    }
+  };
+  const tools = (token: string, name: string, args: unknown = {}) =>
+    page.request.post('/mcp', {
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' },
+      data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+    });
+  /** Whether a tool call was refused, from the answer's event stream. */
+  const refused = async (token: string, name: string, args: unknown = {}) => {
+    const text = await (await tools(token, name, args)).text();
+    return (
+      (
+        JSON.parse(
+          text
+            .split('\n')
+            .find((l) => l.startsWith('data: '))!
+            .slice(6),
+        ) as { result: { isError?: boolean } }
+      ).result.isError === true
+    );
+  };
+  await page.goto('/settings/mcp');
+  await page.getByRole('button', { name: 'Create a token' }).first().click();
+  const form = page.getByRole('dialog', { name: 'Create a token' });
+  await form.getByLabel('Where you’ll use it').fill('Claude Code on the laptop');
+  await form.getByLabel('Your agent’s name').fill('Atlas');
+  await form.getByLabel('Trips').selectOption('read');
+  await form.getByRole('button', { name: 'Create token' }).click();
+  await confirmIfAsked();
+  const shown = page.getByRole('dialog', { name: 'Your new token' });
+  await expect(shown).toBeVisible();
+  const token = (await shown.locator('pre.snippet').first().innerText()).trim();
+  expect(token).toMatch(/^lppat_/);
+  await expect(shown.getByText(`--header "Authorization: Bearer ${token}"`)).toBeVisible();
+  await shown.getByRole('button', { name: 'Claude Desktop' }).click();
+  await expect(shown.getByText(`"AUTH_HEADER": "Bearer ${token}"`)).toBeVisible();
+  await page.screenshot({ path: 'e2e/shots/mcp-token-shown.png', fullPage: true });
+  await shown.getByRole('button', { name: 'Done' }).click();
+
+  const row = page.getByRole('row', { name: /^Claude Code on the laptop/ });
+  await expect(row).toContainText('Token');
+  await expect(row).toContainText('See tasks, trips');
+  expect(await refused(token, 'trips_list')).toBe(false);
+  expect(await refused(token, 'tasks_create', { title: 'Not allowed' })).toBe(true);
+
+  await row.getByRole('button', { name: /Change what/ }).click();
+  const access = page.getByRole('dialog', { name: /may reach/ });
+  await access.getByLabel('Tasks').selectOption('write');
+  await access.getByRole('button', { name: 'Save' }).click();
+  await confirmIfAsked();
+  await expect(row).toContainText('Change tasks');
+  expect(await refused(token, 'tasks_create', { title: 'From a token' })).toBe(false);
+
+  await row.getByRole('button', { name: /Disconnect/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect' }).click();
+  await expect(row).toHaveCount(0);
+  expect((await tools(token, 'trips_list')).status()).toBe(401);
+});
 test('typing in a task survives a slow answer, and choosing its repeat again changes nothing', async ({ page }) => {
   await page.goto('/tasks');
   const { id } = await act(page, 'tasks.create', {

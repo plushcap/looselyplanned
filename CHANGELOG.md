@@ -5,6 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- MCP clients can connect with a token, for a server on a home network that hosted connectors can't reach. In Settings ›
+  MCP connections, **Create a token** names the client and your agent, chooses what it may see and change, and how long
+  it lasts (30 days, 90 days or a year). The token is shown once, with what to paste into Claude Code, Claude Desktop, a
+  project's `.mcp.json` or another client. Every connection, OAuth or token, now has **Change access**: giving less works
+  at once, giving more asks you to confirm it's you, and only the agent's own person can give more.
 - Contacts are a full address book. A contact is a person or an organization, with first, middle and last names,
   prefix, suffix and nickname, tags, a favorite star, and an archived status. Each has any number of phones, emails,
   websites, social profiles and messaging handles; structured addresses; a job history at organizations, which gives

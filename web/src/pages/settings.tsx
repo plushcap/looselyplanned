@@ -9,6 +9,7 @@ import {
   Check,
   Copy,
   DatabaseBackup,
+  KeyRound,
   Lock,
   LogOut,
   Minus,
@@ -42,6 +43,7 @@ import {
   type FieldSpec,
 } from '../ui.tsx';
 import Backups from './backups.tsx';
+import { ClientAccess, ClientSetup, daysLeft, ENDING_DAYS, NewToken } from './mcp-tokens.tsx';
 import { ROLE_NAME } from './family.tsx';
 import { Factors, useSecurity } from './sign-in.tsx';
 
@@ -486,7 +488,12 @@ function Mcp({ s }: { s: Settings }) {
     [limit, setLimit] = useState(10),
     activity = useAction('agents.activity', { limit }).data,
     [off, setOff] = useState<{ id: string; clientName: string } | null>(null),
-    [help, setHelp] = useState(false);
+    [help, setHelp] = useState(false),
+    [making, setMaking] = useState(false),
+    [editing, setEditing] = useState<NonNullable<typeof clients>[number] | null>(null),
+    [setupShown, setSetupShown] = useState(false),
+    myAgent = s.members.find((m) => m.id === me.member.id)?.agentName ?? null,
+    mayAgent = me.member.role !== 'kid' && me.access.agent !== 'none';
   const rule = (key: 'agentsAskBeforeDelete' | 'agentsAskBeforeSharing', title: string, sub: string) => (
     <div>
       <label className="grow" htmlFor={key}>
@@ -523,6 +530,12 @@ function Mcp({ s }: { s: Settings }) {
             <Plus aria-hidden />
             Connect a client
           </button>
+          {mayAgent && (
+            <button type="button" className="btn" onClick={() => setMaking(true)}>
+              <KeyRound aria-hidden />
+              Create a token
+            </button>
+          )}
         </div>
         <hr className="hr" />
         <dl className="facts-grid">
@@ -536,7 +549,7 @@ function Mcp({ s }: { s: Settings }) {
           </div>
           <div>
             <dt>Sign-in</dt>
-            <dd>OAuth, one token per connection</dd>
+            <dd>OAuth, or a token made here</dd>
           </div>
         </dl>
       </section>
@@ -550,9 +563,10 @@ function Mcp({ s }: { s: Settings }) {
                   <th>Client</th>
                   <th>Acting as</th>
                   <th>Access</th>
+                  <th>Sign-in</th>
                   <th>Last used</th>
                   <th>
-                    <span className="sr">Disconnect</span>
+                    <span className="sr">Change</span>
                   </th>
                 </tr>
               </thead>
@@ -568,8 +582,30 @@ function Mcp({ s }: { s: Settings }) {
                     <td data-label="Access" className="small muted">
                       {areaWords(c.scopes)}
                     </td>
+                    <td data-label="Sign-in">
+                      {c.kind === 'token' && c.expiresAt ? (
+                        <>
+                          Token{' '}
+                          {(daysLeft(c.expiresAt) ?? 0) <= ENDING_DAYS ? (
+                            <Badge tint="amber">Ends in {plural(Math.max(daysLeft(c.expiresAt) ?? 0, 1), 'day')}</Badge>
+                          ) : (
+                            <span className="muted">until {moment(c.expiresAt)}</span>
+                          )}
+                        </>
+                      ) : (
+                        'OAuth'
+                      )}
+                    </td>
                     <td data-label="Last used">{ago(c.lastUsedAt)}</td>
-                    <td data-label="">
+                    <td data-label="" className="row wrap">
+                      <button
+                        type="button"
+                        className="link"
+                        aria-label={`Change what ${c.clientName} may reach`}
+                        onClick={() => setEditing(c)}
+                      >
+                        Change access
+                      </button>
                       <button
                         type="button"
                         className="link danger"
@@ -590,6 +626,23 @@ function Mcp({ s }: { s: Settings }) {
           )}
         </div>
       </section>
+      {mayAgent && (
+        <section className="stack">
+          <SectionHead
+            title="Set up a client with a token"
+            sub="What to paste into Claude Code, Claude Desktop or another client. Create a token first: it’s filled in for you then."
+          />
+          <div className="card pad">
+            {setupShown ? (
+              <ClientSetup />
+            ) : (
+              <button type="button" className="btn" onClick={() => setSetupShown(true)}>
+                Show the setup
+              </button>
+            )}
+          </div>
+        </section>
+      )}
       <section className="stack">
         <SectionHead title="Agent rules" sub="These apply to every agent, on top of its person’s role." />
         <div className="card list flush">
@@ -670,21 +723,52 @@ function Mcp({ s }: { s: Settings }) {
       </section>
       {help && (
         <Modal narrow title="Connect a client" onClose={() => setHelp(false)}>
-          <ol className="stack sm">
-            <li>
-              1. Copy the endpoint: <span className="mono">{me.mcpUrl}</span>
-            </li>
-            <li>2. In the client, add a custom connector or remote MCP server with that address.</li>
-            <li>3. It opens a page here, where you name your agent and choose what that client may reach.</li>
-          </ol>
+          <div className="stack">
+            <div className="stack sm">
+              <h3>With a token</h3>
+              <p className="muted">
+                For a server on your home network, which hosted connectors can’t reach. Make a token here, then paste
+                the setup it shows into Claude Code, Claude Desktop or another client.
+              </p>
+              {mayAgent && (
+                <div>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => {
+                      setHelp(false);
+                      setMaking(true);
+                    }}
+                  >
+                    <KeyRound aria-hidden />
+                    Create a token
+                  </button>
+                </div>
+              )}
+            </div>
+            <hr className="hr" />
+            <div className="stack sm">
+              <h3>With OAuth</h3>
+              <ol className="stack sm">
+                <li>
+                  1. Copy the endpoint: <span className="mono">{me.mcpUrl}</span>
+                </li>
+                <li>2. In the client, add a custom connector or remote MCP server with that address.</li>
+                <li>3. It opens a page here, where you name your agent and choose what that client may reach.</li>
+              </ol>
+              <p className="meta">A hosted client can only reach a server on the internet with a public certificate.</p>
+            </div>
+          </div>
           <div className="dlg-foot">
-            <button type="button" className="btn primary" onClick={() => copy(me.mcpUrl)}>
+            <button type="button" className="btn" onClick={() => copy(me.mcpUrl)}>
               <Copy aria-hidden />
               Copy endpoint
             </button>
           </div>
         </Modal>
       )}
+      {making && <NewToken agentName={myAgent} onClose={() => setMaking(false)} />}
+      {editing && <ClientAccess client={editing} onClose={() => setEditing(null)} />}
       {off && (
         <Confirm
           title={`Disconnect ${off.clientName}`}

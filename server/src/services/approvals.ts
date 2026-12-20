@@ -17,6 +17,8 @@ export const agentCtx = (clientId: string): Promise<Ctx | null> =>
       .select(['c.id', 'c.clientName', 'c.scopes', 'a.id as agentId', 'a.name', 'a.enabled', 'a.memberId'])
       .where('c.id', '=', clientId)
       .where('c.revokedAt', 'is', null)
+      // A token's connection ends with it, approvals still waiting included.
+      .where((eb) => eb.or([eb('c.expiresAt', 'is', null), eb('c.expiresAt', '>', new Date())]))
       .executeTakeFirst();
     const ctx = row?.enabled && (await loadCtx(row.memberId));
     if (!row || !ctx || ctx.access.agent === 'none' || ctx.role === 'kid') return null;
