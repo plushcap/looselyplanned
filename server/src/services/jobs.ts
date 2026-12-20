@@ -17,6 +17,43 @@ import { halt as haltWhoop, syncDue as whoopDue } from './whoop.ts';
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'system', householdId }, fn);
 
+/**
+ * A file's key is sealed to its row. When a migration moves a file to another table it lists it, with what its key was
+ * sealed to, and the server seals the key again to the new row as it starts. One that can't be opened stays listed and
+ * logged, and the rest go on.
+ */
+export async function resealMovedFiles(): Promise<number> {
+  const households = await withAuth(() => db().selectFrom('households').select('id').execute());
+  let done = 0;
+  for (const h of households)
+    done += await inSystem(h.id, async () => {
+      const listed = await db()
+        .selectFrom('filesToReseal as r')
+        .innerJoin('documents as d', 'd.id', 'r.documentId')
+        .select(['r.id as listId', 'd.id', 'd.keySealed', 'r.sealedAs'])
+        .execute();
+      let n = 0;
+      for (const f of listed) {
+        let key: Buffer;
+        try {
+          key = openSealed(f.keySealed, `${f.sealedAs}:${f.id}`);
+        } catch (err) {
+          logger.error({ err, documentId: f.id }, 'A moved file’s key could not be opened');
+          continue;
+        }
+        await db()
+          .updateTable('documents')
+          .set({ keySealed: seal(key, `documents.key:${f.id}`) })
+          .where('id', '=', f.id)
+          .execute();
+        await db().deleteFrom('filesToReseal').where('id', '=', f.listId).execute();
+        n++;
+      }
+      return n;
+    });
+  return done;
+}
+
 /** Approvals nobody answered in 24 hours. */
 export const expireApprovals = (householdId: string): Promise<number> =>
   inSystem(householdId, async () => {
@@ -234,13 +271,21 @@ export async function retention(householdId: string): Promise<void> {
       )
       .execute(),
   );
-  await andFiles('health documents', async () =>
-    (await db().deleteFrom('healthDocuments').where('deletedAt', '<', old).returning('storageKey').execute()).map(
-      (d) => d.storageKey,
-    ),
+  // A health file goes with its record, whatever became of its documents row.
+  await andFiles('health files', async () =>
+    (
+      await db()
+        .deleteFrom('documents')
+        .where('healthDocumentId', 'in', (eb) =>
+          eb.selectFrom('healthDocuments').select('id').where('deletedAt', '<', old),
+        )
+        .returning('storageKey')
+        .execute()
+    ).map((d) => d.storageKey),
   );
   for (const t of [
     'identityDocuments',
+    'healthDocuments',
     'tasks',
     'projects',
     'trips',

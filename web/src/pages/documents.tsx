@@ -1,4 +1,4 @@
-import { Folder, FolderPlus, Pencil, Trash2, User } from 'lucide-react';
+import { Folder, FolderPlus, HeartPulse, Pencil, Trash2, User } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { Dropzone, FILE_KINDS, FileRow } from '../files.tsx';
@@ -62,7 +62,9 @@ export default function Documents() {
               ? ['purchase', f.purchaseId]
               : f.memberId
                 ? ['person', f.memberId]
-                : null);
+                : f.healthMemberId
+                  ? ['health', f.healthMemberId]
+                  : null);
   return (
     <>
       <PageHead
@@ -70,18 +72,25 @@ export default function Documents() {
         sub={
           f
             ? plural(data.files.length, 'file')
-            : 'Each project, purchase, trip and contact gets a folder with its first file'
+            : 'Each project, purchase, trip and contact gets a folder with its first file, and each person one in Health'
         }
       >
-        {item && (item[0] !== 'person' || item[1] === me.member.id || me.access.family === 'all') && (
-          <Link
-            className="btn"
-            to={`/${{ project: 'projects', trip: 'trips', contact: 'contacts', purchase: 'purchases', person: 'family' }[item[0]!]}/${item[1]}`}
-          >
-            Open the {item[0]}
+        {f?.healthOf && (
+          <Link className="btn" to={`/wellness/documents?p=${f.healthOf}`}>
+            Open in Health
           </Link>
         )}
-        {can && !built && !item && (
+        {item &&
+          item[0] !== 'health' &&
+          (item[0] !== 'person' || item[1] === me.member.id || me.access.family === 'all') && (
+            <Link
+              className="btn"
+              to={`/${{ project: 'projects', trip: 'trips', contact: 'contacts', purchase: 'purchases', person: 'family' }[item[0]!]}/${item[1]}`}
+            >
+              Open the {item[0]}
+            </Link>
+          )}
+        {can && !built && (!item || item[0] === 'health') && (
           <button type="button" className="btn" onClick={() => setOpen('new')}>
             <FolderPlus aria-hidden />
             New folder
@@ -153,7 +162,15 @@ export default function Documents() {
                     type="folder"
                     id={x.id}
                     title={x.name}
-                    icon={x.memberId ? User : x.root && ROOT_ICON[x.root] ? TYPE_ICON[ROOT_ICON[x.root]!]! : Folder}
+                    icon={
+                      x.memberId || x.healthMemberId
+                        ? User
+                        : x.root === 'health'
+                          ? HeartPulse
+                          : x.root && ROOT_ICON[x.root]
+                            ? TYPE_ICON[ROOT_ICON[x.root]!]!
+                            : Folder
+                    }
                     tint={x.root ? 'rose' : 'quiet'}
                     meta={[
                       x.folders ? plural(x.folders, 'folder') : '',
@@ -183,16 +200,23 @@ export default function Documents() {
           {can && !built && (
             <div className="card pad stack">
               <h2>Add files</h2>
-              <label className="field">
-                <span className="label">What you are adding</span>
-                <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
-                  {FILE_KINDS.map(([v, t]) => (
-                    <option key={v} value={v}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {f?.healthOf ? (
+                <p className="muted">
+                  Files added here are health records, shown to the person and adults unless you change that on the
+                  Health page.
+                </p>
+              ) : (
+                <label className="field">
+                  <span className="label">What you are adding</span>
+                  <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
+                    {FILE_KINDS.map(([v, t]) => (
+                      <option key={v} value={v}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {f?.root === 'family' ? (
                 <div className="stack sm">
                   <p className="muted">Add a person’s papers to their own folder.</p>
@@ -205,7 +229,7 @@ export default function Documents() {
                     ))}
                 </div>
               ) : (
-                <Dropzone text="Drop files here" kind={kind} to={f ? { folderId: f.id } : {}} />
+                <Dropzone text="Drop files here" kind={f?.healthOf ? 'other' : kind} to={f ? { folderId: f.id } : {}} />
               )}
             </div>
           )}

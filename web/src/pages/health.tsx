@@ -1370,6 +1370,15 @@ export function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
                 .join(' · ')}
             </span>
           </span>
+          {d.folderId && (
+            <Link
+              className="link"
+              to={`/documents/${d.folderId}`}
+              aria-label={`Open the folder ${d.title ?? d.name} is in`}
+            >
+              Folder
+            </Link>
+          )}
           {can && (
             <button
               type="button"
@@ -1433,7 +1442,7 @@ function Documents({ memberId, can }: { memberId: string; can: boolean }) {
     <div className="stack lg">
       <SectionHead
         title="Documents"
-        sub="Lab reports, exam results and labels. They show by Health’s rules, never in Documents"
+        sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder, and shows by Health’s rules"
       >
         {can && (
           <button type="button" className="btn primary" onClick={() => setOpen(true)}>

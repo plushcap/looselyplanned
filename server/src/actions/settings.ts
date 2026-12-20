@@ -11,6 +11,7 @@ import { endAccess, recentlyReauthenticated } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
+import { ensureFolder } from '../services/folders.ts';
 import { audit } from '../services/audit.ts';
 
 const mayEditCategories = (ctx: Ctx, creating = false): void => {
@@ -432,6 +433,7 @@ export const settings = {
         .values({ name: i.name, role: i.role, tint: i.tint ?? 0, createdBy: ctx.memberId })
         .returning('id')
         .executeTakeFirstOrThrow();
+      await ensureFolder({ type: 'health', id: m.id });
       await audit('member.added', ctx, { memberId: m.id, role: i.role });
       return m;
     },

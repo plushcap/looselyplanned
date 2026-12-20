@@ -380,6 +380,7 @@ export interface Documents {
   deletedAt: Timestamp | null;
   expiresOn: string | null;
   folderId: string | null;
+  healthDocumentId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   identityDocumentId: string | null;
@@ -393,11 +394,19 @@ export interface Documents {
   visibility: Generated<ItemVisibility>;
 }
 
+export interface FilesToReseal {
+  documentId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  sealedAs: string;
+}
+
 export interface Folders {
   contactId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
+  healthMemberId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   memberId: string | null;
@@ -526,16 +535,11 @@ export interface HealthDocuments {
   householdId: Generated<string>;
   id: Generated<string>;
   isPrimary: Generated<boolean>;
-  keySealed: string;
   medicationCourseId: string | null;
   memberId: string;
-  mime: string;
-  name: string;
   notes: Generated<string>;
   panelName: string | null;
-  sizeBytes: Int8;
   sourceDocument: string | null;
-  storageKey: string;
   testId: string | null;
   title: string | null;
   updatedAt: Generated<Timestamp>;
@@ -1275,6 +1279,7 @@ export interface DB {
   credentials: Credentials;
   dateWishes: DateWishes;
   documents: Documents;
+  filesToReseal: FilesToReseal;
   folders: Folders;
   healthBiomarkers: HealthBiomarkers;
   healthBiomarkerTargets: HealthBiomarkerTargets;

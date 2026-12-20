@@ -10,8 +10,9 @@ import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/
 import { db, elevate, onRollback, today } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
-import { FOLDER_COLUMN, ensureFolder, isPrivateFolder } from '../services/folders.ts';
+import { FOLDER_COLUMN, ensureFolder, healthPersonOf, isPrivateFolder, renameFolder } from '../services/folders.ts';
 import { assertVisible, linkTask } from '../services/links.ts';
+import { addHealthDocument, refileHealthFile, softDelete } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
 
@@ -76,6 +77,22 @@ export async function addDocument(
         : null;
   if (folderId && i.folderId && (await getFolder(folderId)).root)
     throw invalid('Open an item, or one of your own folders, to add a file there.');
+  // Whatever is added to a person's Health folder is one of their health files, kept by Health's rules.
+  const healthPerson = i.folderId ? await healthPersonOf(folderId) : null;
+  if (healthPerson) {
+    if (ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
+    return addHealthDocument(
+      ctx,
+      {
+        memberId: healthPerson,
+        name: i.name,
+        folderId: folderId!,
+        documentType: 'other',
+        ...(i.visibility ? { visibility: i.visibility } : {}),
+      },
+      i.bytes,
+    );
+  }
   const { bytes, mime } = await prepareUpload(i.bytes);
   const documentId = randomUUID(),
     { storageKey, key } = await store(bytes);
@@ -136,6 +153,7 @@ export const documents = {
           'f.contactId',
           'f.purchaseId',
           'f.memberId',
+          'f.healthMemberId',
           'f.createdAt',
           (eb) =>
             eb
@@ -160,14 +178,16 @@ export const documents = {
       const files = await db()
         .selectFrom('documents as d')
         .leftJoin('members as m', 'm.id', 'd.createdBy')
-        .select([
+        // A health file's record says who sees it.
+        .leftJoin('healthDocuments as h', 'h.id', 'd.healthDocumentId')
+        .select((eb) => [
           'd.id',
           'd.name',
           'd.kind',
           'd.mime',
           'd.sizeBytes',
           'd.expiresOn',
-          'd.visibility',
+          eb.fn.coalesce('h.visibility', 'd.visibility').as('visibility'),
           'd.createdAt',
           'm.name as addedBy',
         ])
@@ -193,6 +213,9 @@ export const documents = {
           contactId: folder.contactId,
           purchaseId: folder.purchaseId,
           memberId: folder.memberId,
+          healthMemberId: folder.healthMemberId,
+          // Whose Health folder it is in: everything added here is that person's health file.
+          healthOf: await healthPersonOf(folder.id),
         },
         path,
         folders: folders.map((f) => ({ ...f, files: Number(f.files), folders: Number(f.folders) })),
@@ -288,6 +311,16 @@ export const documents = {
     run: async (ctx, { id: did, ...i }) => {
       const d = await getDocument(did);
       if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
+      if (d.healthDocumentId) {
+        if (ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
+        if (i.kind || i.expiresOn !== undefined || i.visibility)
+          throw invalid('Change what a health file is, or who sees it, on its Health page.');
+        if (i.folderId === null) throw invalid('A health file stays in its person’s Health folder.');
+        await refileHealthFile(d.healthDocumentId, { name: i.name, folderId: i.folderId });
+        return;
+      }
+      if (i.folderId && (await healthPersonOf(i.folderId)))
+        throw invalid('Upload a health file to a Health folder, or add it from Health.');
       if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId)
         throw forbidden('Only the person who added this file can make it private.');
       if (i.folderId && (await getFolder(i.folderId)).root)
@@ -306,6 +339,12 @@ export const documents = {
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');
+      if (d.healthDocumentId) {
+        if (ctx.agent) throw forbidden('An agent deletes health files with health.delete_document.');
+        await softDelete('healthDocuments', d.healthDocumentId);
+        await audit('document.deleted', ctx, { documentId: i.id });
+        return;
+      }
       await db().updateTable('documents').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
       await audit('document.deleted', ctx, { documentId: i.id });
     },
@@ -587,6 +626,7 @@ export const family = {
       const shown = given({ name: newName, tint }),
         set = given(i);
       if (Object.keys(shown).length) await db().updateTable('members').set(shown).where('id', '=', mid).execute();
+      if (newName) for (const type of ['person', 'health'] as const) await renameFolder({ type, id: mid });
       if (Object.keys(set).length)
         await db()
           .insertInto('memberProfiles')
