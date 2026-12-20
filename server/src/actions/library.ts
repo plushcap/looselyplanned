@@ -12,7 +12,7 @@ import { audit } from '../services/audit.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
 import { FOLDER_COLUMN, ensureFolder, healthPersonOf, isPrivateFolder, renameFolder } from '../services/folders.ts';
 import { assertVisible, linkTask } from '../services/links.ts';
-import { addHealthDocument, refileHealthFile, softDelete } from './health.ts';
+import { addHealthDocument, refileHealthFile, requireHealthChange, softDelete } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
 
@@ -46,6 +46,11 @@ const isPrivate = async (did: string): Promise<boolean> => {
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
+/** A folder in a person's Health folder is changed only by whoever may change that person's health records. */
+const healthFolderChange = async (ctx: Ctx, folderId: string | null): Promise<void> => {
+  const person = await healthPersonOf(folderId);
+  if (person) requireHealthChange(ctx, person);
+};
 /** Every file comes through here: the web app's upload and documents.upload alike. */
 export async function addDocument(
   ctx: Ctx,
@@ -355,9 +360,10 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ name: name(200), parentId: id.optional() }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       if (i.parentId && (await getFolder(i.parentId)).root && (await getFolder(i.parentId)).root !== 'family')
         throw invalid('Folders here are made automatically.');
+      await healthFolderChange(ctx, i.parentId ?? null);
       return db()
         .insertInto('folders')
         .values({ name: i.name, parentId: i.parentId ?? null })
@@ -371,9 +377,10 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(200) }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       if (isAutomatic(await getFolder(i.id)))
         throw invalid('This folder is named after its item. Rename the item instead.');
+      await healthFolderChange(ctx, i.id);
       await db().updateTable('folders').set({ name: i.name }).where('id', '=', i.id).execute();
     },
   }),
@@ -383,8 +390,9 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       if (isAutomatic(await getFolder(i.id))) throw invalid('This folder belongs to an item.');
+      await healthFolderChange(ctx, i.id);
       // Seen as the whole household, so a file hidden from this person still counts.
       const { rows } = await elevate('system', () =>
         sql<{

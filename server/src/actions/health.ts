@@ -137,7 +137,9 @@ export function checkPrivate(ctx: Ctx, memberId: string, vis: Visibility | undef
 }
 export async function softDelete(t: Record_, rid: string): Promise<void> {
   await recordOf(t, rid);
-  await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
+  // The policies leave out, without a word, a record the caller sees but may not change.
+  const done = await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
+  if (!done.numAffectedRows) throw notFound('record');
   // A health file goes from Documents with its record.
   if (t === 'healthDocuments')
     await db()
@@ -435,6 +437,12 @@ export async function refileHealthFile(
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!moved.numUpdatedRows) throw notFound('document');
+}
+/** Whether the caller may change what is in this person's Health folder: what Health lets them change. */
+export function requireHealthChange(ctx: Ctx, memberId: string): void {
+  requireAccess(ctx, 'health', 'change');
+  if ((ctx.agent || ctx.access.health !== 'all') && memberId !== ctx.memberId)
+    throw forbidden('You can change only your own health folder.');
 }
 /** A person's health files as Health shows them: what Health knows of each, and the file's name, type and size. */
 export const healthFiles = () =>

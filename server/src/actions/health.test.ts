@@ -3,7 +3,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { db, withScope } from '../db/db.ts';
+import { loadCtx } from '../auth/service.ts';
+import { db, withAuth, withScope } from '../db/db.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { store } from '../services/files.ts';
 import { resealMovedFiles, retention } from '../services/jobs.ts';
@@ -472,6 +473,25 @@ describe('health files in Documents', () => {
     // Deleting it in Documents deletes it from Health.
     await run(owner, 'documents.delete', { id: f.id });
     expect((await run(owner, 'health.list_documents')).map((x: any) => x.id)).not.toContain(f.id);
+  });
+  it('leaves a person’s Health folder, and deletes in it, to whoever may change their health', async () => {
+    const mine = (await folderOf(owner, owner.memberId)).id;
+    const sub = (await run(owner, 'documents.create_folder', { name: 'Labs', parentId: mine })).id;
+    const f = await run(owner, 'health.upload_document', {
+      name: 'cbc.pdf',
+      documentType: 'other',
+      contentBase64: PDF,
+    });
+    await run(owner, 'settings.set_access', { role: 'adult', area: 'health', level: 'view' });
+    const viewer = (await withAuth(() => loadCtx(adult.memberId)))!;
+    await refused(run(viewer, 'documents.create_folder', { name: 'x', parentId: mine }));
+    await refused(run(viewer, 'documents.rename_folder', { id: sub, name: 'x' }));
+    await refused(run(viewer, 'documents.delete', { id: f.id }), 404);
+    expect((await run(owner, 'health.list_documents')).map((x: any) => x.id)).toContain(f.id);
+    await run(owner, 'settings.set_access', { role: 'adult', area: 'health', level: 'all' });
+    // A deleted folder takes nothing new.
+    await run(owner, 'documents.delete_folder', { id: sub });
+    await refused(run(owner, 'documents.update', { id: f.id, folderId: sub }), 400);
   });
   it('leaves agents to Health’s own tools', async () => {
     const agent = await agentFor(owner);

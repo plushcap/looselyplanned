@@ -151,8 +151,8 @@ export const healthPersonOf = (id: string | null): Promise<string | null> =>
           (
             await sql<{
               person: string | null;
-            }>`with recursive up as (select id, parent_id, health_member_id from folders where id = ${id}
-  union all select p.id, p.parent_id, p.health_member_id from folders p join up on p.id = up.parent_id)
+            }>`with recursive up as (select id, parent_id, health_member_id from folders where id = ${id} and deleted_at is null
+  union all select p.id, p.parent_id, p.health_member_id from folders p join up on p.id = up.parent_id where p.deleted_at is null)
   select (select health_member_id from up where health_member_id is not null limit 1) as person`.execute(db())
           ).rows[0]?.person ?? null,
       );
