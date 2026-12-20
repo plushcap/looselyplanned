@@ -200,7 +200,8 @@ describe('who sees what', () => {
     expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
       onIt,
     );
-    // Even the notes and files an adult added, which the person can't see.
+    // The notes and files adults kept from a Teen let go of it instead: they stay the adults', and the Teen never
+    // sees them.
     const teenDraw = (await run(teen, 'health.save_test', { collectedOn: '2026-03-08' })).id;
     const adultsNote = (
       await run(owner, 'health.save_note', {
@@ -222,10 +223,15 @@ describe('who sees what', () => {
       })
     ).id;
     await run(teen, 'health.save_test', { id: teenDraw, visibility: 'only_me' });
-    expect((await run(owner, 'health.list_notes', { memberId: teen.memberId })).map((n: any) => n.id)).not.toContain(
-      adultsNote,
+    const kept = (await run(owner, 'health.list_notes', { memberId: teen.memberId })).find(
+      (n: any) => n.id === adultsNote,
     );
-    await refused(run(owner, 'health.download_document', { id: adultsFile }), 404);
+    expect(kept).toMatchObject({ visibility: 'adults', testId: null });
+    expect((await run(teen, 'health.list_notes', {})).map((n: any) => n.id)).not.toContain(adultsNote);
+    await refused(run(teen, 'health.download_document', { id: adultsFile }), 404);
+    expect((await run(owner, 'health.list_documents', { memberId: teen.memberId })).map((d: any) => d.id)).toContain(
+      adultsFile,
+    );
   });
   it('lets a Teen change only the providers they added, and delete none', async () => {
     const family = (await run(owner, 'health.save_provider', { name: 'Family Practice', kind: 'clinic' })).id;

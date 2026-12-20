@@ -175,6 +175,44 @@ describe('a visit', () => {
   });
 });
 
+describe('a Teen’s visit made private', () => {
+  it('takes what the Teen sees along, and lets go of what adults kept from them', async () => {
+    const v = (await run(teen, 'health.save_visit', { visitOn: '2026-04-20' })).id;
+    const add = async (name: string, input: object) =>
+      (await run(owner, name, { memberId: teen.memberId, visitId: v, ...input })).id;
+    const kept = await add('health.save_test', { collectedOn: '2026-04-20', visibility: 'adults' });
+    const shared = await add('health.save_test', { collectedOn: '2026-04-20' });
+    const keptNote = await add('health.save_note', { notedOn: '2026-04-20', body: 'For adults', visibility: 'adults' });
+    const sharedNote = await add('health.save_note', { notedOn: '2026-04-20', body: 'For all of us' });
+    await run(teen, 'health.save_visit', { id: v, visibility: 'only_me' });
+
+    const teenVisit = await run(teen, 'health.get_visit', { id: v });
+    expect(teenVisit.tests.map((x: any) => x.id)).toEqual([shared]);
+    expect(teenVisit.noteList.map((x: any) => x.id)).toEqual([sharedNote]);
+    const ownerTests = await run(owner, 'health.list_tests', { memberId: teen.memberId });
+    expect(ownerTests.map((x: any) => x.id)).toContain(kept);
+    expect(ownerTests.map((x: any) => x.id)).not.toContain(shared);
+    expect((await run(owner, 'health.get_test', { id: kept })).visitId).toBeNull();
+    const ownerNotes = (await run(owner, 'health.list_notes', { memberId: teen.memberId })).map((x: any) => x.id);
+    expect(ownerNotes).toContain(keptNote);
+    expect(ownerNotes).not.toContain(sharedNote);
+  });
+
+  it('never gives a Teen a task for a visit kept from them', async () => {
+    const v = (
+      await run(owner, 'health.save_visit', {
+        memberId: teen.memberId,
+        visitOn: '2026-04-21',
+        visibility: 'adults',
+        followUpOn: '2026-08-01',
+      })
+    ).id;
+    const { task } = await run(owner, 'health.get_visit', { id: v });
+    expect(task.title).toBe('Book a follow-up visit for Tee');
+    await refused(run(teen, 'tasks.get', { id: task.id }), 404);
+  });
+});
+
 describe('the care team and the reports', () => {
   it('lists who looks after a person and puts the primary doctor on the emergency card', async () => {
     await run(owner, 'health.save_care_team', {

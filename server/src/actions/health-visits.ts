@@ -76,7 +76,7 @@ async function visitOf(visitId: string) {
  */
 async function followUpTask(
   ctx: Ctx,
-  v: { id: string; memberId: string; followUpOn: string | null | undefined; taskId: string | null },
+  v: { id: string; memberId: string; followUpOn: string | null | undefined; taskId: string | null; visibility: string },
 ): Promise<void> {
   if (v.followUpOn === undefined) return;
   if (!(ctx.access.tasks === 'all' || ctx.access.tasks === 'own')) return;
@@ -101,8 +101,13 @@ async function followUpTask(
     .select(['name', 'role'])
     .where('id', '=', v.memberId)
     .executeTakeFirstOrThrow();
-  // A Kid books nothing, and someone who keeps only their own tasks gives none away: the task is the writer's then.
-  const assigneeId = who.role === 'kid' || ctx.access.tasks === 'own' ? ctx.memberId : v.memberId;
+  // A Kid books nothing, someone who keeps only their own tasks gives none away, and a visit kept from its person
+  // tells them nothing: the task is the writer's then.
+  const toPerson =
+    who.role !== 'kid' &&
+    ctx.access.tasks === 'all' &&
+    (v.visibility === 'person_and_adults' || v.visibility === 'everyone');
+  const assigneeId = toPerson ? v.memberId : ctx.memberId;
   const taskId = await insertTask(
     {
       title: assigneeId === v.memberId ? 'Book a follow-up visit' : `Book a follow-up visit for ${who.name}`,
@@ -288,12 +293,12 @@ export const healthVisits = {
       if (!vid && !v.visitOn) throw invalid('Give the day of the visit.');
       const { id: saved } = await saveRecord(ctx, 'healthVisits', { id: vid, memberId, visibility: v.visibility }, v);
       if (v.followUpOn !== undefined) {
-        const { memberId: who, taskId } = await db()
+        const stored = await db()
           .selectFrom('healthVisits')
-          .select(['memberId', 'taskId'])
+          .select(['memberId', 'taskId', 'visibility'])
           .where('id', '=', saved)
           .executeTakeFirstOrThrow();
-        await followUpTask(ctx, { id: saved, memberId: who, taskId, followUpOn: v.followUpOn });
+        await followUpTask(ctx, { ...stored, id: saved, followUpOn: v.followUpOn });
       }
       return { id: saved };
     },

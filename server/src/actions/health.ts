@@ -18,13 +18,14 @@ import {
   judge,
   type Range,
 } from '@lp/shared';
-import { sql } from 'kysely';
+import { sql, type ExpressionBuilder } from 'kysely';
 import { z } from 'zod';
 import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, onRollback, today } from '../db/db.ts';
+import type { DB } from '../db/schema.generated.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
 import { slugify } from './contacts.ts';
 
@@ -664,37 +665,73 @@ export async function privateWith(t: Targets, vis: Visibility | undefined): Prom
   if (vis && vis !== 'only_me') throw invalid('It belongs to a private record, so it stays private.');
   return 'only_me';
 }
-/** A record made private takes the notes and files on it along, and a visit the records made at it too. */
+/**
+ * A record made private takes the notes and files on it along, and a visit the records made at it too. Every one, those
+ * an adult added that the person can't see included: the person has just changed the record, so it is theirs to make
+ * private. What adults kept from a Teen lets go of it instead, so making something private never shows them that.
+ * Nothing read here is returned.
+ */
 async function keepHangersPrivate(t: Record_, rid: string): Promise<void> {
+  if (!HANGS_ON_COLUMNS.some((k) => HANGS_ON[k] === t)) return;
+  await elevate('system', async () => {
+    const rec = await db()
+      .selectFrom(t as 'healthTests')
+      .select('memberId')
+      .where('id', '=', rid)
+      .executeTakeFirstOrThrow();
+    const { role } = await db()
+      .selectFrom('members')
+      .select('role')
+      .where('id', '=', rec.memberId)
+      .executeTakeFirstOrThrow();
+    const keptFromPerson = role !== 'owner' && role !== 'adult';
+    await hangersPrivate(t, rid, keptFromPerson);
+  });
+}
+/** keepHangersPrivate's work, already in the system scope: one elevate for all of it, never one inside another. */
+async function hangersPrivate(t: Record_, rid: string, keptFromPerson: boolean): Promise<void> {
   const column = HANGS_ON_COLUMNS.find((k) => HANGS_ON[k] === t);
   if (!column) return;
-  // Every note, file and record on it, the ones an adult added that the person can't see included: the person has
-  // just changed the record, so it is theirs to make private, and nothing read here is returned.
-  await elevate('system', async () => {
-    if (t === 'healthVisits')
-      for (const made of ['healthTests', 'healthMedicationCourses', 'healthVisionPrescriptions'] as const) {
-        const rows = await db()
+  if (t === 'healthVisits')
+    for (const made of ['healthTests', 'healthMedicationCourses', 'healthVisionPrescriptions'] as const) {
+      if (keptFromPerson)
+        await db()
           .updateTable(made)
-          .set({ visibility: 'only_me' })
+          .set({ visitId: null })
           .where('visitId', '=', rid)
-          .returning('id')
+          .where('visibility', '=', 'adults')
           .execute();
-        for (const r of rows) await keepHangersPrivate(made, r.id);
-      }
-    await db().updateTable('healthDocuments').set({ visibility: 'only_me' }).where(column, '=', rid).execute();
+      const rows = await db()
+        .updateTable(made)
+        .set({ visibility: 'only_me' })
+        .where('visitId', '=', rid)
+        .returning('id')
+        .execute();
+      for (const r of rows) await hangersPrivate(made, r.id, keptFromPerson);
+    }
+  if (keptFromPerson)
+    await db()
+      .updateTable('healthDocuments')
+      .set({ [column]: null } as never)
+      .where(column, '=', rid)
+      .where('visibility', '=', 'adults')
+      .execute();
+  await db().updateTable('healthDocuments').set({ visibility: 'only_me' }).where(column, '=', rid).execute();
+  const onIt = (eb: ExpressionBuilder<DB, 'healthNotes'>) =>
+    eb.or([
+      eb(column, '=', rid),
+      ...(column === 'testId'
+        ? [eb('resultId', 'in', eb.selectFrom('healthResults').select('id').where('testId', '=', rid))]
+        : []),
+    ]);
+  if (keptFromPerson)
     await db()
       .updateTable('healthNotes')
-      .set({ visibility: 'only_me' })
-      .where((eb) =>
-        eb.or([
-          eb(column, '=', rid),
-          ...(column === 'testId'
-            ? [eb('resultId', 'in', eb.selectFrom('healthResults').select('id').where('testId', '=', rid))]
-            : []),
-        ]),
-      )
+      .set({ [column]: null, ...(column === 'testId' ? { resultId: null } : {}) } as never)
+      .where(onIt)
+      .where('visibility', '=', 'adults')
       .execute();
-  });
+  await db().updateTable('healthNotes').set({ visibility: 'only_me' }).where(onIt).execute();
 }
 /** A note's or a file's record, the one it is given or else the one it has. */
 async function storedTargets(t: 'healthNotes' | 'healthDocuments', rid: string): Promise<Targets> {
