@@ -497,6 +497,18 @@ describe('email', () => {
     const moved = await call('/api/email', json('PUT', { ...rest, host: 'smtp.elsewhere.test' }));
     expect(moved.status).toBe(400);
     expect((await call('/api/email', json('PUT', smtp))).status).toBe(200);
+    expect((await call('/api/email', json('PUT', { ...rest, port: 2525 }))).status).toBe(400);
+    // Changing them takes a recent sign-in.
+    await withAuth(() =>
+      db()
+        .updateTable('sessions')
+        .set({ reauthenticatedAt: new Date(Date.now() - 301_000) })
+        .where('id', '=', owner.session!.id)
+        .execute(),
+    );
+    const late = await call('/api/email', json('PUT', smtp));
+    expect([late.status, ((await late.json()) as { code: string }).code]).toEqual([403, 'REAUTH_REQUIRED']);
+    await fresh();
     // A name that would add a header is refused.
     expect((await call('/api/email', json('PUT', { ...smtp, fromName: 'A\r\nBcc: x@y.test' }))).status).toBe(400);
   });

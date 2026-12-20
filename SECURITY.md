@@ -32,7 +32,7 @@ such as task titles and contact details, aren't encrypted one by one: use an enc
 **In transit.** Caddy accepts TLS 1.3 only. Between the containers, traffic stays on Docker's private networks and isn't
 encrypted. The database can't be reached from the host or reach the internet. Email leaves over SMTP with TLS 1.2 or
 later only (implicit on port 465, STARTTLS that must succeed on any other), so the SMTP password is never sent in the clear.
-Its settings, password included, are sealed like other stored credentials, and changing the host or username asks for the
+Its settings, password included, are sealed like other stored credentials, and changing the host, port or username asks for the
 password again, so a saved one can't be pointed at another server.
 
 **Secrets.** They are Docker secret files. In production the server refuses to read one from the environment.

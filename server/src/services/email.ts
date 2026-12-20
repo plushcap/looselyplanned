@@ -8,7 +8,7 @@ import { audit } from './audit.ts';
 import { type Email, testEmail } from './email-templates.ts';
 
 /**
- * Email over SMTP, as in plushcap Nuggets: the Owner enters the server in Settings › Email, and the settings, password
+ * Email over SMTP: the Owner enters the server in Settings › Email, and the settings, password
  * included, are sealed in system_settings. Any provider that speaks SMTP works. Mail is sent outside any transaction:
  * the settings are read in a short one first.
  */
@@ -56,8 +56,13 @@ export const emailStatus = (householdId: string) =>
 export const saveEmailSettings = (ctx: Ctx, input: SmtpInput): Promise<void> =>
   system(ctx.householdId, async () => {
     const saved = await readSettings();
-    // An empty password keeps the saved one, unless the sign-in changed: then it is asked for again.
-    const keeps = !input.password && saved && saved.username === input.username && saved.host === input.host;
+    // An empty password keeps the saved one, unless the server or sign-in changed: then it is asked for again.
+    const keeps =
+      !input.password &&
+      saved &&
+      saved.username === input.username &&
+      saved.host === input.host &&
+      saved.port === input.port;
     const password = input.username ? input.password || (keeps ? saved.password : '') : '';
     if (input.username && !password)
       throw new AppError(400, 'INVALID', 'Enter the password for that username.', { field: 'password' });

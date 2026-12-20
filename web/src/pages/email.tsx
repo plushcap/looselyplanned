@@ -22,7 +22,7 @@ export const useEmailStatus = () =>
 export default function EmailSettings() {
   const me = useMe(),
     { data: s, error } = useEmailStatus(),
-    { data: profile } = useAction('family.get', { id: me.member.id }),
+    { data: profile, isPending: profilePending } = useAction('family.get', { id: me.member.id }),
     queryClient = useQueryClient(),
     [open, setOpen] = useState<'edit' | 'test' | 'remove' | null>(null),
     close = () => setOpen(null),
@@ -49,7 +49,7 @@ export default function EmailSettings() {
           </div>
           <div className="row wrap">
             {s.configured && (
-              <button type="button" className="btn" onClick={() => setOpen('test')}>
+              <button type="button" className="btn" disabled={profilePending} onClick={() => setOpen('test')}>
                 Send a test email
               </button>
             )}
@@ -84,7 +84,7 @@ export default function EmailSettings() {
               autoComplete: 'new-password',
               help:
                 s.configured && s.hasPassword
-                  ? 'Leave empty to keep the saved one, unless you change the host or username.'
+                  ? 'Leave empty to keep the saved one, unless you change the host, port or username.'
                   : 'Leave both empty for a server that takes mail without signing in.',
             },
             { name: 'fromAddress', label: 'From address', type: 'email', required: true, half: true, max: 320 },

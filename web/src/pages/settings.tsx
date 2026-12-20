@@ -124,9 +124,11 @@ function InviteDialog({ member, onClose }: { member: Member; onClose: () => void
 }
 /** Sends the invitation just made by email, when the Owner has set email up. */
 function EmailInvite({ member, url }: { member: Member; url: string }) {
-  const { data: status } = useEmailStatus(),
-    { data: profile } = useAction('family.get', { id: member.id });
-  if (!status || (status.configured && !profile)) return <Loading />;
+  const { data: status, error } = useEmailStatus(),
+    { data: profile, error: profileError } = useAction('family.get', { id: member.id });
+  if (error) return <Problem error={error} />;
+  // Without the profile, the address starts empty.
+  if (!status || (status.configured && !profile && !profileError)) return <Loading />;
   if (!status.configured)
     return (
       <p className="muted">
