@@ -611,6 +611,9 @@ export const settings = {
         .select(['c.scopes', 'a.memberId'])
         .where('c.id', '=', i.id)
         .where('c.revokedAt', 'is', null)
+        .where((eb) => eb.or([eb('c.expiresAt', 'is', null), eb('c.expiresAt', '>', new Date())]))
+        // Held until the write, so two changes at once can't judge "more or less" against a value already gone.
+        .forUpdate('c')
         .executeTakeFirst();
       if (!c) throw notFound('connection');
       const scopes = [...new Set(i.scopes)],

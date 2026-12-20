@@ -85,7 +85,8 @@ never more than you can do yourself. There are two ways to connect one, both in 
 so make a token instead: **Create a token**, name the client and your agent, choose what it may see and change, and how
 long it lasts (30 days, 90 days or a year). Creating one asks you to confirm it's you. The token is shown once, with the
 setup for each client filled in. You can change what it reaches later, from **Change access**, and it follows on its
-next call; disconnecting it stops it at once. The setups, with your server's address in place of `<endpoint>` (shown on
+next call; disconnecting it stops it at once. Keep it like a password: the command below leaves it in your shell history, and both
+Claude apps keep it in their config files. The setups, with your server's address in place of `<endpoint>` (shown on
 that page, ending in `/mcp`):
 
 - **Claude Code** speaks HTTP itself. Run once on the computer that connects, then check it with `claude mcp list`:
