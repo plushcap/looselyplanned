@@ -1022,8 +1022,21 @@ export const health = {
       return r?.memberId === ctx.memberId;
     },
     run: async (_ctx, i) => {
-      if (!(await db().deleteFrom('healthResults').where('id', '=', i.id).returning('id').executeTakeFirst()))
-        throw notFound('result');
+      const gone = await db()
+        .deleteFrom('healthResults')
+        .where('id', '=', i.id)
+        .returning(['memberId', 'importKey'])
+        .executeTakeFirst();
+      if (!gone) throw notFound('result');
+      // An imported result stays deleted: the next import of its key skips it.
+      if (gone.importKey)
+        await elevate('system', () =>
+          db()
+            .insertInto('healthDeletedImportKeys')
+            .values({ memberId: gone.memberId, importKey: gone.importKey! })
+            .onConflict((oc) => oc.doNothing())
+            .execute(),
+        );
     },
   }),
 

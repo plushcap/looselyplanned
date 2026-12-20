@@ -155,7 +155,31 @@ describe('importing days', () => {
       },
     ]);
     expect(out.days[0].testId).toBe(hand);
-    expect(out.tests.updated).toBe(0);
+    expect(out.tests.updated).toBe(1);
+    expect(
+      (await days(owner, [{ importKey: 'lab:2025-07-01', test: { collectedOn: '2025-07-01', name: 'Annual panel' } }]))
+        .tests.unchanged,
+    ).toBe(1);
+  });
+  it('never puts "Only me" results on a draw more people see', async () => {
+    const shared = (
+      await run(owner, 'health.save_test', {
+        collectedOn: '2025-07-02',
+        name: 'Garmin daily data',
+        sourceType: 'device',
+        visibility: 'everyone',
+      })
+    ).id;
+    const out = await days(owner, [garminDay('2025-07-02', [rhr('2025-07-02', 60)])]);
+    expect(out.tests.created).toBe(1);
+    expect(out.days[0].testId).not.toBe(shared);
+  });
+  it('doesn’t bring back a result a person deleted', async () => {
+    const out = await days(owner, [garminDay('2025-07-03', [rhr('2025-07-03', 60)])]);
+    const t = await run(owner, 'health.get_test', { id: out.days[0].testId });
+    await run(owner, 'health.delete_result', { id: t.results[0].id });
+    const again = await days(owner, [garminDay('2025-07-03', [rhr('2025-07-03', 60)])]);
+    expect(again.results).toMatchObject({ created: 0, skipped: 1, problems: [{ code: 'DELETED' }] });
   });
   it('answers each bad entry with why and keeps the others', async () => {
     const before = (await testsOf(owner)).length;
@@ -232,6 +256,11 @@ describe('importing notes', () => {
     });
     const listed = await run(owner, 'health.list_notes', {});
     expect(JSON.stringify(listed)).toContain('Ran 6 km');
+  });
+  it('reads text that looks like a time as text', async () => {
+    const n = { ...note('3'), title: '06:45' };
+    await run(owner, 'health.import_notes', { notes: [n] });
+    expect(await run(owner, 'health.import_notes', { notes: [n] })).toMatchObject({ unchanged: 1 });
   });
   it('answers a bad note with why', async () => {
     const out = await run(owner, 'health.import_notes', { notes: [{ importKey: 'n:1', notedOn: '2025-06-13' }] });

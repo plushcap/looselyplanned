@@ -4,11 +4,12 @@ import { action, friendly, given } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
-import { db } from '../db/db.ts';
+import { db, elevate } from '../db/db.ts';
 import { slugify } from './contacts.ts';
 import {
   biomarkerFields,
   checkPrivate,
+  narrower,
   noteFields,
   noteTargets,
   num,
@@ -16,6 +17,7 @@ import {
   personOf,
   resultFields,
   testFields,
+  visibility,
 } from './health.ts';
 
 // Bulk imports, for a tracker's export or an agent reading a report: markers, then days (a draw with its results), then
@@ -24,6 +26,7 @@ import {
 // a code and a reason while the others are kept. An import never changes who sees a record already there, and never
 // brings back one that was deleted.
 
+const VISIBILITIES = visibility.options;
 const importKey = z
   .string()
   .trim()
@@ -143,16 +146,16 @@ const stable = (v: unknown): string =>
       : x,
   );
 /** Whether a stored value is the one sent: numeric arrives as text, a time with its seconds, json as an object. */
-function same(stored: unknown, sent: unknown): boolean {
+function same(column: string, stored: unknown, sent: unknown): boolean {
   if (typeof sent === 'number') return num(stored as string | null) === sent;
-  if (typeof sent === 'string' && typeof stored === 'string' && /^\d\d:\d\d(:\d\d)?$/.test(sent))
+  if (column === 'collectedTime' && typeof sent === 'string' && typeof stored === 'string')
     return stored.slice(0, 8) === (sent.length === 5 ? `${sent}:00` : sent);
   if (sent !== null && typeof sent === 'object') return stable(stored) === stable(sent);
   return (stored ?? null) === (sent ?? null);
 }
 /** The fields sent that differ from the row. */
 const changes = (row: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(given(sent)).filter(([k, v]) => !same(row[k], v)));
+  Object.fromEntries(Object.entries(given(sent)).filter(([k, v]) => !same(k, row[k], v)));
 type Upsertable = 'healthBiomarkers' | 'healthTests' | 'healthResults' | 'healthNotes';
 /** Writes the changes. The policies leave out, without a word, a row the caller sees but may not change. */
 async function change(t: Upsertable, rid: string, set: Record<string, unknown>): Promise<'updated' | 'unchanged'> {
@@ -253,7 +256,7 @@ async function importMarker(m: z.output<typeof markerRow>): Promise<Status> {
   if (there) {
     const set = changes(there, values);
     await change('healthBiomarkers', there.id, written(there.importKey === k ? set : { ...set, importKey: k }));
-    return Object.keys(set).length ? 'updated' : 'unchanged';
+    return Object.keys(set).length || there.importKey !== k ? 'updated' : 'unchanged';
   }
   await db()
     .insertInto('healthBiomarkers')
@@ -294,13 +297,21 @@ async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: str
           .where('accessionNumber', 'is', null)
           .where(sql<boolean>`name is not distinct from ${fields.name?.trim() || null}`),
       )
+      // Results asked to be seen by fewer people never go on a draw more people see.
+      .$if(!!visibility, (q) =>
+        q.where(
+          'visibility',
+          'in',
+          VISIBILITIES.filter((v) => narrower(v, visibility!) === v),
+        ),
+      )
       .orderBy('createdAt')
       .orderBy('id')
       .executeTakeFirst());
   if (there) {
     const set = changes(there, fields);
     await change('healthTests', there.id, mine ? set : { ...set, importKey: d.importKey });
-    return { id: there.id, status: Object.keys(set).length ? 'updated' : 'unchanged' };
+    return { id: there.id, status: Object.keys(set).length || !mine ? 'updated' : 'unchanged' };
   }
   checkPrivate(ctx, memberId, visibility);
   const made = await db()
@@ -327,6 +338,16 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
     if (there.testId !== testId) throw conflict('That import key is a result on another draw.');
     return change('healthResults', there.id, changes(there, values));
   }
+  // Results are deleted outright; the key of one a person deleted is kept, and only whether it is there is read.
+  const wasDeleted = await elevate('system', () =>
+    db()
+      .selectFrom('healthDeletedImportKeys')
+      .select('id')
+      .where('memberId', '=', memberId)
+      .where('importKey', '=', k)
+      .executeTakeFirst(),
+  );
+  if (wasDeleted) throw deleted();
   await db()
     .insertInto('healthResults')
     .values({ ...given(values), importKey: k, testId, memberId } as never)

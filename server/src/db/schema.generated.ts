@@ -509,6 +509,14 @@ export interface HealthConditions {
   visibility: Generated<ItemVisibility>;
 }
 
+export interface HealthDeletedImportKeys {
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  importKey: string;
+  memberId: string;
+}
+
 export interface HealthDeviceConnections {
   accessTokenSealed: string;
   backfilledAt: Timestamp | null;
@@ -1289,6 +1297,7 @@ export interface DB {
   healthBiomarkerTargets: HealthBiomarkerTargets;
   healthCareTeam: HealthCareTeam;
   healthConditions: HealthConditions;
+  healthDeletedImportKeys: HealthDeletedImportKeys;
   healthDeviceConnections: HealthDeviceConnections;
   healthDocuments: HealthDocuments;
   healthLoinc: HealthLoinc;

@@ -37,7 +37,7 @@ Sending a record again changes only the fields that differ, and adds nothing:
 - A marker's key is the household's; a draw's, a result's and a note's are the person's, so two people's trackers can
   use the same names.
 - A day with a new key claims a draw already there that no import has claimed: the one with its accession number, else
-  the one from the same day, source and name. Otherwise it makes one. A marker with a new key claims the catalogue's
+  the one from the same day, source and name, if it is seen by no more people than the day's `visibility` asks. Otherwise it makes one. A marker with a new key claims the catalogue's
   marker with the same `key`.
 - A result's key stays with its draw: the same key under another day is refused.
 - An import never changes who sees a record already there. `visibility` applies only to the records it makes.
