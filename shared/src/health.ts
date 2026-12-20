@@ -130,6 +130,36 @@ export const RX_TYPES = {
   other: 'Other',
 } as const;
 
+export const VISIT_KINDS = {
+  checkup: 'Checkup',
+  sick: 'Sick visit',
+  specialist: 'Specialist',
+  dental: 'Dental',
+  eye: 'Eye exam',
+  urgent_care: 'Urgent care',
+  emergency: 'Emergency',
+  telehealth: 'Telehealth',
+  procedure: 'Procedure',
+  vaccination: 'Vaccination',
+  therapy: 'Therapy',
+  other: 'Other',
+} as const;
+export const VISIT_STATUSES = {
+  planned: 'Planned',
+  done: 'Done',
+  cancelled: 'Cancelled',
+  missed: 'Missed',
+} as const;
+export const CARE_ROLES = {
+  primary_care: 'Primary care',
+  dentist: 'Dentist',
+  eye_care: 'Eye care',
+  specialist: 'Specialist',
+  therapist: 'Therapist',
+  pharmacy: 'Pharmacy',
+  other: 'Other',
+} as const;
+
 export interface Range {
   low: number | null;
   high: number | null;

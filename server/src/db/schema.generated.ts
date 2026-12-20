@@ -465,6 +465,22 @@ export interface HealthBiomarkerTargets {
   visibility: Generated<ItemVisibility>;
 }
 
+export interface HealthCareTeam {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  endedOn: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isPrimary: Generated<boolean>;
+  memberId: string;
+  notes: Generated<string>;
+  providerId: string;
+  role: Generated<string>;
+  startedOn: string | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+}
+
 export interface HealthConditions {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -507,6 +523,7 @@ export interface HealthDocuments {
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
   visionPrescriptionId: string | null;
+  visitId: string | null;
 }
 
 export interface HealthLoinc {
@@ -567,6 +584,7 @@ export interface HealthMedicationCourses {
   timing: string | null;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
+  visitId: string | null;
 }
 
 export interface HealthMedicationIngredients {
@@ -637,6 +655,7 @@ export interface HealthNotes {
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
   visionPrescriptionId: string | null;
+  visitId: string | null;
 }
 
 export interface HealthProviders {
@@ -709,6 +728,7 @@ export interface HealthTests {
   status: string | null;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
+  visitId: string | null;
 }
 
 export interface HealthVisionPrescriptions {
@@ -742,6 +762,27 @@ export interface HealthVisionPrescriptions {
   sphere: Numeric | null;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
+  visitId: string | null;
+}
+
+export interface HealthVisits {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  followUpOn: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  kind: Generated<string>;
+  memberId: string;
+  providerId: string | null;
+  reason: string | null;
+  status: Generated<string>;
+  summary: Generated<string>;
+  taskId: string | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+  visitOn: string;
+  visitTime: string | null;
 }
 
 export interface Households {
@@ -1180,6 +1221,7 @@ export interface DB {
   folders: Folders;
   healthBiomarkers: HealthBiomarkers;
   healthBiomarkerTargets: HealthBiomarkerTargets;
+  healthCareTeam: HealthCareTeam;
   healthConditions: HealthConditions;
   healthDocuments: HealthDocuments;
   healthLoinc: HealthLoinc;
@@ -1191,6 +1233,7 @@ export interface DB {
   healthResults: HealthResults;
   healthTests: HealthTests;
   healthVisionPrescriptions: HealthVisionPrescriptions;
+  healthVisits: HealthVisits;
   households: Households;
   identityDocuments: IdentityDocuments;
   invitations: Invitations;

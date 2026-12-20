@@ -3,7 +3,7 @@ import { call, queryClient, send, type SignedIn, type SignedOut } from './api.ts
 
 /**
  * The lists and items last looked at, kept in this browser so they can be read without a
- * connection. Never IDs, files, people's details, private contacts' details, full serial numbers, settings
+ * connection. Never IDs, files, people's details or health, private contacts' details, full serial numbers, settings
  * or backups. They are encrypted with a key the browser can't export, are readable offline for
  * three days after this device last reached the server, and signing out deletes them.
  */
@@ -73,13 +73,19 @@ async function deviceKey(): Promise<CryptoKey> {
 }
 
 type Contacts = { contacts?: { visibility?: string }[] };
-/** Private contacts stay out of what is kept, as one person's alone. */
+type Calendar = { items?: { kind?: string }[] };
+/** Private contacts stay out of what is kept, as one person's alone, and so do health visits on the calendar. */
 function withoutPrivate(state: DehydratedState): DehydratedState {
   const shared = (page: Contacts): Contacts =>
     page.contacts ? { ...page, contacts: page.contacts.filter((c) => c.visibility !== 'only_me') } : page;
   return {
     ...state,
     queries: state.queries.map((q) => {
+      if (q.queryKey[0] === 'calendar.list' && q.state.data) {
+        const data = q.state.data as Calendar;
+        const items = data.items?.filter((i) => i.kind !== 'health');
+        return { ...q, state: { ...q.state, data: { ...data, items } } };
+      }
       if (q.queryKey[0] !== 'contacts.list' || !q.state.data) return q;
       const data = q.state.data as Contacts & { pages?: Contacts[] };
       return {

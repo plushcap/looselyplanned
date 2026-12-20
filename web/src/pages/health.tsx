@@ -31,6 +31,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
+import { CareTeam, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
 import {
@@ -53,11 +54,11 @@ import {
 
 type Result = ActionOutput<'health.get_test'>['results'][number];
 /** A stored value's label, or the value itself when the list has none for it. */
-const label = (o: Record<string, string>, v: string): string => o[v] ?? v;
+export const label = (o: Record<string, string>, v: string): string => o[v] ?? v;
 /** A Health page for one person. */
-const healthPath = (tab: string, memberId: string) => `/wellness/${tab}?p=${memberId}`;
-const opts = (o: Record<string, string>) => Object.entries(o) as [string, string][];
-const VISIBILITY: [string, string][] = [
+export const healthPath = (tab: string, memberId: string) => `/wellness/${tab}?p=${memberId}`;
+export const opts = (o: Record<string, string>) => Object.entries(o) as [string, string][];
+export const VISIBILITY: [string, string][] = [
   ['person_and_adults', 'The person and the adults'],
   ['adults', 'Adults only'],
   ['everyone', 'Everyone with Health'],
@@ -71,21 +72,24 @@ const STATUS: Record<ResultStatus, { name: string; tint: Tint }> = {
 };
 const TABS = [
   ['', 'Overview'],
+  ['visits', 'Visits'],
   ['results', 'Results'],
   ['medications', 'Medications'],
   ['eyes', 'Eyes'],
   ['notes', 'Notes'],
   ['documents', 'Documents'],
+  ['reports', 'Reports'],
 ] as const;
-const f = (name: string, label: string, more: Partial<FieldSpec> = {}): FieldSpec => ({
+export const f = (name: string, label: string, more: Partial<FieldSpec> = {}): FieldSpec => ({
   name,
   label,
   max: 200,
   ...more,
 });
-const half = (name: string, label: string, more: Partial<FieldSpec> = {}) => f(name, label, { half: true, ...more });
+export const half = (name: string, label: string, more: Partial<FieldSpec> = {}) =>
+  f(name, label, { half: true, ...more });
 /** A decimal field: typed as text so a minus sign and decimals go in as written. */
-const decimal = (name: string, label: string) => half(name, label, { max: 20 });
+export const decimal = (name: string, label: string) => half(name, label, { max: 20 });
 const toNumber = (v: unknown): number | null => {
   const s = String(v ?? '').trim();
   if (!s) return null;
@@ -93,7 +97,7 @@ const toNumber = (v: unknown): number | null => {
   if (!Number.isFinite(n)) throw new Error(`Enter a number, such as 1.25 or -0.75.`);
   return n;
 };
-const numbers = (v: Values, names: string[]): Values => {
+export const numbers = (v: Values, names: string[]): Values => {
   const out = { ...v };
   for (const n of names) if (n in out) out[n] = toNumber(out[n]);
   return out;
@@ -146,14 +150,14 @@ export default function Health() {
           />
         )}
       </PageHead>
-      <nav className="row wrap" aria-label="Health">
+      <nav className="row wrap no-print" aria-label="Health">
         {TABS.map(([t, name]) => (
           <Link key={t} className="filter" aria-current={tab === t ? 'page' : undefined} to={link(t)}>
             {name}
           </Link>
         ))}
       </nav>
-      {tab === '' && <Overview memberId={memberId} link={link} />}
+      {tab === '' && <Overview memberId={memberId} link={link} can={can} />}
       {tab === 'results' &&
         (id ? <Marker memberId={memberId} id={id} can={can} /> : <Results memberId={memberId} can={can} link={link} />)}
       {tab === 'draws' && id && <Draw id={id} can={can} />}
@@ -161,13 +165,15 @@ export default function Health() {
       {tab === 'eyes' && <Eyes memberId={memberId} can={can} />}
       {tab === 'notes' && <Notes memberId={memberId} can={can} />}
       {tab === 'documents' && <Documents memberId={memberId} can={can} />}
+      {tab === 'visits' && (id ? <Visit id={id} can={can} /> : <Visits memberId={memberId} can={can} link={link} />)}
+      {tab === 'reports' && <Reports memberId={memberId} report={id} link={link} />}
     </div>
   );
 }
 
 // ── Overview ──────────────────────────────────────────────────────────────────────────
 
-function Overview({ memberId, link }: { memberId: string; link: (t: string) => string }) {
+function Overview({ memberId, link, can }: { memberId: string; link: (t: string) => string; can: boolean }) {
   const { data: s, error } = useAction('health.summary', { memberId });
   if (!s) return error ? <Problem error={error} /> : <Loading />;
   return (
@@ -179,6 +185,8 @@ function Overview({ memberId, link }: { memberId: string; link: (t: string) => s
         <Stat label="Out of range" value={s.counts.outOfRange} tint="rose" />
       </div>
       <div className="split even">
+        <NextVisits memberId={memberId} link={link} />
+        <CareTeam memberId={memberId} can={can} />
         <section className="card stack">
           <div className="pad-x">
             <SectionHead title="Out of range" sub="Each marker’s latest result" />
@@ -297,7 +305,7 @@ const Stat = ({ label, value, tint }: { label: string; value: number; tint?: Tin
     <span className="stat-value">{value}</span>
   </div>
 );
-const doseText = (c: {
+export const doseText = (c: {
   doseAmount: number | null;
   doseUnit: string | null;
   dailyDose: number | null;
@@ -465,11 +473,11 @@ export const StatusBadge = ({ status }: { status: ResultStatus }) => (
   <Badge tint={STATUS[status].tint}>{STATUS[status].name}</Badge>
 );
 
-function useProviders(): [string, string][] {
+export function useProviders(): [string, string][] {
   const p = useAction('health.list_providers', {}).data ?? [];
   return [['', 'None'], ...p.map((x) => [x.id, x.name] as [string, string])];
 }
-function testFields(): FieldSpec[] {
+export function testFields(): FieldSpec[] {
   return [
     half('collectedOn', 'Collected', { type: 'date', required: true }),
     half('collectedTime', 'Time', { type: 'time' }),
@@ -1192,8 +1200,15 @@ function Eyes({ memberId, can }: { memberId: string; can: boolean }) {
 
 // ── Notes ─────────────────────────────────────────────────────────────────────────────
 
-type Note = { id: string; notedOn: string; noteType: string; title: string | null; body: string; status: string };
-function NotesList({ notes, can, onAdd }: { notes: Note[]; can: boolean; onAdd: () => void }) {
+export type Note = {
+  id: string;
+  notedOn: string;
+  noteType: string;
+  title: string | null;
+  body: string;
+  status: string;
+};
+export function NotesList({ notes, can, onAdd }: { notes: Note[]; can: boolean; onAdd: () => void }) {
   return (
     <section className="stack">
       <SectionHead title="Notes">
@@ -1233,7 +1248,7 @@ const NoteRow = ({ n, end }: { n: Note; end?: ReactNode }) => (
     {end}
   </div>
 );
-function NoteForm({
+export function NoteForm({
   memberId,
   target,
   onClose,
@@ -1335,7 +1350,7 @@ function Notes({ memberId, can }: { memberId: string; can: boolean }) {
 // ── Documents ─────────────────────────────────────────────────────────────────────────
 
 type Doc = ActionOutput<'health.list_documents'>[number];
-function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
+export function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
   const run = useDo();
   return (
     <div className="card list">
@@ -1367,14 +1382,24 @@ function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
     </div>
   );
 }
-function UploadForm({ memberId, testId, onClose }: { memberId: string; testId?: string; onClose: () => void }) {
+export function UploadForm({
+  memberId,
+  testId,
+  visitId,
+  onClose,
+}: {
+  memberId: string;
+  testId?: string;
+  visitId?: string;
+  onClose: () => void;
+}) {
   const me = useMe();
   return (
     <FormDialog
       title="Add a report or scan"
       submit="Upload"
       onClose={onClose}
-      initial={{ datedOn: me.today, documentType: testId ? 'lab_report' : 'other' }}
+      initial={{ datedOn: me.today, documentType: testId ? 'lab_report' : visitId ? 'visit_summary' : 'other' }}
       fields={[
         f('file', 'File', { type: 'file', required: true, accept: 'application/pdf,image/*' }),
         half('documentType', 'What it is', { type: 'select', options: opts(HEALTH_DOCUMENT_TYPES) }),
@@ -1391,6 +1416,7 @@ function UploadForm({ memberId, testId, onClose }: { memberId: string; testId?: 
         if (v['datedOn']) q.set('datedOn', String(v['datedOn']));
         if (v['title']) q.set('title', String(v['title']));
         if (testId) q.set('testId', testId);
+        if (visitId) q.set('visitId', visitId);
         await send('POST', `/health-files?${q}`, { raw: file });
         await queryClient.invalidateQueries();
       }}

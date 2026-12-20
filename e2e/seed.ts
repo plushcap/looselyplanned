@@ -322,5 +322,47 @@ export async function seed(page: Page, today: string) {
     body: 'Should the dose change now that LDL is under 90?',
     biomarkerId: ldl,
   });
-  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, first, draw };
+  // Visits: one done, with a draw and the answer to a question, one planned with a prep sheet, and a care team.
+  const doctor = (await act(page, 'health.save_provider', { name: 'Dr. Rowan Hale', kind: 'physician' })).id as string;
+  const dentist = (await act(page, 'health.save_provider', { name: 'Harbor Dental', kind: 'clinic' })).id as string;
+  await act(page, 'health.save_care_team', { providerId: doctor, role: 'primary_care', isPrimary: true });
+  await act(page, 'health.save_care_team', { providerId: dentist, role: 'dentist' });
+  const past = (
+    await act(page, 'health.save_visit', {
+      visitOn: on(-5),
+      kind: 'checkup',
+      providerId: doctor,
+      reason: 'Yearly physical',
+    })
+  ).id as string;
+  await act(page, 'health.save_test', { collectedOn: on(-5), name: 'In-office panel', visitId: past });
+  const asked = (
+    await act(page, 'health.save_note', {
+      notedOn: on(-20),
+      noteType: 'question_for_doctor',
+      body: 'Is the vitamin D dose still right?',
+    })
+  ).id as string;
+  await act(page, 'health.complete_visit', {
+    id: past,
+    summary: 'Lipids improving. Keep the statin. Recheck in six months.',
+    answers: [{ questionId: asked, answer: 'Yes, keep 2,000 IU a day.' }],
+  });
+  const visit = (
+    await act(page, 'health.save_visit', {
+      visitOn: on(12),
+      visitTime: '10:15',
+      kind: 'dental',
+      providerId: dentist,
+      reason: 'Cleaning',
+    })
+  ).id as string;
+  const flu = (await act(page, 'health.save_medication', { name: 'Influenza vaccine', kind: 'vaccine' })).id as string;
+  await act(page, 'health.save_course', {
+    medicationId: flu,
+    startedOn: on(-40),
+    endedOn: on(-40),
+    status: 'completed',
+  });
+  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, first, draw, visit, past };
 }
