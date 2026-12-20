@@ -9,6 +9,7 @@ import {
   Layers,
   Map as MapIcon,
   SquareCheck,
+  Stethoscope,
   type LucideIcon,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -23,6 +24,7 @@ const KINDS: Record<Kind, { name: string; one: string; icon: LucideIcon; tint: T
   date: { name: 'Important dates', one: 'Important date', icon: CakeSlice, tint: 'rose' },
   expiry: { name: 'Expirations', one: 'Expiration', icon: IdCard, tint: 'amber' },
   project: { name: 'Projects', one: 'Project', icon: Layers, tint: 'green' },
+  health: { name: 'Health', one: 'Visit', icon: Stethoscope, tint: 'plum' },
 };
 type Shown = Omit<CalendarItem, 'on'> & { on: string };
 /** A trip shows on each of its days. */
@@ -47,7 +49,8 @@ const Event = ({ i }: { i: Shown }) => {
   );
 };
 export default function CalendarPage() {
-  const { today } = useMe(),
+  const me = useMe(),
+    { today } = me,
     [month, setMonth] = useState(`${today.slice(0, 7)}-01`),
     [view, setView] = useState<'month' | 'agenda'>(() => (matchMedia('(width < 1024px)').matches ? 'agenda' : 'month')),
     [kind, setKind] = useState<Kind | null>(null);
@@ -103,21 +106,23 @@ export default function CalendarPage() {
         <button type="button" className="filter" aria-pressed={!kind} onClick={() => setKind(null)}>
           All
         </button>
-        {(Object.keys(KINDS) as Kind[]).map((k) => {
-          const { icon: I, name, tint } = KINDS[k];
-          return (
-            <button
-              type="button"
-              key={k}
-              className={`filter t-${tint}`}
-              aria-pressed={kind === k}
-              onClick={() => setKind(kind === k ? null : k)}
-            >
-              <I aria-hidden />
-              {name}
-            </button>
-          );
-        })}
+        {(Object.keys(KINDS) as Kind[])
+          .filter((k) => k !== 'health' || me.access.health !== 'none')
+          .map((k) => {
+            const { icon: I, name, tint } = KINDS[k];
+            return (
+              <button
+                type="button"
+                key={k}
+                className={`filter t-${tint}`}
+                aria-pressed={kind === k}
+                onClick={() => setKind(kind === k ? null : k)}
+              >
+                <I aria-hidden />
+                {name}
+              </button>
+            );
+          })}
       </div>
       {error && <Problem error={error} />}
       {!data && !error && <Loading />}

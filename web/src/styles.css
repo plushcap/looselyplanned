@@ -1496,9 +1496,28 @@ dialog form {
   .sidebar,
   .tabs,
   .toasts,
-  .btn {
+  .btn,
+  .no-print,
+  .health > .page-head {
     display: none !important;
   }
+  .report,
+  .wallet-card {
+    box-shadow: none;
+    border: 1px solid var(--hairline);
+  }
+}
+.report h3 {
+  margin-block-start: 0.75rem;
+}
+.report-list {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  display: grid;
+  gap: 0.25rem;
+}
+.wallet-card {
+  max-width: 26rem;
 }
 
 .sub-nav {

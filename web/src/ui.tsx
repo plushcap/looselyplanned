@@ -295,6 +295,7 @@ const PATH: Record<string, string> = {
   person: '/family',
   purchase: '/purchases',
   folder: '/documents',
+  visit: '/wellness/visits',
 };
 export function ItemLink({
   type,

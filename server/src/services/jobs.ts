@@ -245,6 +245,7 @@ export async function retention(householdId: string): Promise<void> {
     'trips',
     'purchases',
     'healthNotes',
+    'healthVisits',
     'healthConditions',
     'healthVisionPrescriptions',
     'healthMedicationCourses',

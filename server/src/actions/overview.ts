@@ -10,13 +10,13 @@ import { trips } from './plans.ts';
 import { upcomingDates } from './contacts.ts';
 import { listTasks } from './tasks.ts';
 
-export const CALENDAR_KINDS = ['task', 'trip', 'date', 'expiry', 'project'] as const;
+export const CALENDAR_KINDS = ['task', 'trip', 'date', 'expiry', 'project', 'health'] as const;
 export interface CalendarItem {
   on: string;
   kind: (typeof CALENDAR_KINDS)[number];
   title: string;
   done: boolean;
-  type: 'task' | 'trip' | 'contact' | 'person' | 'purchase' | 'document' | 'project';
+  type: 'task' | 'trip' | 'contact' | 'person' | 'purchase' | 'document' | 'project' | 'visit';
   id: string;
   time: string | null;
   until: string | null;
@@ -40,6 +40,7 @@ export async function calendarItems(
       union all select i.expires_on, 'expiry', m.name || ' · ' || replace(i.type, '_', ' ') || ' expires', false, 'person', i.member_id, null, null from identity_documents i join members m on m.id = i.member_id, range where i.deleted_at is null and i.expires_on between a and b
       union all select w.covered_until, 'expiry', p.item || ' · ' || w.name || ' ends', false, 'purchase', p.id, null, null from warranties w join purchases p on p.id = w.purchase_id, range where p.deleted_at is null and w.covered_until between a and b
       union all select d.expires_on, 'expiry', d.name || ' expires', false, 'document', d.id, null, null from documents d, range where d.deleted_at is null and d.identity_document_id is null and d.expires_on between a and b
+      union all select v.visit_on, 'health', m.name || ' · ' || replace(v.kind, '_', ' ') || coalesce(' with ' || p.name, ''), v.status = 'done', 'visit', v.id, v.visit_time, null from health_visits v join members m on m.id = v.member_id left join health_providers p on p.id = v.provider_id, range where v.deleted_at is null and v.status in ('planned', 'done') and v.visit_on between a and b
       union all select p.target_date, 'project', p.name || ' · target', p.status = 'done', 'project', p.id, null, null from projects p, range where p.deleted_at is null and p.target_date between a and b
     ) items where kind = any(${kinds}::text[]) order by 1, 7 nulls first, 3`.execute(db());
   return rows;
@@ -216,7 +217,8 @@ export const overview = {
     },
   }),
   'calendar.list': action({
-    summary: 'Every dated thing in a range: tasks, trips, important dates, expirations and project targets',
+    summary:
+      'Every dated thing in a range: tasks, trips, important dates, expirations, project targets and health visits',
     area: null,
     effect: 'read',
     mcp: 'open',

@@ -5,6 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health visits: plan a doctor's visit, see the prep sheet before it (open questions, what the person takes, results
+  since the last visit), and mark it done with what the doctor said, the answer to each question, and the draws,
+  prescriptions and reports that came from it. A follow-up date makes a private task to book it. Each person has a care
+  team of their doctors, dentist and pharmacy. Visits show on the calendar to those who may see them. Reports gives a
+  printable health summary, an emergency card and a vaccine record for each person.
 - Health: each person's lab draws and results, with every marker's trend over time drawn against the lab's range, the
   optimal range and the person's own target, and the medicines that move it. Also medicines and supplements with their
   doses over time, eye prescriptions, notes and questions for the next visit, and reports and scans. Labs and doctors
