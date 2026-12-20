@@ -29,7 +29,7 @@ CREATE TABLE health_visits (
   FOREIGN KEY (household_id, task_id) REFERENCES tasks (household_id, id) ON DELETE SET NULL (task_id)
 );
 CREATE INDEX health_visits_member ON health_visits (member_id, visit_on) WHERE deleted_at IS NULL;
-CREATE INDEX health_visits_planned ON health_visits (household_id, visit_on) WHERE status = 'planned' AND deleted_at IS NULL;
+CREATE INDEX health_visits_day ON health_visits (household_id, visit_on) WHERE deleted_at IS NULL;
 CREATE INDEX health_visits_provider ON health_visits (provider_id) WHERE provider_id IS NOT NULL;
 CREATE INDEX health_visits_task ON health_visits (task_id) WHERE task_id IS NOT NULL;
 

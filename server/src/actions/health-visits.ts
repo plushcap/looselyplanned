@@ -7,17 +7,19 @@ import { invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import {
   activeCourses,
-  checkPrivate,
+  conditionsOf,
+  coursesOf,
   documentColumns,
   keys,
   latestResults,
   notes,
-  num,
+  openQuestions,
   opt,
   ownRecord,
   partial,
   person,
   personOf,
+  privateWith,
   providerName,
   recordOf,
   resultsQuery,
@@ -27,7 +29,6 @@ import {
   softDelete,
   targetsOf,
   visibility,
-  type Visibility,
 } from './health.ts';
 import { insertTask } from './tasks.ts';
 
@@ -73,7 +74,7 @@ async function visitOf(visitId: string) {
  */
 async function followUpTask(
   ctx: Ctx,
-  v: { id: string; memberId: string; followUpOn: string | null; taskId: string | null },
+  v: { id: string; memberId: string; followUpOn: string | null | undefined; taskId: string | null },
 ): Promise<void> {
   if (!v.followUpOn) return;
   if (v.taskId) {
@@ -104,21 +105,20 @@ async function followUpTask(
   await db().updateTable('healthVisits').set({ taskId }).where('id', '=', v.id).execute();
 }
 
-/** The day of the person's last done visit before this one, with the same provider when it has one. */
-async function lastVisitBefore(memberId: string, on: string, providerId: string | null, except: string) {
-  const q = db()
-    .selectFrom('healthVisits')
-    .select('visitOn')
-    .where('memberId', '=', memberId)
-    .where('deletedAt', 'is', null)
-    .where('status', '=', 'done')
-    .where('visitOn', '<', on)
-    .where('id', '!=', except)
-    .orderBy('visitOn', 'desc')
-    .limit(1);
+/** The day of the person's last done visit before this one, with the same provider when there was one. */
+async function lastVisitBefore(memberId: string, on: string, providerId: string | null) {
   return (
-    (providerId ? await q.where('providerId', '=', providerId).executeTakeFirst() : undefined) ??
-    (await q.executeTakeFirst())
+    await db()
+      .selectFrom('healthVisits')
+      .select('visitOn')
+      .where('memberId', '=', memberId)
+      .where('deletedAt', 'is', null)
+      .where('status', '=', 'done')
+      .where('visitOn', '<', on)
+      .orderBy(sql`provider_id is not distinct from ${providerId}`, 'desc')
+      .orderBy('visitOn', 'desc')
+      .limit(1)
+      .executeTakeFirst()
   )?.visitOn;
 }
 
@@ -130,15 +130,6 @@ const profileOf = (memberId: string) =>
     .select(['m.id', 'm.name', 'p.birthDate', 'p.biologicalSex', 'p.allergies', 'p.emergencyContact'])
     .where('m.id', '=', memberId)
     .executeTakeFirstOrThrow();
-const conditionsOf = (memberId: string) =>
-  db()
-    .selectFrom('healthConditions')
-    .select(['id', 'name', 'status', 'diagnosedOn'])
-    .where('memberId', '=', memberId)
-    .where('deletedAt', 'is', null)
-    .where('status', '!=', 'resolved')
-    .orderBy('name')
-    .execute();
 /** The people looking after someone now, with a phone from their contact where the caller sees it. */
 const careTeamOf = (memberId: string, current = false) =>
   db()
@@ -166,18 +157,9 @@ const careTeamOf = (memberId: string, current = false) =>
     .orderBy('t.role')
     .orderBy('p.name')
     .execute();
-const openQuestions = (memberId: string) =>
-  db()
-    .selectFrom('healthNotes')
-    .select(['id', 'notedOn', 'title', 'body', 'visibility'])
-    .where('memberId', '=', memberId)
-    .where('deletedAt', 'is', null)
-    .where('noteType', '=', 'question_for_doctor')
-    .where('status', '=', 'open')
-    .orderBy('notedOn')
-    .execute();
-const takingNow = async (memberId: string) =>
-  (await activeCourses(memberId, await today())).map((c) => ({
+/** What the person takes on a day, in the few fields a doctor or a sitter reads. */
+const takingOn = async (memberId: string, on: string) =>
+  (await activeCourses(memberId, on)).map((c) => ({
     id: c.id,
     medication: c.medication,
     kind: c.kind,
@@ -243,22 +225,7 @@ export const healthVisits = {
           .where('deletedAt', 'is', null)
           .orderBy('collectedOn')
           .execute(),
-        db()
-          .selectFrom('healthMedicationCourses as c')
-          .innerJoin('healthMedications as m', 'm.id', 'c.medicationId')
-          .select([
-            'c.id',
-            'm.name as medication',
-            'c.startedOn',
-            'c.status',
-            'c.doseAmount',
-            'c.doseUnit',
-            'c.dailyDose',
-          ])
-          .where('c.visitId', '=', v.id)
-          .where('c.deletedAt', 'is', null)
-          .orderBy('m.name')
-          .execute(),
+        coursesOf(v.memberId, { visitId: v.id }),
         db()
           .selectFrom('healthVisionPrescriptions')
           .select(['id', 'eye', 'examinedOn', 'rxType'])
@@ -292,7 +259,7 @@ export const healthVisits = {
       return {
         ...v,
         tests,
-        courses: courses.map((c) => ({ ...c, doseAmount: num(c.doseAmount), dailyDose: num(c.dailyDose) })),
+        courses,
         vision,
         noteList,
         documents,
@@ -311,7 +278,14 @@ export const healthVisits = {
     run: async (ctx, { id: vid, memberId, ...v }) => {
       if (!vid && !v.visitOn) throw invalid('Give the day of the visit.');
       const { id: saved } = await saveRecord(ctx, 'healthVisits', { id: vid, memberId, visibility: v.visibility }, v);
-      if (v.followUpOn) await followUpTask(ctx, await visitOf(saved));
+      if (v.followUpOn) {
+        const { memberId: who, taskId } = await db()
+          .selectFrom('healthVisits')
+          .select(['memberId', 'taskId'])
+          .where('id', '=', saved)
+          .executeTakeFirstOrThrow();
+        await followUpTask(ctx, { id: saved, memberId: who, taskId, followUpOn: v.followUpOn });
+      }
       return { id: saved };
     },
   }),
@@ -323,8 +297,8 @@ export const healthVisits = {
     mcp: 'open',
     input: z.strictObject({
       id,
-      summary: z.string().max(20_000).optional(),
-      followUpOn: date.nullable().optional(),
+      summary: visitFields.summary,
+      followUpOn: visitFields.followUpOn,
       answers: z
         .array(z.strictObject({ questionId: id, answer: z.string().trim().min(1).max(20_000) }))
         .max(50)
@@ -340,19 +314,27 @@ export const healthVisits = {
         { id: v.id },
         { status: 'done', summary: i.summary, followUpOn: i.followUpOn },
       );
-      for (const a of i.answers ?? []) {
-        const q = await db()
-          .selectFrom('healthNotes')
-          .select(['id', 'title', 'body', 'visibility'])
-          .where('id', '=', a.questionId)
-          .where('memberId', '=', v.memberId)
-          .where('noteType', '=', 'question_for_doctor')
-          .where('deletedAt', 'is', null)
-          .executeTakeFirst();
+      const answers = i.answers ?? [];
+      const questions = answers.length
+        ? await db()
+            .selectFrom('healthNotes')
+            .select(['id', 'title', 'body', 'visibility'])
+            .where(
+              'id',
+              'in',
+              answers.map((a) => a.questionId),
+            )
+            .where('memberId', '=', v.memberId)
+            .where('noteType', '=', 'question_for_doctor')
+            .where('deletedAt', 'is', null)
+            .execute()
+        : [];
+      // An answer shows no wider than the visit, nor than its question.
+      const onVisit = await privateWith({ visitId: v.id }, undefined);
+      for (const a of answers) {
+        const q = questions.find((x) => x.id === a.questionId);
         if (!q) throw notFound('question');
-        // An answer shows no wider than its question, nor than the visit.
-        const vis: Visibility = v.visibility === 'only_me' ? 'only_me' : (q.visibility as Visibility);
-        checkPrivate(ctx, v.memberId, vis);
+        const vis = onVisit ?? q.visibility;
         await saveRecord(
           ctx,
           'healthNotes',
@@ -369,7 +351,7 @@ export const healthVisits = {
         );
         await db().updateTable('healthNotes').set({ status: 'answered' }).where('id', '=', q.id).execute();
       }
-      if (i.followUpOn) await followUpTask(ctx, await visitOf(v.id));
+      await followUpTask(ctx, { ...v, followUpOn: i.followUpOn });
       return { id: v.id };
     },
   }),
@@ -391,11 +373,11 @@ export const healthVisits = {
     input: byId,
     run: async (_ctx, i) => {
       const v = await visitOf(i.id);
-      const since = await lastVisitBefore(v.memberId, v.visitOn, v.providerId, v.id);
+      const [since, now] = [await lastVisitBefore(v.memberId, v.visitOn, v.providerId), await today()];
       const [profile, questions, courses, conditions, results, symptoms, targets] = await Promise.all([
         profileOf(v.memberId),
         openQuestions(v.memberId),
-        takingNow(v.memberId),
+        takingOn(v.memberId, now),
         conditionsOf(v.memberId),
         resultsQuery()
           .where('r.memberId', '=', v.memberId)
@@ -477,10 +459,11 @@ export const healthVisits = {
     input: z.strictObject({ ...person }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
+      const now = await today();
       const [profile, conditions, courses, careTeam, results, visits] = await Promise.all([
         profileOf(memberId),
         conditionsOf(memberId),
-        takingNow(memberId),
+        takingOn(memberId, now),
         careTeamOf(memberId, true),
         latestResults(memberId),
         db()
@@ -494,7 +477,7 @@ export const healthVisits = {
           .limit(10)
           .execute(),
       ]);
-      return { today: await today(), person: profile, conditions, courses, careTeam, results, visits };
+      return { today: now, person: profile, conditions, courses, careTeam, results, visits };
     },
   }),
   'health.emergency_card': action({
@@ -506,17 +489,15 @@ export const healthVisits = {
     input: z.strictObject({ ...person }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
+      const now = await today();
       const [profile, conditions, courses, careTeam] = await Promise.all([
         profileOf(memberId),
         conditionsOf(memberId),
-        takingNow(memberId),
+        takingOn(memberId, now),
         careTeamOf(memberId, true),
       ]);
-      const doctor =
-        careTeam.find((t) => t.role === 'primary_care' && t.isPrimary) ??
-        careTeam.find((t) => t.role === 'primary_care') ??
-        careTeam.find((t) => t.isPrimary) ??
-        null;
+      // The care team comes primary first, so the first primary-care entry is the primary one when there is one.
+      const doctor = careTeam.find((t) => t.role === 'primary_care') ?? (careTeam[0]?.isPrimary ? careTeam[0] : null);
       return {
         person: profile,
         conditions,
@@ -533,33 +514,21 @@ export const healthVisits = {
     input: z.strictObject({ ...person }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
-      const [profile, doses] = await Promise.all([
-        profileOf(memberId),
-        db()
-          .selectFrom('healthMedicationCourses as c')
-          .innerJoin('healthMedications as m', 'm.id', 'c.medicationId')
-          .select([
-            'c.id',
-            'c.startedOn',
-            'm.name as vaccine',
-            'c.doseAmount',
-            'c.doseUnit',
-            'c.route',
-            'c.notes',
-            'c.visitId',
-          ])
-          .select(providerName('c.prescriberId').as('provider'))
-          .where('c.memberId', '=', memberId)
-          .where('c.deletedAt', 'is', null)
-          .where('m.kind', '=', 'vaccine')
-          .orderBy('m.name')
-          .orderBy('c.startedOn')
-          .execute(),
-      ]);
-      return {
-        person: { name: profile.name, birthDate: profile.birthDate },
-        doses: doses.map((d) => ({ ...d, doseAmount: num(d.doseAmount) })),
-      };
+      const [profile, courses] = await Promise.all([profileOf(memberId), coursesOf(memberId, { kind: 'vaccine' })]);
+      const doses = courses
+        .map((c) => ({
+          id: c.id,
+          startedOn: c.startedOn,
+          vaccine: c.medication,
+          doseAmount: c.doseAmount,
+          doseUnit: c.doseUnit,
+          route: c.route,
+          notes: c.notes,
+          visitId: c.visitId,
+          provider: c.prescriber,
+        }))
+        .sort((a, b) => a.vaccine.localeCompare(b.vaccine) || a.startedOn.localeCompare(b.startedOn));
+      return { person: { name: profile.name, birthDate: profile.birthDate }, doses };
     },
   }),
 };

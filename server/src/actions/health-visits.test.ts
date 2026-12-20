@@ -107,6 +107,9 @@ describe('a visit', () => {
 
   it('carries its privacy to the notes and files on it, and only ties records to a visit the writer sees', async () => {
     const v = (await run(adult, 'health.save_visit', { visitOn: '2026-08-01' })).id;
+    const draw = (
+      await run(owner, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-08-01', visitId: v })
+    ).id;
     const n = (
       await run(owner, 'health.save_note', {
         memberId: adult.memberId,
@@ -119,6 +122,16 @@ describe('a visit', () => {
     expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((x: any) => x.id)).not.toContain(
       n,
     );
+    // The draw taken at it goes private with it, and a new record on it can't be shared wider.
+    expect((await run(owner, 'health.list_tests', { memberId: adult.memberId })).map((x: any) => x.id)).not.toContain(
+      draw,
+    );
+    expect(
+      (await run(adult, 'health.list_tests', { memberId: adult.memberId })).find((x: any) => x.id === draw)?.visibility,
+    ).toBe('only_me');
+    await expect(
+      run(adult, 'health.save_test', { collectedOn: '2026-08-01', visitId: v, visibility: 'person_and_adults' }),
+    ).rejects.toMatchObject({ status: 400 });
     await refused(
       run(owner, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-08-01', visitId: v }),
       404,

@@ -294,6 +294,26 @@ export async function latestResults(memberId: string) {
   return rows.map((r) => shapeResult(r, targets));
 }
 
+// ── What a note or a file hangs on ───────────────────────────────────────────────────
+
+/** The person's records a note or a file can belong to, by the column that points at each. */
+const HANGS_ON = {
+  testId: 'healthTests',
+  medicationCourseId: 'healthMedicationCourses',
+  visionPrescriptionId: 'healthVisionPrescriptions',
+  visitId: 'healthVisits',
+} as const;
+type HangsOnColumn = keyof typeof HANGS_ON;
+const HANGS_ON_COLUMNS = Object.keys(HANGS_ON) as HangsOnColumn[];
+const recordRefs = {
+  testId: id.nullable().optional(),
+  medicationCourseId: id.nullable().optional(),
+  visionPrescriptionId: id.nullable().optional(),
+  visitId: id.nullable().optional(),
+};
+/** Where a draw, a course or a prescription was taken, prescribed or examined. */
+const visitRef = { visitId: recordRefs.visitId.describe('The visit where it was taken, prescribed or examined') };
+
 // ── Documents ─────────────────────────────────────────────────────────────────────────
 
 const docMeta = {
@@ -302,23 +322,14 @@ const docMeta = {
   title: opt(200),
   panelName: opt(100),
   sourceDocument: opt(300),
-  testId: id.nullable().optional(),
-  visionPrescriptionId: id.nullable().optional(),
-  medicationCourseId: id.nullable().optional(),
-  visitId: id.nullable().optional(),
+  ...recordRefs,
   isPrimary: z.boolean().optional(),
   notes,
   visibility: visibility.optional(),
 };
 export const healthDocumentInput = z.strictObject({ ...person, name: name(200), ...docMeta });
-const oneTarget = (i: {
-  testId?: unknown;
-  visionPrescriptionId?: unknown;
-  medicationCourseId?: unknown;
-  visitId?: unknown;
-}) => {
-  if ([i.testId, i.visionPrescriptionId, i.medicationCourseId, i.visitId].filter(Boolean).length > 1)
-    throw invalid('A document belongs to one record at most.');
+const oneTarget = (i: Partial<Record<HangsOnColumn, unknown>>) => {
+  if (HANGS_ON_COLUMNS.filter((k) => i[k]).length > 1) throw invalid('A document belongs to one record at most.');
 };
 
 /** Every health file is stored this way: re-encoded, under a key of its own, sealed to its row. */
@@ -422,7 +433,7 @@ const testFields = {
     .max(2000)
     .nullable()
     .optional(),
-  visitId: id.nullable().optional().describe('The visit where it was taken, prescribed or examined'),
+  ...visitRef,
   notes,
   visibility: visibility.optional(),
 };
@@ -505,7 +516,7 @@ const courseFields = {
   isSelfReported: z.boolean().optional(),
   stopReason: opt(500),
   sourceDocument: opt(300),
-  visitId: id.nullable().optional().describe('The visit where it was taken, prescribed or examined'),
+  ...visitRef,
   notes,
   visibility: visibility.optional(),
 };
@@ -531,19 +542,16 @@ const visionFields = {
   prescriberLicense: opt(60),
   instructions: z.string().max(10_000).optional(),
   sourceDocument: opt(300),
-  visitId: id.nullable().optional().describe('The visit where it was taken, prescribed or examined'),
+  ...visitRef,
   notes,
   visibility: visibility.optional(),
 };
 const noteTargets = {
+  ...recordRefs,
   biomarkerId: id.nullable().optional(),
-  testId: id.nullable().optional(),
   resultId: id.nullable().optional(),
   medicationId: id.nullable().optional(),
-  medicationCourseId: id.nullable().optional(),
-  visionPrescriptionId: id.nullable().optional(),
   providerId: id.nullable().optional(),
-  visitId: id.nullable().optional(),
 };
 const noteFields = {
   notedOn: date,
@@ -594,23 +602,27 @@ export async function saveRecord(
   values: Record<string, unknown>,
 ): Promise<{ id: string }> {
   const set = given(values);
-  // A record is tied only to a visit the writer sees; the key keeps it to the same person's.
-  if (typeof set['visitId'] === 'string') await recordOf('healthVisits', set['visitId']);
+  let vis = i.visibility;
+  // A record is tied only to a visit the writer sees, and shows no wider than it; the key keeps it to the same person's.
+  if (t !== 'healthVisits' && typeof set['visitId'] === 'string') {
+    vis = await privateWith({ visitId: set['visitId'] }, vis);
+    if (vis) set['visibility'] = vis;
+  }
   if (i.id) {
     const rec = await recordOf(t, i.id);
     if (i.memberId && i.memberId !== rec.memberId) throw invalid('A record stays with the person it belongs to.');
-    checkPrivate(ctx, rec.memberId, i.visibility);
+    checkPrivate(ctx, rec.memberId, vis);
     if (Object.keys(set).length)
       await db()
         .updateTable(t)
         .set(set as never)
         .where('id', '=', i.id)
         .execute();
-    if (i.visibility === 'only_me') await keepHangersPrivate(t, i.id);
+    if (vis === 'only_me') await keepHangersPrivate(t, i.id);
     return { id: i.id };
   }
   const memberId = await personOf(ctx, i.memberId);
-  checkPrivate(ctx, memberId, i.visibility);
+  checkPrivate(ctx, memberId, vis);
   return db()
     .insertInto(t)
     .values({ ...set, memberId } as never)
@@ -618,25 +630,16 @@ export async function saveRecord(
     .executeTakeFirstOrThrow();
 }
 
-type Targets = {
-  testId?: string | null | undefined;
-  resultId?: string | null | undefined;
-  medicationCourseId?: string | null | undefined;
-  visionPrescriptionId?: string | null | undefined;
-  visitId?: string | null | undefined;
-};
+type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
 /** The visibility of the person's record a note or a file hangs on, if it hangs on one. */
 async function hangsOn(t: Targets): Promise<Visibility | null> {
-  if (t.testId) return (await recordOf('healthTests', t.testId)).visibility;
   if (t.resultId) {
     const r = await db().selectFrom('healthResults').select('testId').where('id', '=', t.resultId).executeTakeFirst();
     if (!r) throw notFound('result');
     return (await recordOf('healthTests', r.testId)).visibility;
   }
-  if (t.medicationCourseId) return (await recordOf('healthMedicationCourses', t.medicationCourseId)).visibility;
-  if (t.visionPrescriptionId) return (await recordOf('healthVisionPrescriptions', t.visionPrescriptionId)).visibility;
-  if (t.visitId) return (await recordOf('healthVisits', t.visitId)).visibility;
-  return null;
+  const column = HANGS_ON_COLUMNS.find((k) => t[k]);
+  return column ? (await recordOf(HANGS_ON[column], t[column]!)).visibility : null;
 }
 /** What hangs on an "Only me" record is "Only me" too: a report or a note never shows more than its draw does. */
 export async function privateWith(t: Targets, vis: Visibility | undefined): Promise<Visibility | undefined> {
@@ -644,22 +647,23 @@ export async function privateWith(t: Targets, vis: Visibility | undefined): Prom
   if (vis && vis !== 'only_me') throw invalid('It belongs to a private record, so it stays private.');
   return 'only_me';
 }
-/** A record made private takes the notes and files on it along. */
+/** A record made private takes the notes and files on it along, and a visit the records made at it too. */
 async function keepHangersPrivate(t: Record_, rid: string): Promise<void> {
-  const column =
-    t === 'healthTests'
-      ? 'testId'
-      : t === 'healthMedicationCourses'
-        ? 'medicationCourseId'
-        : t === 'healthVisionPrescriptions'
-          ? 'visionPrescriptionId'
-          : t === 'healthVisits'
-            ? 'visitId'
-            : null;
+  const column = HANGS_ON_COLUMNS.find((k) => HANGS_ON[k] === t);
   if (!column) return;
-  // Every note and file on it, the ones an adult added that the person can't see included: the person has just
-  // changed the record, so it is theirs to make private, and nothing read here is returned.
+  // Every note, file and record on it, the ones an adult added that the person can't see included: the person has
+  // just changed the record, so it is theirs to make private, and nothing read here is returned.
   await elevate('system', async () => {
+    if (t === 'healthVisits')
+      for (const made of ['healthTests', 'healthMedicationCourses', 'healthVisionPrescriptions'] as const) {
+        const rows = await db()
+          .updateTable(made)
+          .set({ visibility: 'only_me' })
+          .where('visitId', '=', rid)
+          .returning('id')
+          .execute();
+        for (const r of rows) await keepHangersPrivate(made, r.id);
+      }
     await db().updateTable('healthDocuments').set({ visibility: 'only_me' }).where(column, '=', rid).execute();
     await db()
       .updateTable('healthNotes')
@@ -681,14 +685,10 @@ async function storedTargets(t: 'healthNotes' | 'healthDocuments', rid: string):
     t === 'healthNotes'
       ? await db()
           .selectFrom('healthNotes')
-          .select(['testId', 'resultId', 'medicationCourseId', 'visionPrescriptionId', 'visitId'])
+          .select([...HANGS_ON_COLUMNS, 'resultId'])
           .where('id', '=', rid)
           .executeTakeFirst()
-      : await db()
-          .selectFrom('healthDocuments')
-          .select(['testId', 'medicationCourseId', 'visionPrescriptionId', 'visitId'])
-          .where('id', '=', rid)
-          .executeTakeFirst();
+      : await db().selectFrom('healthDocuments').select(HANGS_ON_COLUMNS).where('id', '=', rid).executeTakeFirst();
   return row ?? {};
 }
 
@@ -730,24 +730,8 @@ export const health = {
           .limit(5)
           .execute(),
         activeCourses(memberId, now),
-        db()
-          .selectFrom('healthNotes')
-          .select(['id', 'notedOn', 'title', 'body', 'followUpOn'])
-          .where('memberId', '=', memberId)
-          .where('deletedAt', 'is', null)
-          .where('noteType', '=', 'question_for_doctor')
-          .where('status', '=', 'open')
-          .orderBy('notedOn', 'desc')
-          .limit(20)
-          .execute(),
-        db()
-          .selectFrom('healthConditions')
-          .select(['id', 'name', 'status', 'diagnosedOn'])
-          .where('memberId', '=', memberId)
-          .where('deletedAt', 'is', null)
-          .where('status', '!=', 'resolved')
-          .orderBy('name')
-          .execute(),
+        openQuestions(memberId, 'newest', 20),
+        conditionsOf(memberId),
         db()
           .selectFrom('healthVisionPrescriptions')
           .select(['examinedOn', 'expiresOn'])
@@ -1755,13 +1739,8 @@ export const health = {
       oneTarget(v);
       const set = given(v);
       // Pointing it at one record lets go of any other.
-      const pointed = !!(set.testId || set.visionPrescriptionId || set.medicationCourseId || set.visitId);
-      if (pointed) {
-        set.testId ??= null;
-        set.visionPrescriptionId ??= null;
-        set.medicationCourseId ??= null;
-        set.visitId ??= null;
-      }
+      const pointed = HANGS_ON_COLUMNS.some((k) => set[k]);
+      if (pointed) for (const k of HANGS_ON_COLUMNS) set[k] ??= null;
       const visibility = await privateWith(pointed ? set : await storedTargets('healthDocuments', did), v.visibility);
       if (visibility) set.visibility = visibility;
       await saveRecord(ctx, 'healthDocuments', { id: did, visibility }, set);
@@ -1778,10 +1757,39 @@ export const health = {
   }),
 };
 
+// ── What several views share ─────────────────────────────────────────────────────────
+
+/** The person's conditions that aren't resolved. */
+export const conditionsOf = (memberId: string) =>
+  db()
+    .selectFrom('healthConditions')
+    .select(['id', 'name', 'status', 'diagnosedOn'])
+    .where('memberId', '=', memberId)
+    .where('deletedAt', 'is', null)
+    .where('status', '!=', 'resolved')
+    .orderBy('name')
+    .execute();
+/** The questions the person means to ask at a visit and hasn't had answered. */
+export const openQuestions = (memberId: string, order: 'oldest' | 'newest' = 'oldest', limit = 100) =>
+  db()
+    .selectFrom('healthNotes')
+    .select(['id', 'notedOn', 'title', 'body', 'followUpOn', 'visibility'])
+    .where('memberId', '=', memberId)
+    .where('deletedAt', 'is', null)
+    .where('noteType', '=', 'question_for_doctor')
+    .where('status', '=', 'open')
+    .orderBy('notedOn', order === 'oldest' ? 'asc' : 'desc')
+    .orderBy('id')
+    .limit(limit)
+    .execute();
+
 // ── Courses, as they read ─────────────────────────────────────────────────────────────
 
-/** A person's courses, all of them, of one medicine, or those taken on a day. */
-export async function coursesOf(memberId: string, only: { medicationId?: string; activeOn?: string } = {}) {
+/** A person's courses: all of them, of one medicine or kind, from one visit, or those taken on a day. */
+export async function coursesOf(
+  memberId: string,
+  only: { medicationId?: string; activeOn?: string; visitId?: string; kind?: 'vaccine' } = {},
+) {
   let q = db()
     .selectFrom('healthMedicationCourses as c')
     .innerJoin('healthMedications as m', 'm.id', 'c.medicationId')
@@ -1791,6 +1799,8 @@ export async function coursesOf(memberId: string, only: { medicationId?: string;
     .where('c.memberId', '=', memberId)
     .where('c.deletedAt', 'is', null);
   if (only.medicationId) q = q.where('c.medicationId', '=', only.medicationId);
+  if (only.visitId) q = q.where('c.visitId', '=', only.visitId);
+  if (only.kind) q = q.where('m.kind', '=', only.kind);
   // Taken on a day: an active course, or one whose dose changes later and is still taken until then.
   if (only.activeOn)
     q = q

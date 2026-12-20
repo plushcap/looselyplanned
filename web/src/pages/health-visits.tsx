@@ -810,7 +810,7 @@ function Vaccines({ memberId }: { memberId: string }) {
                 <tr key={d.id}>
                   <td className="lead">{d.vaccine}</td>
                   <td data-label="Date">{fullDate(d.startedOn)}</td>
-                  <td data-label="Dose">{d.doseAmount !== null ? `${d.doseAmount} ${d.doseUnit ?? ''}`.trim() : ''}</td>
+                  <td data-label="Dose">{doseText({ ...d, dailyDose: null })}</td>
                   <td data-label="Given by">{d.provider ?? ''}</td>
                 </tr>
               ))}

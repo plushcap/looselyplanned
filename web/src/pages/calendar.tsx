@@ -1,5 +1,5 @@
 import type { CalendarItem } from '@lp/server/api';
-import { addDays, addMonths, toUtc } from '@lp/shared';
+import { addDays, addMonths, toUtc, type Area } from '@lp/shared';
 import {
   CakeSlice,
   Calendar,
@@ -18,13 +18,14 @@ import { clock, longDay, monthName } from '../lib/format.ts';
 import { Empty, ItemLink, Loading, PageHead, Problem, Segmented, type Tint } from '../ui.tsx';
 
 type Kind = CalendarItem['kind'];
-const KINDS: Record<Kind, { name: string; one: string; icon: LucideIcon; tint: Tint }> = {
-  task: { name: 'Tasks', one: 'Task', icon: SquareCheck, tint: 'plum' },
-  trip: { name: 'Trips', one: 'Trip', icon: MapIcon, tint: 'coral' },
+/** Each kind, with the area it comes from when it comes from one: someone without that area isn't offered it. */
+const KINDS: Record<Kind, { name: string; one: string; icon: LucideIcon; tint: Tint; area?: Area }> = {
+  task: { name: 'Tasks', one: 'Task', icon: SquareCheck, tint: 'plum', area: 'tasks' },
+  trip: { name: 'Trips', one: 'Trip', icon: MapIcon, tint: 'coral', area: 'trips' },
   date: { name: 'Important dates', one: 'Important date', icon: CakeSlice, tint: 'rose' },
   expiry: { name: 'Expirations', one: 'Expiration', icon: IdCard, tint: 'amber' },
-  project: { name: 'Projects', one: 'Project', icon: Layers, tint: 'green' },
-  health: { name: 'Health', one: 'Visit', icon: Stethoscope, tint: 'plum' },
+  project: { name: 'Projects', one: 'Project', icon: Layers, tint: 'green', area: 'projects' },
+  health: { name: 'Health', one: 'Visit', icon: Stethoscope, tint: 'plum', area: 'health' },
 };
 type Shown = Omit<CalendarItem, 'on'> & { on: string };
 /** A trip shows on each of its days. */
@@ -49,8 +50,11 @@ const Event = ({ i }: { i: Shown }) => {
   );
 };
 export default function CalendarPage() {
-  const me = useMe(),
-    { today } = me,
+  const { today, access } = useMe(),
+    kinds = (Object.keys(KINDS) as Kind[]).filter((k) => {
+      const area = KINDS[k].area;
+      return !area || access[area] !== 'none';
+    }),
     [month, setMonth] = useState(`${today.slice(0, 7)}-01`),
     [view, setView] = useState<'month' | 'agenda'>(() => (matchMedia('(width < 1024px)').matches ? 'agenda' : 'month')),
     [kind, setKind] = useState<Kind | null>(null);
@@ -106,23 +110,21 @@ export default function CalendarPage() {
         <button type="button" className="filter" aria-pressed={!kind} onClick={() => setKind(null)}>
           All
         </button>
-        {(Object.keys(KINDS) as Kind[])
-          .filter((k) => k !== 'health' || me.access.health !== 'none')
-          .map((k) => {
-            const { icon: I, name, tint } = KINDS[k];
-            return (
-              <button
-                type="button"
-                key={k}
-                className={`filter t-${tint}`}
-                aria-pressed={kind === k}
-                onClick={() => setKind(kind === k ? null : k)}
-              >
-                <I aria-hidden />
-                {name}
-              </button>
-            );
-          })}
+        {kinds.map((k) => {
+          const { icon: I, name, tint } = KINDS[k];
+          return (
+            <button
+              type="button"
+              key={k}
+              className={`filter t-${tint}`}
+              aria-pressed={kind === k}
+              onClick={() => setKind(kind === k ? null : k)}
+            >
+              <I aria-hidden />
+              {name}
+            </button>
+          );
+        })}
       </div>
       {error && <Problem error={error} />}
       {!data && !error && <Loading />}
