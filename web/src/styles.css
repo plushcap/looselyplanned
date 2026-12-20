@@ -1547,3 +1547,84 @@ dialog form {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* Health */
+.subnav {
+  gap: 8px;
+}
+.filter[aria-current='page'] {
+  background: light-dark(#22152e, #fff6f1);
+  color: light-dark(#fff, #22152e);
+  border-color: transparent;
+}
+.pad-x {
+  padding-inline: 16px;
+  padding-top: 16px;
+}
+.card-title {
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 600;
+  padding-bottom: 8px;
+}
+.big-h2 {
+  font-size: 24px;
+  line-height: 30px;
+}
+.pre {
+  white-space: pre-line;
+}
+.two-col {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+@media (width >= 1024px) {
+  .two-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.health-stats {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+}
+.stat {
+  display: grid;
+  gap: 4px;
+  background: var(--tint, var(--panel));
+  color: var(--on-tint, var(--ink));
+}
+.stat .meta {
+  color: inherit;
+}
+.stat-value {
+  font: 600 32px/36px var(--display);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.chart-figure {
+  display: grid;
+  gap: 12px;
+}
+.chart {
+  height: 320px;
+  min-width: 0;
+}
+@media (width < 700px) {
+  .chart {
+    height: 240px;
+  }
+}
+.chart-tip {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  box-shadow: var(--overlay);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}

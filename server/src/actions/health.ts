@@ -807,7 +807,7 @@ export const health = {
           .where('deletedAt', 'is', null)
           .execute(),
       ]);
-      return { ...t, results: results.map((r) => shapeResult(r, targets)), documents, notes: notesOf };
+      return { ...t, results: results.map((r) => shapeResult(r, targets)), documents, noteList: notesOf };
     },
   }),
   'health.save_test': action({

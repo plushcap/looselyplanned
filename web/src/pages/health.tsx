@@ -1,0 +1,1435 @@
+import type { ActionInput, ActionOutput } from '@lp/server/api';
+import {
+  BIOMARKER_CATEGORIES,
+  CONDITION_STATUSES,
+  COURSE_STATUSES,
+  HEALTH_DOCUMENT_TYPES,
+  MEDICATION_KINDS,
+  NOTE_STATUSES,
+  NOTE_TYPES,
+  RX_TYPES,
+  SOURCE_TYPES,
+  rangeText,
+  type ResultStatus,
+} from '@lp/shared';
+import { ResponsiveLine } from '@nivo/line';
+import {
+  Activity,
+  Eye,
+  FileText,
+  FlaskConical,
+  MessageCircleQuestion,
+  NotebookPen,
+  Pencil,
+  Pill,
+  Plus,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { ChartFigure, useChartColors } from '../charts.tsx';
+import { errorText, queryClient, send, useAct, useAction, useMe } from '../lib/api.ts';
+import { fileSize, fullDate, plural } from '../lib/format.ts';
+import {
+  Badge,
+  Confirm,
+  Empty,
+  FormDialog,
+  Loading,
+  PageHead,
+  Problem,
+  SearchBox,
+  SectionHead,
+  Segmented,
+  Tile,
+  toast,
+  type FieldSpec,
+  type Tint,
+  type Values,
+} from '../ui.tsx';
+
+type Result = ActionOutput<'health.get_test'>['results'][number];
+const opts = (o: Record<string, string>) => Object.entries(o) as [string, string][];
+const VISIBILITY: [string, string][] = [
+  ['person_and_adults', 'The person and the adults'],
+  ['adults', 'Adults only'],
+  ['everyone', 'Everyone with Health'],
+  ['only_me', 'Only me'],
+];
+const STATUS: Record<ResultStatus, { name: string; tint: Tint }> = {
+  optimal: { name: 'Optimal', tint: 'green' },
+  in_range: { name: 'In range', tint: 'quiet' },
+  out_of_range: { name: 'Out of range', tint: 'rose' },
+  unknown: { name: 'No range', tint: 'quiet' },
+};
+const TABS = [
+  ['', 'Overview'],
+  ['results', 'Results'],
+  ['medications', 'Medications'],
+  ['eyes', 'Eyes'],
+  ['notes', 'Notes'],
+  ['documents', 'Documents'],
+] as const;
+const f = (name: string, label: string, more: Partial<FieldSpec> = {}): FieldSpec => ({
+  name,
+  label,
+  max: 200,
+  ...more,
+});
+const half = (name: string, label: string, more: Partial<FieldSpec> = {}) => f(name, label, { half: true, ...more });
+/** A decimal field: typed as text so a minus sign and decimals go in as written. */
+const decimal = (name: string, label: string) => half(name, label, { max: 20 });
+const toNumber = (v: unknown): number | null => {
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  const n = Number(s.replace(/^\+/, ''));
+  if (!Number.isFinite(n)) throw new Error(`Enter a number, such as 1.25 or -0.75.`);
+  return n;
+};
+const numbers = (v: Values, names: string[]): Values => {
+  const out = { ...v };
+  for (const n of names) if (n in out) out[n] = toNumber(out[n]);
+  return out;
+};
+/** A value as printed, with its bound: "<0.2 mg/dL". */
+export const valueText = (r: {
+  value: number | null;
+  valueText: string | null;
+  comparator: string | null;
+  unit: string | null;
+}) =>
+  r.value === null
+    ? (r.valueText ?? '')
+    : `${{ lt: '<', lte: '≤', gt: '>', gte: '≥', eq: '' }[r.comparator ?? 'eq'] ?? ''}${r.value}${r.unit ? ` ${r.unit}` : ''}`;
+const healthFile = (id: string) => `/api/health-files/${id}?view`;
+
+function usePerson(): [string, (id: string) => void, ActionOutput<'health.people'>] {
+  const me = useMe(),
+    [params, setParams] = useSearchParams(),
+    people = useAction('health.people', {}).data ?? [];
+  const id = params.get('p') ?? me.member.id;
+  return [
+    id,
+    (p) =>
+      setParams((x) => {
+        x.set('p', p);
+        return x;
+      }),
+    people,
+  ];
+}
+
+export default function Health() {
+  const { tab = '', id } = useParams(),
+    me = useMe(),
+    [memberId, setMember, people] = usePerson(),
+    [params] = useSearchParams(),
+    can = me.access.health === 'all' || (me.access.health === 'own' && memberId === me.member.id);
+  const person = people.find((p) => p.id === memberId);
+  const link = (t: string) => `/health${t ? `/${t}` : ''}${params.get('p') ? `?p=${params.get('p')}` : ''}`;
+  return (
+    <div className="stack lg">
+      <PageHead title="Health" sub={person && memberId !== me.member.id ? `${person.name}’s records` : 'Your records'}>
+        {people.length > 1 && (
+          <Segmented
+            label="Whose health"
+            value={memberId}
+            options={people.map((p) => [p.id, p.name] as const)}
+            onChange={setMember}
+          />
+        )}
+      </PageHead>
+      <nav className="row wrap subnav" aria-label="Health">
+        {TABS.map(([t, name]) => (
+          <Link key={t} className="filter" aria-current={tab === t ? 'page' : undefined} to={link(t)}>
+            {name}
+          </Link>
+        ))}
+      </nav>
+      {tab === '' && <Overview memberId={memberId} link={link} />}
+      {tab === 'results' &&
+        (id ? <Marker memberId={memberId} id={id} can={can} /> : <Results memberId={memberId} can={can} link={link} />)}
+      {tab === 'draws' && id && <Draw id={id} can={can} />}
+      {tab === 'medications' && <Medications memberId={memberId} can={can} />}
+      {tab === 'eyes' && <Eyes memberId={memberId} can={can} />}
+      {tab === 'notes' && <Notes memberId={memberId} can={can} />}
+      {tab === 'documents' && <Documents memberId={memberId} can={can} />}
+    </div>
+  );
+}
+
+// ── Overview ──────────────────────────────────────────────────────────────────────────
+
+function Overview({ memberId, link }: { memberId: string; link: (t: string) => string }) {
+  const { data: s, error } = useAction('health.summary', { memberId });
+  if (!s) return error ? <Problem error={error} /> : <Loading />;
+  return (
+    <div className="stack lg">
+      <div className="cards health-stats">
+        <Stat label="Markers measured" value={s.markers} />
+        <Stat label="Optimal" value={s.counts.optimal} tint="green" />
+        <Stat label="In range" value={s.counts.inRange} />
+        <Stat label="Out of range" value={s.counts.outOfRange} tint="rose" />
+      </div>
+      <div className="two-col">
+        <section className="card stack">
+          <div className="pad-x">
+            <SectionHead title="Out of range" sub="Each marker’s latest result" />
+          </div>
+          {s.outOfRange.length ? (
+            <div className="list flush">
+              {s.outOfRange.map((r) => (
+                <Link
+                  key={r.id}
+                  className="item"
+                  to={`${link('results').replace('/results', `/results/${r.biomarkerKey}`)}`}
+                >
+                  <Tile icon={Activity} tint="rose" />
+                  <span className="grow">
+                    <span className="title">{r.biomarkerName}</span>
+                    <span className="meta">
+                      {valueText(r)} · {fullDate(r.collectedOn)}
+                    </span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <p className="muted pad-x">Nothing out of range in the latest results.</p>
+          )}
+        </section>
+        <section className="card stack">
+          <div className="pad-x">
+            <SectionHead title="Taking now" />
+          </div>
+          {s.courses.length ? (
+            <div className="list flush">
+              {s.courses.map((c) => (
+                <div key={c.id}>
+                  <Tile icon={Pill} tint="plum" />
+                  <span className="grow">
+                    <span className="title">{c.medication}</span>
+                    <span className="meta">
+                      {[doseText(c), c.isAsNeeded && 'As needed', `Since ${fullDate(c.startedOn)}`]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted pad-x">Nothing recorded.</p>
+          )}
+        </section>
+        <section className="card stack">
+          <div className="pad-x">
+            <SectionHead title="Questions for the doctor" sub="Open questions, for the next visit" />
+          </div>
+          {s.questions.length ? (
+            <div className="list flush">
+              {s.questions.map((q) => (
+                <div key={q.id}>
+                  <Tile icon={MessageCircleQuestion} tint="amber" />
+                  <span className="grow">
+                    <span className="title">{q.title ?? q.body}</span>
+                    <span className="meta">{fullDate(q.notedOn)}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted pad-x">No open questions.</p>
+          )}
+        </section>
+        <section className="card stack">
+          <div className="pad-x">
+            <SectionHead title="Recent draws" />
+          </div>
+          {s.recentTests.length ? (
+            <div className="list flush">
+              {s.recentTests.map((t) => (
+                <Link key={t.id} className="item" to={link(`draws/${t.id}`)}>
+                  <Tile icon={FlaskConical} />
+                  <span className="grow">
+                    <span className="title">{t.name ?? 'Lab draw'}</span>
+                    <span className="meta">{fullDate(t.collectedOn)}</span>
+                  </span>
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <p className="muted pad-x">No draws yet.</p>
+          )}
+        </section>
+      </div>
+      {(s.conditions.length > 0 || s.vision) && (
+        <section className="card pad stack">
+          <SectionHead title="Also on file" />
+          <dl className="facts-grid">
+            {s.conditions.map((c) => (
+              <div key={c.id}>
+                <dt>{CONDITION_STATUSES[c.status as keyof typeof CONDITION_STATUSES] ?? c.status}</dt>
+                <dd>{c.name}</dd>
+              </div>
+            ))}
+            {s.vision && (
+              <div>
+                <dt>Eye exam</dt>
+                <dd>
+                  {fullDate(s.vision.examinedOn)}
+                  {s.vision.expiresOn && `, prescription good until ${fullDate(s.vision.expiresOn)}`}
+                </dd>
+              </div>
+            )}
+          </dl>
+        </section>
+      )}
+    </div>
+  );
+}
+const Stat = ({ label, value, tint }: { label: string; value: number; tint?: Tint }) => (
+  <div className={`card pad stat ${tint ? `t-${tint}` : ''}`}>
+    <span className="meta">{label}</span>
+    <span className="stat-value">{value}</span>
+  </div>
+);
+const doseText = (c: {
+  doseAmount: number | null;
+  doseUnit: string | null;
+  dailyDose: number | null;
+  frequency?: string | null;
+}) =>
+  [
+    c.dailyDose !== null
+      ? `${c.dailyDose} ${c.doseUnit ?? ''} a day`.trim()
+      : c.doseAmount !== null
+        ? `${c.doseAmount} ${c.doseUnit ?? ''}`
+        : null,
+    c.frequency,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+// ── Results ───────────────────────────────────────────────────────────────────────────
+
+function Results({ memberId, can, link }: { memberId: string; can: boolean; link: (t: string) => string }) {
+  const me = useMe(),
+    [q, setQ] = useState(''),
+    [all, setAll] = useState<'measured' | 'all'>('measured'),
+    [open, setOpen] = useState<'draw' | 'marker' | null>(null),
+    act = useAct(),
+    nav = useNavigate();
+  const markers = useAction('health.list_biomarkers', {
+      memberId,
+      measuredOnly: all === 'measured',
+      ...(q ? { search: q } : {}),
+    }),
+    tests = useAction('health.list_tests', { memberId });
+  const groups = new Map<string, NonNullable<typeof markers.data>>();
+  for (const m of markers.data ?? []) groups.set(m.category, [...(groups.get(m.category) ?? []), m]);
+  return (
+    <div className="stack lg">
+      <section className="stack">
+        <SectionHead title="Draws" sub="Each collection, with its results and reports">
+          {can && (
+            <button type="button" className="btn primary" onClick={() => setOpen('draw')}>
+              <Plus aria-hidden />
+              Add draw
+            </button>
+          )}
+        </SectionHead>
+        {tests.data?.length ? (
+          <div className="card list">
+            {tests.data.map((t) => (
+              <Link key={t.id} className="item" to={link(`draws/${t.id}`)}>
+                <Tile icon={FlaskConical} />
+                <span className="grow">
+                  <span className="title">{t.name ?? 'Lab draw'}</span>
+                  <span className="meta">
+                    {[
+                      fullDate(t.collectedOn),
+                      t.performingLab,
+                      plural(t.results, 'result'),
+                      t.documents && plural(t.documents, 'report'),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </span>
+              </Link>
+            ))}
+          </div>
+        ) : tests.error ? (
+          <Problem error={tests.error} />
+        ) : tests.data ? (
+          <Empty icon={FlaskConical} title="No draws yet">
+            Add one, or bring records over from Coralbase.
+          </Empty>
+        ) : (
+          <Loading />
+        )}
+      </section>
+      <section className="stack">
+        <SectionHead
+          title="Markers"
+          sub="The latest result of each, judged by the person’s target, the optimal range, then the lab’s"
+        >
+          {me.access.health === 'all' && (
+            <button type="button" className="btn" onClick={() => setOpen('marker')}>
+              <Plus aria-hidden />
+              Add marker
+            </button>
+          )}
+        </SectionHead>
+        <div className="row wrap">
+          <SearchBox label="Find a marker" value={q} onChange={setQ} />
+          <Segmented
+            label="Which markers"
+            value={all}
+            options={[
+              ['measured', 'Measured'],
+              ['all', 'All'],
+            ]}
+            onChange={setAll}
+          />
+        </div>
+        {markers.error && <Problem error={markers.error} />}
+        {!markers.data ? (
+          !markers.error && <Loading />
+        ) : markers.data.length === 0 ? (
+          <p className="muted">No markers{q ? ' match' : ' yet'}.</p>
+        ) : (
+          [...groups].map(([cat, list]) => (
+            <section key={cat} className="card clip">
+              <h3 className="pad-x card-title">
+                {BIOMARKER_CATEGORIES[cat as keyof typeof BIOMARKER_CATEGORIES] ?? cat}
+              </h3>
+              <div className="table-wrap">
+                <table className="adapt">
+                  <thead>
+                    <tr>
+                      <th>Marker</th>
+                      <th className="num">Latest</th>
+                      <th>Date</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.map((m) => (
+                      <tr key={m.id} className="go">
+                        <td className="lead">
+                          <Link className="title" to={link(`results/${m.key}`)}>
+                            {m.name}
+                          </Link>
+                          <span className="meta">{plural(m.results, 'result')}</span>
+                        </td>
+                        <td className="num" data-label="Latest">
+                          {m.latest ? valueText(m.latest) : '—'}
+                        </td>
+                        <td data-label="Date">{m.latest ? fullDate(m.latest.collectedOn) : '—'}</td>
+                        <td data-label="Status">
+                          {m.latest && <StatusBadge status={m.latest.status as ResultStatus} />}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))
+        )}
+      </section>
+      {open === 'draw' && (
+        <FormDialog
+          title="Add a draw"
+          submit="Add draw"
+          onClose={() => setOpen(null)}
+          fields={testFields()}
+          onSubmit={async (v) => {
+            const r = await act('health.save_test', { memberId, ...v } as ActionInput<'health.save_test'>);
+            void nav(link(`draws/${r.id}`));
+          }}
+        />
+      )}
+      {open === 'marker' && <MarkerForm onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+export const StatusBadge = ({ status }: { status: ResultStatus }) => (
+  <Badge tint={STATUS[status].tint}>{STATUS[status].name}</Badge>
+);
+
+function useProviders(): [string, string][] {
+  const p = useAction('health.list_providers', {}).data ?? [];
+  return [['', 'None'], ...p.map((x) => [x.id, x.name] as [string, string])];
+}
+function testFields(): FieldSpec[] {
+  return [
+    half('collectedOn', 'Collected', { type: 'date', required: true }),
+    half('collectedTime', 'Time', { type: 'time' }),
+    f('name', 'What it was', { placeholder: 'Annual panel' }),
+    half('sourceType', 'Source', { type: 'select', options: opts(SOURCE_TYPES) }),
+    half('accessionNumber', 'Accession number', { max: 80 }),
+    half('fasting', 'Fasting', { type: 'check' }),
+    f('notes', 'Notes', { type: 'textarea', max: 10_000 }),
+    f('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
+  ];
+}
+function MarkerForm({ onClose, edit }: { onClose: () => void; edit?: Values }) {
+  const act = useAct();
+  return (
+    <FormDialog
+      title={edit ? `Edit ${String(edit['name'])}` : 'Add a marker'}
+      submit="Save"
+      onClose={onClose}
+      initial={edit ?? {}}
+      fields={[
+        f('name', 'Name', { required: true }),
+        half('category', 'Group', { type: 'select', options: opts(BIOMARKER_CATEGORIES) }),
+        half('domain', 'Measured in', {
+          type: 'select',
+          options: [
+            ['blood', 'Blood'],
+            ['urine', 'Urine'],
+            ['vital_sign', 'Vital sign'],
+            ['body_composition', 'Body composition'],
+            ['fitness', 'Fitness'],
+            ['saliva', 'Saliva'],
+            ['stool', 'Stool'],
+            ['imaging', 'Imaging'],
+            ['genetic', 'Genetic'],
+            ['other', 'Other'],
+          ],
+        }),
+        half('canonicalUnit', 'Unit', { max: 40 }),
+        half('direction', 'Better is', {
+          type: 'select',
+          options: [
+            ['in_range', 'In a range'],
+            ['lower_is_better', 'Lower'],
+            ['higher_is_better', 'Higher'],
+          ],
+        }),
+        decimal('defaultOptimalLow', 'Optimal from'),
+        decimal('defaultOptimalHigh', 'Optimal to'),
+        decimal('conventionalLow', 'Usual lab range from'),
+        decimal('conventionalHigh', 'Usual lab range to'),
+        f('description', 'What it measures', { type: 'textarea', max: 20_000 }),
+      ]}
+      onSubmit={(v) =>
+        act('health.save_biomarker', {
+          ...(edit ? { id: String(edit['id']) } : {}),
+          ...numbers(v, ['defaultOptimalLow', 'defaultOptimalHigh', 'conventionalLow', 'conventionalHigh']),
+        } as ActionInput<'health.save_biomarker'>)
+      }
+    />
+  );
+}
+
+// ── One marker ────────────────────────────────────────────────────────────────────────
+
+function Marker({ memberId, id, can }: { memberId: string; id: string; can: boolean }) {
+  const me = useMe(),
+    act = useAct(),
+    { data: g, error } = useAction('health.get_biomarker', { memberId, key: id }),
+    [open, setOpen] = useState<'target' | 'edit' | 'note' | null>(null),
+    colors = useChartColors();
+  if (!g) return error ? <Problem error={error} /> : <Loading />;
+  const b = g.biomarker,
+    unit = b.canonicalUnit ?? '';
+  const points = g.results
+    .map((r) => ({ x: r.collectedOn, y: r.valueCanonical ?? r.value, r }))
+    .filter((p): p is { x: string; y: number; r: (typeof g.results)[number] } => p.y !== null);
+  const latest = g.results.at(-1);
+  const current = g.targets.find((t) => t.startsOn <= me.today && (!t.endsOn || t.endsOn >= me.today));
+  const optimal = current
+    ? { low: current.optimalLow, high: current.optimalHigh }
+    : { low: b.defaultOptimalLow, high: b.defaultOptimalHigh };
+  const lab = { low: latest?.refLow ?? b.conventionalLow, high: latest?.refHigh ?? b.conventionalHigh };
+  const marks = [
+    ...[lab.low, lab.high]
+      .filter((v): v is number => v !== null)
+      .map((v) => ({ v, label: `Lab limit ${v}`, color: colors.warning })),
+    ...[optimal.low, optimal.high]
+      .filter((v): v is number => v !== null)
+      .map((v) => ({ v, label: `Optimal ${v}`, color: colors.good })),
+  ];
+  const ys = [...points.map((p) => p.y), ...marks.map((m) => m.v)];
+  const [lo, hi] = [Math.min(...ys), Math.max(...ys)],
+    pad = (hi - lo || Math.abs(hi) || 1) * 0.15;
+  return (
+    <div className="stack lg">
+      <div className="page-head">
+        <div>
+          <Link className="back" to={`/health/results?p=${memberId}`}>
+            Results
+          </Link>
+          <h2 className="big-h2">{b.name}</h2>
+          <p className="meta">
+            {[
+              BIOMARKER_CATEGORIES[b.category as keyof typeof BIOMARKER_CATEGORIES],
+              unit,
+              b.loincCode && `LOINC ${b.loincCode}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </div>
+        <div className="row wrap">
+          {latest && <StatusBadge status={latest.status as ResultStatus} />}
+          {me.access.health === 'all' && (
+            <button type="button" className="btn" onClick={() => setOpen('edit')}>
+              <Pencil aria-hidden />
+              Edit marker
+            </button>
+          )}
+        </div>
+      </div>
+      {points.length > 0 ? (
+        <section className="card pad">
+          <ChartFigure
+            title="Over time"
+            summary={`${plural(points.length, 'result')} from ${fullDate(points[0]!.x)} to ${fullDate(points.at(-1)!.x)}. Latest ${valueText(latest!)}.${
+              rangeText(optimal) ? ` Optimal ${rangeText(optimal)}.` : ''
+            }${rangeText(lab) ? ` Lab range ${rangeText(lab)}.` : ''}`}
+            table={{
+              head: ['Date', 'Value', 'Lab range', 'Status'],
+              rows: g.results.map((r) => [
+                fullDate(r.collectedOn),
+                valueText(r),
+                r.refText ?? rangeText({ low: r.refLow, high: r.refHigh }),
+                <StatusBadge key="s" status={r.status as ResultStatus} />,
+              ]),
+            }}
+          >
+            <ResponsiveLine
+              data={[{ id: b.name, data: points.map(({ x, y }) => ({ x, y })) }]}
+              theme={colors.nivo}
+              colors={[colors.accent]}
+              margin={{ top: 16, right: 24, bottom: 40, left: 56 }}
+              xScale={{ type: 'time', format: '%Y-%m-%d', precision: 'day', useUTC: true }}
+              xFormat="time:%b %d, %Y"
+              yScale={{ type: 'linear', min: lo - pad, max: hi + pad }}
+              axisBottom={{ format: '%b %Y', tickValues: 5 }}
+              axisLeft={{ tickValues: 5, legend: unit, legendOffset: -44, legendPosition: 'middle' }}
+              pointSize={9}
+              pointBorderWidth={2}
+              pointBorderColor={colors.panel}
+              useMesh
+              enableGridX={false}
+              markers={marks.map((m) => ({
+                axis: 'y' as const,
+                value: m.v,
+                legend: m.label,
+                legendPosition: 'top-left' as const,
+                lineStyle: { stroke: m.color, strokeWidth: 1, strokeDasharray: '4 4' },
+                textStyle: { fill: colors.text, fontSize: 11 },
+              }))}
+              tooltip={({ point }) => (
+                <div className="chart-tip">
+                  <strong>
+                    {String(point.data.yFormatted)} {unit}
+                  </strong>
+                  <span>{String(point.data.xFormatted)}</span>
+                </div>
+              )}
+            />
+          </ChartFigure>
+        </section>
+      ) : (
+        <p className="muted">No numeric results for this marker yet.</p>
+      )}
+      {g.courses.length > 0 && (
+        <section className="card pad stack">
+          <SectionHead title="What was taken that moves it" />
+          <ul className="stack sm">
+            {g.courses.map((c) => (
+              <li key={c.id}>
+                <span className="strong">{c.name}</span>{' '}
+                <span className="meta">
+                  {[
+                    doseText({ ...c, doseAmount: null }),
+                    c.isAsNeeded && 'as needed',
+                    `${fullDate(c.startedOn)} to ${c.endedOn ? fullDate(c.endedOn) : 'now'}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <section className="card pad stack">
+        <SectionHead title="Targets" sub="A person’s own optimal range wins over the usual one from its first day">
+          {can && (
+            <button type="button" className="btn" onClick={() => setOpen('target')}>
+              <Plus aria-hidden />
+              Set target
+            </button>
+          )}
+        </SectionHead>
+        {g.targets.length ? (
+          <ul className="stack sm">
+            {g.targets.map((t) => (
+              <li key={t.id} className="row between wrap">
+                <span>
+                  <span className="strong">{rangeText({ low: t.optimalLow, high: t.optimalHigh })}</span>{' '}
+                  <span className="meta">
+                    from {fullDate(t.startsOn)}
+                    {t.endsOn && ` to ${fullDate(t.endsOn)}`}
+                    {t.source && ` · ${t.source}`}
+                  </span>
+                </span>
+                {can && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Delete target"
+                    onClick={() =>
+                      void act('health.delete_target', { id: t.id }).catch((e: unknown) =>
+                        toast(errorText(e), { bad: true }),
+                      )
+                    }
+                  >
+                    <Trash2 aria-hidden />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">
+            None.{' '}
+            {rangeText({ low: b.defaultOptimalLow, high: b.defaultOptimalHigh }) &&
+              `The usual optimal range is ${rangeText({ low: b.defaultOptimalLow, high: b.defaultOptimalHigh })}.`}
+          </p>
+        )}
+      </section>
+      {(b.description || b.whyItMatters) && (
+        <section className="card pad stack">
+          <SectionHead title="About it" />
+          {b.description && <p className="pre">{b.description}</p>}
+          {b.whyItMatters && <p className="pre muted">{b.whyItMatters}</p>}
+        </section>
+      )}
+      <NotesList notes={g.notes} can={can} onAdd={() => setOpen('note')} />
+      {open === 'target' && (
+        <FormDialog
+          title={`Set a target for ${b.name}`}
+          submit="Save"
+          onClose={() => setOpen(null)}
+          initial={{ startsOn: me.today }}
+          fields={[
+            decimal('optimalLow', `From (${unit})`),
+            decimal('optimalHigh', `To (${unit})`),
+            half('startsOn', 'Starts', { type: 'date', required: true }),
+            half('endsOn', 'Ends', { type: 'date' }),
+            f('source', 'Who set it', { placeholder: 'Dr. Rivera, Aug 2026', max: 300 }),
+            f('rationale', 'Why this target', { type: 'textarea', max: 10_000 }),
+          ]}
+          onSubmit={(v) =>
+            act('health.save_target', {
+              memberId,
+              biomarkerId: b.id,
+              ...numbers(v, ['optimalLow', 'optimalHigh']),
+            } as ActionInput<'health.save_target'>)
+          }
+        />
+      )}
+      {open === 'edit' && <MarkerForm onClose={() => setOpen(null)} edit={b} />}
+      {open === 'note' && <NoteForm memberId={memberId} target={{ biomarkerId: b.id }} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+
+// ── One draw ──────────────────────────────────────────────────────────────────────────
+
+function Draw({ id, can }: { id: string; can: boolean }) {
+  const { data: t, error } = useAction('health.get_test', { id }),
+    act = useAct(),
+    nav = useNavigate(),
+    [open, setOpen] = useState<'edit' | 'result' | 'delete' | 'upload' | 'note' | Result | null>(null);
+  if (!t) return error ? <Problem error={error} /> : <Loading />;
+  const panels = new Map<string, Result[]>();
+  for (const r of t.results) panels.set(r.panel ?? 'Results', [...(panels.get(r.panel ?? 'Results') ?? []), r]);
+  return (
+    <div className="stack lg">
+      <div className="page-head">
+        <div>
+          <Link className="back" to={`/health/results?p=${t.memberId}`}>
+            Results
+          </Link>
+          <h2 className="big-h2">{t.name ?? 'Lab draw'}</h2>
+          <p className="meta">
+            {[
+              fullDate(t.collectedOn),
+              t.performingLab,
+              t.orderingProvider && `Ordered by ${t.orderingProvider}`,
+              t.fasting && 'Fasting',
+              SOURCE_TYPES[t.sourceType as keyof typeof SOURCE_TYPES],
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </div>
+        {can && (
+          <div className="row wrap">
+            <button type="button" className="btn" onClick={() => setOpen('edit')}>
+              <Pencil aria-hidden />
+              Edit
+            </button>
+            <button type="button" className="btn" onClick={() => setOpen('upload')}>
+              <Upload aria-hidden />
+              Add report
+            </button>
+            <button type="button" className="btn primary" onClick={() => setOpen('result')}>
+              <Plus aria-hidden />
+              Add result
+            </button>
+          </div>
+        )}
+      </div>
+      {t.notes && <p className="pre muted">{t.notes}</p>}
+      {t.documents.length > 0 && <DocumentList docs={t.documents} can={can} />}
+      {t.results.length === 0 && <p className="muted">No results on this draw yet.</p>}
+      {[...panels].map(([panel, rs]) => (
+        <section key={panel} className="card clip">
+          <h3 className="pad-x card-title">{panel}</h3>
+          <div className="table-wrap">
+            <table className="adapt">
+              <thead>
+                <tr>
+                  <th>Marker</th>
+                  <th className="num">Result</th>
+                  <th>Lab range</th>
+                  <th>Status</th>
+                  {can && (
+                    <th>
+                      <span className="sr">Change</span>
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {rs.map((r) => (
+                  <tr key={r.id}>
+                    <td className="lead">
+                      <Link className="title" to={`/health/results/${r.biomarkerKey}?p=${t.memberId}`}>
+                        {r.biomarkerName}
+                      </Link>
+                      {r.notes && <span className="meta">{r.notes}</span>}
+                    </td>
+                    <td className="num" data-label="Result">
+                      {valueText(r)}
+                    </td>
+                    <td data-label="Lab range">{r.refText ?? rangeText({ low: r.refLow, high: r.refHigh })}</td>
+                    <td data-label="Status">
+                      <StatusBadge status={r.status as ResultStatus} />
+                    </td>
+                    {can && (
+                      <td>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Edit ${r.biomarkerName}`}
+                          onClick={() => setOpen(r)}
+                        >
+                          <Pencil aria-hidden />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+      <NotesList notes={t.noteList} can={can} onAdd={() => setOpen('note')} />
+      {can && (
+        <button type="button" className="btn bad" onClick={() => setOpen('delete')}>
+          <Trash2 aria-hidden />
+          Delete this draw
+        </button>
+      )}
+      {open === 'edit' && (
+        <FormDialog
+          title="Edit the draw"
+          submit="Save"
+          onClose={() => setOpen(null)}
+          initial={t}
+          fields={testFields()}
+          onSubmit={(v) => act('health.save_test', { id, ...v } as ActionInput<'health.save_test'>)}
+        />
+      )}
+      {(open === 'result' || (open && typeof open === 'object')) && (
+        <ResultForm testId={id} edit={typeof open === 'object' ? open : undefined} onClose={() => setOpen(null)} />
+      )}
+      {open === 'upload' && <UploadForm memberId={t.memberId} testId={id} onClose={() => setOpen(null)} />}
+      {open === 'note' && <NoteForm memberId={t.memberId} target={{ testId: id }} onClose={() => setOpen(null)} />}
+      {open === 'delete' && (
+        <Confirm
+          title="Delete this draw?"
+          action="Delete"
+          onClose={() => setOpen(null)}
+          onConfirm={async () => {
+            await act('health.delete_test', { id });
+            void nav(`/health/results?p=${t.memberId}`);
+          }}
+        >
+          Its {plural(t.results.length, 'result')} go with it.
+        </Confirm>
+      )}
+    </div>
+  );
+}
+function ResultForm({ testId, edit, onClose }: { testId: string; edit?: Result | undefined; onClose: () => void }) {
+  const act = useAct(),
+    markers = useAction('health.list_biomarkers', {}).data ?? [];
+  return (
+    <FormDialog
+      title={edit ? `Edit ${edit.biomarkerName}` : 'Add a result'}
+      submit="Save"
+      onClose={onClose}
+      initial={edit ?? {}}
+      fields={[
+        f('biomarkerId', 'Marker', {
+          type: 'select',
+          options: markers.map((m) => [m.id, m.name] as [string, string]),
+          required: true,
+        }),
+        decimal('value', 'Value'),
+        half('unit', 'Unit', { max: 40 }),
+        half('valueText', 'Or, as words', { placeholder: 'Negative', max: 500 }),
+        half('comparator', 'Bound', {
+          type: 'select',
+          options: [
+            ['', 'Exact'],
+            ['lt', 'Below (<)'],
+            ['gt', 'Above (>)'],
+          ],
+        }),
+        decimal('refLow', 'Lab range from'),
+        decimal('refHigh', 'Lab range to'),
+        f('refText', 'Lab range as printed', { max: 300 }),
+        f('panel', 'Panel', { placeholder: 'Lipid panel' }),
+        f('notes', 'Notes', { type: 'textarea', max: 10_000 }),
+      ]}
+      onSubmit={async (v) => {
+        const values = numbers(v, ['value', 'refLow', 'refHigh']);
+        if (!values['comparator']) values['comparator'] = null;
+        await act('health.save_result', {
+          ...(edit ? { id: edit.id } : { testId }),
+          ...values,
+        } as ActionInput<'health.save_result'>);
+      }}
+    />
+  );
+}
+
+// ── Medications ───────────────────────────────────────────────────────────────────────
+
+type Course = ActionOutput<'health.list_medications'>['courses'][number];
+function Medications({ memberId, can }: { memberId: string; can: boolean }) {
+  const { data, error } = useAction('health.list_medications', { memberId }),
+    me = useMe(),
+    act = useAct(),
+    [open, setOpen] = useState<'course' | 'medication' | { dose: Course } | { stop: Course } | null>(null);
+  if (!data) return error ? <Problem error={error} /> : <Loading />;
+  const now = data.courses.filter((c) => c.status === 'active' && (!c.endedOn || c.endedOn >= data.today)),
+    past = data.courses.filter((c) => !now.includes(c));
+  const row = (c: Course) => (
+    <div key={c.id}>
+      <Tile icon={Pill} tint={now.includes(c) ? 'plum' : 'quiet'} />
+      <span className="grow">
+        <span className="title">{c.medication}</span>
+        <span className="meta">
+          {[
+            MEDICATION_KINDS[c.kind as keyof typeof MEDICATION_KINDS],
+            doseText(c),
+            c.isAsNeeded && 'As needed',
+            `${fullDate(c.startedOn)} to ${c.endedOn ? fullDate(c.endedOn) : 'now'}`,
+            !now.includes(c) && COURSE_STATUSES[c.status as keyof typeof COURSE_STATUSES],
+            c.prescriber && `Prescribed by ${c.prescriber}`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+      </span>
+      {can && now.includes(c) && (
+        <span className="row">
+          <button type="button" className="link" onClick={() => setOpen({ dose: c })}>
+            Change dose
+          </button>
+          <button type="button" className="link" onClick={() => setOpen({ stop: c })}>
+            Stop
+          </button>
+        </span>
+      )}
+    </div>
+  );
+  return (
+    <div className="stack lg">
+      <SectionHead title="Taking now">
+        {can && (
+          <div className="row wrap">
+            {me.access.health === 'all' && (
+              <button type="button" className="btn" onClick={() => setOpen('medication')}>
+                <Plus aria-hidden />
+                New medication
+              </button>
+            )}
+            <button type="button" className="btn primary" onClick={() => setOpen('course')}>
+              <Plus aria-hidden />
+              Start taking
+            </button>
+          </div>
+        )}
+      </SectionHead>
+      {now.length ? <div className="card list">{now.map(row)}</div> : <p className="muted">Nothing recorded.</p>}
+      {past.length > 0 && (
+        <>
+          <SectionHead title="Before" sub="Every course, with why it ended" />
+          <div className="card list">{past.map(row)}</div>
+        </>
+      )}
+      {open === 'medication' && (
+        <FormDialog
+          title="Add a medication or supplement"
+          submit="Add"
+          onClose={() => setOpen(null)}
+          fields={[
+            f('name', 'Name', { required: true }),
+            half('kind', 'Kind', { type: 'select', options: opts(MEDICATION_KINDS) }),
+            half('defaultDoseUnit', 'Usual unit', { placeholder: 'mg', max: 20 }),
+            f('drugClass', 'Class', { placeholder: 'Statin' }),
+            f('whyTaken', 'Why it is taken', { type: 'textarea', max: 10_000 }),
+          ]}
+          onSubmit={(v) => act('health.save_medication', v as ActionInput<'health.save_medication'>)}
+        />
+      )}
+      {open === 'course' && (
+        <FormDialog
+          title="Start taking"
+          submit="Save"
+          onClose={() => setOpen(null)}
+          initial={{ startedOn: data.today }}
+          fields={[
+            f('medicationId', 'What', {
+              type: 'select',
+              required: true,
+              options: data.medications.map((m) => [m.id, m.name] as [string, string]),
+            }),
+            half('startedOn', 'Started', { type: 'date', required: true }),
+            decimal('dailyDose', 'Amount a day'),
+            half('doseUnit', 'Unit', { placeholder: 'mg', max: 20 }),
+            half('frequency', 'How often', { placeholder: 'Once a day with food', max: 120 }),
+            half('isAsNeeded', 'Only as needed', { type: 'check' }),
+            f('indication', 'For', { max: 500 }),
+            f('notes', 'Notes', { type: 'textarea', max: 10_000 }),
+          ]}
+          onSubmit={(v) =>
+            act('health.save_course', { memberId, ...numbers(v, ['dailyDose']) } as ActionInput<'health.save_course'>)
+          }
+        />
+      )}
+      {open && typeof open === 'object' && 'dose' in open && (
+        <FormDialog
+          title={`Change the dose of ${open.dose.medication}`}
+          intro="The current course ends the day before, and a new one starts with the new dose."
+          submit="Change dose"
+          onClose={() => setOpen(null)}
+          initial={{ startsOn: data.today, doseUnit: open.dose.doseUnit, frequency: open.dose.frequency }}
+          fields={[
+            half('startsOn', 'From', { type: 'date', required: true }),
+            decimal('dailyDose', 'Amount a day'),
+            half('doseUnit', 'Unit', { max: 20 }),
+            half('frequency', 'How often', { max: 120 }),
+          ]}
+          onSubmit={(v) =>
+            act('health.change_dose', {
+              id: open.dose.id,
+              ...numbers(v, ['dailyDose']),
+            } as ActionInput<'health.change_dose'>)
+          }
+        />
+      )}
+      {open && typeof open === 'object' && 'stop' in open && (
+        <FormDialog
+          title={`Stop ${open.stop.medication}`}
+          submit="Stop"
+          onClose={() => setOpen(null)}
+          initial={{ endedOn: data.today, status: 'stopped' }}
+          fields={[
+            half('endedOn', 'Last day', { type: 'date', required: true }),
+            half('status', 'Because', {
+              type: 'select',
+              options: [
+                ['stopped', 'Stopped'],
+                ['completed', 'Finished the course'],
+                ['paused', 'Paused'],
+              ],
+            }),
+            f('stopReason', 'Why', { placeholder: 'Side effect, did not help, the doctor stopped it', max: 500 }),
+          ]}
+          onSubmit={(v) => act('health.save_course', { id: open.stop.id, ...v } as ActionInput<'health.save_course'>)}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── Eyes ──────────────────────────────────────────────────────────────────────────────
+
+const signed = (n: number | null) => (n === null ? '—' : `${n > 0 ? '+' : ''}${n.toFixed(2)}`);
+function Eyes({ memberId, can }: { memberId: string; can: boolean }) {
+  const { data, error } = useAction('health.list_vision', { memberId }),
+    act = useAct(),
+    providers = useProviders(),
+    [open, setOpen] = useState(false);
+  if (!data) return error ? <Problem error={error} /> : <Loading />;
+  const exams = new Map<string, typeof data>();
+  for (const v of data)
+    exams.set(`${v.examinedOn}:${v.rxType}`, [...(exams.get(`${v.examinedOn}:${v.rxType}`) ?? []), v]);
+  return (
+    <div className="stack lg">
+      <SectionHead title="Prescriptions" sub="Each exam, one row per eye">
+        {can && (
+          <button type="button" className="btn primary" onClick={() => setOpen(true)}>
+            <Plus aria-hidden />
+            Add prescription
+          </button>
+        )}
+      </SectionHead>
+      {data.length === 0 && (
+        <Empty icon={Eye} title="No eye prescriptions yet">
+          Add one from an exam.
+        </Empty>
+      )}
+      {[...exams].map(([k, rows]) => (
+        <section key={k} className="card clip">
+          <div className="pad-x card-title row between wrap">
+            <h3>
+              {fullDate(rows[0]!.examinedOn)} · {RX_TYPES[rows[0]!.rxType as keyof typeof RX_TYPES]}
+            </h3>
+            <span className="meta">
+              {[
+                rows[0]!.provider,
+                rows[0]!.prescriberName,
+                rows[0]!.expiresOn && `Good until ${fullDate(rows[0]!.expiresOn)}`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Eye</th>
+                  <th className="num">Sphere</th>
+                  <th className="num">Cylinder</th>
+                  <th className="num">Axis</th>
+                  <th className="num">Add</th>
+                  <th className="num">PD</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((v) => (
+                  <tr key={v.id}>
+                    <td>{v.eye === 'right' ? 'Right (OD)' : 'Left (OS)'}</td>
+                    <td className="num">{signed(v.sphere)}</td>
+                    <td className="num">{signed(v.cylinder)}</td>
+                    <td className="num">{v.axis ?? '—'}</td>
+                    <td className="num">{signed(v.addPower)}</td>
+                    <td className="num">{v.pdDistance ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+      {open && (
+        <FormDialog
+          title="Add an eye prescription"
+          intro="One eye at a time. Add the other eye the same way."
+          submit="Save"
+          onClose={() => setOpen(false)}
+          fields={[
+            half('eye', 'Eye', {
+              type: 'select',
+              options: [
+                ['right', 'Right (OD)'],
+                ['left', 'Left (OS)'],
+              ],
+            }),
+            half('rxType', 'For', { type: 'select', options: opts(RX_TYPES) }),
+            half('examinedOn', 'Exam', { type: 'date', required: true }),
+            half('expiresOn', 'Good until', { type: 'date' }),
+            decimal('sphere', 'Sphere'),
+            decimal('cylinder', 'Cylinder'),
+            decimal('axis', 'Axis'),
+            decimal('addPower', 'Add'),
+            decimal('pdDistance', 'Pupil distance (mm)'),
+            half('providerId', 'Practice', { type: 'select', options: providers }),
+            f('prescriberName', 'Prescriber'),
+          ]}
+          onSubmit={(v) => {
+            const values = numbers(v, ['sphere', 'cylinder', 'axis', 'addPower', 'pdDistance']);
+            if (!values['providerId']) delete values['providerId'];
+            return act('health.save_vision', { memberId, ...values } as ActionInput<'health.save_vision'>);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── Notes ─────────────────────────────────────────────────────────────────────────────
+
+type Note = { id: string; notedOn: string; noteType: string; title: string | null; body: string; status: string };
+function NotesList({ notes, can, onAdd }: { notes: Note[]; can: boolean; onAdd: () => void }) {
+  return (
+    <section className="stack">
+      <SectionHead title="Notes">
+        {can && (
+          <button type="button" className="btn" onClick={onAdd}>
+            <NotebookPen aria-hidden />
+            Add note
+          </button>
+        )}
+      </SectionHead>
+      {notes.length ? (
+        <div className="card list">
+          {notes.map((n) => (
+            <NoteRow key={n.id} n={n} />
+          ))}
+        </div>
+      ) : (
+        <p className="muted">No notes.</p>
+      )}
+    </section>
+  );
+}
+const NoteRow = ({ n, end }: { n: Note; end?: ReactNode }) => (
+  <div>
+    <Tile
+      icon={n.noteType === 'question_for_doctor' ? MessageCircleQuestion : NotebookPen}
+      tint={n.noteType === 'question_for_doctor' ? 'amber' : 'quiet'}
+    />
+    <span className="grow">
+      <span className="title">{n.title ?? NOTE_TYPES[n.noteType as keyof typeof NOTE_TYPES]}</span>
+      <span className="pre">{n.body}</span>
+      <span className="meta">
+        {fullDate(n.notedOn)} · {NOTE_TYPES[n.noteType as keyof typeof NOTE_TYPES]}
+        {n.status !== 'open' && ` · ${NOTE_STATUSES[n.status as keyof typeof NOTE_STATUSES]}`}
+      </span>
+    </span>
+    {end}
+  </div>
+);
+function NoteForm({
+  memberId,
+  target,
+  onClose,
+  edit,
+}: {
+  memberId: string;
+  target?: Values;
+  onClose: () => void;
+  edit?: Note | undefined;
+}) {
+  const act = useAct(),
+    me = useMe();
+  return (
+    <FormDialog
+      title={edit ? 'Edit note' : 'Add a note'}
+      submit="Save"
+      onClose={onClose}
+      initial={edit ?? { notedOn: me.today }}
+      fields={[
+        half('notedOn', 'About the day', { type: 'date', required: true }),
+        half('noteType', 'Kind', { type: 'select', options: opts(NOTE_TYPES) }),
+        f('title', 'Title'),
+        f('body', 'Note', { type: 'textarea', required: true, max: 20_000 }),
+        half('status', 'Status', { type: 'select', options: opts(NOTE_STATUSES) }),
+        half('followUpOn', 'Look again on', { type: 'date' }),
+      ]}
+      onSubmit={(v) =>
+        act('health.save_note', {
+          ...(edit ? { id: edit.id } : { memberId, ...target }),
+          ...v,
+        } as ActionInput<'health.save_note'>)
+      }
+    />
+  );
+}
+function Notes({ memberId, can }: { memberId: string; can: boolean }) {
+  const [kind, setKind] = useState<'all' | 'question_for_doctor'>('all'),
+    act = useAct(),
+    { data, error } = useAction('health.list_notes', {
+      memberId,
+      ...(kind === 'all' ? {} : { noteType: kind, status: 'open' as const }),
+    }),
+    [open, setOpen] = useState<'new' | Note | null>(null);
+  return (
+    <div className="stack lg">
+      <SectionHead title="Notes" sub="Observations, symptoms, questions for the doctor and their answers">
+        {can && (
+          <button type="button" className="btn primary" onClick={() => setOpen('new')}>
+            <Plus aria-hidden />
+            Add note
+          </button>
+        )}
+      </SectionHead>
+      <Segmented
+        label="Which notes"
+        value={kind}
+        options={[
+          ['all', 'All'],
+          ['question_for_doctor', 'Open questions'],
+        ]}
+        onChange={setKind}
+      />
+      {error && <Problem error={error} />}
+      {data &&
+        (data.length ? (
+          <div className="card list">
+            {data.map((n) => (
+              <NoteRow
+                key={n.id}
+                n={n}
+                end={
+                  can && (
+                    <span className="row">
+                      <button type="button" className="icon-btn" aria-label="Edit note" onClick={() => setOpen(n)}>
+                        <Pencil aria-hidden />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="Delete note"
+                        onClick={() =>
+                          void act('health.delete_note', { id: n.id }).then(
+                            () => toast('Note deleted'),
+                            (e: unknown) => toast(errorText(e), { bad: true }),
+                          )
+                        }
+                      >
+                        <Trash2 aria-hidden />
+                      </button>
+                    </span>
+                  )
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <Empty icon={NotebookPen} title="No notes" />
+        ))}
+      {open && <NoteForm memberId={memberId} edit={open === 'new' ? undefined : open} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+
+// ── Documents ─────────────────────────────────────────────────────────────────────────
+
+type Doc = ActionOutput<'health.list_documents'>[number];
+function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
+  const act = useAct();
+  return (
+    <div className="card list">
+      {docs.map((d) => (
+        <div key={d.id}>
+          <Tile icon={FileText} />
+          <span className="grow">
+            <a className="title" href={healthFile(d.id)} target="_blank" rel="noreferrer">
+              {d.title ?? d.name}
+            </a>
+            <span className="meta">
+              {[
+                HEALTH_DOCUMENT_TYPES[d.documentType as keyof typeof HEALTH_DOCUMENT_TYPES],
+                d.datedOn && fullDate(d.datedOn),
+                fileSize(d.sizeBytes),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </span>
+          {can && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Delete ${d.title ?? d.name}`}
+              onClick={() =>
+                void act('health.delete_document', { id: d.id }).then(
+                  () => toast('Document deleted'),
+                  (e: unknown) => toast(errorText(e), { bad: true }),
+                )
+              }
+            >
+              <Trash2 aria-hidden />
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+function UploadForm({ memberId, testId, onClose }: { memberId: string; testId?: string; onClose: () => void }) {
+  const me = useMe();
+  return (
+    <FormDialog
+      title="Add a report or scan"
+      submit="Upload"
+      onClose={onClose}
+      initial={{ datedOn: me.today, documentType: testId ? 'lab_report' : 'other' }}
+      fields={[
+        f('file', 'File', { type: 'file', required: true, accept: 'application/pdf,image/*' }),
+        half('documentType', 'What it is', { type: 'select', options: opts(HEALTH_DOCUMENT_TYPES) }),
+        half('datedOn', 'About the day', { type: 'date' }),
+        f('title', 'Title'),
+      ]}
+      onSubmit={async (v) => {
+        const file = v['file'] as File;
+        const q = new URLSearchParams({
+          memberId,
+          name: file.name.slice(0, 200),
+          documentType: String(v['documentType']),
+        });
+        if (v['datedOn']) q.set('datedOn', String(v['datedOn']));
+        if (v['title']) q.set('title', String(v['title']));
+        if (testId) q.set('testId', testId);
+        await send('POST', `/health-files?${q}`, { raw: file });
+        await queryClient.invalidateQueries();
+      }}
+    />
+  );
+}
+function Documents({ memberId, can }: { memberId: string; can: boolean }) {
+  const { data, error } = useAction('health.list_documents', { memberId }),
+    [open, setOpen] = useState(false);
+  return (
+    <div className="stack lg">
+      <SectionHead
+        title="Documents"
+        sub="Lab reports, exam results and labels. They show by Health’s rules, never in Documents"
+      >
+        {can && (
+          <button type="button" className="btn primary" onClick={() => setOpen(true)}>
+            <Upload aria-hidden />
+            Add document
+          </button>
+        )}
+      </SectionHead>
+      {error && <Problem error={error} />}
+      {data &&
+        (data.length ? <DocumentList docs={data} can={can} /> : <Empty icon={FileText} title="No documents yet" />)}
+      {open && <UploadForm memberId={memberId} onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
