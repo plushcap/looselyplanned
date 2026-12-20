@@ -1,0 +1,1788 @@
+import { randomUUID } from 'node:crypto';
+import {
+  BIOMARKER_CATEGORIES,
+  BIOMARKER_DOMAINS,
+  CONDITION_STATUSES,
+  COURSE_STATUSES,
+  DIRECTIONS,
+  HEALTH_DOCUMENT_TYPES,
+  MEDICATION_KINDS,
+  NOTE_STATUSES,
+  NOTE_TYPES,
+  PROVIDER_KINDS,
+  ROUTES,
+  RX_TYPES,
+  SOURCE_TYPES,
+  SPECIMEN_TYPES,
+  addDays,
+  judge,
+  type Range,
+} from '@lp/shared';
+import { sql } from 'kysely';
+import { z } from 'zod';
+import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
+import { openSealed, seal } from '../core/crypto.ts';
+import { forbidden, invalid, notFound } from '../core/errors.ts';
+import { db, elevate, onRollback, today } from '../db/db.ts';
+import { discard, load, prepareUpload, store } from '../services/files.ts';
+import { slugify } from './contacts.ts';
+
+// ── Inputs ────────────────────────────────────────────────────────────────────────────
+
+const visibility = z.enum(['everyone', 'adults', 'person_and_adults', 'only_me']);
+type Visibility = z.infer<typeof visibility>;
+const key = z
+  .string()
+  .regex(/^[a-z0-9]+([_-][a-z0-9]+)*$/, 'Use lowercase letters, numbers and hyphens.')
+  .max(80);
+const opt = (max: number) => z.string().trim().max(max).nullable().optional();
+const notes = z.string().max(10_000).optional();
+const decimal = z.number().finite().min(-1e9).max(1e9);
+const optNum = decimal.nullable().optional();
+const list = (max: number, each = 200) => z.array(z.string().trim().min(1).max(each)).max(max).optional();
+const comparator = z.enum(['lt', 'lte', 'gt', 'gte', 'eq']);
+const route = z.enum(ROUTES);
+/** The values of a shared label map, for z.enum. */
+const keys = <T extends Record<string, string>>(o: T) => Object.keys(o) as [keyof T & string, ...(keyof T & string)[]];
+const person = { memberId: id.optional().describe('Whose health. Leave it out for your own.') };
+
+/** numeric arrives as text, so it keeps every digit; the app works in numbers. */
+const num = (v: string | number | null | undefined): number | null =>
+  v === null || v === undefined || v === '' ? null : Number(v);
+
+// ── Who and what ──────────────────────────────────────────────────────────────────────
+
+/** The person a call is about: the caller unless named. An agent only ever reads or keeps its own person's health. */
+async function personOf(ctx: Ctx, memberId: string | undefined): Promise<string> {
+  const who = memberId ?? ctx.memberId;
+  if (ctx.agent && who !== ctx.memberId) throw forbidden('An agent sees only its own person’s health.');
+  if (ctx.access.health === 'own' && who !== ctx.memberId) throw forbidden('You see only your own health.');
+  if (
+    !(await db()
+      .selectFrom('members')
+      .select('id')
+      .where('id', '=', who)
+      .where('deletedAt', 'is', null)
+      .executeTakeFirst())
+  )
+    throw notFound('person');
+  return who;
+}
+
+type Record_ =
+  | 'healthTests'
+  | 'healthBiomarkerTargets'
+  | 'healthMedicationCourses'
+  | 'healthVisionPrescriptions'
+  | 'healthConditions'
+  | 'healthNotes'
+  | 'healthDocuments';
+const TABLE: Record<Record_, string> = {
+  healthTests: 'health_tests',
+  healthBiomarkerTargets: 'health_biomarker_targets',
+  healthMedicationCourses: 'health_medication_courses',
+  healthVisionPrescriptions: 'health_vision_prescriptions',
+  healthConditions: 'health_conditions',
+  healthNotes: 'health_notes',
+  healthDocuments: 'health_documents',
+};
+const SOFT = new Set<Record_>([
+  'healthTests',
+  'healthMedicationCourses',
+  'healthVisionPrescriptions',
+  'healthConditions',
+  'healthNotes',
+  'healthDocuments',
+]);
+/** One of a person's records, as far as the caller sees it. */
+async function recordOf(t: Record_, rid: string): Promise<{ memberId: string; visibility: Visibility }> {
+  const row = (
+    await sql<{
+      memberId: string;
+      visibility: Visibility;
+    }>`select member_id as "memberId", visibility from ${sql.table(TABLE[t])}
+      where id = ${rid}${SOFT.has(t) ? sql` and deleted_at is null` : sql``}`.execute(db())
+  ).rows[0];
+  if (!row) throw notFound('record');
+  return row;
+}
+/** Making a private record seen by others is its person's to decide, as it is everywhere. */
+const shares =
+  (t: Record_) =>
+  async (ctx: Ctx, i: { id?: string | undefined; visibility?: Visibility | undefined }): Promise<'person' | null> =>
+    asksToShare(ctx) &&
+    i.id &&
+    i.visibility &&
+    i.visibility !== 'only_me' &&
+    (await recordOf(t, i.id)).visibility === 'only_me'
+      ? 'person'
+      : null;
+const ownRecord =
+  (t: Record_) =>
+  async (ctx: Ctx, i: { id?: string | undefined; memberId?: string | undefined }): Promise<boolean> =>
+    (i.id ? (await recordOf(t, i.id)).memberId : (i.memberId ?? ctx.memberId)) === ctx.memberId;
+/** "Only me" is the person's own: nobody else makes one of their records private to themselves. */
+function checkPrivate(ctx: Ctx, memberId: string, vis: Visibility | undefined): void {
+  if (vis === 'only_me' && memberId !== ctx.memberId)
+    throw forbidden('Only the person it belongs to can make a record private to themselves.');
+}
+async function softDelete(t: Record_, rid: string): Promise<void> {
+  await recordOf(t, rid);
+  await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
+}
+
+/** A provider's name beside a record, as far as the caller sees providers. */
+const providerName = (column: string) =>
+  sql<string | null>`(select p.name from health_providers p where p.id = ${sql.ref(column)})`;
+
+// ── Ranges ────────────────────────────────────────────────────────────────────────────
+
+interface Marker {
+  id: string;
+  direction: string;
+  conventionalLow: string | null;
+  conventionalHigh: string | null;
+  defaultOptimalLow: string | null;
+  defaultOptimalHigh: string | null;
+}
+interface Target {
+  biomarkerId: string;
+  optimalLow: string | null;
+  optimalHigh: string | null;
+  startsOn: string;
+  endsOn: string | null;
+}
+const range = (low: string | number | null, high: string | number | null): Range => ({
+  low: num(low),
+  high: num(high),
+});
+const targetOn = (targets: Target[], biomarkerId: string, on: string): Range | null => {
+  const t = targets.find((x) => x.biomarkerId === biomarkerId && x.startsOn <= on && (!x.endsOn || x.endsOn >= on));
+  return t ? range(t.optimalLow, t.optimalHigh) : null;
+};
+/** A result judged by the ranges in force on its day. The lab's printed range is in the result's own unit. */
+function judged(
+  r: {
+    valueNumeric: string | null;
+    valueCanonical: string | null;
+    unit: string | null;
+    canonicalUnit: string | null;
+    comparator: string | null;
+    refLow: string | null;
+    refHigh: string | null;
+    collectedOn: string;
+  },
+  m: Marker,
+  targets: Target[],
+) {
+  const raw = num(r.valueNumeric),
+    canonical = num(r.valueCanonical) ?? (r.unit === r.canonicalUnit || !r.canonicalUnit ? raw : null);
+  const cmp = (r.comparator as 'lt' | null) ?? null;
+  const lab = judge(raw, cmp, { lab: range(r.refLow, r.refHigh) });
+  const best = judge(canonical, cmp, {
+    target: targetOn(targets, m.id, r.collectedOn),
+    optimal: range(m.defaultOptimalLow, m.defaultOptimalHigh),
+    conventional: range(m.conventionalLow, m.conventionalHigh),
+  });
+  const inLab = lab.inLab ?? best.inLab;
+  const status =
+    inLab === false ? 'out_of_range' : best.inOptimal === true ? 'optimal' : inLab === true ? 'in_range' : best.status;
+  return { status, inLabRange: inLab, inOptimalRange: best.inOptimal };
+}
+const targetsOf = (memberId: string): Promise<Target[]> =>
+  db()
+    .selectFrom('healthBiomarkerTargets')
+    .select(['biomarkerId', 'optimalLow', 'optimalHigh', 'startsOn', 'endsOn'])
+    .where('memberId', '=', memberId)
+    .execute();
+
+// ── Results, as they read ─────────────────────────────────────────────────────────────
+
+const resultColumns = [
+  'r.id',
+  'r.testId',
+  'r.biomarkerId',
+  'r.panel',
+  'r.valueNumeric',
+  'r.valueText',
+  'r.comparator',
+  'r.unit',
+  'r.valueCanonical',
+  'r.canonicalUnit',
+  'r.refLow',
+  'r.refHigh',
+  'r.refText',
+  'r.labFlag',
+  'r.isCalculated',
+  'r.method',
+  'r.resultStatus',
+  'r.notes',
+  't.collectedOn',
+  'b.key as biomarkerKey',
+  'b.name as biomarkerName',
+  'b.category',
+  'b.direction',
+  'b.conventionalLow',
+  'b.conventionalHigh',
+  'b.defaultOptimalLow',
+  'b.defaultOptimalHigh',
+  'b.decimalPlaces',
+] as const;
+const resultsQuery = () =>
+  db()
+    .selectFrom('healthResults as r')
+    .innerJoin('healthTests as t', 't.id', 'r.testId')
+    .innerJoin('healthBiomarkers as b', 'b.id', 'r.biomarkerId')
+    .select(resultColumns)
+    .where('t.deletedAt', 'is', null);
+type ResultRow = Awaited<ReturnType<ReturnType<typeof resultsQuery>['execute']>>[number];
+const shapeResult = (r: ResultRow, targets: Target[]) => ({
+  id: r.id,
+  testId: r.testId,
+  biomarkerId: r.biomarkerId,
+  biomarkerKey: r.biomarkerKey,
+  biomarkerName: r.biomarkerName,
+  category: r.category,
+  panel: r.panel,
+  collectedOn: r.collectedOn,
+  value: num(r.valueNumeric),
+  valueText: r.valueText,
+  comparator: r.comparator,
+  unit: r.unit,
+  valueCanonical: num(r.valueCanonical),
+  canonicalUnit: r.canonicalUnit,
+  refLow: num(r.refLow),
+  refHigh: num(r.refHigh),
+  refText: r.refText,
+  labFlag: r.labFlag,
+  isCalculated: r.isCalculated,
+  method: r.method,
+  resultStatus: r.resultStatus,
+  notes: r.notes,
+  decimalPlaces: r.decimalPlaces,
+  ...judged(
+    r,
+    {
+      id: r.biomarkerId,
+      direction: r.direction,
+      conventionalLow: r.conventionalLow,
+      conventionalHigh: r.conventionalHigh,
+      defaultOptimalLow: r.defaultOptimalLow,
+      defaultOptimalHigh: r.defaultOptimalHigh,
+    },
+    targets,
+  ),
+});
+
+/** The latest result of every marker a person has, judged. */
+async function latestResults(memberId: string) {
+  const targets = await targetsOf(memberId);
+  const rows = await resultsQuery()
+    .where('r.memberId', '=', memberId)
+    .orderBy('r.biomarkerId')
+    .orderBy('t.collectedOn', 'desc')
+    .orderBy('r.id', 'desc')
+    .distinctOn('r.biomarkerId')
+    .execute();
+  return rows.map((r) => shapeResult(r, targets));
+}
+
+// ── Documents ─────────────────────────────────────────────────────────────────────────
+
+const docMeta = {
+  documentType: z.enum(keys(HEALTH_DOCUMENT_TYPES)),
+  datedOn: date.nullable().optional(),
+  title: opt(200),
+  panelName: opt(100),
+  sourceDocument: opt(300),
+  testId: id.nullable().optional(),
+  visionPrescriptionId: id.nullable().optional(),
+  medicationCourseId: id.nullable().optional(),
+  isPrimary: z.boolean().optional(),
+  notes,
+  visibility: visibility.optional(),
+};
+export const healthDocumentInput = z.strictObject({ ...person, name: name(200), ...docMeta });
+const oneTarget = (i: { testId?: unknown; visionPrescriptionId?: unknown; medicationCourseId?: unknown }) => {
+  if ([i.testId, i.visionPrescriptionId, i.medicationCourseId].filter(Boolean).length > 1)
+    throw invalid('A document belongs to one record at most.');
+};
+
+/** Every health file is stored this way: re-encoded, under a key of its own, sealed to its row. */
+export async function insertHealthFile(
+  values: Record<string, unknown>,
+  plain: Buffer,
+  documentId: string = randomUUID(),
+): Promise<{ id: string }> {
+  const { bytes, mime } = await prepareUpload(plain);
+  const { storageKey, key: fileKey } = await store(bytes);
+  onRollback(() => discard(storageKey));
+  await db()
+    .insertInto('healthDocuments')
+    .values({
+      ...values,
+      id: documentId,
+      mime,
+      sizeBytes: bytes.length,
+      storageKey,
+      keySealed: seal(fileKey, `health_documents.key:${documentId}`),
+    } as never)
+    .execute();
+  return { id: documentId };
+}
+/** The web app's upload and health.upload_document alike. */
+export async function addHealthDocument(
+  ctx: Ctx,
+  i: z.infer<typeof healthDocumentInput>,
+  plain: Buffer,
+): Promise<{ id: string }> {
+  requireAccess(ctx, 'health', 'change');
+  const memberId = await personOf(ctx, i.memberId);
+  oneTarget(i);
+  const visibility = await privateWith(i, i.visibility);
+  checkPrivate(ctx, memberId, visibility);
+  const { memberId: _m, ...meta } = i;
+  return insertHealthFile({ ...given({ ...meta, visibility }), memberId }, plain);
+}
+/** A file as Health's rules let the caller see it; larger than maxBytes is refused before it is read. */
+export async function readHealthDocument(
+  ctx: Ctx,
+  documentId: string,
+  maxBytes = Infinity,
+): Promise<{ name: string; mime: string; bytes: Buffer }> {
+  requireAccess(ctx, 'health', 'some');
+  const d = await db()
+    .selectFrom('healthDocuments')
+    .select(['id', 'name', 'mime', 'sizeBytes', 'storageKey', 'keySealed'])
+    .where('id', '=', documentId)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+  if (!d) throw notFound('document');
+  if (d.sizeBytes > maxBytes) throw invalid('That file is too large to read this way. Open it in the app.');
+  return {
+    name: d.name,
+    mime: d.mime,
+    bytes: await load(d.storageKey, openSealed(d.keySealed, `health_documents.key:${d.id}`)),
+  };
+}
+const documentColumns = [
+  'id',
+  'memberId',
+  'documentType',
+  'datedOn',
+  'title',
+  'panelName',
+  'sourceDocument',
+  'testId',
+  'visionPrescriptionId',
+  'medicationCourseId',
+  'isPrimary',
+  'notes',
+  'name',
+  'mime',
+  'sizeBytes',
+  'visibility',
+  'createdAt',
+] as const;
+
+// ── The actions ───────────────────────────────────────────────────────────────────────
+
+const testFields = {
+  collectedOn: date,
+  collectedTime: z.iso.time().nullable().optional(),
+  orderedOn: date.nullable().optional(),
+  reportedOn: date.nullable().optional(),
+  name: opt(200),
+  performingLabId: id.nullable().optional(),
+  orderingProviderId: id.nullable().optional(),
+  accessionNumber: opt(80),
+  labRefNumber: opt(80),
+  requisitionNumber: opt(80),
+  specimenType: z.enum(SPECIMEN_TYPES).nullable().optional(),
+  fasting: z.boolean().nullable().optional(),
+  sourceType: z.enum(keys(SOURCE_TYPES)).optional(),
+  status: z.enum(['final', 'preliminary', 'corrected', 'amended']).nullable().optional(),
+  sourceDocument: opt(300),
+  sourceUrl: z
+    .url({ protocol: /^https$/ })
+    .max(2000)
+    .nullable()
+    .optional(),
+  notes,
+  visibility: visibility.optional(),
+};
+const resultFields = {
+  biomarkerId: id,
+  panel: opt(200),
+  value: optNum,
+  valueText: opt(500),
+  comparator: comparator.nullable().optional(),
+  unit: opt(40),
+  valueCanonical: optNum,
+  canonicalUnit: opt(40),
+  refLow: optNum,
+  refHigh: optNum,
+  refText: opt(300),
+  labFlag: z.enum(['normal', 'high', 'low', 'critical_high', 'critical_low', 'abnormal']).nullable().optional(),
+  isCalculated: z.boolean().optional(),
+  method: opt(200),
+  resultStatus: z.enum(['final', 'preliminary', 'corrected']).nullable().optional(),
+  notes,
+};
+const biomarkerFields = {
+  key: key.optional(),
+  name: name(200),
+  shortCode: opt(40),
+  aliases: list(100),
+  loincCode: z
+    .string()
+    .regex(/^[0-9]{1,7}-[0-9]$/)
+    .nullable()
+    .optional(),
+  domain: z.enum(keys(BIOMARKER_DOMAINS)),
+  category: z.enum(keys(BIOMARKER_CATEGORIES)),
+  defaultPanel: opt(200),
+  valueType: z.enum(['numeric', 'qualitative', 'ratio', 'calculated']).optional(),
+  canonicalUnit: opt(40),
+  unitConversions: z.record(z.string().max(40), decimal.positive()).optional(),
+  decimalPlaces: z.number().int().min(0).max(6).nullable().optional(),
+  direction: z.enum(keys(DIRECTIONS)).optional(),
+  conventionalLow: optNum,
+  conventionalHigh: optNum,
+  defaultOptimalLow: optNum,
+  defaultOptimalHigh: optNum,
+  optimalSource: opt(500),
+  rangeNotes: z.string().max(20_000).optional(),
+  description: z.string().max(20_000).optional(),
+  whyItMatters: z.string().max(20_000).optional(),
+  influencedBy: list(50),
+  sortOrder: z.number().int().nullable().optional(),
+  active: z.boolean().optional(),
+};
+const courseFields = {
+  medicationId: id,
+  startedOn: date,
+  endedOn: date.nullable().optional(),
+  status: z.enum(keys(COURSE_STATUSES)).optional(),
+  doseAmount: decimal.min(0).nullable().optional(),
+  doseUnit: opt(20),
+  doseFormCount: decimal.positive().nullable().optional(),
+  frequency: opt(120),
+  dailyDose: decimal.min(0).nullable().optional(),
+  route: route.nullable().optional(),
+  timing: opt(200),
+  indication: opt(500),
+  prescriberId: id.nullable().optional(),
+  prescribedOn: date.nullable().optional(),
+  expiresOn: date.nullable().optional(),
+  refillsAuthorized: z.number().int().min(0).max(99).nullable().optional(),
+  pharmacy: opt(200),
+  rxNumber: opt(60),
+  ndcCode: z
+    .string()
+    .regex(/^[0-9]{4,5}-[0-9]{3,4}-[0-9]{1,2}$/)
+    .nullable()
+    .optional(),
+  quantityDispensed: decimal.min(0).nullable().optional(),
+  quantityUnit: opt(20),
+  daysSupply: z.number().int().min(0).max(3650).nullable().optional(),
+  isAsNeeded: z.boolean().optional(),
+  isSelfReported: z.boolean().optional(),
+  stopReason: opt(500),
+  sourceDocument: opt(300),
+  notes,
+  visibility: visibility.optional(),
+};
+const visionFields = {
+  eye: z.enum(['right', 'left']),
+  examinedOn: date,
+  expiresOn: date.nullable().optional(),
+  rxType: z.enum(keys(RX_TYPES)).optional(),
+  purpose: opt(120),
+  sphere: z.number().min(-30).max(30).nullable().optional(),
+  cylinder: z.number().min(-15).max(15).nullable().optional(),
+  axis: z.number().int().min(1).max(180).nullable().optional(),
+  addPower: z.number().min(0).max(5).nullable().optional(),
+  addPower2: z.number().min(0).max(5).nullable().optional(),
+  prismHorizontal: z.number().min(0).max(30).nullable().optional(),
+  baseHorizontal: z.enum(['in', 'out']).nullable().optional(),
+  prismVertical: z.number().min(0).max(30).nullable().optional(),
+  baseVertical: z.enum(['up', 'down']).nullable().optional(),
+  pdDistance: z.number().min(10).max(90).nullable().optional(),
+  pdNear: z.number().min(10).max(90).nullable().optional(),
+  providerId: id.nullable().optional(),
+  prescriberName: opt(200),
+  prescriberLicense: opt(60),
+  instructions: z.string().max(10_000).optional(),
+  sourceDocument: opt(300),
+  notes,
+  visibility: visibility.optional(),
+};
+const noteTargets = {
+  biomarkerId: id.nullable().optional(),
+  testId: id.nullable().optional(),
+  resultId: id.nullable().optional(),
+  medicationId: id.nullable().optional(),
+  medicationCourseId: id.nullable().optional(),
+  visionPrescriptionId: id.nullable().optional(),
+  providerId: id.nullable().optional(),
+};
+const noteFields = {
+  notedOn: date,
+  noteType: z.enum(keys(NOTE_TYPES)).optional(),
+  title: opt(200),
+  body: z.string().trim().min(1, 'Write the note.').max(20_000),
+  ...noteTargets,
+  status: z.enum(keys(NOTE_STATUSES)).optional(),
+  followUpOn: date.nullable().optional(),
+  tags: list(20, 40),
+  sourceDocument: opt(300),
+  isSelfReported: z.boolean().optional(),
+  visibility: visibility.optional(),
+};
+const conditionFields = {
+  name: name(200),
+  status: z.enum(keys(CONDITION_STATUSES)).optional(),
+  diagnosedOn: date.nullable().optional(),
+  resolvedOn: date.nullable().optional(),
+  icd10Code: z
+    .string()
+    .regex(/^[A-Z][0-9][0-9A-Z](\.[0-9A-Z]{1,4})?$/)
+    .nullable()
+    .optional(),
+  providerId: id.nullable().optional(),
+  notes,
+  visibility: visibility.optional(),
+};
+const targetFields = {
+  biomarkerId: id,
+  optimalLow: optNum,
+  optimalHigh: optNum,
+  direction: z.enum(keys(DIRECTIONS)).nullable().optional(),
+  startsOn: date,
+  endsOn: date.nullable().optional(),
+  source: opt(300),
+  rationale: z.string().max(10_000).optional(),
+  notes,
+  visibility: visibility.optional(),
+};
+const partial = <T extends z.ZodRawShape>(shape: T) => z.object(shape).partial().shape;
+
+/** Saves one of a person's records: a new one when no id is given, else only the fields sent. */
+async function saveRecord(
+  ctx: Ctx,
+  t: Record_,
+  i: { id?: string | undefined; memberId?: string | undefined; visibility?: Visibility | undefined },
+  values: Record<string, unknown>,
+): Promise<{ id: string }> {
+  const set = given(values);
+  if (i.id) {
+    const rec = await recordOf(t, i.id);
+    if (i.memberId && i.memberId !== rec.memberId) throw invalid('A record stays with the person it belongs to.');
+    checkPrivate(ctx, rec.memberId, i.visibility);
+    if (Object.keys(set).length)
+      await db()
+        .updateTable(t)
+        .set(set as never)
+        .where('id', '=', i.id)
+        .execute();
+    if (i.visibility === 'only_me') await keepHangersPrivate(t, i.id);
+    return { id: i.id };
+  }
+  const memberId = await personOf(ctx, i.memberId);
+  checkPrivate(ctx, memberId, i.visibility);
+  return db()
+    .insertInto(t)
+    .values({ ...set, memberId } as never)
+    .returning('id')
+    .executeTakeFirstOrThrow();
+}
+
+type Targets = {
+  testId?: string | null | undefined;
+  resultId?: string | null | undefined;
+  medicationCourseId?: string | null | undefined;
+  visionPrescriptionId?: string | null | undefined;
+};
+/** The visibility of the person's record a note or a file hangs on, if it hangs on one. */
+async function hangsOn(t: Targets): Promise<Visibility | null> {
+  if (t.testId) return (await recordOf('healthTests', t.testId)).visibility;
+  if (t.resultId) {
+    const r = await db().selectFrom('healthResults').select('testId').where('id', '=', t.resultId).executeTakeFirst();
+    if (!r) throw notFound('result');
+    return (await recordOf('healthTests', r.testId)).visibility;
+  }
+  if (t.medicationCourseId) return (await recordOf('healthMedicationCourses', t.medicationCourseId)).visibility;
+  if (t.visionPrescriptionId) return (await recordOf('healthVisionPrescriptions', t.visionPrescriptionId)).visibility;
+  return null;
+}
+/** What hangs on an "Only me" record is "Only me" too: a report or a note never shows more than its draw does. */
+async function privateWith(t: Targets, vis: Visibility | undefined): Promise<Visibility | undefined> {
+  if ((await hangsOn(t)) !== 'only_me') return vis;
+  if (vis && vis !== 'only_me') throw invalid('It belongs to a private record, so it stays private.');
+  return 'only_me';
+}
+/** A record made private takes the notes and files on it along. */
+async function keepHangersPrivate(t: Record_, rid: string): Promise<void> {
+  const column =
+    t === 'healthTests'
+      ? 'testId'
+      : t === 'healthMedicationCourses'
+        ? 'medicationCourseId'
+        : t === 'healthVisionPrescriptions'
+          ? 'visionPrescriptionId'
+          : null;
+  if (!column) return;
+  // Every note and file on it, the ones an adult added that the person can't see included: the person has just
+  // changed the record, so it is theirs to make private, and nothing read here is returned.
+  await elevate('system', async () => {
+    await db().updateTable('healthDocuments').set({ visibility: 'only_me' }).where(column, '=', rid).execute();
+    await db()
+      .updateTable('healthNotes')
+      .set({ visibility: 'only_me' })
+      .where((eb) =>
+        eb.or([
+          eb(column, '=', rid),
+          ...(column === 'testId'
+            ? [eb('resultId', 'in', eb.selectFrom('healthResults').select('id').where('testId', '=', rid))]
+            : []),
+        ]),
+      )
+      .execute();
+  });
+}
+/** A note's or a file's record, the one it is given or else the one it has. */
+async function storedTargets(t: 'healthNotes' | 'healthDocuments', rid: string): Promise<Targets> {
+  const row =
+    t === 'healthNotes'
+      ? await db()
+          .selectFrom('healthNotes')
+          .select(['testId', 'resultId', 'medicationCourseId', 'visionPrescriptionId'])
+          .where('id', '=', rid)
+          .executeTakeFirst()
+      : await db()
+          .selectFrom('healthDocuments')
+          .select(['testId', 'medicationCourseId', 'visionPrescriptionId'])
+          .where('id', '=', rid)
+          .executeTakeFirst();
+  return row ?? {};
+}
+
+export const health = {
+  'health.people': action({
+    summary: 'The people whose health you can see',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({}),
+    // The same rule the policies keep, so the list can never offer someone whose records it can't show.
+    run: () =>
+      db()
+        .selectFrom('members as m')
+        .leftJoin('memberProfiles as p', 'p.memberId', 'm.id')
+        .select(['m.id', 'm.name', 'm.role', 'p.birthDate', 'p.biologicalSex'])
+        .where('m.deletedAt', 'is', null)
+        .where(sql<boolean>`can_see_health(m.id, 'person_and_adults')`)
+        .orderBy('m.createdAt')
+        .execute(),
+  }),
+  'health.summary': action({
+    summary: 'One person’s health at a glance: latest draw, results out of range, what they take, open questions',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId),
+        now = await today();
+      const [latest, tests, courses, questions, conditions, vision] = await Promise.all([
+        latestResults(memberId),
+        db()
+          .selectFrom('healthTests')
+          .select(['id', 'collectedOn', 'name'])
+          .where('memberId', '=', memberId)
+          .where('deletedAt', 'is', null)
+          .orderBy('collectedOn', 'desc')
+          .limit(5)
+          .execute(),
+        activeCourses(memberId, now),
+        db()
+          .selectFrom('healthNotes')
+          .select(['id', 'notedOn', 'title', 'body', 'followUpOn'])
+          .where('memberId', '=', memberId)
+          .where('deletedAt', 'is', null)
+          .where('noteType', '=', 'question_for_doctor')
+          .where('status', '=', 'open')
+          .orderBy('notedOn', 'desc')
+          .limit(20)
+          .execute(),
+        db()
+          .selectFrom('healthConditions')
+          .select(['id', 'name', 'status', 'diagnosedOn'])
+          .where('memberId', '=', memberId)
+          .where('deletedAt', 'is', null)
+          .where('status', '!=', 'resolved')
+          .orderBy('name')
+          .execute(),
+        db()
+          .selectFrom('healthVisionPrescriptions')
+          .select(['examinedOn', 'expiresOn'])
+          .where('memberId', '=', memberId)
+          .where('deletedAt', 'is', null)
+          .orderBy('examinedOn', 'desc')
+          .limit(1)
+          .executeTakeFirst(),
+      ]);
+      const count = (s: string) => latest.filter((r) => r.status === s).length;
+      return {
+        memberId,
+        recentTests: tests,
+        markers: latest.length,
+        outOfRange: latest.filter((r) => r.status === 'out_of_range'),
+        counts: { optimal: count('optimal'), inRange: count('in_range'), outOfRange: count('out_of_range') },
+        courses,
+        questions,
+        conditions,
+        vision: vision ?? null,
+      };
+    },
+  }),
+
+  // ── Draws and results ──
+  'health.list_tests': action({
+    summary: 'A person’s lab draws and other collections, newest first, with how many results each has',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person, ...page }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      return db()
+        .selectFrom('healthTests as t')
+        .select((eb) => [
+          't.id',
+          't.collectedOn',
+          't.name',
+          't.sourceType',
+          't.fasting',
+          't.visibility',
+          providerName('t.performingLabId').as('performingLab'),
+          providerName('t.orderingProviderId').as('orderingProvider'),
+          eb
+            .selectFrom('healthResults as r')
+            .select(eb.fn.countAll<string>().as('n'))
+            .whereRef('r.testId', '=', 't.id')
+            .as('results'),
+          eb
+            .selectFrom('healthDocuments as d')
+            .select(eb.fn.countAll<string>().as('n'))
+            .whereRef('d.testId', '=', 't.id')
+            .where('d.deletedAt', 'is', null)
+            .as('documents'),
+        ])
+        .where('t.memberId', '=', memberId)
+        .where('t.deletedAt', 'is', null)
+        .orderBy('t.collectedOn', 'desc')
+        .limit(i.limit)
+        .offset(i.offset)
+        .execute()
+        .then((rows) => rows.map((r) => ({ ...r, results: Number(r.results), documents: Number(r.documents) })));
+    },
+  }),
+  'health.get_test': action({
+    summary: 'One draw: its details, every result judged against its ranges, its documents and notes',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: byId,
+    run: async (_ctx, i) => {
+      const t = await db()
+        .selectFrom('healthTests as t')
+        .selectAll('t')
+        .select([
+          providerName('t.performingLabId').as('performingLab'),
+          providerName('t.orderingProviderId').as('orderingProvider'),
+        ])
+        .where('t.id', '=', i.id)
+        .where('t.deletedAt', 'is', null)
+        .executeTakeFirst();
+      if (!t) throw notFound('test');
+      const targets = await targetsOf(t.memberId);
+      const [results, documents, notesOf] = await Promise.all([
+        resultsQuery()
+          .where('r.testId', '=', t.id)
+          .orderBy('r.panel')
+          .orderBy('b.sortOrder')
+          .orderBy('b.name')
+          .execute(),
+        db()
+          .selectFrom('healthDocuments')
+          .select(documentColumns)
+          .where('testId', '=', t.id)
+          .where('deletedAt', 'is', null)
+          .execute(),
+        db()
+          .selectFrom('healthNotes')
+          .select(['id', 'notedOn', 'noteType', 'title', 'body', 'status'])
+          .where('testId', '=', t.id)
+          .where('deletedAt', 'is', null)
+          .execute(),
+      ]);
+      return { ...t, results: results.map((r) => shapeResult(r, targets)), documents, noteList: notesOf };
+    },
+  }),
+  'health.save_test': action({
+    summary: 'Add a draw or collection, or change one. Results are added with health.save_result',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional(), ...person, ...partial(testFields) }),
+    ownOnly: ownRecord('healthTests'),
+    consent: shares('healthTests'),
+    run: async (ctx, { id: tid, memberId, ...v }) => {
+      if (!tid && !v.collectedOn) throw invalid('Give the day it was collected.');
+      return saveRecord(ctx, 'healthTests', { id: tid, memberId, visibility: v.visibility }, v);
+    },
+  }),
+  'health.delete_test': action({
+    summary: 'Delete a draw and its results',
+    area: 'health',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: ownRecord('healthTests'),
+    run: (_ctx, i) => softDelete('healthTests', i.id),
+  }),
+  'health.save_result': action({
+    summary: 'Add one result to a draw, or change one. The value is as printed; value_canonical in the marker’s unit',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional(), testId: id.optional(), ...partial(resultFields) }),
+    ownOnly: async (ctx, i) => {
+      // A change goes by the result's own draw, never by a draw the call names.
+      const testId = i.id
+        ? (await db().selectFrom('healthResults').select('testId').where('id', '=', i.id).executeTakeFirst())?.testId
+        : i.testId;
+      return !!testId && (await recordOf('healthTests', testId)).memberId === ctx.memberId;
+    },
+    run: async (_ctx, { id: rid, testId, value, ...v }) => {
+      const values = { ...v, valueNumeric: value };
+      if (rid) {
+        const set = given(values);
+        const r = await db().selectFrom('healthResults').select('testId').where('id', '=', rid).executeTakeFirst();
+        if (!r) throw notFound('result');
+        if (testId && testId !== r.testId) throw invalid('A result stays on its draw.');
+        if (Object.keys(set).length)
+          await db()
+            .updateTable('healthResults')
+            .set(set as never)
+            .where('id', '=', rid)
+            .execute();
+        return { id: rid };
+      }
+      if (!testId || !v.biomarkerId) throw invalid('Give the draw and the marker.');
+      const t = await recordOf('healthTests', testId);
+      return db()
+        .insertInto('healthResults')
+        .values({ ...given(values), testId, memberId: t.memberId } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    },
+  }),
+  'health.delete_result': action({
+    summary: 'Delete one result',
+    area: 'health',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: async (ctx, i) => {
+      const r = await db().selectFrom('healthResults').select('memberId').where('id', '=', i.id).executeTakeFirst();
+      return r?.memberId === ctx.memberId;
+    },
+    run: async (_ctx, i) => {
+      if (!(await db().deleteFrom('healthResults').where('id', '=', i.id).returning('id').executeTakeFirst()))
+        throw notFound('result');
+    },
+  }),
+
+  // ── Markers and trends ──
+  'health.list_biomarkers': action({
+    summary: 'The markers that can be measured, with a person’s latest result of each they have',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({
+      ...person,
+      search: text(200).optional(),
+      measuredOnly: z.boolean().optional().describe('Only markers this person has a result for'),
+    }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      let q = db()
+        .selectFrom('healthBiomarkers')
+        .select([
+          'id',
+          'key',
+          'name',
+          'shortCode',
+          'category',
+          'domain',
+          'canonicalUnit',
+          'direction',
+          'defaultOptimalLow',
+          'defaultOptimalHigh',
+          'conventionalLow',
+          'conventionalHigh',
+          'active',
+        ])
+        .where('deletedAt', 'is', null);
+      if (i.search)
+        q = q.where((eb) =>
+          eb.or([
+            eb('name', 'ilike', like(i.search!)),
+            eb('key', 'ilike', like(i.search!)),
+            eb('shortCode', 'ilike', like(i.search!)),
+          ]),
+        );
+      const [markers, latest, counts] = await Promise.all([
+        q.orderBy('category').orderBy('sortOrder').orderBy('name').execute(),
+        latestResults(memberId),
+        db()
+          .selectFrom('healthResults as r')
+          .innerJoin('healthTests as t', 't.id', 'r.testId')
+          .select(['r.biomarkerId', (eb) => eb.fn.countAll<string>().as('n')])
+          .where('r.memberId', '=', memberId)
+          .where('t.deletedAt', 'is', null)
+          .groupBy('r.biomarkerId')
+          .execute(),
+      ]);
+      const byMarker = new Map(latest.map((r) => [r.biomarkerId, r]));
+      const n = new Map(counts.map((c) => [c.biomarkerId, Number(c.n)]));
+      return markers
+        .filter((m) => !i.measuredOnly || byMarker.has(m.id))
+        .map((m) => ({
+          ...m,
+          defaultOptimalLow: num(m.defaultOptimalLow),
+          defaultOptimalHigh: num(m.defaultOptimalHigh),
+          conventionalLow: num(m.conventionalLow),
+          conventionalHigh: num(m.conventionalHigh),
+          results: n.get(m.id) ?? 0,
+          latest: byMarker.get(m.id) ?? null,
+        }));
+    },
+  }),
+  'health.get_biomarker': action({
+    summary: 'One marker over time for a person: every result, the ranges, targets, and what they took that moves it',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person, id: id.optional(), key: key.optional() }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      if (!i.id === !i.key) throw invalid('Give the marker’s id or its key.');
+      const m = await db()
+        .selectFrom('healthBiomarkers')
+        .selectAll()
+        .where(i.id ? 'id' : 'key', '=', (i.id ?? i.key)!)
+        .where('deletedAt', 'is', null)
+        .executeTakeFirst();
+      if (!m) throw notFound('marker');
+      const targets = await db()
+        .selectFrom('healthBiomarkerTargets')
+        .select([
+          'id',
+          'biomarkerId',
+          'optimalLow',
+          'optimalHigh',
+          'direction',
+          'startsOn',
+          'endsOn',
+          'source',
+          'rationale',
+          'visibility',
+        ])
+        .where('memberId', '=', memberId)
+        .where('biomarkerId', '=', m.id)
+        .orderBy('startsOn')
+        .execute();
+      const results = (
+        await resultsQuery()
+          .where('r.memberId', '=', memberId)
+          .where('r.biomarkerId', '=', m.id)
+          .orderBy('t.collectedOn')
+          .orderBy('r.id')
+          .execute()
+      ).map((r) => shapeResult(r, targets));
+      const loinc = m.loincCode
+        ? await db().selectFrom('healthLoinc').selectAll().where('code', '=', m.loincCode).executeTakeFirst()
+        : undefined;
+      // What they took that is said to move it: by the medication's list, or an ingredient that shows up in it.
+      const courses = await db()
+        .selectFrom('healthMedicationCourses as c')
+        .innerJoin('healthMedications as med', 'med.id', 'c.medicationId')
+        .select([
+          'c.id',
+          'c.medicationId',
+          'med.name',
+          'c.startedOn',
+          'c.endedOn',
+          'c.status',
+          'c.dailyDose',
+          'c.doseUnit',
+          'c.isAsNeeded',
+        ])
+        .where('c.memberId', '=', memberId)
+        .where('c.deletedAt', 'is', null)
+        .where((eb) =>
+          eb.or([
+            eb(eb.val(m.key), '=', eb.fn.any('med.affectsBiomarkers')),
+            eb.exists(
+              eb
+                .selectFrom('healthMedicationIngredients as g')
+                .select('g.id')
+                .whereRef('g.medicationId', '=', 'med.id')
+                .where('g.biomarkerId', '=', m.id),
+            ),
+          ]),
+        )
+        .orderBy('c.startedOn')
+        .execute();
+      const notesOf = await db()
+        .selectFrom('healthNotes')
+        .select(['id', 'notedOn', 'noteType', 'title', 'body', 'status'])
+        .where('memberId', '=', memberId)
+        .where('deletedAt', 'is', null)
+        .where((eb) =>
+          eb.or([
+            eb('biomarkerId', '=', m.id),
+            eb(
+              'resultId',
+              'in',
+              eb
+                .selectFrom('healthResults')
+                .select('id')
+                .where('memberId', '=', memberId)
+                .where('biomarkerId', '=', m.id),
+            ),
+          ]),
+        )
+        .orderBy('notedOn')
+        .execute();
+      return {
+        biomarker: {
+          ...m,
+          conventionalLow: num(m.conventionalLow),
+          conventionalHigh: num(m.conventionalHigh),
+          defaultOptimalLow: num(m.defaultOptimalLow),
+          defaultOptimalHigh: num(m.defaultOptimalHigh),
+        },
+        loinc: loinc ?? null,
+        targets: targets.map((t) => ({ ...t, optimalLow: num(t.optimalLow), optimalHigh: num(t.optimalHigh) })),
+        results,
+        courses: courses.map((c) => ({ ...c, dailyDose: num(c.dailyDose) })),
+        notes: notesOf,
+      };
+    },
+  }),
+  'health.save_biomarker': action({
+    summary: 'Add a marker to the catalogue, or change one. Ranges are in its canonical unit',
+    area: 'health',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional(), ...partial(biomarkerFields) }),
+    run: async (_ctx, { id: bid, unitConversions, ...v }) => {
+      const values = { ...v, ...(unitConversions ? { unitConversions: JSON.stringify(unitConversions) } : {}) };
+      if (bid) {
+        const set = given(values);
+        if (
+          !(await db()
+            .selectFrom('healthBiomarkers')
+            .select('id')
+            .where('id', '=', bid)
+            .where('deletedAt', 'is', null)
+            .executeTakeFirst())
+        )
+          throw notFound('marker');
+        if (Object.keys(set).length)
+          await db()
+            .updateTable('healthBiomarkers')
+            .set(set as never)
+            .where('id', '=', bid)
+            .execute();
+        return { id: bid };
+      }
+      if (!v.name || !v.domain || !v.category) throw invalid('Give the marker’s name, domain and category.');
+      return db()
+        .insertInto('healthBiomarkers')
+        .values({ ...given(values), key: v.key ?? slugify(v.name, 80) } as never)
+        .returning(['id', 'key'])
+        .executeTakeFirstOrThrow();
+    },
+  }),
+  'health.save_target': action({
+    summary: 'Set a person’s own optimal range for a marker from a day on, or change one',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional(), ...person, ...partial(targetFields) }),
+    ownOnly: ownRecord('healthBiomarkerTargets'),
+    consent: shares('healthBiomarkerTargets'),
+    run: (ctx, { id: tid, memberId, ...v }) => {
+      if (!tid && (!v.biomarkerId || !v.startsOn)) throw invalid('Give the marker and the day it starts.');
+      return saveRecord(ctx, 'healthBiomarkerTargets', { id: tid, memberId, visibility: v.visibility }, v);
+    },
+  }),
+  'health.delete_target': action({
+    summary: 'Delete a target',
+    area: 'health',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: ownRecord('healthBiomarkerTargets'),
+    run: async (_ctx, i) => {
+      await recordOf('healthBiomarkerTargets', i.id);
+      await db().deleteFrom('healthBiomarkerTargets').where('id', '=', i.id).execute();
+    },
+  }),
+
+  // ── Providers ──
+  'health.list_providers': action({
+    summary: 'Labs, doctors, clinics, programs and devices',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ includeInactive: z.boolean().optional() }),
+    run: async (_ctx, i) => {
+      let q = db()
+        .selectFrom('healthProviders as p')
+        .leftJoin('contacts as c', (j) => j.onRef('c.id', '=', 'p.contactId').on('c.deletedAt', 'is', null))
+        .select([
+          'p.id',
+          'p.key',
+          'p.name',
+          'p.kind',
+          // Only a contact the caller can see: another's private contact stays unnamed and unlinked.
+          'c.id as contactId',
+          'c.displayName as contactName',
+          'p.cliaNumber',
+          'p.aliases',
+          'p.notes',
+          'p.active',
+        ])
+        .where('p.deletedAt', 'is', null);
+      if (!i.includeInactive) q = q.where('p.active', '=', true);
+      return q.orderBy('p.name').execute();
+    },
+  }),
+  'health.save_provider': action({
+    summary: 'Add a lab, doctor, clinic, program or device, or change one. Link the contact that holds its address',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      id: id.optional(),
+      key: key.optional(),
+      name: name(200).optional(),
+      kind: z.enum(keys(PROVIDER_KINDS)).optional(),
+      contactId: id.nullable().optional(),
+      cliaNumber: opt(20),
+      aliases: list(50),
+      notes,
+      active: z.boolean().optional(),
+    }),
+    run: async (ctx, { id: pid, ...v }) => {
+      if (pid) {
+        const set = given(v);
+        const p = await db()
+          .selectFrom('healthProviders')
+          .select('createdBy')
+          .where('id', '=', pid)
+          .where('deletedAt', 'is', null)
+          .executeTakeFirst();
+        if (!p) throw notFound('provider');
+        if (ctx.access.health !== 'all' && p.createdBy !== ctx.memberId)
+          throw forbidden('You can change only the providers you added.');
+        if (Object.keys(set).length) await db().updateTable('healthProviders').set(set).where('id', '=', pid).execute();
+        return { id: pid };
+      }
+      if (!v.name || !v.kind) throw invalid('Give the provider’s name and kind.');
+      return db()
+        .insertInto('healthProviders')
+        .values({ ...given(v), name: v.name, kind: v.kind, key: v.key ?? slugify(v.name, 80) })
+        .returning(['id', 'key'])
+        .executeTakeFirstOrThrow();
+    },
+  }),
+  'health.delete_provider': action({
+    summary: 'Delete a provider. Records keep their dates; they lose the link',
+    area: 'health',
+    need: 'all',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    run: async (_ctx, i) => {
+      if (
+        !(await db()
+          .updateTable('healthProviders')
+          .set({ deletedAt: new Date() })
+          .where('id', '=', i.id)
+          .where('deletedAt', 'is', null)
+          .returning('id')
+          .executeTakeFirst())
+      )
+        throw notFound('provider');
+    },
+  }),
+
+  // ── Medications ──
+  'health.list_medications': action({
+    summary: 'What a person takes and has taken: every course, with the catalogue of medications and supplements',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      const [medications, courses] = await Promise.all([
+        db()
+          .selectFrom('healthMedications as m')
+          .select((eb) => [
+            'm.id',
+            'm.key',
+            'm.name',
+            'm.kind',
+            'm.drugClass',
+            'm.defaultForm',
+            'm.defaultDoseUnit',
+            'm.active',
+            eb
+              .selectFrom('healthMedicationIngredients as g')
+              .select(eb.fn.countAll<string>().as('n'))
+              .whereRef('g.medicationId', '=', 'm.id')
+              .as('ingredients'),
+          ])
+          .where('m.deletedAt', 'is', null)
+          .orderBy('m.name')
+          .execute(),
+        coursesOf(memberId),
+      ]);
+      return {
+        medications: medications.map((m) => ({ ...m, ingredients: Number(m.ingredients) })),
+        courses,
+        today: await today(),
+      };
+    },
+  }),
+  'health.get_medication': action({
+    summary: 'One medication or supplement: what is in it, and a person’s courses of it',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person, id }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      const m = await db()
+        .selectFrom('healthMedications')
+        .selectAll()
+        .where('id', '=', i.id)
+        .where('deletedAt', 'is', null)
+        .executeTakeFirst();
+      if (!m) throw notFound('medication');
+      const ingredients = await db()
+        .selectFrom('healthMedicationIngredients as g')
+        .leftJoin('healthBiomarkers as b', 'b.id', 'g.biomarkerId')
+        .select([
+          'g.id',
+          'g.name',
+          'g.chemicalForm',
+          'g.biomarkerId',
+          'b.name as biomarkerName',
+          'g.amount',
+          'g.unit',
+          'g.percentDv',
+          'g.category',
+          'g.isActiveIngredient',
+          'g.sortOrder',
+          'g.notes',
+        ])
+        .where('g.medicationId', '=', m.id)
+        .orderBy('g.sortOrder')
+        .orderBy('g.name')
+        .execute();
+      return {
+        ...m,
+        labelServingCount: num(m.labelServingCount),
+        ingredients: ingredients.map((g) => ({ ...g, amount: num(g.amount), percentDv: num(g.percentDv) })),
+        courses: await coursesOf(memberId, { medicationId: m.id }),
+      };
+    },
+  }),
+  'health.save_medication': action({
+    summary: 'Add a medication or supplement to the catalogue, or change one',
+    area: 'health',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      id: id.optional(),
+      key: key.optional(),
+      name: name(200).optional(),
+      kind: z.enum(keys(MEDICATION_KINDS)).optional(),
+      brandNames: list(50),
+      aliases: list(50),
+      rxnormCode: z
+        .string()
+        .regex(/^[0-9]{1,10}$/)
+        .nullable()
+        .optional(),
+      drugClass: opt(200),
+      defaultRoute: route.nullable().optional(),
+      defaultForm: opt(60),
+      defaultDoseUnit: opt(20),
+      affectsBiomarkers: list(50, 80),
+      whyTaken: z.string().max(10_000).optional(),
+      notes,
+      labelServingCount: decimal.positive().nullable().optional(),
+      labelServingUnit: opt(40),
+      active: z.boolean().optional(),
+    }),
+    run: async (_ctx, { id: mid, ...v }) => {
+      const values = v;
+      if (mid) {
+        const set = given(values);
+        if (
+          !(await db()
+            .selectFrom('healthMedications')
+            .select('id')
+            .where('id', '=', mid)
+            .where('deletedAt', 'is', null)
+            .executeTakeFirst())
+        )
+          throw notFound('medication');
+        if (Object.keys(set).length)
+          await db()
+            .updateTable('healthMedications')
+            .set(set as never)
+            .where('id', '=', mid)
+            .execute();
+        return { id: mid };
+      }
+      if (!v.name || !v.kind) throw invalid('Give its name and kind.');
+      return db()
+        .insertInto('healthMedications')
+        .values({ ...given(values), key: v.key ?? slugify(v.name, 80) } as never)
+        .returning(['id', 'key'])
+        .executeTakeFirstOrThrow();
+    },
+  }),
+  'health.save_ingredient': action({
+    summary: 'Add or change one ingredient of a medication, per label serving',
+    area: 'health',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      id: id.optional(),
+      medicationId: id.optional(),
+      name: name(200).optional(),
+      chemicalForm: opt(200),
+      biomarkerId: id.nullable().optional(),
+      amount: decimal.min(0).optional(),
+      unit: z.string().trim().min(1).max(20).optional(),
+      percentDv: decimal.min(0).nullable().optional(),
+      category: z
+        .enum(['vitamin', 'mineral', 'fatty_acid', 'amino_acid', 'botanical', 'carotenoid', 'probiotic', 'other'])
+        .nullable()
+        .optional(),
+      isActiveIngredient: z.boolean().optional(),
+      sortOrder: z.number().int().nullable().optional(),
+      notes,
+    }),
+    run: async (_ctx, { id: gid, ...v }) => {
+      const values = v;
+      if (gid) {
+        const set = given(values);
+        delete set['medicationId'];
+        if (
+          !(await db().selectFrom('healthMedicationIngredients').select('id').where('id', '=', gid).executeTakeFirst())
+        )
+          throw notFound('ingredient');
+        if (Object.keys(set).length)
+          await db()
+            .updateTable('healthMedicationIngredients')
+            .set(set as never)
+            .where('id', '=', gid)
+            .execute();
+        return { id: gid };
+      }
+      if (!v.medicationId || !v.name || v.amount === undefined || !v.unit)
+        throw invalid('Give the medication, the ingredient’s name, its amount and unit.');
+      return db()
+        .insertInto('healthMedicationIngredients')
+        .values(given(values) as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    },
+  }),
+  'health.delete_ingredient': action({
+    summary: 'Remove an ingredient from a medication',
+    area: 'health',
+    need: 'all',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    run: async (_ctx, i) => {
+      if (
+        !(await db()
+          .deleteFrom('healthMedicationIngredients')
+          .where('id', '=', i.id)
+          .returning('id')
+          .executeTakeFirst())
+      )
+        throw notFound('ingredient');
+    },
+  }),
+  'health.save_course': action({
+    summary: 'Record a course of taking something, or change one. To change the dose, use health.change_dose',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional(), ...person, ...partial(courseFields) }),
+    ownOnly: ownRecord('healthMedicationCourses'),
+    consent: shares('healthMedicationCourses'),
+    run: (ctx, { id: cid, memberId, ...v }) => {
+      if (!cid && (!v.medicationId || !v.startedOn)) throw invalid('Give what it is and the day it started.');
+      return saveRecord(ctx, 'healthMedicationCourses', { id: cid, memberId, visibility: v.visibility }, v);
+    },
+  }),
+  'health.change_dose': action({
+    summary: 'Change the dose of a course: it ends the day before, marked as replaced, and a new one starts that day',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      id,
+      startsOn: date,
+      doseAmount: decimal.min(0).nullable().optional(),
+      doseUnit: opt(20),
+      doseFormCount: decimal.positive().nullable().optional(),
+      frequency: opt(120),
+      dailyDose: decimal.min(0).nullable().optional(),
+      timing: opt(200),
+      notes,
+    }),
+    ownOnly: ownRecord('healthMedicationCourses'),
+    run: async (_ctx, { id: cid, startsOn, ...dose }) => {
+      const c = await db()
+        .selectFrom('healthMedicationCourses')
+        .selectAll()
+        .where('id', '=', cid)
+        .where('deletedAt', 'is', null)
+        .executeTakeFirst();
+      if (!c) throw notFound('course');
+      if (!['active', 'paused', 'planned'].includes(c.status))
+        throw invalid('Only a course being taken, paused or planned changes dose. Start a new one.');
+      if (c.endedOn && c.endedOn < startsOn) throw invalid('That course had already ended. Start a new one.');
+      if (startsOn <= c.startedOn) throw invalid('The new dose starts after the course did.');
+      await db()
+        .updateTable('healthMedicationCourses')
+        .set({
+          endedOn: addDays(startsOn, -1),
+          // Only a dose being taken is superseded: a paused or planned one stays as it was, so it never counts as taken.
+          status: c.status === 'active' ? 'superseded' : c.status,
+          stopReason: 'Dose changed',
+        })
+        .where('id', '=', cid)
+        .execute();
+      const { id: _i, createdAt: _c, updatedAt: _u, createdBy: _b, deletedAt: _d, ...rest } = c;
+      return db()
+        .insertInto('healthMedicationCourses')
+        .values({
+          ...rest,
+          ...given(dose),
+          startedOn: startsOn,
+          endedOn: c.endedOn,
+          status: c.status,
+          stopReason: c.endedOn ? c.stopReason : null,
+          notes: dose.notes ?? '',
+        } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    },
+  }),
+  'health.delete_course': action({
+    summary: 'Delete a course',
+    area: 'health',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: ownRecord('healthMedicationCourses'),
+    run: (_ctx, i) => softDelete('healthMedicationCourses', i.id),
+  }),
+
+  // ── Eyes ──
+  'health.list_vision': action({
+    summary: 'A person’s glasses and contact lens prescriptions, newest exam first',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      const rows = await db()
+        .selectFrom('healthVisionPrescriptions as v')
+        .selectAll('v')
+        .select(providerName('v.providerId').as('provider'))
+        .where('v.memberId', '=', memberId)
+        .where('v.deletedAt', 'is', null)
+        .orderBy('v.examinedOn', 'desc')
+        .orderBy('v.eye', 'desc')
+        .execute();
+      const n = (k: keyof (typeof rows)[number]) => (r: (typeof rows)[number]) => num(r[k] as string | null);
+      return rows.map((r) => ({
+        ...r,
+        sphere: n('sphere')(r),
+        cylinder: n('cylinder')(r),
+        addPower: n('addPower')(r),
+        addPower2: n('addPower2')(r),
+        prismHorizontal: n('prismHorizontal')(r),
+        prismVertical: n('prismVertical')(r),
+        pdDistance: n('pdDistance')(r),
+        pdNear: n('pdNear')(r),
+      }));
+    },
+  }),
+  'health.save_vision': action({
+    summary: 'Record one eye’s prescription from an exam, or change one',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional(), ...person, ...partial(visionFields) }),
+    ownOnly: ownRecord('healthVisionPrescriptions'),
+    consent: shares('healthVisionPrescriptions'),
+    run: (ctx, { id: vid, memberId, ...v }) => {
+      if (!vid && (!v.eye || !v.examinedOn)) throw invalid('Give the eye and the day of the exam.');
+      return saveRecord(ctx, 'healthVisionPrescriptions', { id: vid, memberId, visibility: v.visibility }, v);
+    },
+  }),
+  'health.delete_vision': action({
+    summary: 'Delete an eye prescription',
+    area: 'health',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: ownRecord('healthVisionPrescriptions'),
+    run: (_ctx, i) => softDelete('healthVisionPrescriptions', i.id),
+  }),
+
+  // ── Conditions ──
+  'health.list_conditions': action({
+    summary: 'A person’s conditions, active first',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      return db()
+        .selectFrom('healthConditions as c')
+        .selectAll('c')
+        .select(providerName('c.providerId').as('provider'))
+        .where('c.memberId', '=', memberId)
+        .where('c.deletedAt', 'is', null)
+        .orderBy(sql`c.status = 'resolved'`)
+        .orderBy('c.name')
+        .execute();
+    },
+  }),
+  'health.save_condition': action({
+    summary: 'Record a condition, or change one',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional(), ...person, ...partial(conditionFields) }),
+    ownOnly: ownRecord('healthConditions'),
+    consent: shares('healthConditions'),
+    run: (ctx, { id: cid, memberId, ...v }) => {
+      if (!cid && !v.name) throw invalid('Give the condition’s name.');
+      return saveRecord(ctx, 'healthConditions', { id: cid, memberId, visibility: v.visibility }, v);
+    },
+  }),
+  'health.delete_condition': action({
+    summary: 'Delete a condition',
+    area: 'health',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: ownRecord('healthConditions'),
+    run: (_ctx, i) => softDelete('healthConditions', i.id),
+  }),
+
+  // ── Notes ──
+  'health.list_notes': action({
+    summary:
+      'A person’s health notes, newest first. Questions for the doctor that are still open make the next visit’s list',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({
+      ...person,
+      noteType: noteFields.noteType,
+      status: noteFields.status,
+      ...page,
+    }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      let q = db()
+        .selectFrom('healthNotes')
+        .selectAll()
+        .where('memberId', '=', memberId)
+        .where('deletedAt', 'is', null);
+      if (i.noteType) q = q.where('noteType', '=', i.noteType);
+      if (i.status) q = q.where('status', '=', i.status);
+      return q.orderBy('notedOn', 'desc').orderBy('id', 'desc').limit(i.limit).offset(i.offset).execute();
+    },
+  }),
+  'health.save_note': action({
+    summary:
+      'Write a health note, or change one. It may be about one record: a marker, draw, result, medication, course, eye prescription or provider',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id: id.optional(), ...person, ...partial(noteFields) }),
+    ownOnly: ownRecord('healthNotes'),
+    consent: shares('healthNotes'),
+    run: async (ctx, { id: nid, memberId, ...v }) => {
+      const named = (Object.keys(noteTargets) as (keyof typeof noteTargets)[]).filter((k) => v[k]);
+      if (named.length > 1) throw invalid('A note is about one record at most.');
+      if (!nid && (!v.notedOn || !v.body)) throw invalid('Give the day the note is about, and the note.');
+      const set: typeof v = { ...v };
+      // Pointing it at one record lets go of any other.
+      if (named.length) for (const k of Object.keys(noteTargets) as (keyof typeof noteTargets)[]) set[k] ??= null;
+      set.visibility = await privateWith(
+        named.length || !nid ? v : await storedTargets('healthNotes', nid),
+        v.visibility,
+      );
+      return saveRecord(ctx, 'healthNotes', { id: nid, memberId, visibility: set.visibility }, set);
+    },
+  }),
+  'health.delete_note': action({
+    summary: 'Delete a health note',
+    area: 'health',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: ownRecord('healthNotes'),
+    run: (_ctx, i) => softDelete('healthNotes', i.id),
+  }),
+
+  // ── Documents ──
+  'health.list_documents': action({
+    summary: 'The reports and scans behind a person’s records, newest first',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person, ...page }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      return db()
+        .selectFrom('healthDocuments')
+        .select(documentColumns)
+        .where('memberId', '=', memberId)
+        .where('deletedAt', 'is', null)
+        .orderBy(sql`dated_on desc nulls last`)
+        .orderBy('createdAt', 'desc')
+        .limit(i.limit)
+        .offset(i.offset)
+        .execute();
+    },
+  }),
+  'health.upload_document': action({
+    summary: 'Add a report or scan to a person’s health records, optionally for one draw, eye prescription or course',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: healthDocumentInput.extend({ contentBase64: z.base64().max(14_000_000) }),
+    ownOnly: (ctx, i) => (i.memberId ?? ctx.memberId) === ctx.memberId,
+    run: (ctx, { contentBase64, ...i }) => addHealthDocument(ctx, i, Buffer.from(contentBase64, 'base64')),
+  }),
+  'health.download_document': action({
+    summary: 'Read a health document (up to 10 MB)',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: byId,
+    run: async (ctx, i) => {
+      const f = await readHealthDocument(ctx, i.id, 10 * 1024 * 1024);
+      return { name: f.name, mime: f.mime, contentBase64: f.bytes.toString('base64') };
+    },
+  }),
+  'health.update_document': action({
+    summary: 'Change what a health document is, its date, or the record it belongs to',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, name: name(200).optional(), ...partial(docMeta) }),
+    ownOnly: ownRecord('healthDocuments'),
+    consent: shares('healthDocuments'),
+    run: async (ctx, { id: did, ...v }) => {
+      oneTarget(v);
+      const set = given(v);
+      // Pointing it at one record lets go of any other.
+      const pointed = !!(set.testId || set.visionPrescriptionId || set.medicationCourseId);
+      if (pointed) {
+        set.testId ??= null;
+        set.visionPrescriptionId ??= null;
+        set.medicationCourseId ??= null;
+      }
+      const visibility = await privateWith(pointed ? set : await storedTargets('healthDocuments', did), v.visibility);
+      if (visibility) set.visibility = visibility;
+      await saveRecord(ctx, 'healthDocuments', { id: did, visibility }, set);
+    },
+  }),
+  'health.delete_document': action({
+    summary: 'Delete a health document',
+    area: 'health',
+    effect: 'delete',
+    mcp: 'open',
+    input: byId,
+    ownOnly: ownRecord('healthDocuments'),
+    run: (_ctx, i) => softDelete('healthDocuments', i.id),
+  }),
+};
+
+// ── Courses, as they read ─────────────────────────────────────────────────────────────
+
+/** A person's courses, all of them, of one medicine, or those taken on a day. */
+async function coursesOf(memberId: string, only: { medicationId?: string; activeOn?: string } = {}) {
+  let q = db()
+    .selectFrom('healthMedicationCourses as c')
+    .innerJoin('healthMedications as m', 'm.id', 'c.medicationId')
+    .selectAll('c')
+    .select(['m.name as medication', 'm.kind'])
+    .select(providerName('c.prescriberId').as('prescriber'))
+    .where('c.memberId', '=', memberId)
+    .where('c.deletedAt', 'is', null);
+  if (only.medicationId) q = q.where('c.medicationId', '=', only.medicationId);
+  // Taken on a day: an active course, or one whose dose changes later and is still taken until then.
+  if (only.activeOn)
+    q = q
+      .where('c.status', 'in', ['active', 'superseded'])
+      .where('c.startedOn', '<=', only.activeOn)
+      .where((eb) => eb.or([eb('c.endedOn', 'is', null), eb('c.endedOn', '>=', only.activeOn!)]));
+  const rows = await q.orderBy('c.startedOn', 'desc').execute();
+  return rows.map((c) => ({
+    ...c,
+    doseAmount: num(c.doseAmount),
+    doseFormCount: num(c.doseFormCount),
+    dailyDose: num(c.dailyDose),
+    quantityDispensed: num(c.quantityDispensed),
+  }));
+}
+/** What a person takes now. A course's status decides it, not a missing end date: an as-needed cream with no end may be stopped. */
+async function activeCourses(memberId: string, on: string) {
+  return coursesOf(memberId, { activeOn: on });
+}

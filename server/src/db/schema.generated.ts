@@ -29,6 +29,8 @@ export type JsonValue = JsonArray | JsonObject | JsonPrimitive;
 
 export type MemberRole = "adult" | "kid" | "owner" | "teen";
 
+export type Numeric = ColumnType<string, number | string, number | string>;
+
 export type Priority = "high" | "low" | "medium";
 
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
@@ -409,6 +411,339 @@ export interface Folders {
   updatedAt: Generated<Timestamp>;
 }
 
+export interface HealthBiomarkers {
+  active: Generated<boolean>;
+  aliases: Generated<string[]>;
+  baselineType: string | null;
+  cadence: Generated<string>;
+  canonicalUnit: string | null;
+  category: string;
+  conventionalHigh: Numeric | null;
+  conventionalLow: Numeric | null;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  decimalPlaces: number | null;
+  defaultAggregation: string | null;
+  defaultOptimalHigh: Numeric | null;
+  defaultOptimalLow: Numeric | null;
+  defaultPanel: string | null;
+  deletedAt: Timestamp | null;
+  description: Generated<string>;
+  direction: Generated<string>;
+  domain: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  influencedBy: Generated<string[]>;
+  key: string;
+  loincCode: string | null;
+  name: string;
+  optimalSource: string | null;
+  rangeNotes: Generated<string>;
+  shortCode: string | null;
+  sortOrder: number | null;
+  unitConversions: Generated<Json>;
+  updatedAt: Generated<Timestamp>;
+  valueType: Generated<string>;
+  whyItMatters: Generated<string>;
+}
+
+export interface HealthBiomarkerTargets {
+  biomarkerId: string;
+  createdAt: Generated<Timestamp>;
+  direction: string | null;
+  endsOn: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string;
+  notes: Generated<string>;
+  optimalHigh: Numeric | null;
+  optimalLow: Numeric | null;
+  rationale: Generated<string>;
+  source: string | null;
+  startsOn: string;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+}
+
+export interface HealthConditions {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  diagnosedOn: string | null;
+  householdId: Generated<string>;
+  icd10Code: string | null;
+  id: Generated<string>;
+  memberId: string;
+  name: string;
+  notes: Generated<string>;
+  providerId: string | null;
+  resolvedOn: string | null;
+  status: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+}
+
+export interface HealthDocuments {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  datedOn: string | null;
+  deletedAt: Timestamp | null;
+  documentType: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isPrimary: Generated<boolean>;
+  keySealed: string;
+  medicationCourseId: string | null;
+  memberId: string;
+  mime: string;
+  name: string;
+  notes: Generated<string>;
+  panelName: string | null;
+  sizeBytes: Int8;
+  sourceDocument: string | null;
+  storageKey: string;
+  testId: string | null;
+  title: string | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+  visionPrescriptionId: string | null;
+}
+
+export interface HealthLoinc {
+  code: string;
+  component: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  loincClass: string | null;
+  loincSystem: string | null;
+  longCommonName: string;
+  methodType: string | null;
+  notes: Generated<string>;
+  property: string | null;
+  releaseVersion: string;
+  scaleType: string | null;
+  shortname: string | null;
+  status: Generated<string>;
+  timeAspect: string | null;
+  updatedAt: Generated<Timestamp>;
+  versionFirstReleased: string | null;
+  versionLastChanged: string | null;
+}
+
+export interface HealthMedicationCourses {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  dailyDose: Numeric | null;
+  daysSupply: number | null;
+  deletedAt: Timestamp | null;
+  doseAmount: Numeric | null;
+  doseFormCount: Numeric | null;
+  doseUnit: string | null;
+  endedOn: string | null;
+  expiresOn: string | null;
+  frequency: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  indication: string | null;
+  isAsNeeded: Generated<boolean>;
+  isSelfReported: Generated<boolean>;
+  medicationId: string;
+  memberId: string;
+  ndcCode: string | null;
+  notes: Generated<string>;
+  pharmacy: string | null;
+  prescribedOn: string | null;
+  prescriberId: string | null;
+  quantityDispensed: Numeric | null;
+  quantityUnit: string | null;
+  refillsAuthorized: number | null;
+  route: string | null;
+  rxNumber: string | null;
+  sourceDocument: string | null;
+  startedOn: string;
+  status: Generated<string>;
+  stopReason: string | null;
+  timing: string | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+}
+
+export interface HealthMedicationIngredients {
+  amount: Numeric;
+  biomarkerId: string | null;
+  category: string | null;
+  chemicalForm: string | null;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isActiveIngredient: Generated<boolean>;
+  medicationId: string;
+  name: string;
+  notes: Generated<string>;
+  percentDv: Numeric | null;
+  sortOrder: number | null;
+  unit: string;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface HealthMedications {
+  active: Generated<boolean>;
+  affectsBiomarkers: Generated<string[]>;
+  aliases: Generated<string[]>;
+  brandNames: Generated<string[]>;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  defaultDoseUnit: string | null;
+  defaultForm: string | null;
+  defaultRoute: string | null;
+  deletedAt: Timestamp | null;
+  drugClass: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  key: string;
+  kind: string;
+  labelServingCount: Numeric | null;
+  labelServingUnit: string | null;
+  name: string;
+  notes: Generated<string>;
+  rxnormCode: string | null;
+  updatedAt: Generated<Timestamp>;
+  whyTaken: Generated<string>;
+}
+
+export interface HealthNotes {
+  biomarkerId: string | null;
+  body: string;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  followUpOn: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isSelfReported: Generated<boolean>;
+  medicationCourseId: string | null;
+  medicationId: string | null;
+  memberId: string;
+  notedOn: string;
+  noteType: Generated<string>;
+  providerId: string | null;
+  resultId: string | null;
+  sourceDocument: string | null;
+  status: Generated<string>;
+  tags: Generated<string[]>;
+  testId: string | null;
+  title: string | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+  visionPrescriptionId: string | null;
+}
+
+export interface HealthProviders {
+  active: Generated<boolean>;
+  aliases: Generated<string[]>;
+  cliaNumber: string | null;
+  contactId: string | null;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  key: string;
+  kind: string;
+  name: string;
+  notes: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface HealthResults {
+  biomarkerId: string;
+  canonicalUnit: string | null;
+  comparator: string | null;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  inLabRange: boolean | null;
+  inOptimalRange: boolean | null;
+  isCalculated: Generated<boolean>;
+  labFlag: string | null;
+  memberId: string;
+  method: string | null;
+  notes: Generated<string>;
+  panel: string | null;
+  refHigh: Numeric | null;
+  refLow: Numeric | null;
+  refText: string | null;
+  resultStatus: string | null;
+  testId: string;
+  unit: string | null;
+  updatedAt: Generated<Timestamp>;
+  valueCanonical: Numeric | null;
+  valueNumeric: Numeric | null;
+  valueText: string | null;
+}
+
+export interface HealthTests {
+  accessionNumber: string | null;
+  collectedOn: string;
+  collectedTime: string | null;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  fasting: boolean | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  labRefNumber: string | null;
+  memberId: string;
+  name: string | null;
+  notes: Generated<string>;
+  orderedOn: string | null;
+  orderingProviderId: string | null;
+  performingLabId: string | null;
+  reportedOn: string | null;
+  requisitionNumber: string | null;
+  sourceDocument: string | null;
+  sourceType: Generated<string>;
+  sourceUrl: string | null;
+  specimenType: string | null;
+  status: string | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+}
+
+export interface HealthVisionPrescriptions {
+  addPower: Numeric | null;
+  addPower2: Numeric | null;
+  axis: number | null;
+  baseHorizontal: string | null;
+  baseVertical: string | null;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  cylinder: Numeric | null;
+  deletedAt: Timestamp | null;
+  examinedOn: string;
+  expiresOn: string | null;
+  eye: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  instructions: Generated<string>;
+  memberId: string;
+  notes: Generated<string>;
+  pdDistance: Numeric | null;
+  pdNear: Numeric | null;
+  prescriberLicense: string | null;
+  prescriberName: string | null;
+  prismHorizontal: Numeric | null;
+  prismVertical: Numeric | null;
+  providerId: string | null;
+  purpose: string | null;
+  rxType: Generated<string>;
+  sourceDocument: string | null;
+  sphere: Numeric | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+}
+
 export interface Households {
   createdAt: Generated<Timestamp>;
   id: Generated<string>;
@@ -478,6 +813,7 @@ export interface McpClients {
 
 export interface MemberProfiles {
   allergies: string | null;
+  biologicalSex: string | null;
   birthDate: string | null;
   email: string | null;
   emergencyContact: string | null;
@@ -842,6 +1178,19 @@ export interface DB {
   dateWishes: DateWishes;
   documents: Documents;
   folders: Folders;
+  healthBiomarkers: HealthBiomarkers;
+  healthBiomarkerTargets: HealthBiomarkerTargets;
+  healthConditions: HealthConditions;
+  healthDocuments: HealthDocuments;
+  healthLoinc: HealthLoinc;
+  healthMedicationCourses: HealthMedicationCourses;
+  healthMedicationIngredients: HealthMedicationIngredients;
+  healthMedications: HealthMedications;
+  healthNotes: HealthNotes;
+  healthProviders: HealthProviders;
+  healthResults: HealthResults;
+  healthTests: HealthTests;
+  healthVisionPrescriptions: HealthVisionPrescriptions;
   households: Households;
   identityDocuments: IdentityDocuments;
   invitations: Invitations;

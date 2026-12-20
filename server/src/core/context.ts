@@ -24,6 +24,7 @@ export const SCOPE_AREAS = [
   'private_contacts',
   'documents',
   'family',
+  'health',
 ] as const satisfies readonly Area[];
 /** A person's access, narrowed to what they granted one client. access_to() in the database does the same. */
 export function narrowAccess(access: Ctx['access'], scopes: readonly string[]): Ctx['access'] {

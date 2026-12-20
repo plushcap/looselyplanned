@@ -233,8 +233,55 @@ export async function retention(householdId: string): Promise<void> {
       )
       .execute(),
   );
-  for (const t of ['identityDocuments', 'tasks', 'projects', 'trips', 'purchases'] as const)
+  await andFiles('health documents', async () =>
+    (await db().deleteFrom('healthDocuments').where('deletedAt', '<', old).returning('storageKey').execute()).map(
+      (d) => d.storageKey,
+    ),
+  );
+  for (const t of [
+    'identityDocuments',
+    'tasks',
+    'projects',
+    'trips',
+    'purchases',
+    'healthNotes',
+    'healthConditions',
+    'healthVisionPrescriptions',
+    'healthMedicationCourses',
+    'healthTests',
+    'healthProviders',
+  ] as const)
     await alone(householdId, t, () => db().deleteFrom(t).where('deletedAt', '<', old).execute());
+  // A catalogue entry goes once nothing kept still names it.
+  await alone(householdId, 'health medications', () =>
+    db()
+      .deleteFrom('healthMedications as m')
+      .where('m.deletedAt', '<', old)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb.selectFrom('healthMedicationCourses as c').select('c.id').whereRef('c.medicationId', '=', 'm.id'),
+          ),
+        ),
+      )
+      .execute(),
+  );
+  await alone(householdId, 'health biomarkers', () =>
+    db()
+      .deleteFrom('healthBiomarkers as b')
+      .where('b.deletedAt', '<', old)
+      .where((eb) =>
+        eb.not(
+          eb.or([
+            eb.exists(eb.selectFrom('healthResults as r').select('r.id').whereRef('r.biomarkerId', '=', 'b.id')),
+            eb.exists(
+              eb.selectFrom('healthBiomarkerTargets as t').select('t.id').whereRef('t.biomarkerId', '=', 'b.id'),
+            ),
+          ]),
+        ),
+      )
+      .execute(),
+  );
   await andFiles('contacts', async () => {
     // A contact merged into one being purged goes with it, photo included.
     const merged = await db()

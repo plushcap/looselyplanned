@@ -9,6 +9,7 @@ import { z } from 'zod';
 import * as auth from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
 import { addDocument, readDocument } from '../actions/library.ts';
+import { addHealthDocument, healthDocumentInput, readHealthDocument } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
 import { readAgeHeader } from '../backup/format.ts';
@@ -515,11 +516,19 @@ export function createApp(): express.Express {
     const ctx = ctxOf(req);
     return withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, () => fn(ctx));
   };
+  /** A file's bytes as the body, up to the upload limit. */
+  const rawUpload = (req: Request, res: Response, next: NextFunction): void => {
+    express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024 })(req, res, next);
+  };
+  /** express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out. */
+  const bodyBytes = (req: Request): Buffer => {
+    const body: unknown = req.body;
+    if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
+    return Buffer.from(body);
+  };
   api.post(
     '/files',
-    (req, res, next) => {
-      express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024 })(req, res, next);
-    },
+    rawUpload,
     ok((r) => {
       const q = parse(
         z.strictObject({
@@ -534,17 +543,14 @@ export function createApp(): express.Express {
         }),
         r.query,
       );
-      // express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out.
-      const body: unknown = r.body;
-      if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
-      const bytes = Buffer.from(body);
+      const bytes = bodyBytes(r);
       return member(r, (ctx) =>
         addDocument(ctx, { ...q, bytes, for: q.forType && q.forId ? { type: q.forType, id: q.forId } : undefined }),
       );
     }),
   );
-  api.get('/files/:id', async (req, res) => {
-    const d = await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])));
+  /** A file as bytes: shown in the page when asked and safe to, else downloaded, sandboxed either way. */
+  const sendFile = (req: Request, res: Response, d: { name: string; mime: string; bytes: Buffer }): void => {
     const inline =
       req.query['view'] !== undefined && ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(d.mime);
     res.setHeader('Content-Type', d.mime);
@@ -562,7 +568,29 @@ export function createApp(): express.Express {
     );
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.end(d.bytes);
-  });
+  };
+  api.get('/files/:id', async (req, res) =>
+    sendFile(req, res, await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])))),
+  );
+  // Health reports and scans: kept and shown by Health's rules, never in Documents.
+  api.post(
+    '/health-files',
+    rawUpload,
+    ok((r) => {
+      const q = parse(
+        healthDocumentInput.omit({ isPrimary: true }).extend({ isPrimary: z.enum(['true', 'false']).optional() }),
+        r.query,
+      );
+      const bytes = bodyBytes(r);
+      const { isPrimary, ...meta } = q;
+      return member(r, (ctx) =>
+        addHealthDocument(ctx, { ...meta, ...(isPrimary ? { isPrimary: isPrimary === 'true' } : {}) }, bytes),
+      );
+    }),
+  );
+  api.get('/health-files/:id', async (req, res) =>
+    sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
+  );
   api.get('/contacts/:id/photo', async (req, res) => {
     const key = await member(
       req,

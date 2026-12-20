@@ -1,0 +1,379 @@
+import { addDays, judge } from '@lp/shared';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { registry } from './registry.ts';
+import { runAction } from '../core/action.ts';
+import type { Ctx } from '../core/context.ts';
+import { db, withScope } from '../db/db.ts';
+import { retention } from '../services/jobs.ts';
+import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
+
+// Health: each person's records show to them and the adults, never past "Only me", and an agent sees only its person's.
+let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
+const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
+const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64');
+let ldl: string, hdl: string;
+
+beforeAll(async () => {
+  ({ owner } = await freshHousehold());
+  [adult, teen, kid] = [
+    await addMember(owner, 'Ash', 'adult'),
+    await addMember(owner, 'Tee', 'teen'),
+    await addMember(owner, 'Kit', 'kid'),
+  ];
+  ldl = (
+    await run(owner, 'health.save_biomarker', {
+      key: 'ldl_c',
+      name: 'LDL Cholesterol',
+      domain: 'blood',
+      category: 'lipids',
+      canonicalUnit: 'mg/dL',
+      direction: 'lower_is_better',
+      conventionalHigh: 99,
+      defaultOptimalHigh: 80,
+      unitConversions: { 'mmol/L': 38.67 },
+    })
+  ).id;
+  hdl = (
+    await run(owner, 'health.save_biomarker', {
+      name: 'HDL Cholesterol',
+      domain: 'blood',
+      category: 'lipids',
+      canonicalUnit: 'mg/dL',
+      direction: 'higher_is_better',
+    })
+  ).id;
+});
+
+describe('judging a result', () => {
+  it('takes the target first, then the optimal range, then the lab’s', () => {
+    expect(judge(70, null, { optimal: { low: null, high: 80 }, lab: { low: null, high: 99 } }).status).toBe('optimal');
+    expect(judge(90, null, { optimal: { low: null, high: 80 }, lab: { low: null, high: 99 } }).status).toBe('in_range');
+    expect(judge(150, null, { optimal: { low: null, high: 80 }, lab: { low: null, high: 99 } }).status).toBe(
+      'out_of_range',
+    );
+    expect(judge(75, null, { target: { low: null, high: 70 }, optimal: { low: null, high: 80 } }).inOptimal).toBe(
+      false,
+    );
+    expect(judge(null, null, { lab: { low: 1, high: 2 } }).status).toBe('unknown');
+  });
+  it('judges "<0.2" only when every value it could be falls the same way', () => {
+    expect(judge(0.2, 'lt', { lab: { low: null, high: 0.5 } }).inLab).toBe(true);
+    expect(judge(0.2, 'lt', { lab: { low: 0.1, high: 0.5 } }).inLab).toBe(null);
+    expect(judge(0.2, 'lt', { lab: { low: 0.3, high: 0.5 } }).inLab).toBe(false);
+    expect(judge(90, 'gt', { lab: { low: 60, high: null } }).inLab).toBe(true);
+  });
+});
+
+describe('a draw', () => {
+  let test: string;
+  it('carries results judged by the ranges in force that day', async () => {
+    test = (await run(owner, 'health.save_test', { collectedOn: '2026-07-10', name: 'Annual panel', fasting: true }))
+      .id;
+    await run(owner, 'health.save_result', {
+      testId: test,
+      biomarkerId: ldl,
+      value: 157,
+      unit: 'mg/dL',
+      refHigh: 99,
+      refText: '<100',
+      labFlag: 'high',
+    });
+    await run(owner, 'health.save_result', { testId: test, biomarkerId: hdl, value: 1.5, unit: 'mmol/L' });
+    const t = await run(owner, 'health.get_test', { id: test });
+    expect(t.results.map((r: any) => [r.biomarkerName, r.value, r.status])).toEqual([
+      ['HDL Cholesterol', 1.5, 'unknown'],
+      ['LDL Cholesterol', 157, 'out_of_range'],
+    ]);
+    const s = await run(owner, 'health.summary');
+    expect(s.outOfRange.map((r: any) => r.biomarkerKey)).toEqual(['ldl_c']);
+    expect((await run(owner, 'health.list_tests')).map((x: any) => x.results)).toEqual([2]);
+  });
+  it('is the same specimen when its accession number is', async () => {
+    await run(owner, 'health.save_test', { collectedOn: '2026-01-01', accessionNumber: 'A1' });
+    await refused(run(owner, 'health.save_test', { collectedOn: '2026-01-02', accessionNumber: 'A1' }), 409);
+    // Another person may have the same number from another lab.
+    await run(owner, 'health.save_test', {
+      memberId: adult.memberId,
+      collectedOn: '2026-01-02',
+      accessionNumber: 'A1',
+    });
+  });
+  it('shows a trend with the targets in force and what was taken', async () => {
+    const older = (await run(owner, 'health.save_test', { collectedOn: '2025-11-19' })).id;
+    await run(owner, 'health.save_result', { testId: older, biomarkerId: ldl, value: 150, unit: 'mg/dL' });
+    await run(owner, 'health.save_target', { biomarkerId: ldl, optimalHigh: 160, startsOn: '2026-07-01' });
+    // Two targets never apply on the same day.
+    await refused(run(owner, 'health.save_target', { biomarkerId: ldl, optimalHigh: 70, startsOn: '2026-08-01' }), 409);
+    const fish = (
+      await run(owner, 'health.save_medication', { name: 'Fish Oil', kind: 'supplement', affectsBiomarkers: ['ldl_c'] })
+    ).id;
+    await run(owner, 'health.save_course', {
+      medicationId: fish,
+      startedOn: '2026-07-01',
+      dailyDose: 1125,
+      doseUnit: 'mg',
+    });
+    const g = await run(owner, 'health.get_biomarker', { key: 'ldl_c' });
+    expect(g.results.map((r: any) => [r.collectedOn, r.value, r.status])).toEqual([
+      ['2025-11-19', 150, 'out_of_range'],
+      ['2026-07-10', 157, 'out_of_range'],
+    ]);
+    expect(g.results[1].inOptimalRange).toBe(true);
+    expect(g.courses.map((c: any) => [c.name, c.dailyDose])).toEqual([['Fish Oil', 1125]]);
+  });
+});
+
+describe('who sees what', () => {
+  let mine: string, teens: string, privateOne: string;
+  beforeAll(async () => {
+    mine = (await run(adult, 'health.save_test', { collectedOn: '2026-03-01' })).id;
+    teens = (await run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: '2026-03-02' })).id;
+    privateOne = (await run(adult, 'health.save_test', { collectedOn: '2026-03-03', visibility: 'only_me' })).id;
+  });
+  it('shows a person’s records to them and the adults', async () => {
+    expect((await run(owner, 'health.get_test', { id: mine })).id).toBe(mine);
+    expect((await run(teen, 'health.get_test', { id: teens })).id).toBe(teens);
+    await refused(run(teen, 'health.get_test', { id: mine }), 404);
+    await refused(run(teen, 'health.list_tests', { memberId: adult.memberId }));
+    await refused(run(kid, 'health.list_tests'), 403);
+    expect((await run(teen, 'health.people')).map((p: any) => p.name)).toEqual(['Tee']);
+    expect((await run(owner, 'health.people')).length).toBe(4);
+  });
+  it('keeps "Only me" to the person, which nobody else can choose for them', async () => {
+    await refused(run(owner, 'health.get_test', { id: privateOne }), 404);
+    expect((await run(adult, 'health.get_test', { id: privateOne })).id).toBe(privateOne);
+    await refused(run(owner, 'health.save_test', { id: mine, visibility: 'only_me' }), 403);
+    await refused(
+      run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: '2026-03-04', visibility: 'only_me' }),
+    );
+  });
+  it('lets a Teen keep their own records, but not another’s or the catalogues', async () => {
+    const own = (await run(teen, 'health.save_test', { collectedOn: '2026-04-01' })).id;
+    await run(teen, 'health.save_result', { testId: own, biomarkerId: hdl, value: 55, unit: 'mg/dL' });
+    await refused(run(teen, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-04-01' }));
+    await refused(run(teen, 'health.save_biomarker', { name: 'Ferritin', domain: 'blood', category: 'hematology' }));
+    // A Teen adds their own dentist.
+    expect((await run(teen, 'health.save_provider', { name: 'Smile Dental', kind: 'clinic' })).key).toBe(
+      'smile-dental',
+    );
+  });
+  it('gives an agent its own person’s health and nobody else’s', async () => {
+    const agent = await agentFor(adult);
+    expect((await run(agent, 'health.list_tests')).map((t: any) => t.id)).toContain(mine);
+    await refused(run(agent, 'health.list_tests', { memberId: owner.memberId }));
+    expect((await run(agent, 'health.people')).map((p: any) => p.name)).toEqual(['Ash']);
+    // The database agrees, whatever the code asks.
+    const seen = await withScope(
+      { kind: 'member', householdId: adult.householdId, memberId: adult.memberId, agentScopes: agent.agent!.scopes },
+      () => db().selectFrom('healthTests').select('memberId').execute(),
+    );
+    expect(new Set(seen.map((r) => r.memberId))).toEqual(new Set([adult.memberId]));
+    const reader = await agentFor(adult, ['health:read']);
+    await refused(run(reader, 'health.save_test', { collectedOn: '2026-05-01' }));
+  });
+  it('keeps what hangs on a private draw as private as the draw', async () => {
+    const note = (
+      await run(adult, 'health.save_note', { notedOn: '2026-03-03', body: 'Mine alone', testId: privateOne })
+    ).id;
+    const doc = (
+      await run(adult, 'health.upload_document', {
+        name: 'private.pdf',
+        documentType: 'lab_report',
+        testId: privateOne,
+        contentBase64: PDF,
+      })
+    ).id;
+    await refused(run(owner, 'health.download_document', { id: doc }), 404);
+    expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
+      note,
+    );
+    await refused(
+      run(adult, 'health.save_note', { notedOn: '2026-03-03', body: 'x', testId: privateOne, visibility: 'adults' }),
+      400,
+    );
+    // A draw made private later takes its notes and files along.
+    const later = (await run(adult, 'health.save_test', { collectedOn: '2026-03-05' })).id;
+    const onIt = (await run(adult, 'health.save_note', { notedOn: '2026-03-05', body: 'Was shared', testId: later }))
+      .id;
+    await run(adult, 'health.save_test', { id: later, visibility: 'only_me' });
+    expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
+      onIt,
+    );
+    // Even the notes and files an adult added, which the person can't see.
+    const teenDraw = (await run(teen, 'health.save_test', { collectedOn: '2026-03-08' })).id;
+    const adultsNote = (
+      await run(owner, 'health.save_note', {
+        memberId: teen.memberId,
+        notedOn: '2026-03-08',
+        body: 'For the adults',
+        testId: teenDraw,
+        visibility: 'adults',
+      })
+    ).id;
+    const adultsFile = (
+      await run(owner, 'health.upload_document', {
+        memberId: teen.memberId,
+        name: 'r.pdf',
+        documentType: 'lab_report',
+        testId: teenDraw,
+        visibility: 'adults',
+        contentBase64: PDF,
+      })
+    ).id;
+    await run(teen, 'health.save_test', { id: teenDraw, visibility: 'only_me' });
+    expect((await run(owner, 'health.list_notes', { memberId: teen.memberId })).map((n: any) => n.id)).not.toContain(
+      adultsNote,
+    );
+    await refused(run(owner, 'health.download_document', { id: adultsFile }), 404);
+  });
+  it('lets a Teen change only the providers they added, and delete none', async () => {
+    const family = (await run(owner, 'health.save_provider', { name: 'Family Practice', kind: 'clinic' })).id;
+    await refused(run(teen, 'health.save_provider', { id: family, name: 'Renamed' }));
+    await refused(run(teen, 'health.delete_provider', { id: family }));
+    const own = (await run(teen, 'health.save_provider', { name: 'Braces Co', kind: 'clinic' })).id;
+    await run(teen, 'health.save_provider', { id: own, notes: 'Every six weeks' });
+    await refused(run(teen, 'health.delete_provider', { id: own }));
+  });
+  it('keeps a result on its draw', async () => {
+    const a = (await run(owner, 'health.save_test', { collectedOn: '2026-03-06' })).id;
+    const b = (await run(owner, 'health.save_test', { collectedOn: '2026-03-07' })).id;
+    const r = (await run(owner, 'health.save_result', { testId: a, biomarkerId: hdl, value: 60 })).id;
+    await refused(run(owner, 'health.save_result', { id: r, testId: b, value: 61 }), 400);
+  });
+  it('never links a provider to a contact its writer can’t see', async () => {
+    const hidden = (await run(adult, 'contacts.create', { displayName: 'Dr. Private', visibility: 'only_me' })).id;
+    await refused(run(owner, 'health.save_provider', { name: 'Dr. Private', kind: 'physician', contactId: hidden }));
+    const p = await run(adult, 'health.save_provider', { name: 'Dr. Private', kind: 'physician', contactId: hidden });
+    expect((await run(owner, 'health.list_providers')).find((x: any) => x.id === p.id).contactName).toBe(null);
+  });
+});
+
+describe('medications', () => {
+  it('changes a dose by ending one course and starting the next', async () => {
+    const thorne = (await run(owner, 'health.save_medication', { name: 'Multivitamin', kind: 'supplement' })).id;
+    await run(owner, 'health.save_ingredient', { medicationId: thorne, name: 'Zinc', amount: 15, unit: 'mg' });
+    const c = (
+      await run(owner, 'health.save_course', {
+        medicationId: thorne,
+        startedOn: '2026-07-01',
+        dailyDose: 1,
+        doseUnit: 'serving',
+      })
+    ).id;
+    await refused(run(owner, 'health.change_dose', { id: c, startsOn: '2026-07-01', dailyDose: 2 }), 400);
+    const next = await run(owner, 'health.change_dose', { id: c, startsOn: '2026-09-01', dailyDose: 2 });
+    const m = await run(owner, 'health.get_medication', { id: thorne });
+    expect(m.ingredients.map((g: any) => [g.name, g.amount])).toEqual([['Zinc', 15]]);
+    expect(m.courses.map((x: any) => [x.id, x.startedOn, x.endedOn, x.status, x.dailyDose])).toEqual([
+      [next.id, '2026-09-01', null, 'active', 2],
+      [c, '2026-07-01', '2026-08-31', 'superseded', 1],
+    ]);
+  });
+  it('keeps the current dose as taken until a later change starts, and never revives a stopped course', async () => {
+    const { today } = await run(owner, 'health.list_medications');
+    const med = (await run(owner, 'health.save_medication', { name: 'Vitamin D3', kind: 'supplement' })).id;
+    const c = (await run(owner, 'health.save_course', { medicationId: med, startedOn: '2026-01-01', dailyDose: 1 })).id;
+    await run(owner, 'health.change_dose', { id: c, startsOn: addDays(today, 5), dailyDose: 2 });
+    const taking = (await run(owner, 'health.summary')).courses.filter((x: any) => x.medicationId === med);
+    expect(taking.map((x: any) => x.dailyDose)).toEqual([1]);
+    const stopped = (
+      await run(owner, 'health.save_course', { medicationId: med, startedOn: '2025-01-01', status: 'stopped' })
+    ).id;
+    await refused(run(owner, 'health.change_dose', { id: stopped, startsOn: '2025-02-01', dailyDose: 3 }), 400);
+    // A paused course stays paused, so it never shows as taken.
+    const paused = (
+      await run(owner, 'health.save_course', {
+        medicationId: med,
+        startedOn: addDays(today, -30),
+        status: 'paused',
+        dailyDose: 10,
+      })
+    ).id;
+    await run(owner, 'health.change_dose', { id: paused, startsOn: addDays(today, 7), dailyDose: 20 });
+    const now = (await run(owner, 'health.summary')).courses.filter((x: any) => x.medicationId === med);
+    expect(now.map((x: any) => x.dailyDose)).toEqual([1]);
+  });
+});
+
+describe('notes and documents', () => {
+  it('are about one record at most, and only the same person’s', async () => {
+    const theirs = (await run(adult, 'health.save_test', { collectedOn: '2026-06-01' })).id;
+    const ours = (await run(owner, 'health.save_test', { collectedOn: '2026-06-02' })).id;
+    await refused(
+      run(owner, 'health.save_note', { notedOn: '2026-06-02', body: 'x', testId: ours, biomarkerId: ldl }),
+      400,
+    );
+    await refused(run(owner, 'health.save_note', { notedOn: '2026-06-02', body: 'x', testId: theirs }), 400);
+    await run(owner, 'health.save_note', {
+      notedOn: '2026-06-02',
+      noteType: 'question_for_doctor',
+      body: 'Ask about the LDL',
+      biomarkerId: ldl,
+    });
+    expect((await run(owner, 'health.summary')).questions.map((q: any) => q.body)).toEqual(['Ask about the LDL']);
+    // Moving a note to another record lets go of the first.
+    const moved = (await run(owner, 'health.save_note', { notedOn: '2026-06-02', body: 'y', testId: ours })).id;
+    await run(owner, 'health.save_note', { id: moved, biomarkerId: ldl });
+    const n = (await run(owner, 'health.list_notes')).find((x: any) => x.id === moved);
+    expect([n.testId, n.biomarkerId]).toEqual([null, ldl]);
+  });
+  it('keep their file sealed, and show it to whoever sees the record', async () => {
+    const t = (await run(owner, 'health.save_test', { collectedOn: '2026-06-03' })).id;
+    const d = await run(owner, 'health.upload_document', {
+      name: 'labs.pdf',
+      documentType: 'lab_report',
+      datedOn: '2026-06-03',
+      testId: t,
+      contentBase64: PDF,
+    });
+    expect((await run(adult, 'health.download_document', { id: d.id })).contentBase64).toBe(PDF);
+    await refused(run(teen, 'health.download_document', { id: d.id }), 404);
+    expect((await run(owner, 'health.get_test', { id: t })).documents.map((x: any) => x.name)).toEqual(['labs.pdf']);
+    // Never in Documents.
+    expect((await run(owner, 'documents.search', { search: 'labs' })).files).toEqual([]);
+    await refused(
+      run(owner, 'health.upload_document', {
+        name: 'x.pdf',
+        documentType: 'other',
+        testId: t,
+        medicationCourseId: t,
+        contentBase64: PDF,
+      }),
+      400,
+    );
+    const agent = await agentFor(owner);
+    expect(JSON.stringify(await run(agent, 'health.list_documents'))).not.toMatch(/storageKey|keySealed/);
+  });
+  it('go for good a month after they are deleted, with their files', async () => {
+    const t = (await run(owner, 'health.save_test', { collectedOn: '2026-06-04' })).id;
+    const d = await run(owner, 'health.upload_document', {
+      name: 'old.pdf',
+      documentType: 'other',
+      contentBase64: PDF,
+    });
+    await run(owner, 'health.delete_document', { id: d.id });
+    await run(owner, 'health.delete_test', { id: t });
+    await refused(run(owner, 'health.get_test', { id: t }), 404);
+    await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db()
+        .updateTable('healthDocuments')
+        .set({ deletedAt: new Date(0) })
+        .where('id', '=', d.id)
+        .execute(),
+    );
+    await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db()
+        .updateTable('healthTests')
+        .set({ deletedAt: new Date(0) })
+        .where('id', '=', t)
+        .execute(),
+    );
+    await retention(owner.householdId);
+    const left = await withScope({ kind: 'system', householdId: owner.householdId }, async () => [
+      await db().selectFrom('healthDocuments').select('id').where('id', '=', d.id).execute(),
+      await db().selectFrom('healthTests').select('id').where('id', '=', t).execute(),
+    ]);
+    expect(left).toEqual([[], []]);
+  });
+});

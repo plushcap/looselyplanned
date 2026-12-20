@@ -1,0 +1,192 @@
+/** Health: the words the app shows for stored values, and how a result is judged. Server and web read the same. */
+
+export const BIOMARKER_CATEGORIES = {
+  lipids: 'Lipids',
+  hematology: 'Blood counts',
+  metabolic: 'Metabolic',
+  thyroid: 'Thyroid',
+  hormones: 'Hormones',
+  vitamins_minerals: 'Vitamins and minerals',
+  liver: 'Liver',
+  kidney: 'Kidney',
+  electrolytes: 'Electrolytes',
+  inflammation: 'Inflammation',
+  cardiovascular: 'Heart',
+  cancer_screening: 'Cancer screening',
+  immune: 'Immune',
+  toxins: 'Toxins',
+  body_composition: 'Body composition',
+  cardiorespiratory: 'Fitness',
+  activity: 'Activity',
+  sleep: 'Sleep',
+  recovery: 'Recovery',
+  vitals: 'Vitals',
+  other: 'Other',
+} as const;
+export const BIOMARKER_DOMAINS = {
+  blood: 'Blood',
+  urine: 'Urine',
+  vital_sign: 'Vital sign',
+  body_composition: 'Body composition',
+  fitness: 'Fitness',
+  saliva: 'Saliva',
+  stool: 'Stool',
+  imaging: 'Imaging',
+  genetic: 'Genetic',
+  other: 'Other',
+} as const;
+export const DIRECTIONS = {
+  in_range: 'In a range',
+  lower_is_better: 'Lower is better',
+  higher_is_better: 'Higher is better',
+} as const;
+
+export const PROVIDER_KINDS = {
+  performing_lab: 'Lab',
+  physician: 'Physician',
+  clinic: 'Clinic',
+  program: 'Program',
+  device: 'Device',
+  self: 'Self',
+} as const;
+export const SOURCE_TYPES = {
+  clinical_lab: 'Clinical lab',
+  direct_to_consumer: 'Direct to consumer',
+  home_kit: 'Home kit',
+  in_office: 'In office',
+  device: 'Device',
+  self_reported: 'Self-reported',
+} as const;
+export const SPECIMEN_TYPES = ['whole_blood', 'serum', 'plasma', 'urine', 'saliva', 'stool', 'tissue', 'none'] as const;
+export const MEDICATION_KINDS = {
+  prescription: 'Prescription',
+  otc: 'Over the counter',
+  supplement: 'Supplement',
+  vaccine: 'Vaccine',
+  device: 'Device',
+  other: 'Other',
+} as const;
+export const ROUTES = [
+  'oral',
+  'sublingual',
+  'topical',
+  'injection',
+  'inhaled',
+  'nasal',
+  'ophthalmic',
+  'otic',
+  'rectal',
+  'transdermal',
+  'other',
+] as const;
+export const COURSE_STATUSES = {
+  active: 'Taking',
+  planned: 'Planned',
+  paused: 'Paused',
+  completed: 'Finished',
+  superseded: 'Dose changed',
+  stopped: 'Stopped',
+} as const;
+export const NOTE_TYPES = {
+  observation: 'Observation',
+  symptom: 'Symptom',
+  side_effect: 'Side effect',
+  question_for_doctor: 'Question for the doctor',
+  answer_from_doctor: 'Answer from the doctor',
+  decision: 'Decision',
+  adherence: 'Adherence',
+  lifestyle_change: 'Lifestyle change',
+  source_excerpt: 'From a document',
+  reminder: 'Reminder',
+  other: 'Other',
+} as const;
+export const NOTE_STATUSES = {
+  open: 'Open',
+  answered: 'Answered',
+  resolved: 'Resolved',
+  archived: 'Archived',
+} as const;
+export const CONDITION_STATUSES = {
+  active: 'Active',
+  managed: 'Managed',
+  watching: 'Watching',
+  resolved: 'Resolved',
+} as const;
+export const HEALTH_DOCUMENT_TYPES = {
+  lab_report: 'Lab report',
+  eye_exam: 'Eye exam',
+  medication_label: 'Medication label',
+  imaging: 'Imaging',
+  visit_summary: 'Visit summary',
+  insurance: 'Insurance',
+  other: 'Other',
+} as const;
+export const RX_TYPES = {
+  spectacles: 'Glasses',
+  contact_lens: 'Contact lenses',
+  reading: 'Reading',
+  computer: 'Computer',
+  safety: 'Safety',
+  other: 'Other',
+} as const;
+
+export interface Range {
+  low: number | null;
+  high: number | null;
+}
+/** Where a result sits: in the optimal range, in the lab's range only, or outside it. Unknown when nothing says. */
+export type ResultStatus = 'optimal' | 'in_range' | 'out_of_range' | 'unknown';
+
+const inside = (v: number, r: Range): boolean => (r.low === null || v >= r.low) && (r.high === null || v <= r.high);
+const hasRange = (r: Range | null | undefined): r is Range => !!r && (r.low !== null || r.high !== null);
+
+/**
+ * Judges a value against the ranges in force, in the order that wins: the person's target, the catalogue's optimal
+ * range, then the lab's own range (or the catalogue's usual one when the report printed none). A bounded value such as
+ * "<0.2" is only judged when every value it could be falls the same way.
+ */
+export function judge(
+  value: number | null,
+  comparator: 'lt' | 'lte' | 'gt' | 'gte' | 'eq' | null,
+  ranges: { target?: Range | null; optimal?: Range | null; lab?: Range | null; conventional?: Range | null },
+): { status: ResultStatus; inLab: boolean | null; inOptimal: boolean | null } {
+  const lab = hasRange(ranges.lab) ? ranges.lab : hasRange(ranges.conventional) ? ranges.conventional : null;
+  const optimal = hasRange(ranges.target) ? ranges.target : hasRange(ranges.optimal) ? ranges.optimal : null;
+  const test = (r: Range | null): boolean | null => {
+    if (value === null || !r) return null;
+    if (!comparator || comparator === 'eq') return inside(value, r);
+    // "<0.2" is every value below 0.2: inside only if the range's low is open or below all of them, and its high covers 0.2.
+    const below = comparator === 'lt' || comparator === 'lte';
+    if (below)
+      return r.low === null && (r.high === null || value <= r.high)
+        ? true
+        : r.low !== null && value <= r.low
+          ? false
+          : null;
+    return r.high === null && (r.low === null || value >= r.low)
+      ? true
+      : r.high !== null && value >= r.high
+        ? false
+        : null;
+  };
+  const inLab = test(lab),
+    inOptimal = test(optimal);
+  const status: ResultStatus =
+    inLab === false || (inLab === null && inOptimal === false && !lab)
+      ? 'out_of_range'
+      : inOptimal === true
+        ? 'optimal'
+        : inLab === true
+          ? 'in_range'
+          : inOptimal === false
+            ? 'in_range'
+            : 'unknown';
+  return { status, inLab, inOptimal };
+}
+
+/** How a range reads: "80–100", "under 100", "over 40". */
+export function rangeText(r: Range | null | undefined): string {
+  if (!r || (r.low === null && r.high === null)) return '';
+  if (r.low !== null && r.high !== null) return `${r.low}–${r.high}`;
+  return r.high !== null ? `under ${r.high}` : `over ${r.low}`;
+}
