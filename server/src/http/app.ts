@@ -9,13 +9,14 @@ import { z } from 'zod';
 import * as auth from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
 import { addDocument, readDocument } from '../actions/library.ts';
+import { addHealthDocument, healthDocumentInput, readHealthDocument } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
 import { readAgeHeader } from '../backup/format.ts';
 import { checkBackup, makeBackup } from '../backup/worker-client.ts';
 import { runAction, timeZone } from '../core/action.ts';
 import { config, mcpUrl } from '../core/config.ts';
-import type { Ctx } from '../core/context.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
@@ -543,8 +544,8 @@ export function createApp(): express.Express {
       );
     }),
   );
-  api.get('/files/:id', async (req, res) => {
-    const d = await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])));
+  /** A file as bytes: shown in the page when asked and safe to, else downloaded, sandboxed either way. */
+  const sendFile = (req: Request, res: Response, d: { name: string; mime: string; bytes: Buffer }): void => {
     const inline =
       req.query['view'] !== undefined && ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(d.mime);
     res.setHeader('Content-Type', d.mime);
@@ -562,7 +563,40 @@ export function createApp(): express.Express {
     );
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.end(d.bytes);
-  });
+  };
+  api.get('/files/:id', async (req, res) =>
+    sendFile(req, res, await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])))),
+  );
+  // Health reports and scans: kept and shown by Health's rules, never in Documents.
+  api.post(
+    '/health-files',
+    (req, res, next) => {
+      express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024 })(req, res, next);
+    },
+    ok((r) => {
+      const q = parse(
+        healthDocumentInput.omit({ isPrimary: true }).extend({ isPrimary: z.enum(['true', 'false']).optional() }),
+        r.query,
+      );
+      const body: unknown = r.body;
+      if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
+      const bytes = Buffer.from(body);
+      const { isPrimary, ...meta } = q;
+      return member(r, (ctx) =>
+        addHealthDocument(ctx, { ...meta, ...(isPrimary ? { isPrimary: isPrimary === 'true' } : {}) }, bytes),
+      );
+    }),
+  );
+  api.get('/health-files/:id', async (req, res) =>
+    sendFile(
+      req,
+      res,
+      await member(req, async (ctx) => {
+        requireAccess(ctx, 'health', 'some');
+        return readHealthDocument(parse(z.uuid(), req.params['id']));
+      }),
+    ),
+  );
   api.get('/contacts/:id/photo', async (req, res) => {
     const key = await member(
       req,
