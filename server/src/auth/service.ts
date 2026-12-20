@@ -29,6 +29,8 @@ import { hashPassword, hashToken, newToken, openSealed, sameText, seal, verifyPa
 import { AppError, conflict, forbidden, invalid, unauthorized } from '../core/errors.ts';
 import { db, withAuth, withScope, knowsZone } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
+import { sendEmail } from '../services/email.ts';
+import { inviteEmail, whenIn } from '../services/email-templates.ts';
 import { notify } from '../services/notify.ts';
 
 const origin = (): string => new URL(config().APP_URL).origin;
@@ -775,6 +777,49 @@ export const invite = (ctx: Ctx, memberId: string, replace = false): Promise<{ u
     // In the fragment, so it never reaches a server log.
     return { url: `${origin()}/join#${token}`, expiresAt };
   });
+/**
+ * Emails an invitation just made: the link holds the token, which only the person who made it has, so it comes back
+ * from their page. The mail server is asked after the checks' transaction ends.
+ */
+export async function emailInvite(ctx: Ctx, memberId: string, token: string, to: string): Promise<void> {
+  const i = await withAuth(async () => {
+    if (ctx.agent || ctx.access.settings !== 'all') throw forbidden();
+    const row = await db()
+      .selectFrom('invitations as i')
+      .innerJoin('members as m', 'm.id', 'i.memberId')
+      .innerJoin('households as h', 'h.id', 'm.householdId')
+      .select(['i.expiresAt', 'm.name', 'h.name as household', 'h.timeZone'])
+      .where('i.tokenHash', '=', hashToken(token))
+      .where('i.memberId', '=', memberId)
+      .where('m.householdId', '=', ctx.householdId)
+      .where('m.deletedAt', 'is', null)
+      .where('i.usedAt', 'is', null)
+      .where('i.expiresAt', '>', new Date())
+      .executeTakeFirst();
+    if (!row)
+      throw invalid('This invitation has been used, replaced or has expired. Make a new one.', 'INVITE_INVALID');
+    const signsIn = !!(await db()
+      .selectFrom('credentials')
+      .select('memberId')
+      .where('memberId', '=', memberId)
+      .where('passwordHash', 'is not', null)
+      .executeTakeFirst());
+    return { ...row, signsIn };
+  });
+  await sendEmail(
+    ctx.householdId,
+    to,
+    inviteEmail({
+      to: i.name,
+      from: ctx.memberName,
+      household: i.household,
+      url: `${origin()}/join#${token}`,
+      expires: whenIn(i.expiresAt, i.timeZone),
+      replacesSignIn: i.signsIn,
+    }),
+  );
+  await withAuth(() => audit('member.invite_emailed', ctx, { memberId }));
+}
 /** Takes a new invitation, or a replacement one for someone who lost their way in. */
 export async function acceptInvite(
   input: { token: string; username: string; password: string },

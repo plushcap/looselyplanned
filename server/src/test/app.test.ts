@@ -17,6 +17,8 @@ import { createApp } from '../http/app.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { openActions, toolName } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
+import { setEmailTransport, type SmtpSettings } from '../services/email.ts';
+import { inviteEmail } from '../services/email-templates.ts';
 import { dailyRound, expireApprovals } from '../services/jobs.ts';
 import { addMember, agentFor, as, freshHousehold } from './helpers.ts';
 
@@ -435,6 +437,147 @@ describe('backups through the web API', () => {
           l.event === 'backup.downloaded' && l.detail.fileName === fileName,
       ),
     ).toBe(true);
+  });
+});
+
+describe('email', () => {
+  const sent: { settings: SmtpSettings; mail: Record<string, any> }[] = [];
+  let fail: Error | null = null;
+  beforeAll(() =>
+    setEmailTransport((settings) => ({
+      sendMail: async (mail: Record<string, any>) => {
+        if (fail) throw fail;
+        sent.push({ settings, mail });
+        return { messageId: 'x' } as never;
+      },
+      close: () => undefined,
+    })),
+  );
+  const fresh = () =>
+    withAuth(() =>
+      db().updateTable('sessions').set({ reauthenticatedAt: new Date() }).where('id', '=', owner.session!.id).execute(),
+    );
+  const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(body) });
+  const smtp = {
+    host: 'smtp.example.test',
+    port: 587,
+    username: 'olive',
+    password: 'smtp-password-0123',
+    fromAddress: 'family@example.test',
+    fromName: 'The "Test" family',
+  };
+  const newInvite = async (who: Ctx) => {
+    await fresh();
+    const r = await call(`/api/members/${who.memberId}/invite`, json('POST', {}));
+    return ((await r.json()) as { url: string }).url.split('#')[1]!;
+  };
+  it('says it isn’t set up until the Owner sets it up', async () => {
+    expect(await (await call('/api/email')).json()).toEqual({ configured: false });
+    const token = await newInvite(adult);
+    const r = await call(
+      `/api/members/${adult.memberId}/invite/email`,
+      json('POST', { token, email: 'ash@example.test' }),
+    );
+    expect([r.status, ((await r.json()) as { code: string }).code]).toEqual([409, 'EMAIL_NOT_SET_UP']);
+  });
+  it('keeps the settings sealed and never shows the password', async () => {
+    await fresh();
+    expect((await call('/api/email', json('PUT', smtp))).status).toBe(200);
+    const status = (await (await call('/api/email')).json()) as Record<string, unknown>;
+    expect(status).toMatchObject({ configured: true, host: smtp.host, username: 'olive', hasPassword: true });
+    expect(JSON.stringify(status)).not.toContain(smtp.password);
+    const row = await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db().selectFrom('systemSettings').select('value').where('key', '=', 'smtp').executeTakeFirstOrThrow(),
+    );
+    expect(JSON.stringify(row.value)).not.toContain(smtp.password);
+    expect(JSON.stringify(row.value)).not.toContain(smtp.host);
+    // The same sign-in keeps the saved password; another host asks for it again, so it can't be sent elsewhere.
+    const { password: _password, ...rest } = smtp;
+    expect((await call('/api/email', json('PUT', { ...rest, fromName: 'Test' }))).status).toBe(200);
+    const moved = await call('/api/email', json('PUT', { ...rest, host: 'smtp.elsewhere.test' }));
+    expect(moved.status).toBe(400);
+    expect((await call('/api/email', json('PUT', smtp))).status).toBe(200);
+    // A name that would add a header is refused.
+    expect((await call('/api/email', json('PUT', { ...smtp, fromName: 'A\r\nBcc: x@y.test' }))).status).toBe(400);
+  });
+  it('emails an invitation with its link, from the saved sender', async () => {
+    const token = await newInvite(adult);
+    sent.length = 0;
+    const r = await call(
+      `/api/members/${adult.memberId}/invite/email`,
+      json('POST', { token, email: 'ash@example.test' }),
+    );
+    expect(r.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    const { settings, mail } = sent[0]!;
+    expect(settings.password).toBe(smtp.password);
+    expect(mail['to']).toBe('ash@example.test');
+    expect(mail['from']).toEqual({ name: smtp.fromName, address: smtp.fromAddress });
+    expect(mail['subject']).toBe('Olive invited you to Test on Loosely Planned');
+    expect(mail['text']).toContain(`http://localhost:8080/join#${token}`);
+    expect(mail['html']).toContain(`http://localhost:8080/join#${token}`);
+    expect((await run(owner, 'audit.list')).some((l: { event: string }) => l.event === 'member.invite_emailed')).toBe(
+      true,
+    );
+  });
+  it('sends only the newest invitation, and only for the person it is for', async () => {
+    const old = await newInvite(adult);
+    await newInvite(adult);
+    const other = await newInvite(teen);
+    for (const [id, token] of [
+      [adult.memberId, old],
+      [adult.memberId, other],
+      [adult.memberId, 'lpi_madeup'],
+    ] as const) {
+      const r = await call(`/api/members/${id}/invite/email`, json('POST', { token, email: 'ash@example.test' }));
+      expect([r.status, ((await r.json()) as { code: string }).code]).toEqual([400, 'INVITE_INVALID']);
+    }
+  });
+  it('says what to check when the mail server refuses, and never repeats its reply', async () => {
+    const token = await newInvite(adult);
+    fail = Object.assign(new Error('535 5.7.8 <ash@example.test> credentials rejected'), {
+      code: 'EAUTH',
+      responseCode: 535,
+    });
+    try {
+      const r = await call(
+        `/api/members/${adult.memberId}/invite/email`,
+        json('POST', { token, email: 'ash@example.test' }),
+      );
+      const body = (await r.json()) as { code: string; error: string };
+      expect([r.status, body.code]).toEqual([502, 'EMAIL_FAILED']);
+      expect(body.error).toMatch(/username and password/);
+      expect(body.error).not.toContain('ash@example.test');
+    } finally {
+      fail = null;
+    }
+  });
+  it('sends a test email, and is the Owner’s alone', async () => {
+    sent.length = 0;
+    expect((await call('/api/email/test', json('POST', { email: 'olive@example.test' }))).status).toBe(200);
+    expect(sent[0]!.mail['subject']).toBe('Loosely Planned can send email');
+    const { emailInvite } = await import('../auth/service.ts');
+    await expect(emailInvite(adult, teen.memberId, 'lpi_x', 'tam@example.test')).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+  it('escapes names in the HTML', () => {
+    const e = inviteEmail({
+      to: '<b>Ash</b>',
+      from: 'Olive & co',
+      household: 'Test',
+      url: 'https://lp.example.test/join#lpi_x',
+      expires: 'Friday',
+      replacesSignIn: false,
+    });
+    expect(e.html).toContain('&lt;b&gt;Ash&lt;/b&gt;');
+    expect(e.html).toContain('Olive &amp; co');
+    expect(e.html).not.toContain('<b>Ash');
+  });
+  it('removes the settings', async () => {
+    await fresh();
+    expect((await call('/api/email', { method: 'DELETE' })).status).toBe(200);
+    expect(await (await call('/api/email')).json()).toEqual({ configured: false });
   });
 });
 

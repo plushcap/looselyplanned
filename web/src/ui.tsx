@@ -429,6 +429,7 @@ export interface FieldSpec {
     | 'check'
     | 'password'
     | 'tel'
+    | 'email'
     | 'lines'
     | 'file'
     | 'code';
@@ -485,7 +486,7 @@ function FieldInput({ f, value, set }: { f: FieldSpec; value: unknown; set: (v: 
       </fieldset>
     );
   }
-  const type = f.type && ['date', 'time', 'number', 'password', 'tel'].includes(f.type) ? f.type : 'text';
+  const type = f.type && ['date', 'time', 'number', 'password', 'tel', 'email'].includes(f.type) ? f.type : 'text';
   return (
     <div className={`field ${f.half ? 'half' : ''}`}>
       <label htmlFor={id}>{f.label}</label>

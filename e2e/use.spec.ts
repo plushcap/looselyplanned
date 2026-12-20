@@ -71,6 +71,8 @@ test('an adult joins by invitation, needs a second factor, and can’t reach the
   await page.goto('/settings/roles');
   await page.locator('.card', { hasText: 'Sam' }).getByRole('button', { name: 'Invite' }).click();
   const url = await page.getByRole('dialog').locator('.mono').innerText();
+  // Until the Owner sets email up, the dialog says where to.
+  await expect(page.getByRole('dialog').getByRole('link', { name: 'Settings › Email' })).toBeVisible();
   const other = await browser.newContext({
       storageState: { cookies: [], origins: [] },
       baseURL: 'http://localhost:8090',

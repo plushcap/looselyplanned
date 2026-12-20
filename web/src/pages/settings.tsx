@@ -12,6 +12,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
   Minus,
   Plug,
   Plus,
@@ -31,6 +32,7 @@ import {
   Badge,
   Confirm,
   Empty,
+  Form,
   FormDialog,
   Loading,
   Modal,
@@ -43,6 +45,7 @@ import {
   type FieldSpec,
 } from '../ui.tsx';
 import Backups from './backups.tsx';
+import EmailSettings, { useEmailStatus } from './email.tsx';
 import { ClientAccess, ClientSetup, daysLeft, ENDING_DAYS, NewToken } from './mcp-tokens.tsx';
 import { ROLE_NAME } from './family.tsx';
 import { Factors, useSecurity } from './sign-in.tsx';
@@ -103,19 +106,47 @@ function InviteDialog({ member, onClose }: { member: Member; onClose: () => void
       ) : (
         <>
           <p>
-            Send this link to {member.name} yourself. It works once, until {moment(data.expiresAt)}. A new link replaces
-            it.
+            Send this link to {member.name}, by email below or yourself. It works once, until {moment(data.expiresAt)}.
+            A new link replaces it.
           </p>
           <p className="note mono">{data.url}</p>
           <div className="dlg-foot">
-            <button type="button" className="btn primary" onClick={() => copy(data.url)}>
+            <button type="button" className="btn" onClick={() => copy(data.url)}>
               <Copy aria-hidden />
               Copy link
             </button>
           </div>
+          <EmailInvite member={member} url={data.url} />
         </>
       )}
     </Modal>
+  );
+}
+/** Sends the invitation just made by email, when the Owner has set email up. */
+function EmailInvite({ member, url }: { member: Member; url: string }) {
+  const { data: status } = useEmailStatus(),
+    { data: profile } = useAction('family.get', { id: member.id });
+  if (!status || (status.configured && !profile)) return <Loading />;
+  if (!status.configured)
+    return (
+      <p className="muted">
+        To send invitations by email, set it up in <Link to="/settings/email">Settings › Email</Link>.
+      </p>
+    );
+  return (
+    <Form
+      submit="Send by email"
+      initial={{ email: profile?.email ?? '' }}
+      fields={[{ name: 'email', label: 'Email address', type: 'email', required: true, max: 320 }]}
+      onSubmit={async (v) => {
+        const email = String(v['email']).trim();
+        // The token is the link's fragment: only this page has it.
+        await send('POST', `/members/${member.id}/invite/email`, {
+          body: { token: new URL(url).hash.slice(1), email },
+        });
+        toast(`Sent to ${email}`);
+      }}
+    />
   );
 }
 const pinField: FieldSpec = {
@@ -1256,6 +1287,7 @@ const TABS: { id: string; name: string; icon: LucideIcon; owner?: boolean }[] = 
   { id: 'categories', name: 'Task categories', icon: Tag },
   { id: 'notifications', name: 'Notifications', icon: Bell },
   { id: 'account', name: 'Account', icon: User },
+  { id: 'email', name: 'Email', icon: Mail, owner: true },
   { id: 'backups', name: 'Backups', icon: DatabaseBackup, owner: true },
   { id: 'security', name: 'Security log', icon: ScrollText, owner: true },
 ];
@@ -1272,6 +1304,7 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
   else if (at === 'account') page = <Account />;
   else if (at === 'notifications') page = <Notices />;
   else if (at === 'backups') page = <Backups />;
+  else if (at === 'email') page = <EmailSettings />;
   else if (at === 'security') page = <SecurityLog />;
   else if (!s) page = error ? <Problem error={error} /> : <Loading />;
   else page = at === 'mcp' ? <Mcp s={s} /> : at === 'categories' ? <Categories s={s} /> : <Roles s={s} />;

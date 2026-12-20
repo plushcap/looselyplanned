@@ -479,6 +479,7 @@ export interface McpClients {
 export interface MemberProfiles {
   allergies: string | null;
   birthDate: string | null;
+  email: string | null;
   emergencyContact: string | null;
   householdId: Generated<string>;
   legalName: string | null;
