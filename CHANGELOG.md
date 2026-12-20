@@ -10,6 +10,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   websites, social profiles and messaging handles; structured addresses; a job history at organizations, which gives
   the current employer; dated notes and follow-ups; attached documents; and relationships to other contacts, recorded
   once and read from both ends. Contacts can share a household and its mailing address, and duplicates can be merged.
+  A person's name shows as the name they go by, or their first name, and their last name: there is no separate name to
+  type. An organization keeps its one name.
   Important dates gain death, work anniversary and met-on, and a date can be kept without reminders. Contacts made
   before this change are not carried over: the old name, category, phone, email and address fields are gone.
 - The code is formatted with Prettier at 120 columns, and CI checks it. Run `npm run format` before committing.

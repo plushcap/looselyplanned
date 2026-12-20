@@ -107,15 +107,24 @@ export const formatAddress = (a: AddressLines): string =>
 
 // ── Fields ───────────────────────────────────────────────────────────────────────────
 
+/** A person's name as it shows: the name they go by, or their first name, then their last name. */
+export const personName = (p: {
+  firstName?: string | null | undefined;
+  lastName?: string | null | undefined;
+  nickname?: string | null | undefined;
+}) => [p.nickname || p.firstName, p.lastName].filter(Boolean).join(' ').slice(0, 120).trim();
+
 const contactFields = {
-  displayName: name().describe('What shows everywhere, such as "Ana Ruiz" or "Lowcountry Pediatrics".'),
+  displayName: name().describe(
+    'What shows everywhere, such as "Lowcountry Pediatrics". An organization needs one. Leave it out for a person: it is made from the name they go by, or their first name, and their last name.',
+  ),
   kind: z.enum(['person', 'organization']),
   firstName: optionalText(80),
   middleName: optionalText(80),
   lastName: optionalText(80),
   prefix: optionalText(20).describe('Dr., Rev.'),
   suffix: optionalText(20).describe('Jr., III'),
-  nickname: optionalText(80),
+  nickname: optionalText(80).describe('The name they go by, which shows in place of their first name.'),
   tags: z.array(slug(40)).max(20).describe('Keys from contacts.list_tags.'),
   isFavorite: z.boolean(),
   notes: text().describe('What this contact is, written once. A running log goes in contacts.add_note.'),
@@ -677,7 +686,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
-      ...z.strictObject(contactFields).partial().required({ displayName: true }).shape,
+      ...z.strictObject(contactFields).partial().shape,
       key: slug(80).optional().describe('A stable handle such as ana-ruiz. Made from the name when left out.'),
       methods: z
         .array(z.strictObject(methodFields).partial().required({ kind: true, value: true }))
@@ -690,7 +699,10 @@ export const contacts = {
       await assertTags(i.tags);
       await assertHousehold(i.contactHouseholdId);
       await assertMembers([i.memberId]);
-      const row = await insertContact({ ...given(i), displayName: i.displayName }, key);
+      const displayName = i.displayName ?? (i.kind === 'organization' ? '' : personName(i));
+      if (!displayName)
+        throw invalid(i.kind === 'organization' ? 'Give the organization a name.' : 'Give a first or last name.');
+      const row = await insertContact({ ...given(i), displayName }, key);
       for (const m of methods ?? []) await addMethod(row.id, m);
       return row;
     },
@@ -723,8 +735,15 @@ export const contacts = {
       await assertHousehold(i.contactHouseholdId);
       await assertMembers([i.memberId]);
       const set = given(i);
+      // A person's name follows the parts it is made from, unless a name to show is given.
+      const parts = ['firstName', 'lastName', 'nickname'] as const;
+      if ((i.kind ?? c.kind) === 'person' && !i.displayName && parts.some((k) => i[k] !== undefined)) {
+        const made = personName({ ...c, ...set });
+        if (!made) throw invalid('Give a first or last name.');
+        if (made !== c.displayName) set.displayName = made;
+      }
       if (Object.keys(set).length) await db().updateTable('contacts').set(set).where('id', '=', cid).execute();
-      if (i.displayName) await renameFolder({ type: 'contact', id: cid });
+      if (set.displayName) await renameFolder({ type: 'contact', id: cid });
     },
   }),
   'contacts.delete': action({

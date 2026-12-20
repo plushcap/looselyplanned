@@ -54,6 +54,21 @@ describe('a contact', () => {
     // Sharing it meets the shared one's key, which its owner can see.
     await refused(run(adult, 'contacts.update', { id: hidden.id, visibility: 'everyone' }), 409);
   });
+  it('shows a person by the name they go by, or their first name, and their last name', async () => {
+    const p = await run(owner, 'contacts.create', { firstName: 'Margaret', lastName: 'Okafor', prefix: 'Dr.' });
+    expect([p.key, (await run(owner, 'contacts.get', { id: p.id })).displayName]).toEqual([
+      'margaret-okafor',
+      'Margaret Okafor',
+    ]);
+    await run(owner, 'contacts.update', { id: p.id, nickname: 'Peggy' });
+    expect((await run(owner, 'contacts.get', { id: p.id })).displayName).toBe('Peggy Okafor');
+    await run(owner, 'contacts.update', { id: p.id, nickname: null, lastName: 'Okafor-Reed' });
+    expect((await run(owner, 'contacts.get', { id: p.id })).displayName).toBe('Margaret Okafor-Reed');
+    await refused(run(owner, 'contacts.update', { id: p.id, firstName: null, lastName: null }), 400);
+    await refused(run(owner, 'contacts.create', { prefix: 'Dr.' }), 400);
+    await refused(run(owner, 'contacts.create', { kind: 'organization' }), 400);
+    expect((await run(owner, 'contacts.create', { firstName: 'Cher' })).key).toBe('cher');
+  });
   it('keeps every way to reach someone, one primary of each kind, and no duplicates', async () => {
     const c = await run(owner, 'contacts.create', {
       displayName: 'Ana Ruiz',

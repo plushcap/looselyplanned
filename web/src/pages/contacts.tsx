@@ -245,7 +245,7 @@ function ContactForm({
         ['organization', 'An organization'],
       ],
     },
-    { name: 'displayName', label: 'Name, as it shows', required: true, max: 120 },
+    { name: 'displayName', label: 'Name', required: true, max: 120, when: (v) => !person(v) },
     { name: 'prefix', label: 'Prefix', max: 20, half: true, placeholder: 'Dr., Rev.', when: person },
     { name: 'firstName', label: 'First name', max: 80, half: true, when: person },
     { name: 'middleName', label: 'Middle name', max: 80, half: true, when: person },
