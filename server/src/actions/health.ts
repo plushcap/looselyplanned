@@ -594,6 +594,9 @@ const targetFields = {
 };
 export const partial = <T extends z.ZodRawShape>(shape: T) => z.object(shape).partial().shape;
 
+/** The records made at a visit, as against the notes and files on it, which keep their own link to it. */
+const MADE_AT_VISIT = new Set<Record_>(['healthTests', 'healthMedicationCourses', 'healthVisionPrescriptions']);
+
 /** Saves one of a person's records: a new one when no id is given, else only the fields sent. */
 export async function saveRecord(
   ctx: Ctx,
@@ -603,9 +606,19 @@ export async function saveRecord(
 ): Promise<{ id: string }> {
   const set = given(values);
   let vis = i.visibility;
-  // A record is tied only to a visit the writer sees, and shows no wider than it; the key keeps it to the same person's.
-  if (t !== 'healthVisits' && typeof set['visitId'] === 'string') {
-    vis = await privateWith({ visitId: set['visitId'] }, vis);
+  // A record is tied only to a visit the writer sees, and shows no wider than a private one, whether the visit is
+  // given now or was before; the key keeps it to the same person's.
+  let visitId = set['visitId'];
+  if (visitId === undefined && i.id && vis && MADE_AT_VISIT.has(t))
+    visitId = (
+      await db()
+        .selectFrom(t as 'healthTests')
+        .select('visitId')
+        .where('id', '=', i.id)
+        .executeTakeFirst()
+    )?.visitId;
+  if (t !== 'healthVisits' && typeof visitId === 'string') {
+    vis = await privateWith({ visitId }, vis);
     if (vis) set['visibility'] = vis;
   }
   if (i.id) {
@@ -629,6 +642,10 @@ export async function saveRecord(
     .returning('id')
     .executeTakeFirstOrThrow();
 }
+
+/** The visibility of the two that fewer people see. */
+const NARROW: Visibility[] = ['only_me', 'adults', 'person_and_adults', 'everyone'];
+export const narrower = (a: Visibility, b: Visibility): Visibility => (NARROW.indexOf(a) <= NARROW.indexOf(b) ? a : b);
 
 type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
 /** The visibility of the person's record a note or a file hangs on, if it hangs on one. */

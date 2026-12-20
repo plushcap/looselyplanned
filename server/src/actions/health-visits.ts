@@ -18,8 +18,8 @@ import {
   ownRecord,
   partial,
   person,
+  narrower,
   personOf,
-  privateWith,
   providerName,
   recordOf,
   resultsQuery,
@@ -29,6 +29,7 @@ import {
   softDelete,
   targetsOf,
   visibility,
+  type Visibility,
 } from './health.ts';
 import { insertTask } from './tasks.ts';
 
@@ -70,23 +71,31 @@ async function visitOf(visitId: string) {
 
 /**
  * A follow-up day becomes a task to book the visit: private, so only its maker and the person it is for see it, and
- * named without the reason. Moving the day moves the task while it is open. Someone who can't add tasks gets none.
+ * named without the reason. Moving the day moves the open task, or makes a new one when the writer can't reach it;
+ * clearing the day drops it. Someone who can't change tasks gets none.
  */
 async function followUpTask(
   ctx: Ctx,
   v: { id: string; memberId: string; followUpOn: string | null | undefined; taskId: string | null },
 ): Promise<void> {
-  if (!v.followUpOn) return;
-  if (v.taskId) {
-    await db()
+  if (v.followUpOn === undefined) return;
+  if (!(ctx.access.tasks === 'all' || ctx.access.tasks === 'own')) return;
+  if (ctx.agent && !ctx.agent.scopes.includes('tasks:write')) return;
+  // An agent's deletes wait for its person, so clearing the day as one lets go of the task and leaves it be.
+  if (v.taskId && (v.followUpOn || !ctx.agent)) {
+    const moved = await db()
       .updateTable('tasks')
-      .set({ dueOn: v.followUpOn })
+      .set(v.followUpOn ? { dueOn: v.followUpOn } : { deletedAt: sql`now()` })
       .where('id', '=', v.taskId)
       .where('completedAt', 'is', null)
-      .execute();
+      .where('deletedAt', 'is', null)
+      .executeTakeFirst();
+    if (moved.numUpdatedRows > 0n && v.followUpOn) return;
+  }
+  if (!v.followUpOn) {
+    if (v.taskId) await db().updateTable('healthVisits').set({ taskId: null }).where('id', '=', v.id).execute();
     return;
   }
-  if (ctx.access.tasks === 'none' || (ctx.agent && !ctx.agent.scopes.includes('tasks:write'))) return;
   const who = await db()
     .selectFrom('members')
     .select(['name', 'role'])
@@ -134,7 +143,7 @@ const profileOf = (memberId: string) =>
 const careTeamOf = (memberId: string, current = false) =>
   db()
     .selectFrom('healthCareTeam as t')
-    .innerJoin('healthProviders as p', 'p.id', 't.providerId')
+    .innerJoin('healthProviders as p', (j) => j.onRef('p.id', '=', 't.providerId').on('p.deletedAt', 'is', null))
     .leftJoin('contactDirectory as c', 'c.id', 'p.contactId')
     .select([
       't.id',
@@ -278,7 +287,7 @@ export const healthVisits = {
     run: async (ctx, { id: vid, memberId, ...v }) => {
       if (!vid && !v.visitOn) throw invalid('Give the day of the visit.');
       const { id: saved } = await saveRecord(ctx, 'healthVisits', { id: vid, memberId, visibility: v.visibility }, v);
-      if (v.followUpOn) {
+      if (v.followUpOn !== undefined) {
         const { memberId: who, taskId } = await db()
           .selectFrom('healthVisits')
           .select(['memberId', 'taskId'])
@@ -329,12 +338,11 @@ export const healthVisits = {
             .where('deletedAt', 'is', null)
             .execute()
         : [];
-      // An answer shows no wider than the visit, nor than its question.
-      const onVisit = await privateWith({ visitId: v.id }, undefined);
       for (const a of answers) {
         const q = questions.find((x) => x.id === a.questionId);
         if (!q) throw notFound('question');
-        const vis = onVisit ?? q.visibility;
+        // An answer shows no wider than the visit, nor than its question.
+        const vis = narrower(v.visibility, q.visibility as Visibility);
         await saveRecord(
           ctx,
           'healthNotes',
@@ -515,7 +523,9 @@ export const healthVisits = {
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
       const [profile, courses] = await Promise.all([profileOf(memberId), coursesOf(memberId, { kind: 'vaccine' })]);
+      // What was given: a planned dose isn't on the record yet.
       const doses = courses
+        .filter((c) => c.status !== 'planned')
         .map((c) => ({
           id: c.id,
           startedOn: c.startedOn,

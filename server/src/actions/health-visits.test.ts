@@ -61,6 +61,20 @@ describe('a visit', () => {
     expect(asked.find((n: any) => n.id === q).status).toBe('answered');
   });
 
+  it('keeps a doctor’s answer as narrow as the visit it was given at', async () => {
+    const q = (
+      await run(teen, 'health.save_note', { notedOn: '2026-04-02', noteType: 'question_for_doctor', body: 'Braces?' })
+    ).id;
+    const v = (
+      await run(owner, 'health.save_visit', { memberId: teen.memberId, visitOn: '2026-04-12', visibility: 'adults' })
+    ).id;
+    await run(owner, 'health.complete_visit', { id: v, answers: [{ questionId: q, answer: 'Next year.' }] });
+    const [answer] = (await run(owner, 'health.get_visit', { id: v })).noteList;
+    const notes = await run(owner, 'health.list_notes', { memberId: teen.memberId });
+    expect(notes.find((n: any) => n.id === answer.id).visibility).toBe('adults');
+    expect((await run(teen, 'health.list_notes', {})).map((n: any) => n.id)).not.toContain(answer.id);
+  });
+
   it('is on the calendar for whoever sees it, and not for anyone else', async () => {
     const v = (await run(adult, 'health.save_visit', { visitOn: '2026-05-02', kind: 'dental', providerId: dentist }))
       .id;
@@ -90,6 +104,20 @@ describe('a visit', () => {
     const t = (await run(owner, 'health.get_visit', { id: kids })).task;
     expect(t.title).toBe('Book a follow-up visit for Kit');
     expect((await run(owner, 'tasks.get', { id: t.id })).assignee.id).toBe(owner.memberId);
+    // Another adult, who can't see that task, gets one of their own when they move the day.
+    await run(adult, 'health.save_visit', { id: kids, followUpOn: '2027-01-02' });
+    const mine = (await run(adult, 'health.get_visit', { id: kids })).task;
+    expect(mine).toMatchObject({ dueOn: '2027-01-02', title: 'Book a follow-up visit for Kit' });
+    expect(mine.id).not.toBe(t.id);
+    // Clearing the day drops the open task.
+    await run(adult, 'health.save_visit', { id: kids, followUpOn: null });
+    expect((await run(adult, 'health.get_visit', { id: kids })).task).toBeNull();
+    await refused(run(adult, 'tasks.get', { id: mine.id }), 404);
+    // Someone who only reads tasks still completes the visit, with no task.
+    const viewer = { ...adult, access: { ...adult.access, tasks: 'view' } } as Ctx;
+    const w = (await run(adult, 'health.save_visit', { visitOn: '2026-06-03' })).id;
+    await run(viewer, 'health.complete_visit', { id: w, followUpOn: '2026-11-03' });
+    expect(await run(adult, 'health.get_visit', { id: w })).toMatchObject({ status: 'done', task: null });
   });
 
   it('keeps a Teen to their own, an agent to its person’s, and Only me to the person', async () => {
@@ -119,6 +147,9 @@ describe('a visit', () => {
       })
     ).id;
     await run(adult, 'health.save_visit', { id: v, visibility: 'only_me' });
+    await expect(run(adult, 'health.save_test', { id: draw, visibility: 'everyone' })).rejects.toMatchObject({
+      status: 400,
+    });
     expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((x: any) => x.id)).not.toContain(
       n,
     );
@@ -165,6 +196,12 @@ describe('the care team and the reports', () => {
     const summary = await run(owner, 'health.report_summary', { memberId: kid.memberId });
     expect(summary.careTeam).toHaveLength(2);
     await refused(run(teen, 'health.emergency_card', { memberId: kid.memberId }));
+    // A deleted provider is off the team and the card at once.
+    await run(owner, 'health.delete_provider', { id: doctor });
+    expect((await run(owner, 'health.list_care_team', { memberId: kid.memberId })).map((t: any) => t.provider)).toEqual(
+      ['Bright Smiles'],
+    );
+    expect((await run(owner, 'health.emergency_card', { memberId: kid.memberId })).doctor).toBeNull();
   });
 
   it('keeps every vaccine with its date', async () => {
@@ -177,6 +214,12 @@ describe('the care team and the reports', () => {
         endedOn: on,
         status: 'completed',
       });
+    await run(owner, 'health.save_course', {
+      memberId: kid.memberId,
+      medicationId: mmr,
+      startedOn: '2030-05-01',
+      status: 'planned',
+    });
     const r = await run(owner, 'health.vaccine_record', { memberId: kid.memberId });
     expect(r.doses.map((d: any) => [d.vaccine, d.startedOn])).toEqual([
       ['MMR', '2021-05-01'],
