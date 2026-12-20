@@ -5,6 +5,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Invitations can be sent by email. The Owner enters an SMTP server in the new Settings › Email (host, port, username,
+  password, and the sender's address and name) and can send a test email from there. The invite dialog then has an
+  email address field, filled in from the person's profile, and **Send by email**; copying the link still works. Mail
+  goes over TLS only: port 465, or STARTTLS on any other. A person's profile gains an email address.
 - MCP clients can connect with a token, for a server on a home network that hosted connectors can't reach. In Settings ›
   MCP connections, **Create a token** names the client and your agent, chooses what it may see and change, and how long
   it lasts (30 days, 90 days or a year). The token is shown once, with what to paste into Claude Code, Claude Desktop, a

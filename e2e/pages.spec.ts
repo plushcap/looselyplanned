@@ -22,6 +22,7 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['categories', '/settings/categories'],
   ['notifications', '/settings/notifications'],
   ['account', '/settings/account'],
+  ['email', '/settings/email'],
   ['backups', '/settings/backups'],
   ['security', '/settings/security'],
   ['search', '/search?q=lake'],

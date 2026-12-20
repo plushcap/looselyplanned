@@ -24,6 +24,7 @@ import { audit } from '../services/audit.ts';
 import * as oauth from '../mcp/oauth.ts';
 import { bearer, mcpHandler, metadataRouter } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
+import * as mail from '../services/email.ts';
 import { loadPhoto } from '../services/files.ts';
 import { pushPublicKey } from '../services/jobs.ts';
 
@@ -100,6 +101,27 @@ const password = z.string().min(1).max(256),
   code = z.string().max(40).optional();
 const passkeyAnswer = z.object({ challengeId: z.uuid(), response: z.looseObject({ id: z.string().max(2000) }) });
 const name = (max: number) => z.string().trim().min(1).max(max);
+const email = z.email().max(320);
+const smtpSettings = z.strictObject({
+  // A host name (Docker service names may have underscores) or an IP address.
+  host: z
+    .string()
+    .trim()
+    .min(1)
+    .max(253)
+    .regex(/^([A-Za-z0-9._-]+|\[?[0-9A-Fa-f:.]+\]?)$/, 'Use a host name or an IP address.'),
+  port: z.number().int().min(1).max(65535),
+  username: z.string().trim().max(320),
+  password: z.string().max(1024).optional(),
+  fromAddress: email,
+  // The sender's name: one line, no control characters, which could add headers.
+  fromName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .regex(/^[^\p{Cc}]*$/u, 'Use plain text on one line.'),
+});
 
 export function createApp(): express.Express {
   const app = express();
@@ -409,6 +431,15 @@ export function createApp(): express.Express {
     ),
   );
   api.post(
+    '/members/:id/invite/email',
+    recent,
+    small,
+    ok((r) => {
+      const b = parse(z.strictObject({ token: z.string().max(200), email }), r.body);
+      return auth.emailInvite(ctxOf(r), parse(z.uuid(), r.params['id']), b.token, b.email);
+    }),
+  );
+  api.post(
     '/members/:id/pin',
     recent,
     small,
@@ -665,6 +696,31 @@ export function createApp(): express.Express {
     ok((r) => backups.deleteBackup(ctxOf(r), String(r.params['file']))),
   );
   api.use('/backups', b);
+
+  // ── Email: the Owner's settings, and a test ──────────────────────────────────────────
+  const m = express.Router();
+  m.use(ownerOnly);
+  m.get(
+    '/',
+    ok((r) => mail.emailStatus(ctxOf(r).householdId)),
+  );
+  m.put(
+    '/',
+    recent,
+    small,
+    ok((r) => mail.saveEmailSettings(ctxOf(r), parse(smtpSettings, r.body))),
+  );
+  m.delete(
+    '/',
+    recent,
+    ok((r) => mail.removeEmailSettings(ctxOf(r))),
+  );
+  m.post(
+    '/test',
+    small,
+    ok((r) => mail.sendTestEmail(ctxOf(r), parse(z.strictObject({ email }), r.body).email)),
+  );
+  api.use('/email', m);
   api.use(() => {
     throw new AppError(404, 'NOT_FOUND', 'There is nothing here.');
   });
