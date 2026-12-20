@@ -718,6 +718,7 @@ export interface HealthResults {
   canonicalUnit: string | null;
   comparator: string | null;
   createdAt: Generated<Timestamp>;
+  externalId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   inLabRange: boolean | null;

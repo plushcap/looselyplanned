@@ -236,6 +236,7 @@ const resultColumns = [
   'r.method',
   'r.resultStatus',
   'r.notes',
+  'r.externalId',
   't.collectedOn',
   'b.key as biomarkerKey',
   'b.name as biomarkerName',
@@ -278,6 +279,7 @@ export const shapeResult = (r: ResultRow, targets: Target[]) => ({
   method: r.method,
   resultStatus: r.resultStatus,
   notes: r.notes,
+  externalId: r.externalId,
   decimalPlaces: r.decimalPlaces,
   ...judged(
     r,
@@ -500,7 +502,7 @@ const testFields = {
   notes,
   visibility: visibility.optional(),
 };
-const resultFields = {
+export const resultFields = {
   biomarkerId: id,
   panel: opt(200),
   value: optNum,
