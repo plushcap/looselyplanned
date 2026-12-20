@@ -24,7 +24,7 @@ import { action, asksToShare, byId, date, given, id, like, name, page, text } fr
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
-import { db, onRollback, today } from '../db/db.ts';
+import { db, elevate, onRollback, today } from '../db/db.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
 import { slugify } from './contacts.ts';
 
@@ -634,19 +634,23 @@ async function keepHangersPrivate(t: Record_, rid: string): Promise<void> {
           ? 'visionPrescriptionId'
           : null;
   if (!column) return;
-  await db().updateTable('healthDocuments').set({ visibility: 'only_me' }).where(column, '=', rid).execute();
-  await db()
-    .updateTable('healthNotes')
-    .set({ visibility: 'only_me' })
-    .where((eb) =>
-      eb.or([
-        eb(column, '=', rid),
-        ...(column === 'testId'
-          ? [eb('resultId', 'in', eb.selectFrom('healthResults').select('id').where('testId', '=', rid))]
-          : []),
-      ]),
-    )
-    .execute();
+  // Every note and file on it, the ones an adult added that the person can't see included: the person has just
+  // changed the record, so it is theirs to make private, and nothing read here is returned.
+  await elevate('system', async () => {
+    await db().updateTable('healthDocuments').set({ visibility: 'only_me' }).where(column, '=', rid).execute();
+    await db()
+      .updateTable('healthNotes')
+      .set({ visibility: 'only_me' })
+      .where((eb) =>
+        eb.or([
+          eb(column, '=', rid),
+          ...(column === 'testId'
+            ? [eb('resultId', 'in', eb.selectFrom('healthResults').select('id').where('testId', '=', rid))]
+            : []),
+        ]),
+      )
+      .execute();
+  });
 }
 /** A note's or a file's record, the one it is given or else the one it has. */
 async function storedTargets(t: 'healthNotes' | 'healthDocuments', rid: string): Promise<Targets> {
@@ -893,6 +897,10 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
+    ownOnly: async (ctx, i) => {
+      const r = await db().selectFrom('healthResults').select('memberId').where('id', '=', i.id).executeTakeFirst();
+      return r?.memberId === ctx.memberId;
+    },
     run: async (_ctx, i) => {
       if (!(await db().deleteFrom('healthResults').where('id', '=', i.id).returning('id').executeTakeFirst()))
         throw notFound('result');
@@ -1481,7 +1489,12 @@ export const health = {
       if (startsOn <= c.startedOn) throw invalid('The new dose starts after the course did.');
       await db()
         .updateTable('healthMedicationCourses')
-        .set({ endedOn: addDays(startsOn, -1), status: 'superseded', stopReason: 'Dose changed' })
+        .set({
+          endedOn: addDays(startsOn, -1),
+          // Only a dose being taken is superseded: a paused or planned one stays as it was, so it never counts as taken.
+          status: c.status === 'active' ? 'superseded' : c.status,
+          stopReason: 'Dose changed',
+        })
         .where('id', '=', cid)
         .execute();
       const { id: _i, createdAt: _c, updatedAt: _u, createdBy: _b, deletedAt: _d, ...rest } = c;

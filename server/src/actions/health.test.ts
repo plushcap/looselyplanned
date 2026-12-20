@@ -200,6 +200,32 @@ describe('who sees what', () => {
     expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
       onIt,
     );
+    // Even the notes and files an adult added, which the person can't see.
+    const teenDraw = (await run(teen, 'health.save_test', { collectedOn: '2026-03-08' })).id;
+    const adultsNote = (
+      await run(owner, 'health.save_note', {
+        memberId: teen.memberId,
+        notedOn: '2026-03-08',
+        body: 'For the adults',
+        testId: teenDraw,
+        visibility: 'adults',
+      })
+    ).id;
+    const adultsFile = (
+      await run(owner, 'health.upload_document', {
+        memberId: teen.memberId,
+        name: 'r.pdf',
+        documentType: 'lab_report',
+        testId: teenDraw,
+        visibility: 'adults',
+        contentBase64: PDF,
+      })
+    ).id;
+    await run(teen, 'health.save_test', { id: teenDraw, visibility: 'only_me' });
+    expect((await run(owner, 'health.list_notes', { memberId: teen.memberId })).map((n: any) => n.id)).not.toContain(
+      adultsNote,
+    );
+    await refused(run(owner, 'health.download_document', { id: adultsFile }), 404);
   });
   it('lets a Teen change only the providers they added, and delete none', async () => {
     const family = (await run(owner, 'health.save_provider', { name: 'Family Practice', kind: 'clinic' })).id;
@@ -255,6 +281,18 @@ describe('medications', () => {
       await run(owner, 'health.save_course', { medicationId: med, startedOn: '2025-01-01', status: 'stopped' })
     ).id;
     await refused(run(owner, 'health.change_dose', { id: stopped, startsOn: '2025-02-01', dailyDose: 3 }), 400);
+    // A paused course stays paused, so it never shows as taken.
+    const paused = (
+      await run(owner, 'health.save_course', {
+        medicationId: med,
+        startedOn: addDays(today, -30),
+        status: 'paused',
+        dailyDose: 10,
+      })
+    ).id;
+    await run(owner, 'health.change_dose', { id: paused, startsOn: addDays(today, 7), dailyDose: 20 });
+    const now = (await run(owner, 'health.summary')).courses.filter((x: any) => x.medicationId === med);
+    expect(now.map((x: any) => x.dailyDose)).toEqual([1]);
   });
 });
 

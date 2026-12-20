@@ -215,10 +215,10 @@ const withStamps = Object.fromEntries(
   Object.entries(EXPORT).map(([t, rows]) => [t, rows.map((r) => ({ ...stamp, ...r }))]),
 );
 
-let owner: Ctx, dir: string;
+let owner: Ctx, sam: Ctx, dir: string;
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  await addMember(owner, 'Sam', 'adult');
+  sam = await addMember(owner, 'Sam', 'adult');
   dir = await mkdtemp(join(tmpdir(), 'coralbase-'));
   for (const [t, rows] of Object.entries(withStamps))
     // Half the tables as the export tool answers, half as the bare list.
@@ -281,6 +281,17 @@ describe('importing from Coralbase', () => {
     expect(r.added).toEqual({});
     expect(r.contactsMade).toBe(0);
     expect(r.kept['healthResults']).toBe(1);
+  });
+  it('adds nothing twice when what it brought is hidden from whoever runs it again', async () => {
+    await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db().updateTable('healthTests').set({ visibility: 'only_me' }).where('id', '=', u(50)).execute(),
+    );
+    const r = await importAs(sam);
+    expect(r.added).toEqual({});
+    expect(r.kept['healthResults']).toBe(1);
+    await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db().updateTable('healthTests').set({ visibility: 'person_and_adults' }).where('id', '=', u(50)).execute(),
+    );
   });
   it('refuses a person the mapping names who isn’t here, and keeps nothing', async () => {
     await writeFile(join(dir, 'mapping.json'), JSON.stringify({ people: { pat: 'Olive', sam: 'Nobody' } }));

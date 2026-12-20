@@ -13,7 +13,7 @@ import { registry } from '../actions/registry.ts';
 import { insertHealthFile } from '../actions/health.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
-import { db } from '../db/db.ts';
+import { db, elevate } from '../db/db.ts';
 import { sniff } from './files.ts';
 
 type Row = Record<string, unknown>;
@@ -273,6 +273,23 @@ export async function importCoralbaseHealth(
 
   // Catalogues, then each person's records, in the order their references need.
   const testsById = new Map(data.health_test.map((x) => [x['id'] as string, x]));
+  // A record made private since the last import is hidden from whoever runs it, so whether a row is already here
+  // is asked across the household: only yes or no comes back.
+  const already = (t: (typeof TARGET)[keyof typeof TARGET] | 'healthDocuments', rid: string) =>
+    elevate('system', async () => !!(await db().selectFrom(t).select('id').where('id', '=', rid).executeTakeFirst()));
+  // What hangs on a private record is private too, as it is when a person adds it.
+  const privateIds = new Set(
+    [...data.health_test, ...data.health_medication_course, ...data.health_vision_prescription]
+      .filter((r) => r['visibility'] === 'only_me')
+      .map((r) => r['id'] as string),
+  );
+  for (const r of data.health_result) if (privateIds.has(r['test'] as string)) privateIds.add(r['id'] as string);
+  const keepPrivate = (values: Row): Row =>
+    ['testId', 'resultId', 'medicationCourseId', 'visionPrescriptionId'].some((k) =>
+      privateIds.has(values[k] as string),
+    )
+      ? { ...values, visibility: 'only_me' }
+      : values;
   for (const t of Object.keys(TARGET) as (keyof typeof TARGET)[]) {
     for (const row of data[t]) {
       const values = columns(row, RENAME[t] ?? {}, people);
@@ -284,9 +301,13 @@ export async function importCoralbaseHealth(
         if (test && test['collection_date'] !== row['collection_date'])
           report.problems.push(`Result ${row['id'] as string} is dated apart from its draw: the draw's date is kept.`);
       }
+      if (await already(TARGET[t], row['id'] as string)) {
+        count(TARGET[t], false);
+        continue;
+      }
       const added = await db()
         .insertInto(TARGET[t])
-        .values(values as never)
+        .values((t === 'health_note' ? keepPrivate(values) : values) as never)
         .onConflict((oc) => oc.column('id').doNothing())
         .returning('id')
         .executeTakeFirst();
@@ -296,13 +317,7 @@ export async function importCoralbaseHealth(
 
   // Documents, with their files sealed as any other.
   for (const row of data.health_document) {
-    if (
-      await db()
-        .selectFrom('healthDocuments')
-        .select('id')
-        .where('id', '=', row['id'] as string)
-        .executeTakeFirst()
-    ) {
+    if (await already('healthDocuments', row['id'] as string)) {
       count('healthDocuments', false);
       continue;
     }
@@ -316,7 +331,7 @@ export async function importCoralbaseHealth(
       (row['source_document'] as string | null) ??
       `${(row['title'] as string | null) ?? 'Document'}${sniff(plain) === 'application/pdf' ? '.pdf' : ''}`;
     await insertHealthFile(
-      { ...columns(row, RENAME.health_document!, people), name: name.slice(0, 200) },
+      keepPrivate({ ...columns(row, RENAME.health_document!, people), name: name.slice(0, 200) }),
       plain,
       row['id'] as string,
     );
