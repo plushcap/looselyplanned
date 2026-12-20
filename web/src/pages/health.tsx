@@ -31,6 +31,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
+import { Daily } from './health-daily.tsx';
 import { CareTeam, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
@@ -72,6 +73,7 @@ const STATUS: Record<ResultStatus, { name: string; tint: Tint }> = {
 };
 const TABS = [
   ['', 'Overview'],
+  ['daily', 'Daily'],
   ['visits', 'Visits'],
   ['results', 'Results'],
   ['medications', 'Medications'],
@@ -158,6 +160,7 @@ export default function Health() {
         ))}
       </nav>
       {tab === '' && <Overview memberId={memberId} link={link} can={can} />}
+      {tab === 'daily' && <Daily memberId={memberId} />}
       {tab === 'results' &&
         (id ? <Marker memberId={memberId} id={id} can={can} /> : <Results memberId={memberId} can={can} link={link} />)}
       {tab === 'draws' && id && <Draw id={id} can={can} />}

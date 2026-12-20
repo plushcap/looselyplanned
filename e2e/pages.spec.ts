@@ -18,6 +18,7 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['documents', '/documents'],
   ['family', '/family'],
   ['health', '/wellness'],
+  ['health-daily', '/wellness/daily'],
   ['health-results', '/wellness/results'],
   ['health-marker', '/wellness/results/ldl-c'],
   ['health-draw', `/wellness/draws/${ids['draw']}`],
@@ -39,6 +40,7 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['account', '/settings/account'],
   ['email', '/settings/email'],
   ['backups', '/settings/backups'],
+  ['whoop', '/settings/whoop'],
   ['security', '/settings/security'],
   ['search', '/search?q=lake'],
 ];

@@ -1,6 +1,7 @@
 import type { Action } from '../core/action.ts';
 import { documents, family } from './library.ts';
 import { health } from './health.ts';
+import { healthDaily } from './health-daily.ts';
 import { healthVisits } from './health-visits.ts';
 import { overview } from './overview.ts';
 import { projects, trips } from './plans.ts';
@@ -21,6 +22,7 @@ export const actions = {
   ...family,
   ...health,
   ...healthVisits,
+  ...healthDaily,
   ...settings,
 };
 export type Actions = typeof actions;

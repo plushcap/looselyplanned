@@ -20,6 +20,7 @@ import {
   Tag,
   User,
   Users,
+  Watch,
   type LucideIcon,
 } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
@@ -46,6 +47,7 @@ import {
 } from '../ui.tsx';
 import Backups from './backups.tsx';
 import EmailSettings, { useEmailStatus } from './email.tsx';
+import WhoopSettings from './whoop-settings.tsx';
 import { ClientAccess, ClientSetup, daysLeft, ENDING_DAYS, NewToken } from './mcp-tokens.tsx';
 import { ROLE_NAME } from './family.tsx';
 import { Factors, useSecurity } from './sign-in.tsx';
@@ -1291,6 +1293,7 @@ const TABS: { id: string; name: string; icon: LucideIcon; owner?: boolean }[] = 
   { id: 'account', name: 'Account', icon: User },
   { id: 'email', name: 'Email', icon: Mail, owner: true },
   { id: 'backups', name: 'Backups', icon: DatabaseBackup, owner: true },
+  { id: 'whoop', name: 'Whoop', icon: Watch, owner: true },
   { id: 'security', name: 'Security log', icon: ScrollText, owner: true },
 ];
 export default function SettingsPage({ notices }: { notices?: boolean }) {
@@ -1307,6 +1310,7 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
   else if (at === 'notifications') page = <Notices />;
   else if (at === 'backups') page = <Backups />;
   else if (at === 'email') page = <EmailSettings />;
+  else if (at === 'whoop') page = <WhoopSettings />;
   else if (at === 'security') page = <SecurityLog />;
   else if (!s) page = error ? <Problem error={error} /> : <Loading />;
   else page = at === 'mcp' ? <Mcp s={s} /> : at === 'categories' ? <Categories s={s} /> : <Roles s={s} />;
