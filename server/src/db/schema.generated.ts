@@ -466,10 +466,12 @@ export interface McpClients {
   agentId: string;
   clientName: string;
   createdAt: Generated<Timestamp>;
+  expiresAt: Timestamp | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  kind: Generated<string>;
   lastUsedAt: Timestamp | null;
-  oauthClientId: string;
+  oauthClientId: string | null;
   revokedAt: Timestamp | null;
   scopes: Generated<string[]>;
 }

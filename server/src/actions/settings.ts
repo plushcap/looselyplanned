@@ -5,9 +5,11 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, asksToShare, byId, given, id, name, page, timeZone } from '../core/action.ts';
 import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
-import { seal } from '../core/crypto.ts';
-import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
-import { endAccess } from '../auth/service.ts';
+import { hashToken, newToken, seal } from '../core/crypto.ts';
+import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
+import { endAccess, recentlyReauthenticated } from '../auth/service.ts';
+import { mcpUrl } from '../core/config.ts';
+import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
 
@@ -54,6 +56,25 @@ const getAgentFor = async (ctx: Ctx, memberId: string) => {
   if (m.role === 'kid') throw invalid('Kids can’t have an agent.');
   return m;
 };
+
+const tokenScopes = z
+  .array(z.enum(SCOPES as [string, ...string[]]))
+  .min(1, 'Choose at least one thing this client may reach.')
+  .max(SCOPES.length);
+/** How far a set of scopes reaches into one area: 0 not at all, 1 to read, 2 to change. */
+const reach = (scopes: readonly string[], area: string): number =>
+  scopes.includes(`${area}:write`) ? 2 : scopes.includes(`${area}:read`) ? 1 : 0;
+/** Areas a person may hand their agent: one they can't see, or change, is refused rather than quietly dropped. */
+function grantable(ctx: Ctx, asked: readonly string[]): string[] {
+  for (const s of asked) {
+    const [area, verb] = s.split(':') as [(typeof SCOPE_AREAS)[number], string];
+    if (ctx.access[area] === 'none' || (verb === 'write' && ctx.access[area] === 'view'))
+      throw invalid(
+        `Your role can’t ${verb === 'write' ? 'change' : 'see'} ${area.replaceAll('_', ' ')}, so your agent can’t either.`,
+      );
+  }
+  return [...new Set(asked)];
+}
 
 /** The browsers' own push services. The server sends to these only, never to an address someone makes up. */
 const PUSH_HOSTS =
@@ -493,14 +514,17 @@ export const settings = {
         .select([
           'c.id',
           'c.clientName',
+          'c.kind',
           'c.scopes',
           'c.createdAt',
           'c.lastUsedAt',
+          'c.expiresAt',
           'a.name as agentName',
           'm.name as memberName',
           'm.id as memberId',
         ])
         .where('c.revokedAt', 'is', null)
+        .where((eb) => eb.or([eb('c.expiresAt', 'is', null), eb('c.expiresAt', '>', new Date())]))
         .orderBy('c.createdAt')
         .execute(),
   }),
@@ -522,6 +546,87 @@ export const settings = {
       )
         throw notFound('connection');
       await audit('client.disconnected', ctx, { clientId: i.id });
+    },
+  }),
+  'agents.create_token': action({
+    summary: 'Make a token for an MCP client that can’t sign in with OAuth. It is shown once',
+    area: null,
+    effect: 'write',
+    mcp: 'app_only',
+    reauth: true,
+    input: z.strictObject({
+      clientName: name(60),
+      agentName: name(40),
+      scopes: tokenScopes,
+      days: z.union([z.literal(30), z.literal(90), z.literal(365)]),
+    }),
+    run: async (ctx, i) => {
+      if (ctx.role === 'kid' || ctx.access.agent === 'none') throw forbidden('Your role can’t have an agent.');
+      const scopes = grantable(ctx, i.scopes);
+      // Upserted as the person, so the policy that lets them name only their own agent decides.
+      const agent = await db()
+        .insertInto('agents')
+        .values({ memberId: ctx.memberId, name: i.agentName })
+        .onConflict((oc) => oc.column('memberId').doUpdateSet({ name: i.agentName }))
+        .returning(['id', 'enabled'])
+        .executeTakeFirstOrThrow();
+      if (!agent.enabled) throw conflict('Your agent is turned off. Turn it on in Roles and agents first.');
+      const token = newToken('lppat'),
+        expiresAt = new Date(Date.now() + i.days * 86_400_000);
+      // Connections and tokens are credential tables: only the auth scope writes them.
+      const id = await elevate('auth', async () => {
+        const c = await db()
+          .insertInto('mcpClients')
+          .values({
+            householdId: ctx.householdId,
+            agentId: agent.id,
+            kind: 'token',
+            clientName: i.clientName,
+            scopes,
+            expiresAt,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await db()
+          .insertInto('oauthTokens')
+          .values({ mcpClientId: c.id, kind: 'personal', tokenHash: hashToken(token), resource: mcpUrl(), expiresAt })
+          .execute();
+        return c.id;
+      });
+      await audit('client.token_created', ctx, { clientId: id, scopes, days: i.days });
+      return { id, token, expiresAt };
+    },
+  }),
+  'agents.set_client_access': action({
+    summary: 'Change what one connected client may reach',
+    area: null,
+    effect: 'write',
+    mcp: 'app_only',
+    input: z.strictObject({ id, scopes: tokenScopes }),
+    run: async (ctx, i) => {
+      // The policy lets only the client's own person, or whoever runs settings, see and change it.
+      const c = await db()
+        .selectFrom('mcpClients as c')
+        .innerJoin('agents as a', 'a.id', 'c.agentId')
+        .select(['c.scopes', 'a.memberId'])
+        .where('c.id', '=', i.id)
+        .where('c.revokedAt', 'is', null)
+        .where((eb) => eb.or([eb('c.expiresAt', 'is', null), eb('c.expiresAt', '>', new Date())]))
+        // Held until the write, so two changes at once can't judge "more or less" against a value already gone.
+        .forUpdate('c')
+        .executeTakeFirst();
+      if (!c) throw notFound('connection');
+      const scopes = [...new Set(i.scopes)],
+        widens = SCOPE_AREAS.some((a) => reach(scopes, a) > reach(c.scopes, a));
+      if (widens) {
+        // Only the person gives their agent more, and only having just proved it is them. Less applies at once.
+        if (c.memberId !== ctx.memberId) throw forbidden('Only the agent’s own person can give it more.');
+        if (!recentlyReauthenticated(ctx)) throw reauthRequired();
+        grantable(ctx, scopes);
+      }
+      await db().updateTable('mcpClients').set({ scopes }).where('id', '=', i.id).execute();
+      await audit('client.access_changed', ctx, { clientId: i.id, scopes, widened: widens });
+      return { id: i.id, scopes };
     },
   }),
   'agents.activity': action({

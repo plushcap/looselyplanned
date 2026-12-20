@@ -40,7 +40,11 @@ in their own short-lived container, and backups in a worker that answers only th
 in the app can't replace the database or change the schema by itself: that takes a person at the server. It can still ask
 for a backup, as the Owner can, which is why adding a backup key needs a fresh sign-in.
 
-**Agents.** OAuth 2.1 with PKCE, one connection for each client, limited to the areas a person ticks. An agent never
+**Agents.** OAuth 2.1 with PKCE, or a token a person makes in Settings for a client that can't use OAuth (a server on a
+home network). Either way it is one connection for each client, limited to the areas a person ticks. A token is shown
+once, kept only as a keyed hash, and ends after 30, 90 or 365 days, or when it is disconnected, its person's password
+changes or they leave. Anyone who can see a connection can narrow it at once; only its own person can widen it, after
+confirming it is them, and the client follows either change on its next call. A token is never a refresh token. An agent never
 sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.
 Deletes and sharing something private wait for a person's approval, unless the Owner turns that off. What agents do is recorded for 90 days.
 

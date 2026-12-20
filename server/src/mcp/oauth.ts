@@ -302,7 +302,8 @@ export const clientOfToken = (token: string): Promise<{ clientId: string; expire
       .innerJoin('mcpClients as c', 'c.id', 't.mcpClientId')
       .select(['t.mcpClientId', 't.expiresAt', 'c.lastUsedAt'])
       .where('t.tokenHash', '=', hashToken(token))
-      .where('t.kind', '=', 'access')
+      // An OAuth access token, or a token a person made in Settings: never a refresh token.
+      .where('t.kind', 'in', ['access', 'personal'])
       .where('t.expiresAt', '>', new Date())
       .where('t.resource', '=', mcpUrl())
       .where('c.revokedAt', 'is', null)

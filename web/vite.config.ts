@@ -21,11 +21,11 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     // The pages are tested in a real browser, by e2e/.
     coverage: {
-      include: ['src/lib/format.ts'],
+      include: ['src/lib/format.ts', 'src/lib/mcp-setup.ts'],
       exclude: ['src/**/*.test.ts'],
       reporter: ['text-summary', 'json-summary', 'lcov'],
       reportOnFailure: true,
-      thresholds: { statements: 62, branches: 45, functions: 47, lines: 74 },
+      thresholds: { statements: 71, branches: 52, functions: 62, lines: 81 },
     },
   },
 });
