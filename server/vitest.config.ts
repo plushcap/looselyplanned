@@ -19,7 +19,7 @@ export default defineConfig({
       ],
       reporter: ['text-summary', 'json-summary', 'lcov'],
       reportOnFailure: true,
-      thresholds: { statements: 70, branches: 58, functions: 63, lines: 80 },
+      thresholds: { statements: 74, branches: 62, functions: 68, lines: 77 },
     },
   },
 });

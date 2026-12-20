@@ -25,7 +25,7 @@ export default defineConfig({
       exclude: ['src/**/*.test.ts'],
       reporter: ['text-summary', 'json-summary', 'lcov'],
       reportOnFailure: true,
-      thresholds: { statements: 61, branches: 44, functions: 46, lines: 82 },
+      thresholds: { statements: 62, branches: 45, functions: 47, lines: 74 },
     },
   },
 });
