@@ -127,7 +127,7 @@ export default function Health() {
     [params] = useSearchParams(),
     can = me.access.health === 'all' || (me.access.health === 'own' && memberId === me.member.id);
   const person = people.find((p) => p.id === memberId);
-  const link = (t: string) => `/health${t ? `/${t}` : ''}${params.get('p') ? `?p=${params.get('p')}` : ''}`;
+  const link = (t: string) => `/wellness${t ? `/${t}` : ''}${params.get('p') ? `?p=${params.get('p')}` : ''}`;
   return (
     <div className="stack lg">
       <PageHead title="Health" sub={person && memberId !== me.member.id ? `${person.name}’s records` : 'Your records'}>
@@ -563,7 +563,7 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
     <div className="stack lg">
       <div className="page-head">
         <div>
-          <Link className="back" to={`/health/results?p=${memberId}`}>
+          <Link className="back" to={`/wellness/results?p=${memberId}`}>
             Results
           </Link>
           <h2 className="big-h2">{b.name}</h2>
@@ -759,7 +759,7 @@ function Draw({ id, can }: { id: string; can: boolean }) {
     <div className="stack lg">
       <div className="page-head">
         <div>
-          <Link className="back" to={`/health/results?p=${t.memberId}`}>
+          <Link className="back" to={`/wellness/results?p=${t.memberId}`}>
             Results
           </Link>
           <h2 className="big-h2">{t.name ?? 'Lab draw'}</h2>
@@ -817,7 +817,7 @@ function Draw({ id, can }: { id: string; can: boolean }) {
                 {rs.map((r) => (
                   <tr key={r.id}>
                     <td className="lead">
-                      <Link className="title" to={`/health/results/${r.biomarkerKey}?p=${t.memberId}`}>
+                      <Link className="title" to={`/wellness/results/${r.biomarkerKey}?p=${t.memberId}`}>
                         {r.biomarkerName}
                       </Link>
                       {r.notes && <span className="meta">{r.notes}</span>}
@@ -877,7 +877,7 @@ function Draw({ id, can }: { id: string; can: boolean }) {
           onClose={() => setOpen(null)}
           onConfirm={async () => {
             await act('health.delete_test', { id });
-            void nav(`/health/results?p=${t.memberId}`);
+            void nav(`/wellness/results?p=${t.memberId}`);
           }}
         >
           Its {plural(t.results.length, 'result')} go with it.
@@ -942,7 +942,7 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
   const now = data.courses.filter((c) => c.status === 'active' && (!c.endedOn || c.endedOn >= data.today)),
     past = data.courses.filter((c) => !now.includes(c));
   const row = (c: Course) => (
-    <div key={c.id}>
+    <div key={c.id} className="med">
       <Tile icon={Pill} tint={now.includes(c) ? 'plum' : 'quiet'} />
       <span className="grow">
         <span className="title">{c.medication}</span>
@@ -1140,7 +1140,9 @@ function Eyes({ memberId, can }: { memberId: string; can: boolean }) {
               <tbody>
                 {rows.map((v) => (
                   <tr key={v.id}>
-                    <td>{v.eye === 'right' ? 'Right (OD)' : 'Left (OS)'}</td>
+                    <th scope="row" className="eye">
+                      {v.eye === 'right' ? 'Right (OD)' : 'Left (OS)'}
+                    </th>
                     <td className="num">{signed(v.sphere)}</td>
                     <td className="num">{signed(v.cylinder)}</td>
                     <td className="num">{v.axis ?? '—'}</td>

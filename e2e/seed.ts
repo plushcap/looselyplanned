@@ -232,5 +232,95 @@ export async function seed(page: Page, today: string) {
     allergies: 'Peanuts',
   });
   await act(page, 'documents.create_folder', { name: 'House papers' });
-  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, first };
+  // Health: made-up figures, a year of draws for two markers, a medicine that moves one, an eye exam and a question.
+  const marker = async (input: object) => (await act(page, 'health.save_biomarker', input)).id as string;
+  const ldl = await marker({
+    key: 'ldl-c',
+    name: 'LDL cholesterol',
+    domain: 'blood',
+    category: 'lipids',
+    defaultPanel: 'Lipid panel',
+    canonicalUnit: 'mg/dL',
+    direction: 'lower_is_better',
+    conventionalHigh: 99,
+    defaultOptimalHigh: 70,
+    whyItMatters: 'Carries cholesterol into artery walls.',
+  });
+  const vitD = await marker({
+    key: 'vitamin-d',
+    name: 'Vitamin D, 25-OH',
+    domain: 'blood',
+    category: 'vitamins_minerals',
+    canonicalUnit: 'ng/mL',
+    conventionalLow: 30,
+    conventionalHigh: 100,
+    defaultOptimalLow: 40,
+    defaultOptimalHigh: 80,
+  });
+  const lab = (await act(page, 'health.save_provider', { name: 'Lakeside Lab', kind: 'performing_lab' })).id as string;
+  let draw = '';
+  for (const [i, [l, d]] of [
+    [138, 24],
+    [121, 31],
+    [96, 38],
+    [82, 45],
+  ].entries()) {
+    draw = (
+      await act(page, 'health.save_test', {
+        collectedOn: on(-90 * (3 - i) - 5),
+        name: 'Annual panel',
+        performingLabId: lab,
+        fasting: true,
+      })
+    ).id;
+    await act(page, 'health.save_result', {
+      testId: draw,
+      biomarkerId: ldl,
+      panel: 'Lipid panel',
+      value: l,
+      unit: 'mg/dL',
+      refHigh: 99,
+    });
+    await act(page, 'health.save_result', {
+      testId: draw,
+      biomarkerId: vitD,
+      panel: 'Vitamins',
+      value: d,
+      unit: 'ng/mL',
+      refLow: 30,
+      refHigh: 100,
+    });
+  }
+  const statin = (
+    await act(page, 'health.save_medication', {
+      key: 'rosuvastatin',
+      name: 'Rosuvastatin',
+      kind: 'prescription',
+      affectsBiomarkers: ['ldl-c'],
+    })
+  ).id as string;
+  await act(page, 'health.save_course', {
+    medicationId: statin,
+    startedOn: on(-200),
+    doseAmount: 5,
+    doseUnit: 'mg',
+    frequency: 'Once a day',
+    dailyDose: 5,
+  });
+  for (const eye of ['right', 'left'])
+    await act(page, 'health.save_vision', {
+      eye,
+      examinedOn: on(-60),
+      sphere: -1.75,
+      cylinder: -0.5,
+      axis: 90,
+      pdDistance: 63,
+    });
+  await act(page, 'health.save_note', {
+    notedOn: on(-3),
+    noteType: 'question_for_doctor',
+    body: 'Should the dose change now that LDL is under 90?',
+    biomarkerId: ldl,
+  });
+  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, first, draw };
 }

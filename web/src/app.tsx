@@ -80,7 +80,7 @@ const NAV: NavItem[] = [
   { to: '/contacts', name: 'Contacts', icon: Users, areas: ['shared_contacts', 'private_contacts'] },
   { to: '/documents', name: 'Documents', icon: FileText, areas: ['documents'] },
   { to: '/family', name: 'Family', icon: User, areas: ['family'] },
-  { to: '/health', name: 'Health', icon: HeartPulse, areas: ['health'] },
+  { to: '/wellness', name: 'Health', icon: HeartPulse, areas: ['health'] },
   { to: '/settings', name: 'Settings', icon: Settings },
 ];
 const navFor = (me: SignedIn): NavItem[] => NAV.filter((n) => !n.areas || n.areas.some((a) => me.access[a] !== 'none'));
@@ -230,7 +230,7 @@ function Shell({ me }: { me: SignedIn }) {
                   <Route path="/contacts/:id?" element={<Contacts />} />
                   <Route path="/documents/:id?" element={<Documents />} />
                   <Route path="/family/:id?" element={<Family />} />
-                  <Route path="/health/:tab?/:id?" element={<Health />} />
+                  <Route path="/wellness/:tab?/:id?" element={<Health />} />
                   <Route path="/settings/:tab?" element={<SettingsPage />} />
                   <Route path="/search" element={<SearchPage />} />
                   <Route path="/approvals" element={<Navigate replace to="/notifications" />} />

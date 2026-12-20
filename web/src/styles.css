@@ -1572,7 +1572,14 @@ dialog form {
   line-height: 30px;
 }
 .pre {
+  display: block;
   white-space: pre-line;
+}
+.card > .pad-x:last-child {
+  padding-bottom: 16px;
+}
+.grow > .meta {
+  display: block;
 }
 .two-col {
   display: grid;
@@ -1627,4 +1634,19 @@ dialog form {
   font-size: 13px;
   line-height: 18px;
   white-space: nowrap;
+}
+th.eye {
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ink);
+  background: none;
+}
+.list > .med {
+  flex-wrap: wrap;
+}
+.med > .grow {
+  flex-basis: 220px;
+}
+.med > .row {
+  margin-left: auto;
 }

@@ -5,6 +5,12 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health: each person's lab draws and results, with every marker's trend over time drawn against the lab's range, the
+  optimal range and the person's own target, and the medicines that move it. Also medicines and supplements with their
+  doses over time, eye prescriptions, notes and questions for the next visit, and reports and scans. Labs and doctors
+  are contacts. Adults see each other's records by default, a Teen only their own, a Kid none; a person can keep a record
+  to themselves, and their agent reads only their own. The Owner can change who sees what in Settings › Roles.
+  Records kept in Coralbase come in with one command ([docs/coralbase-import.md](./docs/coralbase-import.md)).
 - Invitations can be sent by email. The Owner enters an SMTP server in the new Settings › Email (host, port, username,
   password, and the sender's address and name) and can send a test email from there. The invite dialog then has an
   email address field, filled in from the person's profile, and **Send by email**; copying the link still works. Mail
