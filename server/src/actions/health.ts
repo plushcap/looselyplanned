@@ -339,10 +339,11 @@ export async function addHealthDocument(
 ): Promise<{ id: string }> {
   requireAccess(ctx, 'health', 'change');
   const memberId = await personOf(ctx, i.memberId);
-  checkPrivate(ctx, memberId, i.visibility);
   oneTarget(i);
+  const visibility = await privateWith(i, i.visibility);
+  checkPrivate(ctx, memberId, visibility);
   const { memberId: _m, ...meta } = i;
-  return insertHealthFile({ ...given(meta), memberId }, plain);
+  return insertHealthFile({ ...given({ ...meta, visibility }), memberId }, plain);
 }
 /** A file as Health's rules let the caller see it; larger than maxBytes is refused before it is read. */
 export async function readHealthDocument(
@@ -586,6 +587,7 @@ async function saveRecord(
         .set(set as never)
         .where('id', '=', i.id)
         .execute();
+    if (i.visibility === 'only_me') await keepHangersPrivate(t, i.id);
     return { id: i.id };
   }
   const memberId = await personOf(ctx, i.memberId);
@@ -595,6 +597,72 @@ async function saveRecord(
     .values({ ...set, memberId } as never)
     .returning('id')
     .executeTakeFirstOrThrow();
+}
+
+type Targets = {
+  testId?: string | null | undefined;
+  resultId?: string | null | undefined;
+  medicationCourseId?: string | null | undefined;
+  visionPrescriptionId?: string | null | undefined;
+};
+/** The visibility of the person's record a note or a file hangs on, if it hangs on one. */
+async function hangsOn(t: Targets): Promise<Visibility | null> {
+  if (t.testId) return (await recordOf('healthTests', t.testId)).visibility;
+  if (t.resultId) {
+    const r = await db().selectFrom('healthResults').select('testId').where('id', '=', t.resultId).executeTakeFirst();
+    if (!r) throw notFound('result');
+    return (await recordOf('healthTests', r.testId)).visibility;
+  }
+  if (t.medicationCourseId) return (await recordOf('healthMedicationCourses', t.medicationCourseId)).visibility;
+  if (t.visionPrescriptionId) return (await recordOf('healthVisionPrescriptions', t.visionPrescriptionId)).visibility;
+  return null;
+}
+/** What hangs on an "Only me" record is "Only me" too: a report or a note never shows more than its draw does. */
+async function privateWith(t: Targets, vis: Visibility | undefined): Promise<Visibility | undefined> {
+  if ((await hangsOn(t)) !== 'only_me') return vis;
+  if (vis && vis !== 'only_me') throw invalid('It belongs to a private record, so it stays private.');
+  return 'only_me';
+}
+/** A record made private takes the notes and files on it along. */
+async function keepHangersPrivate(t: Record_, rid: string): Promise<void> {
+  const column =
+    t === 'healthTests'
+      ? 'testId'
+      : t === 'healthMedicationCourses'
+        ? 'medicationCourseId'
+        : t === 'healthVisionPrescriptions'
+          ? 'visionPrescriptionId'
+          : null;
+  if (!column) return;
+  await db().updateTable('healthDocuments').set({ visibility: 'only_me' }).where(column, '=', rid).execute();
+  await db()
+    .updateTable('healthNotes')
+    .set({ visibility: 'only_me' })
+    .where((eb) =>
+      eb.or([
+        eb(column, '=', rid),
+        ...(column === 'testId'
+          ? [eb('resultId', 'in', eb.selectFrom('healthResults').select('id').where('testId', '=', rid))]
+          : []),
+      ]),
+    )
+    .execute();
+}
+/** A note's or a file's record, the one it is given or else the one it has. */
+async function storedTargets(t: 'healthNotes' | 'healthDocuments', rid: string): Promise<Targets> {
+  const row =
+    t === 'healthNotes'
+      ? await db()
+          .selectFrom('healthNotes')
+          .select(['testId', 'resultId', 'medicationCourseId', 'visionPrescriptionId'])
+          .where('id', '=', rid)
+          .executeTakeFirst()
+      : await db()
+          .selectFrom('healthDocuments')
+          .select(['testId', 'medicationCourseId', 'visionPrescriptionId'])
+          .where('id', '=', rid)
+          .executeTakeFirst();
+  return row ?? {};
 }
 
 export const health = {
@@ -789,18 +857,19 @@ export const health = {
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), testId: id.optional(), ...partial(resultFields) }),
     ownOnly: async (ctx, i) => {
-      const testId =
-        i.testId ??
-        (i.id &&
-          (await db().selectFrom('healthResults').select('testId').where('id', '=', i.id).executeTakeFirst())?.testId);
+      // A change goes by the result's own draw, never by a draw the call names.
+      const testId = i.id
+        ? (await db().selectFrom('healthResults').select('testId').where('id', '=', i.id).executeTakeFirst())?.testId
+        : i.testId;
       return !!testId && (await recordOf('healthTests', testId)).memberId === ctx.memberId;
     },
     run: async (_ctx, { id: rid, testId, value, ...v }) => {
       const values = { ...v, valueNumeric: value };
       if (rid) {
         const set = given(values);
-        if (!(await db().selectFrom('healthResults').select('id').where('id', '=', rid).executeTakeFirst()))
-          throw notFound('result');
+        const r = await db().selectFrom('healthResults').select('testId').where('id', '=', rid).executeTakeFirst();
+        if (!r) throw notFound('result');
+        if (testId && testId !== r.testId) throw invalid('A result stays on its draw.');
         if (Object.keys(set).length)
           await db()
             .updateTable('healthResults')
@@ -1087,7 +1156,8 @@ export const health = {
           'p.key',
           'p.name',
           'p.kind',
-          'p.contactId',
+          // Only a contact the caller can see: another's private contact stays unnamed and unlinked.
+          'c.id as contactId',
           'c.displayName as contactName',
           'p.cliaNumber',
           'p.aliases',
@@ -1115,18 +1185,18 @@ export const health = {
       notes,
       active: z.boolean().optional(),
     }),
-    run: async (_ctx, { id: pid, ...v }) => {
+    run: async (ctx, { id: pid, ...v }) => {
       if (pid) {
         const set = given(v);
-        if (
-          !(await db()
-            .selectFrom('healthProviders')
-            .select('id')
-            .where('id', '=', pid)
-            .where('deletedAt', 'is', null)
-            .executeTakeFirst())
-        )
-          throw notFound('provider');
+        const p = await db()
+          .selectFrom('healthProviders')
+          .select('createdBy')
+          .where('id', '=', pid)
+          .where('deletedAt', 'is', null)
+          .executeTakeFirst();
+        if (!p) throw notFound('provider');
+        if (ctx.access.health !== 'all' && p.createdBy !== ctx.memberId)
+          throw forbidden('You can change only the providers you added.');
         if (Object.keys(set).length) await db().updateTable('healthProviders').set(set).where('id', '=', pid).execute();
         return { id: pid };
       }
@@ -1141,6 +1211,7 @@ export const health = {
   'health.delete_provider': action({
     summary: 'Delete a provider. Records keep their dates; they lose the link',
     area: 'health',
+    need: 'all',
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -1404,6 +1475,8 @@ export const health = {
         .where('deletedAt', 'is', null)
         .executeTakeFirst();
       if (!c) throw notFound('course');
+      if (!['active', 'paused', 'planned'].includes(c.status))
+        throw invalid('Only a course being taken, paused or planned changes dose. Start a new one.');
       if (c.endedOn && c.endedOn < startsOn) throw invalid('That course had already ended. Start a new one.');
       if (startsOn <= c.startedOn) throw invalid('The new dose starts after the course did.');
       await db()
@@ -1419,7 +1492,7 @@ export const health = {
           ...given(dose),
           startedOn: startsOn,
           endedOn: c.endedOn,
-          status: c.status === 'superseded' ? 'superseded' : c.status === 'active' || !c.endedOn ? 'active' : c.status,
+          status: c.status,
           stopReason: c.endedOn ? c.stopReason : null,
           notes: dose.notes ?? '',
         } as never)
@@ -1569,11 +1642,18 @@ export const health = {
     input: z.strictObject({ id: id.optional(), ...person, ...partial(noteFields) }),
     ownOnly: ownRecord('healthNotes'),
     consent: shares('healthNotes'),
-    run: (ctx, { id: nid, memberId, ...v }) => {
-      if (Object.keys(noteTargets).filter((k) => v[k as keyof typeof noteTargets]).length > 1)
-        throw invalid('A note is about one record at most.');
+    run: async (ctx, { id: nid, memberId, ...v }) => {
+      const named = (Object.keys(noteTargets) as (keyof typeof noteTargets)[]).filter((k) => v[k]);
+      if (named.length > 1) throw invalid('A note is about one record at most.');
       if (!nid && (!v.notedOn || !v.body)) throw invalid('Give the day the note is about, and the note.');
-      return saveRecord(ctx, 'healthNotes', { id: nid, memberId, visibility: v.visibility }, v);
+      const set: typeof v = { ...v };
+      // Pointing it at one record lets go of any other.
+      if (named.length) for (const k of Object.keys(noteTargets) as (keyof typeof noteTargets)[]) set[k] ??= null;
+      set.visibility = await privateWith(
+        named.length || !nid ? v : await storedTargets('healthNotes', nid),
+        v.visibility,
+      );
+      return saveRecord(ctx, 'healthNotes', { id: nid, memberId, visibility: set.visibility }, set);
     },
   }),
   'health.delete_note': action({
@@ -1639,12 +1719,15 @@ export const health = {
       oneTarget(v);
       const set = given(v);
       // Pointing it at one record lets go of any other.
-      if (set.testId || set.visionPrescriptionId || set.medicationCourseId) {
+      const pointed = !!(set.testId || set.visionPrescriptionId || set.medicationCourseId);
+      if (pointed) {
         set.testId ??= null;
         set.visionPrescriptionId ??= null;
         set.medicationCourseId ??= null;
       }
-      await saveRecord(ctx, 'healthDocuments', { id: did, visibility: v.visibility }, set);
+      const visibility = await privateWith(pointed ? set : await storedTargets('healthDocuments', did), v.visibility);
+      if (visibility) set.visibility = visibility;
+      await saveRecord(ctx, 'healthDocuments', { id: did, visibility }, set);
     },
   }),
   'health.delete_document': action({
@@ -1671,9 +1754,10 @@ async function coursesOf(memberId: string, only: { medicationId?: string; active
     .where('c.memberId', '=', memberId)
     .where('c.deletedAt', 'is', null);
   if (only.medicationId) q = q.where('c.medicationId', '=', only.medicationId);
+  // Taken on a day: an active course, or one whose dose changes later and is still taken until then.
   if (only.activeOn)
     q = q
-      .where('c.status', '=', 'active')
+      .where('c.status', 'in', ['active', 'superseded'])
       .where('c.startedOn', '<=', only.activeOn)
       .where((eb) => eb.or([eb('c.endedOn', 'is', null), eb('c.endedOn', '>=', only.activeOn!)]));
   const rows = await q.orderBy('c.startedOn', 'desc').execute();

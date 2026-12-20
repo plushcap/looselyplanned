@@ -7,6 +7,10 @@
 -- and show to anyone with Health. A person's own records carry a visibility, Person and adults unless changed, and
 -- show by it: to the person, to adults with Health, and never past "Only me". An agent sees only its own person's.
 
+-- Two targets of one person for one marker never cover the same day: an exclusion constraint holds it whoever writes,
+-- whatever they can see, and two writes at once can't both slip past it.
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
 INSERT INTO role_access (household_id, role, area, level)
 SELECT h.id, r.role::member_role, 'health', r.level::access_level FROM households h CROSS JOIN (VALUES
   ('owner', 'all'), ('adult', 'all'), ('teen', 'own'), ('kid', 'none')) r(role, level)
@@ -260,6 +264,7 @@ CREATE TABLE health_biomarker_targets (
   CHECK (optimal_low IS NOT NULL OR optimal_high IS NOT NULL),
   CHECK (optimal_low IS NULL OR optimal_high IS NULL OR optimal_low <= optimal_high),
   CHECK (ends_on IS NULL OR ends_on >= starts_on),
+  EXCLUDE USING gist (member_id WITH =, biomarker_id WITH =, daterange(starts_on, ends_on, '[]') WITH &&),
   FOREIGN KEY (household_id, member_id) REFERENCES members (household_id, id),
   FOREIGN KEY (household_id, biomarker_id) REFERENCES health_biomarkers (household_id, id)
 );
@@ -455,19 +460,6 @@ CREATE INDEX health_documents_test ON health_documents (test_id) WHERE test_id I
 CREATE INDEX health_documents_vision_prescription ON health_documents (vision_prescription_id) WHERE vision_prescription_id IS NOT NULL;
 CREATE INDEX health_documents_medication_course ON health_documents (medication_course_id) WHERE medication_course_id IS NOT NULL;
 
--- Two targets for one marker never apply on the same day. The trigger sees what its caller sees; targets are changed by
--- those who see every target of the person (the person, or an adult with Health), so none hides from it.
-CREATE FUNCTION check_target_overlap() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF EXISTS (SELECT 1 FROM health_biomarker_targets t WHERE t.member_id = NEW.member_id AND t.biomarker_id = NEW.biomarker_id
-      AND t.id <> NEW.id AND daterange(t.starts_on, t.ends_on, '[]') && daterange(NEW.starts_on, NEW.ends_on, '[]')) THEN
-    RAISE EXCEPTION 'Another target for this marker applies on those days' USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NEW;
-END $$;
-CREATE TRIGGER check_target_overlap BEFORE INSERT OR UPDATE ON health_biomarker_targets
-  FOR EACH ROW EXECUTE FUNCTION check_target_overlap();
-
 DO $$
 DECLARE t text;
 BEGIN
@@ -479,11 +471,17 @@ BEGIN
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY system_jobs ON %I USING (is_system() AND household_id = current_household_id()) WITH CHECK (is_system() AND household_id = current_household_id())', t);
   END LOOP;
-  -- Providers are kept by anyone who may change Health: a Teen adds their own dentist.
+  -- Anyone who may change Health adds a provider (a Teen adds their own dentist), and changes the ones they added;
+  -- the rest, and every delete, are for whoever keeps the catalogues. A link to a contact the writer can't see would
+  -- tell them it exists.
   EXECUTE 'CREATE POLICY read ON health_providers FOR SELECT USING (in_household(household_id) AND access_to(''health'') <> ''none'')';
-  -- A link to a contact the writer can't see would tell them it exists.
-  EXECUTE 'CREATE POLICY write ON health_providers USING (in_household(household_id) AND access_to(''health'') <> ''none'' AND can_change(''health'')
+  EXECUTE 'CREATE POLICY add ON health_providers FOR INSERT WITH CHECK (in_household(household_id) AND can_change(''health'')
     AND (contact_id IS NULL OR EXISTS (SELECT 1 FROM contacts c WHERE c.id = contact_id)))';
+  EXECUTE 'CREATE POLICY change ON health_providers FOR UPDATE
+    USING (in_household(household_id) AND can_change(''health'') AND (keeps_health_lists() OR created_by = current_member_id()))
+    WITH CHECK (in_household(household_id) AND can_change(''health'') AND (keeps_health_lists() OR created_by = current_member_id())
+      AND (contact_id IS NULL OR EXISTS (SELECT 1 FROM contacts c WHERE c.id = contact_id)))';
+  EXECUTE 'CREATE POLICY remove ON health_providers FOR DELETE USING (in_household(household_id) AND keeps_health_lists())';
   FOREACH t IN ARRAY ARRAY['health_loinc','health_biomarkers','health_medications','health_medication_ingredients'] LOOP
     EXECUTE format('CREATE POLICY read ON %I FOR SELECT USING (in_household(household_id) AND access_to(''health'') <> ''none'')', t);
     EXECUTE format('CREATE POLICY write ON %I USING (in_household(household_id) AND keeps_health_lists())', t);

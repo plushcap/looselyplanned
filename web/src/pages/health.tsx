@@ -529,15 +529,18 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
   if (!g) return error ? <Problem error={error} /> : <Loading />;
   const b = g.biomarker,
     unit = b.canonicalUnit ?? '';
+  // One axis, one unit: a value printed in another unit shows only once it has been converted.
+  const inUnit = (r: (typeof g.results)[number]) => !b.canonicalUnit || !r.unit || r.unit === b.canonicalUnit;
   const points = g.results
-    .map((r) => ({ x: r.collectedOn, y: r.valueCanonical ?? r.value, r }))
+    .map((r) => ({ x: r.collectedOn, y: r.valueCanonical ?? (inUnit(r) ? r.value : null), r }))
     .filter((p): p is { x: string; y: number; r: (typeof g.results)[number] } => p.y !== null);
-  const latest = g.results.at(-1);
+  const latest = g.results.at(-1),
+    printed = latest && inUnit(latest) ? latest : undefined;
   const current = g.targets.find((t) => t.startsOn <= me.today && (!t.endsOn || t.endsOn >= me.today));
   const optimal = current
     ? { low: current.optimalLow, high: current.optimalHigh }
     : { low: b.defaultOptimalLow, high: b.defaultOptimalHigh };
-  const lab = { low: latest?.refLow ?? b.conventionalLow, high: latest?.refHigh ?? b.conventionalHigh };
+  const lab = { low: printed?.refLow ?? b.conventionalLow, high: printed?.refHigh ?? b.conventionalHigh };
   const marks = [
     ...[lab.low, lab.high]
       .filter((v): v is number => v !== null)
@@ -931,8 +934,12 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
     act = useAct(),
     [open, setOpen] = useState<'course' | 'medication' | { dose: Course } | { stop: Course } | null>(null);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
-  const now = data.courses.filter((c) => c.status === 'active' && (!c.endedOn || c.endedOn >= data.today)),
-    past = data.courses.filter((c) => !now.includes(c));
+  // Taken today (a dose that changes later is still taken until then), starting later, or over.
+  const covers = (c: Course) => c.startedOn <= data.today && (!c.endedOn || c.endedOn >= data.today),
+    now = data.courses.filter((c) => (c.status === 'active' || c.status === 'superseded') && covers(c)),
+    later = data.courses.filter((c) => (c.status === 'active' || c.status === 'planned') && c.startedOn > data.today),
+    past = data.courses.filter((c) => !now.includes(c) && !later.includes(c)),
+    changes = (c: Course) => c.status !== 'superseded' && !past.includes(c);
   const row = (c: Course) => (
     <div key={c.id} className="med">
       <Tile icon={Pill} tint={now.includes(c) ? 'plum' : 'quiet'} />
@@ -951,7 +958,7 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
             .join(' · ')}
         </span>
       </span>
-      {can && now.includes(c) && (
+      {can && changes(c) && (
         <span className="row">
           <button type="button" className="link" onClick={() => setOpen({ dose: c })}>
             Change dose
@@ -982,6 +989,12 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
         )}
       </SectionHead>
       {now.length ? <div className="card list">{now.map(row)}</div> : <p className="muted">Nothing recorded.</p>}
+      {later.length > 0 && (
+        <>
+          <SectionHead title="Starting later" />
+          <div className="card list">{later.map(row)}</div>
+        </>
+      )}
       {past.length > 0 && (
         <>
           <SectionHead title="Before" sub="Every course, with why it ended" />

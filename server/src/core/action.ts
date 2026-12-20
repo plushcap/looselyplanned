@@ -165,6 +165,7 @@ function friendly(error: unknown): unknown {
   if (code === '42501') return forbidden();
   if (code === '23503') return invalid("Something this links to isn't there any more.");
   if (code === '23505') return new AppError(409, 'CONFLICT', 'That is already there.');
+  if (code === '23P01') return new AppError(409, 'CONFLICT', 'That overlaps one already there.');
   if (code === '23514' || code === '22007' || code === '22008')
     return invalid("Some of those values aren't allowed together.");
   return error;

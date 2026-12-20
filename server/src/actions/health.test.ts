@@ -1,4 +1,4 @@
-import { judge } from '@lp/shared';
+import { addDays, judge } from '@lp/shared';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
@@ -104,7 +104,7 @@ describe('a draw', () => {
     await run(owner, 'health.save_result', { testId: older, biomarkerId: ldl, value: 150, unit: 'mg/dL' });
     await run(owner, 'health.save_target', { biomarkerId: ldl, optimalHigh: 160, startsOn: '2026-07-01' });
     // Two targets never apply on the same day.
-    await refused(run(owner, 'health.save_target', { biomarkerId: ldl, optimalHigh: 70, startsOn: '2026-08-01' }), 400);
+    await refused(run(owner, 'health.save_target', { biomarkerId: ldl, optimalHigh: 70, startsOn: '2026-08-01' }), 409);
     const fish = (
       await run(owner, 'health.save_medication', { name: 'Fish Oil', kind: 'supplement', affectsBiomarkers: ['ldl_c'] })
     ).id;
@@ -172,6 +172,49 @@ describe('who sees what', () => {
     const reader = await agentFor(adult, ['health:read']);
     await refused(run(reader, 'health.save_test', { collectedOn: '2026-05-01' }));
   });
+  it('keeps what hangs on a private draw as private as the draw', async () => {
+    const note = (
+      await run(adult, 'health.save_note', { notedOn: '2026-03-03', body: 'Mine alone', testId: privateOne })
+    ).id;
+    const doc = (
+      await run(adult, 'health.upload_document', {
+        name: 'private.pdf',
+        documentType: 'lab_report',
+        testId: privateOne,
+        contentBase64: PDF,
+      })
+    ).id;
+    await refused(run(owner, 'health.download_document', { id: doc }), 404);
+    expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
+      note,
+    );
+    await refused(
+      run(adult, 'health.save_note', { notedOn: '2026-03-03', body: 'x', testId: privateOne, visibility: 'adults' }),
+      400,
+    );
+    // A draw made private later takes its notes and files along.
+    const later = (await run(adult, 'health.save_test', { collectedOn: '2026-03-05' })).id;
+    const onIt = (await run(adult, 'health.save_note', { notedOn: '2026-03-05', body: 'Was shared', testId: later }))
+      .id;
+    await run(adult, 'health.save_test', { id: later, visibility: 'only_me' });
+    expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
+      onIt,
+    );
+  });
+  it('lets a Teen change only the providers they added, and delete none', async () => {
+    const family = (await run(owner, 'health.save_provider', { name: 'Family Practice', kind: 'clinic' })).id;
+    await refused(run(teen, 'health.save_provider', { id: family, name: 'Renamed' }));
+    await refused(run(teen, 'health.delete_provider', { id: family }));
+    const own = (await run(teen, 'health.save_provider', { name: 'Braces Co', kind: 'clinic' })).id;
+    await run(teen, 'health.save_provider', { id: own, notes: 'Every six weeks' });
+    await refused(run(teen, 'health.delete_provider', { id: own }));
+  });
+  it('keeps a result on its draw', async () => {
+    const a = (await run(owner, 'health.save_test', { collectedOn: '2026-03-06' })).id;
+    const b = (await run(owner, 'health.save_test', { collectedOn: '2026-03-07' })).id;
+    const r = (await run(owner, 'health.save_result', { testId: a, biomarkerId: hdl, value: 60 })).id;
+    await refused(run(owner, 'health.save_result', { id: r, testId: b, value: 61 }), 400);
+  });
   it('never links a provider to a contact its writer can’t see', async () => {
     const hidden = (await run(adult, 'contacts.create', { displayName: 'Dr. Private', visibility: 'only_me' })).id;
     await refused(run(owner, 'health.save_provider', { name: 'Dr. Private', kind: 'physician', contactId: hidden }));
@@ -201,6 +244,18 @@ describe('medications', () => {
       [c, '2026-07-01', '2026-08-31', 'superseded', 1],
     ]);
   });
+  it('keeps the current dose as taken until a later change starts, and never revives a stopped course', async () => {
+    const { today } = await run(owner, 'health.list_medications');
+    const med = (await run(owner, 'health.save_medication', { name: 'Vitamin D3', kind: 'supplement' })).id;
+    const c = (await run(owner, 'health.save_course', { medicationId: med, startedOn: '2026-01-01', dailyDose: 1 })).id;
+    await run(owner, 'health.change_dose', { id: c, startsOn: addDays(today, 5), dailyDose: 2 });
+    const taking = (await run(owner, 'health.summary')).courses.filter((x: any) => x.medicationId === med);
+    expect(taking.map((x: any) => x.dailyDose)).toEqual([1]);
+    const stopped = (
+      await run(owner, 'health.save_course', { medicationId: med, startedOn: '2025-01-01', status: 'stopped' })
+    ).id;
+    await refused(run(owner, 'health.change_dose', { id: stopped, startsOn: '2025-02-01', dailyDose: 3 }), 400);
+  });
 });
 
 describe('notes and documents', () => {
@@ -219,6 +274,11 @@ describe('notes and documents', () => {
       biomarkerId: ldl,
     });
     expect((await run(owner, 'health.summary')).questions.map((q: any) => q.body)).toEqual(['Ask about the LDL']);
+    // Moving a note to another record lets go of the first.
+    const moved = (await run(owner, 'health.save_note', { notedOn: '2026-06-02', body: 'y', testId: ours })).id;
+    await run(owner, 'health.save_note', { id: moved, biomarkerId: ldl });
+    const n = (await run(owner, 'health.list_notes')).find((x: any) => x.id === moved);
+    expect([n.testId, n.biomarkerId]).toEqual([null, ldl]);
   });
   it('keep their file sealed, and show it to whoever sees the record', async () => {
     const t = (await run(owner, 'health.save_test', { collectedOn: '2026-06-03' })).id;
