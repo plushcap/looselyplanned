@@ -236,7 +236,7 @@ const resultColumns = [
   'r.method',
   'r.resultStatus',
   'r.notes',
-  'r.externalId',
+  'r.importKey',
   't.collectedOn',
   'b.key as biomarkerKey',
   'b.name as biomarkerName',
@@ -279,7 +279,7 @@ export const shapeResult = (r: ResultRow, targets: Target[]) => ({
   method: r.method,
   resultStatus: r.resultStatus,
   notes: r.notes,
-  externalId: r.externalId,
+  importKey: r.importKey,
   decimalPlaces: r.decimalPlaces,
   ...judged(
     r,
@@ -477,7 +477,7 @@ export const healthFiles = () =>
 
 // ── The actions ───────────────────────────────────────────────────────────────────────
 
-const testFields = {
+export const testFields = {
   collectedOn: date,
   collectedTime: z.iso.time().nullable().optional(),
   orderedOn: date.nullable().optional(),
@@ -520,7 +520,7 @@ export const resultFields = {
   resultStatus: z.enum(['final', 'preliminary', 'corrected']).nullable().optional(),
   notes,
 };
-const biomarkerFields = {
+export const biomarkerFields = {
   key: key.optional(),
   name: name(200),
   shortCode: opt(40),
@@ -611,14 +611,14 @@ const visionFields = {
   notes,
   visibility: visibility.optional(),
 };
-const noteTargets = {
+export const noteTargets = {
   ...recordRefs,
   biomarkerId: id.nullable().optional(),
   resultId: id.nullable().optional(),
   medicationId: id.nullable().optional(),
   providerId: id.nullable().optional(),
 };
-const noteFields = {
+export const noteFields = {
   notedOn: date,
   noteType: z.enum(keys(NOTE_TYPES)).optional(),
   title: opt(200),

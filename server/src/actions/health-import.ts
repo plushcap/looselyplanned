@@ -1,55 +1,170 @@
-import { SOURCE_TYPES } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, date, friendly, given } from '../core/action.ts';
+import { action, friendly, given } from '../core/action.ts';
+import type { Ctx } from '../core/context.ts';
 import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db } from '../db/db.ts';
-import { checkPrivate, keys, num, opt, person, personOf, resultFields, visibility } from './health.ts';
+import { slugify } from './contacts.ts';
+import {
+  biomarkerFields,
+  checkPrivate,
+  noteFields,
+  noteTargets,
+  num,
+  person,
+  personOf,
+  resultFields,
+  testFields,
+} from './health.ts';
 
-// Many results in one call, from a tracker, a lab's export or an agent reading a report. Each row names itself with an
-// external id, so a retry changes what it already made and adds nothing, and a row that can't be saved is answered with
-// why while the others are kept.
+// Bulk imports, for a tracker's export or an agent reading a report: markers, then days (a draw with its results), then
+// notes. Every record carries the sender's own stable name for it, its import key, so sending it again changes what
+// differs and adds nothing. Each record is saved in a savepoint of its own, and one that can't be saved is answered with
+// a code and a reason while the others are kept. An import never changes who sees a record already there, and never
+// brings back one that was deleted.
 
-const { biomarkerId: _byId, ...resultValues } = resultFields;
-const row = z.strictObject({
-  externalId: z
-    .string()
-    .trim()
+const importKey = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .describe('Your own stable name for this record, such as garmin:2025-06-13:resting_hr. Sent again, it changes it.');
+/** A list whose entries are each checked on their own, so one that doesn't fit is answered and the rest are still saved. */
+const each = <T extends z.ZodType>(entry: T, max: number) =>
+  z
+    .array(
+      z.union([entry, z.unknown().describe('An entry that doesn’t fit is answered with why; the rest are saved.')]),
+    )
     .min(1)
-    .max(200)
-    .describe(
-      'Your own name for this result, the same each time it is sent, such as garmin:2024-03-14:resting_hr. Sending it again changes that result instead of adding one.',
-    ),
-  collectedOn: date.describe('The day it was measured or collected'),
+    .max(max);
+
+const markerRow = z.strictObject({ importKey, ...biomarkerFields });
+const { visitId: _visit, ...testValues } = testFields;
+const { biomarkerId: _marker, ...resultValues } = resultFields;
+const resultRow = z.strictObject({
+  importKey,
+  biomarkerId: resultFields.biomarkerId.nullable().optional().describe('The marker’s id, when it is known'),
+  biomarkerKey: z.string().trim().min(1).max(80).nullable().optional().describe('Else the marker’s key'),
   biomarker: z
     .string()
     .trim()
     .min(1)
     .max(200)
-    .describe('The marker: its id, LOINC code, key, name or one of its aliases, matched in that order'),
-  testName: opt(200).describe('The draw it belongs to, such as "Annual panel". Leave it out for a day’s readings.'),
-  accessionNumber: opt(80).describe('The lab’s accession number, when the report has one: it names the draw'),
+    .optional()
+    .describe('Else its LOINC code, key, name or one of its aliases, matched in that order'),
   ...resultValues,
 });
-type Row = z.output<typeof row>;
-const MAX_ROWS = 500;
+const MAX_DAYS = 100,
+  MAX_RESULTS = 2000;
+const dayRow = z.strictObject({
+  importKey,
+  test: z.strictObject(testValues).describe('The draw or the day’s collection, with health_save_test’s fields'),
+  results: z
+    .array(z.union([resultRow, z.unknown()]))
+    .max(500)
+    .optional()
+    .describe('Its results. One that doesn’t fit is answered with why; the rest are saved.'),
+});
+const noteKeys = new Set(Object.keys(noteTargets));
+type NoteValues = Omit<typeof noteFields, keyof typeof noteTargets>;
+const noteRow = z.strictObject({
+  importKey,
+  ...(Object.fromEntries(Object.entries(noteFields).filter(([k]) => !noteKeys.has(k))) as NoteValues),
+});
+
+// ── Answers ──────────────────────────────────────────────────────────────────────────
 
 export type Status = 'created' | 'updated' | 'unchanged' | 'skipped' | 'failed';
-export interface Outcome {
+export interface Problem {
   index: number;
-  externalId: string | null;
-  status: Status;
-  resultId?: string;
-  testId?: string;
-  error?: { code: string; message: string };
+  importKey: string | null;
+  status: 'skipped' | 'failed';
+  code: string;
+  message: string;
+  /** For a result: the index of its day. */
+  day?: number;
 }
-const failed = (index: number, externalId: string | null, code: string, message: string): Outcome => ({
-  index,
-  externalId,
-  status: 'failed',
-  error: { code, message },
-});
+class Tally {
+  counts: Record<Status, number> = { created: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 };
+  problems: Problem[] = [];
+}
+const keyOf = (raw: unknown): string | null => {
+  const k = (raw as { importKey?: unknown } | null)?.importKey;
+  return typeof k === 'string' ? k.slice(0, 200) : null;
+};
+const notParsed = (e: z.ZodError): AppError => {
+  const issue = e.issues[0]!;
+  return invalid(`${issue.path.join('.') || 'The entry'}: ${issue.message}`);
+};
+const deleted = () => new AppError(409, 'DELETED', 'It was deleted, so the import doesn’t bring it back.');
+
+/**
+ * One record's work in a savepoint of its own: whatever the database refuses rolls back only this record. A refusal a
+ * person can act on is answered as it is; anything else is logged and answered with a generic reason.
+ */
+async function step<T>(name: string, work: () => Promise<T>): Promise<T | AppError> {
+  await sql`savepoint ${sql.id(name)}`.execute(db());
+  try {
+    const out = await work();
+    await sql`release savepoint ${sql.id(name)}`.execute(db());
+    return out;
+  } catch (error) {
+    await sql`rollback to savepoint ${sql.id(name)}`.execute(db());
+    const e = friendly(error);
+    if (e instanceof AppError) return e;
+    logger.error({ err: error }, 'A health import entry failed');
+    return new AppError(500, 'INTERNAL', 'Something went wrong with this entry. It wasn’t saved.');
+  }
+}
+function record(t: Tally, index: number, key: string | null, out: Status | AppError, day?: number): void {
+  if (!(out instanceof AppError)) {
+    t.counts[out]++;
+    return;
+  }
+  const status = out.code === 'DELETED' ? 'skipped' : 'failed';
+  t.counts[status]++;
+  t.problems.push({
+    index,
+    importKey: key,
+    status,
+    code: out.code,
+    message: out.message,
+    ...(day === undefined ? {} : { day }),
+  });
+}
+
+// ── Changing what is there ───────────────────────────────────────────────────────────
+
+const stable = (v: unknown): string =>
+  JSON.stringify(v, (_k, x: unknown) =>
+    x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b)))
+      : x,
+  );
+/** Whether a stored value is the one sent: numeric arrives as text, a time with its seconds, json as an object. */
+function same(stored: unknown, sent: unknown): boolean {
+  if (typeof sent === 'number') return num(stored as string | null) === sent;
+  if (typeof sent === 'string' && typeof stored === 'string' && /^\d\d:\d\d(:\d\d)?$/.test(sent))
+    return stored.slice(0, 8) === (sent.length === 5 ? `${sent}:00` : sent);
+  if (sent !== null && typeof sent === 'object') return stable(stored) === stable(sent);
+  return (stored ?? null) === (sent ?? null);
+}
+/** The fields sent that differ from the row. */
+const changes = (row: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(given(sent)).filter(([k, v]) => !same(row[k], v)));
+type Upsertable = 'healthBiomarkers' | 'healthTests' | 'healthResults' | 'healthNotes';
+/** Writes the changes. The policies leave out, without a word, a row the caller sees but may not change. */
+async function change(t: Upsertable, rid: string, set: Record<string, unknown>): Promise<'updated' | 'unchanged'> {
+  if (!Object.keys(set).length) return 'unchanged';
+  const done = await db()
+    .updateTable(t)
+    .set(set as never)
+    .where('id', '=', rid)
+    .executeTakeFirst();
+  if (!done.numUpdatedRows) throw forbidden('You can’t change that one.');
+  return 'updated';
+}
 
 // ── Markers ──────────────────────────────────────────────────────────────────────────
 
@@ -62,10 +177,10 @@ interface Marker {
   canonicalUnit: string | null;
   unitConversions: unknown;
 }
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type ResultRow = z.output<typeof resultRow>;
 const LOINC = /^[0-9]{1,7}-[0-9]$/;
-/** Finds a marker the way every import does: LOINC, then key, then name, then an alias. Two that fit is an error. */
-async function markerFinder(): Promise<(q: string) => Marker | AppError> {
+/** Finds a result's marker by its id, else its key, else as imports match: LOINC, key, name, alias. Two that fit is an error. */
+async function markerFinder(): Promise<(r: ResultRow) => Marker | AppError> {
   const all: Marker[] = await db()
     .selectFrom('healthBiomarkers')
     .select(['id', 'key', 'name', 'loincCode', 'aliases', 'canonicalUnit', 'unitConversions'])
@@ -77,15 +192,15 @@ async function markerFinder(): Promise<(q: string) => Marker | AppError> {
       : hits.length > 1
         ? invalid(`More than one marker fits “${q}”. Send its id or key.`, 'AMBIGUOUS_MARKER')
         : null;
-  return (q) => {
+  return (r) => {
+    const byId = r.biomarkerId ? all.find((m) => m.id === r.biomarkerId) : undefined;
+    if (byId) return byId;
+    const byKey = r.biomarkerKey ? all.find((m) => m.key === r.biomarkerKey!.toLowerCase()) : undefined;
+    if (byKey) return byKey;
+    const q = r.biomarker;
+    if (!q) return invalid('No marker has that id or key. Add it to the markers first.', 'UNKNOWN_MARKER');
     const lower = q.toLowerCase();
     return (
-      (UUID.test(q)
-        ? one(
-            all.filter((m) => m.id === lower),
-            q,
-          )
-        : null) ??
       (LOINC.test(q)
         ? one(
             all.filter((m) => m.loincCode === q),
@@ -109,7 +224,7 @@ async function markerFinder(): Promise<(q: string) => Marker | AppError> {
   };
 }
 /** The value in the marker's own unit, when the row didn't give it and the marker says how. */
-function canonical(r: Row, m: Marker): { valueCanonical?: number | null; canonicalUnit?: string | null } {
+function canonical(r: ResultRow, m: Marker): { valueCanonical?: number; canonicalUnit?: string } {
   if (r.valueCanonical !== undefined || r.value === null || r.value === undefined || !m.canonicalUnit) return {};
   const unit = r.unit?.trim();
   if (!unit || unit === m.canonicalUnit) return { valueCanonical: r.value, canonicalUnit: m.canonicalUnit };
@@ -118,207 +233,220 @@ function canonical(r: Row, m: Marker): { valueCanonical?: number | null; canonic
     ? { valueCanonical: Math.round(r.value * by * 1e6) / 1e6, canonicalUnit: m.canonicalUnit }
     : {};
 }
-const same = (a: unknown, b: unknown): boolean =>
-  typeof b === 'number' ? num(a as string | null) === b : (a ?? null) === (b ?? null);
 
-// ── One row ──────────────────────────────────────────────────────────────────────────
-
-interface Batch {
-  memberId: string;
-  sourceType: keyof typeof SOURCE_TYPES & string;
-  visibility: z.output<typeof visibility> | undefined;
-  /** The draws found or made so far, by the row's draw key. Only rows that were kept add to it. */
-  tests: Map<string, string>;
-}
-const testKey = (r: Row): string =>
-  r.accessionNumber ? `a:${r.collectedOn}:${r.accessionNumber}` : `d:${r.collectedOn}:${r.testName?.trim() ?? ''}`;
-
-/** The draw a row belongs to: one with its accession number, else the day's draw from this source with its name. */
-async function testFor(b: Batch, r: Row): Promise<{ id: string; made: boolean }> {
-  const known = b.tests.get(testKey(r));
-  if (known) return { id: known, made: false };
-  const name = r.testName?.trim() || null;
-  const found = await db()
-    .selectFrom('healthTests')
-    .select(['id', 'collectedOn'])
-    .where('memberId', '=', b.memberId)
-    .where('deletedAt', 'is', null)
-    .$if(!!r.accessionNumber, (q) => q.where('accessionNumber', '=', r.accessionNumber!))
-    .$if(!r.accessionNumber, (q) =>
-      q
-        .where('collectedOn', '=', r.collectedOn)
-        .where('sourceType', '=', b.sourceType)
-        .where('accessionNumber', 'is', null)
-        .where(sql<boolean>`name is not distinct from ${name}`),
-    )
-    .orderBy('createdAt')
-    .orderBy('id')
-    .executeTakeFirst();
-  if (found) {
-    if (found.collectedOn !== r.collectedOn)
-      throw conflict(`That accession number is on a draw from ${found.collectedOn}.`);
-    return { id: found.id, made: false };
+/** A marker by its import key, else the catalogue's marker with the same key, which becomes the import's; else a new one. */
+async function importMarker(m: z.output<typeof markerRow>): Promise<Status> {
+  const { importKey: k, ...values } = m;
+  const key = values.key ?? slugify(values.name, 80);
+  const written = (s: Record<string, unknown>) =>
+    'unitConversions' in s ? { ...s, unitConversions: JSON.stringify(s['unitConversions']) } : s;
+  const there =
+    (await db().selectFrom('healthBiomarkers').selectAll().where('importKey', '=', k).executeTakeFirst()) ??
+    (await db()
+      .selectFrom('healthBiomarkers')
+      .selectAll()
+      .where('key', '=', key)
+      .where('deletedAt', 'is', null)
+      .where('importKey', 'is', null)
+      .executeTakeFirst());
+  if (there?.deletedAt) throw deleted();
+  if (there) {
+    const set = changes(there, values);
+    await change('healthBiomarkers', there.id, written(there.importKey === k ? set : { ...set, importKey: k }));
+    return Object.keys(set).length ? 'updated' : 'unchanged';
   }
+  await db()
+    .insertInto('healthBiomarkers')
+    .values({ ...written(given(values)), key, importKey: k } as never)
+    .execute();
+  return 'created';
+}
+
+// ── Days ─────────────────────────────────────────────────────────────────────────────
+
+type Day = z.output<typeof dayRow>;
+/**
+ * The day's draw: the one with its import key, else one already there for that day (by accession number, or the same
+ * day, source and name) that no import has claimed, which it claims; else a new one.
+ */
+async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: string; status: Status }> {
+  const { visibility, ...fields } = d.test;
+  const mine = await db()
+    .selectFrom('healthTests')
+    .selectAll()
+    .where('memberId', '=', memberId)
+    .where('importKey', '=', d.importKey)
+    .executeTakeFirst();
+  if (mine?.deletedAt) throw deleted();
+  const there =
+    mine ??
+    (await db()
+      .selectFrom('healthTests')
+      .selectAll()
+      .where('memberId', '=', memberId)
+      .where('deletedAt', 'is', null)
+      .where('importKey', 'is', null)
+      .$if(!!fields.accessionNumber, (q) => q.where('accessionNumber', '=', fields.accessionNumber!))
+      .$if(!fields.accessionNumber, (q) =>
+        q
+          .where('collectedOn', '=', fields.collectedOn)
+          .where('sourceType', '=', fields.sourceType ?? 'clinical_lab')
+          .where('accessionNumber', 'is', null)
+          .where(sql<boolean>`name is not distinct from ${fields.name?.trim() || null}`),
+      )
+      .orderBy('createdAt')
+      .orderBy('id')
+      .executeTakeFirst());
+  if (there) {
+    const set = changes(there, fields);
+    await change('healthTests', there.id, mine ? set : { ...set, importKey: d.importKey });
+    return { id: there.id, status: Object.keys(set).length ? 'updated' : 'unchanged' };
+  }
+  checkPrivate(ctx, memberId, visibility);
   const made = await db()
     .insertInto('healthTests')
-    .values({
-      memberId: b.memberId,
-      collectedOn: r.collectedOn,
-      name,
-      accessionNumber: r.accessionNumber || null,
-      sourceType: b.sourceType,
-      ...(b.visibility ? { visibility: b.visibility } : {}),
-    })
+    .values({ ...given(fields), ...(visibility ? { visibility } : {}), memberId, importKey: d.importKey } as never)
     .returning('id')
     .executeTakeFirstOrThrow();
-  return { id: made.id, made: true };
+  return { id: made.id, status: 'created' };
 }
 
-async function importRow(b: Batch, index: number, r: Row, m: Marker): Promise<Outcome & { madeTest?: string }> {
-  const { externalId, collectedOn: _on, biomarker: _q, testName: _n, accessionNumber: _a, value, ...v } = r;
-  const values = given({ ...v, valueNumeric: value, ...canonical(r, m) });
-  const base = { index, externalId };
-  const existing = await db()
+async function importResult(memberId: string, testId: string, r: ResultRow, m: Marker): Promise<Status> {
+  const { importKey: k, biomarkerId: _i, biomarkerKey: _k, biomarker: _q, value, ...v } = r;
+  const values = { ...v, valueNumeric: value, ...canonical(r, m), biomarkerId: m.id };
+  const there = await db()
     .selectFrom('healthResults as r')
     .innerJoin('healthTests as t', 't.id', 'r.testId')
     .selectAll('r')
-    .select(['t.collectedOn', 't.deletedAt as testDeletedAt'])
-    .where('r.memberId', '=', b.memberId)
-    .where('r.externalId', '=', externalId)
+    .select('t.deletedAt as testDeletedAt')
+    .where('r.memberId', '=', memberId)
+    .where('r.importKey', '=', k)
     .executeTakeFirst();
-  if (existing) {
-    const at = { ...base, resultId: existing.id, testId: existing.testId };
-    if (existing.testDeletedAt)
-      return {
-        ...at,
-        status: 'skipped',
-        error: { code: 'DELETED', message: 'Its draw was deleted, so it isn’t brought back.' },
-      };
-    if (existing.collectedOn !== r.collectedOn || existing.biomarkerId !== m.id)
-      throw conflict('That external id is already a result for another day or marker.');
-    const changed = Object.fromEntries(
-      Object.entries(values).filter(([k, x]) => !same(existing[k as keyof typeof existing], x)),
-    );
-    if (!Object.keys(changed).length) return { ...at, status: 'unchanged' };
-    // The policies leave out, without a word, a result the caller sees but may not change.
-    const done = await db()
-      .updateTable('healthResults')
-      .set(changed as never)
-      .where('id', '=', existing.id)
-      .executeTakeFirst();
-    if (!done.numUpdatedRows) throw forbidden('You can’t change that result.');
-    return { ...at, status: 'updated' };
+  if (there?.testDeletedAt) throw deleted();
+  if (there) {
+    if (there.testId !== testId) throw conflict('That import key is a result on another draw.');
+    return change('healthResults', there.id, changes(there, values));
   }
-  const test = await testFor(b, r);
-  const made = await db()
+  await db()
     .insertInto('healthResults')
-    .values({ ...values, biomarkerId: m.id, externalId, testId: test.id, memberId: b.memberId } as never)
-    .returning('id')
-    .executeTakeFirstOrThrow();
-  return {
-    ...base,
-    status: 'created',
-    resultId: made.id,
-    testId: test.id,
-    ...(test.made ? { madeTest: test.id } : {}),
-  };
+    .values({ ...given(values), importKey: k, testId, memberId } as never)
+    .execute();
+  return 'created';
 }
 
-// ── The action ───────────────────────────────────────────────────────────────────────
+// ── Notes ────────────────────────────────────────────────────────────────────────────
+
+async function importNote(ctx: Ctx, memberId: string, n: z.output<typeof noteRow>): Promise<Status> {
+  const { importKey: k, visibility, ...fields } = n;
+  const there = await db()
+    .selectFrom('healthNotes')
+    .selectAll()
+    .where('memberId', '=', memberId)
+    .where('importKey', '=', k)
+    .executeTakeFirst();
+  if (there?.deletedAt) throw deleted();
+  if (there) return change('healthNotes', there.id, changes(there, fields));
+  checkPrivate(ctx, memberId, visibility);
+  await db()
+    .insertInto('healthNotes')
+    .values({ ...given(fields), ...(visibility ? { visibility } : {}), memberId, importKey: k } as never)
+    .execute();
+  return 'created';
+}
+
+// ── The actions ──────────────────────────────────────────────────────────────────────
+
+const own = (ctx: Ctx, i: { memberId?: string | undefined }) => (i.memberId ?? ctx.memberId) === ctx.memberId;
+const answer = (t: Tally) => ({ ...t.counts, problems: t.problems });
 
 export const healthImport = {
+  'health.import_biomarkers': action({
+    summary:
+      'Add or change many markers at once, each named by an import key; a marker already there with the same key becomes that import’s. Load them before the days that use them',
+    area: 'health',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ markers: each(markerRow, 500) }),
+    run: async (_ctx, i) => {
+      const t = new Tally();
+      for (const [index, raw] of i.markers.entries()) {
+        const p = markerRow.safeParse(raw);
+        const out = p.success ? await step('import_marker', () => importMarker(p.data)) : notParsed(p.error);
+        record(t, index, keyOf(raw), out);
+      }
+      return answer(t);
+    },
+  }),
   'health.import_results': action({
     summary:
-      'Add many results at once, making each day’s draw when there is none yet. Each row has an external id, so sending it again changes it and adds nothing; a row that can’t be saved is answered with why and the rest are kept',
+      'Add or change many days of results at once: each day is a draw with its results nested in it, made when it isn’t there yet. Every draw and result has an import key, so sending it again changes only what differs; one that can’t be saved is answered with why, and the rest are kept',
     area: 'health',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({
-      ...person,
-      sourceType: z.enum(keys(SOURCE_TYPES)).describe('Where the results came from: a device, a clinical lab, …'),
-      visibility: visibility.optional().describe('Who sees the draws this makes. Draws already there keep theirs.'),
-      rows: z
-        .array(
-          z.union([
-            row,
-            z.unknown().describe('A row that doesn’t fit is answered with why; the other rows are still saved.'),
-          ]),
-        )
-        .min(1)
-        .max(MAX_ROWS),
-    }),
-    ownOnly: (ctx, i) => (i.memberId ?? ctx.memberId) === ctx.memberId,
+    input: z.strictObject({ ...person, days: each(dayRow, MAX_DAYS) }),
+    ownOnly: own,
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
-      checkPrivate(ctx, memberId, i.visibility);
+      const total = i.days.reduce<number>((n, d) => {
+        const r = (d as { results?: unknown } | null)?.results;
+        return n + (Array.isArray(r) ? r.length : 0);
+      }, 0);
+      if (total > MAX_RESULTS) throw invalid(`Send at most ${MAX_RESULTS} results in one call.`);
       const marker = await markerFinder();
-      const batch: Batch = { memberId, sourceType: i.sourceType, visibility: i.visibility, tests: new Map() };
-      const seen = new Set<string>(),
-        outcomes: Outcome[] = [],
-        testsMade: string[] = [];
-      for (const [index, raw] of i.rows.entries()) {
-        const parsed = row.safeParse(raw);
-        if (!parsed.success) {
-          const ext = (raw as { externalId?: unknown } | null)?.externalId;
-          const issue = parsed.error.issues[0]!;
-          outcomes.push(
-            failed(
-              index,
-              typeof ext === 'string' ? ext.slice(0, 200) : null,
-              'INVALID',
-              `${issue.path.join('.') || 'The row'}: ${issue.message}`,
-            ),
-          );
-          continue;
-        }
-        const r = parsed.data;
-        if (seen.has(r.externalId)) {
-          outcomes.push(
-            failed(index, r.externalId, 'DUPLICATE', 'That external id is on an earlier row of this batch.'),
-          );
-          continue;
-        }
-        seen.add(r.externalId);
-        if ((r.value ?? null) === null && !r.valueText) {
-          outcomes.push(failed(index, r.externalId, 'INVALID', 'Give a value or a text value.'));
-          continue;
-        }
-        const m = marker(r.biomarker);
-        if (m instanceof AppError) {
-          outcomes.push(failed(index, r.externalId, m.code, m.message));
-          continue;
-        }
-        // Each row in a savepoint of its own, so a row the database refuses takes nothing else with it.
-        await sql`savepoint import_row`.execute(db());
-        try {
-          const { madeTest, ...outcome } = await importRow(batch, index, r, m);
-          await sql`release savepoint import_row`.execute(db());
-          if (outcome.status === 'created' && outcome.testId) batch.tests.set(testKey(r), outcome.testId);
-          if (madeTest) testsMade.push(madeTest);
-          outcomes.push(outcome);
-        } catch (error) {
-          await sql`rollback to savepoint import_row`.execute(db());
-          const e = friendly(error);
-          if (e instanceof AppError) outcomes.push(failed(index, r.externalId, e.code, e.message));
-          else {
-            logger.error({ err: error, index }, 'A health import row failed');
-            outcomes.push(
-              failed(index, r.externalId, 'INTERNAL', 'Something went wrong with this row. It wasn’t saved.'),
-            );
+      const tests = new Tally(),
+        results = new Tally(),
+        days: { index: number; importKey: string | null; testId: string | null }[] = [];
+      for (const [index, raw] of i.days.entries()) {
+        const p = dayRow.safeParse(raw);
+        const dayKey = keyOf(raw);
+        const test = p.success ? await step('import_day', () => importTest(ctx, memberId, p.data)) : notParsed(p.error);
+        record(tests, index, dayKey, test instanceof AppError ? test : test.status);
+        days.push({ index, importKey: dayKey, testId: test instanceof AppError ? null : test.id });
+        const seen = new Set<string>();
+        for (const [n, rawResult] of (p.success ? (p.data.results ?? []) : []).entries()) {
+          const key = keyOf(rawResult);
+          // A day whose draw wasn't saved saves none of its results: each is answered with the day's reason.
+          if (test instanceof AppError) {
+            record(results, n, key, test, index);
+            continue;
           }
+          const r = resultRow.safeParse(rawResult);
+          let out: Status | AppError;
+          if (!r.success) out = notParsed(r.error);
+          else if (seen.has(r.data.importKey))
+            out = invalid('That import key is on an earlier result of this day.', 'DUPLICATE');
+          else if ((r.data.value ?? null) === null && !r.data.valueText) out = invalid('Give a value or a text value.');
+          else {
+            seen.add(r.data.importKey);
+            const m = marker(r.data);
+            const row = r.data;
+            out =
+              m instanceof AppError ? m : await step('import_result', () => importResult(memberId, test.id, row, m));
+          }
+          record(results, n, key, out, index);
         }
       }
-      const count = (s: Status) => outcomes.filter((o) => o.status === s).length;
-      return {
-        memberId,
-        created: count('created'),
-        updated: count('updated'),
-        unchanged: count('unchanged'),
-        skipped: count('skipped'),
-        failed: count('failed'),
-        testsMade,
-        rows: outcomes,
-      };
+      return { memberId, tests: answer(tests), results: answer(results), days };
+    },
+  }),
+  'health.import_notes': action({
+    summary:
+      'Add or change many health notes at once, each named by an import key, so sending it again changes only what differs; one that can’t be saved is answered with why, and the rest are kept',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ ...person, notes: each(noteRow, 1000) }),
+    ownOnly: own,
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      const t = new Tally();
+      for (const [index, raw] of i.notes.entries()) {
+        const p = noteRow.safeParse(raw);
+        const out = p.success ? await step('import_note', () => importNote(ctx, memberId, p.data)) : notParsed(p.error);
+        record(t, index, keyOf(raw), out);
+      }
+      return { memberId, ...answer(t) };
     },
   }),
 };

@@ -5,12 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
-- Bulk import of health results, for agents and the API (`health.import_results`, the `health_import_results` tool):
-  up to 500 results in one call, each matched to its marker by LOINC code, key, name or alias. A day's draw is made when
-  there is none yet (or found by its accession number). Each row carries an external id such as
-  `garmin:2024-03-14:resting_hr`, so sending a batch again changes only what differs and adds nothing. A row that can't
-  be saved is answered with a code and a reason, and the other rows are still saved.
-
+- Bulk imports for Health, for agents and the API: markers (`health_import_biomarkers`), days of results
+  (`health_import_results`: each day a draw with its results nested in it, the draw made when it isn't there yet) and
+  notes (`health_import_notes`). Every record carries an import key such as `garmin:2025-06-13:resting_hr`, so sending
+  an import again changes only what differs and never adds a duplicate. An entry that can't be saved is answered with a
+  code and a reason, and the rest are still saved. See docs/health-import.md.
 - Health files live in Documents. A Health folder holds a folder for each person, made with them, and people can add
   their own folders inside theirs. Every file in a person's Health folder is one of their health records, whether it was
   added from Health or dropped into the folder in Documents, and it shows by Health's rules: to the person and adults

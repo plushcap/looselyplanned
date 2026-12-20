@@ -442,6 +442,7 @@ export interface HealthBiomarkers {
   domain: string;
   householdId: Generated<string>;
   id: Generated<string>;
+  importKey: string | null;
   influencedBy: Generated<string[]>;
   key: string;
   loincCode: string | null;
@@ -661,6 +662,7 @@ export interface HealthNotes {
   followUpOn: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  importKey: string | null;
   isSelfReported: Generated<boolean>;
   medicationCourseId: string | null;
   medicationId: string | null;
@@ -718,9 +720,9 @@ export interface HealthResults {
   canonicalUnit: string | null;
   comparator: string | null;
   createdAt: Generated<Timestamp>;
-  externalId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  importKey: string | null;
   inLabRange: boolean | null;
   inOptimalRange: boolean | null;
   isCalculated: Generated<boolean>;
@@ -751,6 +753,7 @@ export interface HealthTests {
   fasting: boolean | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  importKey: string | null;
   labRefNumber: string | null;
   memberId: string;
   name: string | null;

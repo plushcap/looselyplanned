@@ -4,27 +4,73 @@ import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
-// A bulk import: each day's draw made once, an external id that makes a retry change nothing, and a bad row that
-// never takes the good ones with it.
-let owner: Ctx, adult: Ctx, kid: Ctx;
+// Bulk imports: an import key makes a retry change nothing, each day's draw is made once, and a bad entry never takes
+// the good ones with it.
+let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
-const imp = (ctx: Ctx, rows: unknown[], extra: Record<string, unknown> = {}) =>
-  run(ctx, 'health.import_results', { sourceType: 'device', rows, ...extra });
+const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const testsOf = async (ctx: Ctx, memberId?: string) =>
   (await run(ctx, 'health.list_tests', { memberId, limit: 100 })) as { id: string; collectedOn: string }[];
+const garminDay = (date: string, results: unknown[], extra: Record<string, unknown> = {}) => ({
+  importKey: `garmin:day:${date}`,
+  test: {
+    collectedOn: date,
+    name: 'Garmin daily data',
+    sourceType: 'device',
+    specimenType: 'none',
+    status: 'final',
+    visibility: 'only_me',
+    sourceDocument: 'Garmin Connect data export',
+    notes: '',
+    ...extra,
+  },
+  results,
+});
+const rhr = (date: string, value: number, more: Record<string, unknown> = {}) => ({
+  importKey: `garmin:${date}:resting_hr`,
+  biomarkerKey: 'resting-heart-rate',
+  biomarkerId: null,
+  value,
+  unit: 'bpm',
+  valueCanonical: value,
+  canonicalUnit: 'bpm',
+  panel: 'Garmin daily summary',
+  method: null,
+  notes: '',
+  resultStatus: 'final',
+  isCalculated: false,
+  ...more,
+});
+const days = (ctx: Ctx, d: unknown[], extra: Record<string, unknown> = {}) =>
+  run(ctx, 'health.import_results', { days: d, ...extra });
 
-beforeAll(async () => {
-  ({ owner } = await freshHousehold());
-  adult = await addMember(owner, 'Ash', 'adult');
-  kid = await addMember(owner, 'Kit', 'kid');
-  await run(owner, 'health.save_biomarker', {
-    key: 'resting_hr',
+const markers = [
+  {
+    importKey: 'garmin:marker:resting-heart-rate',
+    key: 'resting-heart-rate',
     name: 'Resting heart rate',
     aliases: ['RHR'],
     domain: 'vital_sign',
     category: 'vitals',
     canonicalUnit: 'bpm',
-  });
+  },
+  {
+    importKey: 'garmin:marker:stress-level',
+    key: 'stress-level',
+    name: 'Stress level',
+    domain: 'vital_sign',
+    category: 'recovery',
+    unitConversions: { score: 1 },
+  },
+];
+
+beforeAll(async () => {
+  ({ owner } = await freshHousehold());
+  [adult, teen, kid] = [
+    await addMember(owner, 'Ash', 'adult'),
+    await addMember(owner, 'Tee', 'teen'),
+    await addMember(owner, 'Kit', 'kid'),
+  ];
   await run(owner, 'health.save_biomarker', {
     key: 'ldl_c',
     name: 'LDL Cholesterol',
@@ -34,7 +80,6 @@ beforeAll(async () => {
     canonicalUnit: 'mg/dL',
     unitConversions: { 'mmol/L': 38.67 },
   });
-  // Two markers share an alias, so that alias names neither.
   for (const key of ['hs_crp', 'crp'])
     await run(owner, 'health.save_biomarker', {
       key,
@@ -45,133 +90,184 @@ beforeAll(async () => {
     });
 });
 
-describe('importing results', () => {
-  const day = [
-    { externalId: 'garmin:2026-03-14:resting_hr', collectedOn: '2026-03-14', biomarker: 'RHR', value: 52, unit: 'bpm' },
-    { externalId: 'garmin:2026-03-15:resting_hr', collectedOn: '2026-03-15', biomarker: 'resting_hr', value: 54 },
-    { externalId: 'lab:13457-7', collectedOn: '2026-03-14', biomarker: '13457-7', value: 3.1, unit: 'mmol/L' },
-  ];
-  it('makes each day’s draw once and matches markers by LOINC, key, name or alias', async () => {
-    const out = await imp(owner, day);
-    expect(out).toMatchObject({ created: 3, updated: 0, failed: 0 });
-    expect(out.testsMade).toHaveLength(2);
-    const tests = await testsOf(owner);
-    expect(tests.map((t) => t.collectedOn).sort()).toEqual(['2026-03-14', '2026-03-15']);
-    const march14 = await run(owner, 'health.get_test', { id: out.rows[0].testId });
-    expect(march14.sourceType).toBe('device');
-    expect(march14.results).toHaveLength(2);
-    const ldl = march14.results.find((r: any) => r.biomarkerKey === 'ldl_c');
-    expect(ldl).toMatchObject({ value: 3.1, unit: 'mmol/L', valueCanonical: 119.877, externalId: 'lab:13457-7' });
+describe('importing markers', () => {
+  it('adds them, changes nothing the second time, and claims one already there by its key', async () => {
+    const { importKey: _k, ...rest } = markers[0]!;
+    await run(owner, 'health.save_biomarker', { ...rest, aliases: [] });
+    const first = await run(owner, 'health.import_biomarkers', { markers: markers });
+    expect(first).toMatchObject({ created: 1, updated: 1, failed: 0 });
+    const again = await run(owner, 'health.import_biomarkers', { markers: markers });
+    expect(again).toMatchObject({ created: 0, updated: 0, unchanged: 2 });
+    const all = await run(owner, 'health.list_biomarkers', {});
+    expect(JSON.stringify(all)).toContain('stress-level');
   });
-  it('changes nothing when the same batch comes again', async () => {
-    const again = await imp(owner, day);
-    expect(again).toMatchObject({ created: 0, updated: 0, unchanged: 3, testsMade: [] });
-    expect(await testsOf(owner)).toHaveLength(2);
+  it('answers a bad marker with why, and keeps a Teen out', async () => {
+    const out = await run(owner, 'health.import_biomarkers', {
+      markers: [{ importKey: 'm:1', name: 'No domain' }, 'nope'],
+    });
+    expect(out).toMatchObject({ failed: 2, problems: [{ index: 0, code: 'INVALID' }, { index: 1 }] });
+    await refused(run(teen, 'health.import_biomarkers', { markers: [markers[1]] }));
   });
-  it('changes a result sent again with a new value, and adds to a draw already there', async () => {
-    const out = await imp(owner, [
-      { ...day[0], value: 51 },
-      { externalId: 'garmin:2026-03-14:ldl-2', collectedOn: '2026-03-14', biomarker: 'LDL Cholesterol', value: 99 },
+});
+
+describe('importing days', () => {
+  it('makes each day’s draw with its results, and matches markers by id, key, LOINC, name or alias', async () => {
+    const out = await days(owner, [
+      garminDay('2025-06-13', [
+        rhr('2025-06-13', 61),
+        { importKey: 'garmin:2025-06-13:stress', biomarker: 'Stress level', value: 31 },
+        { importKey: 'lab:ldl', biomarker: '13457-7', value: 3.1, unit: 'mmol/L' },
+        { importKey: 'lab:rhr-alias', biomarker: 'rhr', value: 62 },
+      ]),
+      garminDay('2025-06-14', [rhr('2025-06-14', 59)]),
     ]);
-    expect(out.rows.map((r: any) => r.status)).toEqual(['updated', 'created']);
-    expect(out.testsMade).toEqual([]);
-    const t = await run(owner, 'health.get_test', { id: out.rows[0].testId });
-    expect(t.results.find((r: any) => r.externalId === day[0]!.externalId).value).toBe(51);
-    expect(t.results).toHaveLength(3);
+    expect(out.tests).toMatchObject({ created: 2, failed: 0 });
+    expect(out.results).toMatchObject({ created: 5, failed: 0, problems: [] });
+    const t = await run(owner, 'health.get_test', { id: out.days[0].testId });
+    expect(t).toMatchObject({ visibility: 'only_me', sourceType: 'device', importKey: 'garmin:day:2025-06-13' });
+    expect(t.results.find((r: any) => r.biomarkerKey === 'ldl_c')).toMatchObject({
+      valueCanonical: 119.877,
+      importKey: 'lab:ldl',
+    });
   });
-  it('answers each bad row with why and keeps the others', async () => {
+  it('changes nothing when the same days come again, and only what differs when one changes', async () => {
     const before = (await testsOf(owner)).length;
-    const out = await imp(owner, [
-      { externalId: 'x:1', collectedOn: '2026-04-01', biomarker: 'nothing-like-it', value: 1 },
-      { externalId: 'x:2', collectedOn: 'April 1', biomarker: 'resting_hr', value: 1 },
-      { externalId: 'x:3', collectedOn: '2026-04-01', biomarker: 'CRP test', value: 1 },
-      { externalId: 'x:4', collectedOn: '2026-04-01', biomarker: 'resting_hr' },
-      { externalId: 'x:5', collectedOn: '2026-04-01', biomarker: 'resting_hr', value: 60 },
-      { externalId: 'x:5', collectedOn: '2026-04-01', biomarker: 'resting_hr', value: 61 },
-      { externalId: 'x:6', collectedOn: '2026-04-01', biomarker: 'resting_hr', value: 1, refLow: 9, refHigh: 1 },
-      { externalId: 'x:7', collectedOn: '2026-03-15', biomarker: 'ldl_c', value: 1, surprise: true },
-      'not a row',
+    const again = await days(owner, [
+      garminDay('2025-06-13', [rhr('2025-06-13', 61)]),
+      garminDay('2025-06-14', [rhr('2025-06-14', 57)], { notes: 'Edited' }),
     ]);
-    expect(out.rows.map((r: any) => [r.status, r.error?.code])).toEqual([
-      ['failed', 'UNKNOWN_MARKER'],
-      ['failed', 'INVALID'],
-      ['failed', 'AMBIGUOUS_MARKER'],
-      ['failed', 'INVALID'],
-      ['created', undefined],
-      ['failed', 'DUPLICATE'],
-      ['failed', 'INVALID'],
-      ['failed', 'INVALID'],
-      ['failed', 'INVALID'],
+    expect(again.tests).toMatchObject({ created: 0, updated: 1, unchanged: 1 });
+    expect(again.results).toMatchObject({ created: 0, updated: 1, unchanged: 1 });
+    expect(await testsOf(owner)).toHaveLength(before);
+  });
+  it('never changes who sees a draw already there', async () => {
+    const out = await days(owner, [garminDay('2025-06-14', [], { visibility: 'everyone', notes: 'Edited' })]);
+    expect(out.tests.unchanged).toBe(1);
+    expect((await run(owner, 'health.get_test', { id: out.days[0].testId })).visibility).toBe('only_me');
+  });
+  it('claims a draw made by hand on the same day, from the same source and with the same name', async () => {
+    const hand = (await run(owner, 'health.save_test', { collectedOn: '2025-07-01', name: 'Annual panel' })).id;
+    const out = await days(owner, [
+      {
+        importKey: 'lab:2025-07-01',
+        test: { collectedOn: '2025-07-01', name: 'Annual panel' },
+        results: [{ importKey: 'lab:2025-07-01:ldl', biomarkerKey: 'ldl_c', value: 101 }],
+      },
     ]);
-    expect(out.rows[1].error.message).toMatch(/^collectedOn:/);
-    expect(out).toMatchObject({ created: 1, failed: 8 });
-    // The refused range check rolled back only its own row: x:5's draw stays, and no draw was left empty.
+    expect(out.days[0].testId).toBe(hand);
+    expect(out.tests.updated).toBe(0);
+  });
+  it('answers each bad entry with why and keeps the others', async () => {
+    const before = (await testsOf(owner)).length;
+    const out = await days(owner, [
+      garminDay('2025-08-01', [
+        { importKey: 'x:1', biomarker: 'nothing-like-it', value: 1 },
+        { importKey: 'x:2', biomarkerKey: 'nope', value: 1 },
+        { importKey: 'x:3', biomarker: 'CRP test', value: 1 },
+        { importKey: 'x:4', biomarkerKey: 'resting-heart-rate' },
+        rhr('2025-08-01', 60),
+        rhr('2025-08-01', 61),
+        { importKey: 'x:6', biomarkerKey: 'resting-heart-rate', value: 1, refLow: 9, refHigh: 1 },
+        { importKey: 'x:7', biomarkerKey: 'resting-heart-rate', value: 1, surprise: true },
+        'not a result',
+      ]),
+      { importKey: 'garmin:day:bad', test: { collectedOn: 'August 2' }, results: [rhr('2025-08-02', 1)] },
+      'not a day',
+    ]);
+    expect(out.results.problems.map((p: any) => [p.index, p.code])).toEqual([
+      [0, 'UNKNOWN_MARKER'],
+      [1, 'UNKNOWN_MARKER'],
+      [2, 'AMBIGUOUS_MARKER'],
+      [3, 'INVALID'],
+      [5, 'DUPLICATE'],
+      [6, 'INVALID'],
+      [7, 'INVALID'],
+      [8, 'INVALID'],
+    ]);
+    expect(out.results.created).toBe(1);
+    expect(out.tests).toMatchObject({ created: 1, failed: 2 });
+    expect(out.tests.problems[0]).toMatchObject({ index: 1, code: 'INVALID', importKey: 'garmin:day:bad' });
+    expect(out.tests.problems[0].message).toMatch(/^test\.collectedOn:/);
     expect(await testsOf(owner)).toHaveLength(before + 1);
   });
-  it('names a draw by its accession number, on its own day only', async () => {
-    const out = await imp(owner, [
-      { externalId: 'acc:1', collectedOn: '2026-05-01', biomarker: 'ldl_c', value: 90, accessionNumber: 'A-77' },
-      { externalId: 'acc:2', collectedOn: '2026-05-01', biomarker: 'resting_hr', value: 60, accessionNumber: 'A-77' },
-      { externalId: 'acc:3', collectedOn: '2026-05-02', biomarker: 'resting_hr', value: 60, accessionNumber: 'A-77' },
-      { externalId: 'acc:4', collectedOn: '2026-05-01', biomarker: 'resting_hr', value: 60, testName: 'Annual panel' },
-    ]);
-    expect(out.rows.map((r: any) => r.status)).toEqual(['created', 'created', 'failed', 'created']);
-    expect(out.rows[2].error.code).toBe('CONFLICT');
-    expect(out.rows[0].testId).toBe(out.rows[1].testId);
-    expect(out.rows[3].testId).not.toBe(out.rows[0].testId);
+  it('refuses a result key already on another draw, and doesn’t bring back a deleted draw or its results', async () => {
+    const moved = await days(owner, [garminDay('2025-06-15', [rhr('2025-06-13', 70)])]);
+    expect(moved.results.problems[0]).toMatchObject({ code: 'CONFLICT' });
+    const id = (await days(owner, [garminDay('2025-06-14', [])])).days[0].testId;
+    await run(owner, 'health.delete_test', { id });
+    const gone = await days(owner, [garminDay('2025-06-14', [rhr('2025-06-14', 57)])]);
+    expect(gone.tests).toMatchObject({ skipped: 1, problems: [{ code: 'DELETED', status: 'skipped' }] });
+    expect(gone.results).toMatchObject({ skipped: 1, problems: [{ code: 'DELETED', day: 0 }] });
   });
-  it('refuses an id already used for another day or marker, and doesn’t bring back a deleted draw', async () => {
-    const moved = await imp(owner, [{ ...day[1], collectedOn: '2026-03-16' }]);
-    expect(moved.rows[0]).toMatchObject({ status: 'failed', error: { code: 'CONFLICT' } });
-    await run(owner, 'health.delete_test', { id: (await imp(owner, [day[1]])).rows[0].testId });
-    const gone = await imp(owner, [{ ...day[1], value: 70 }]);
-    expect(gone.rows[0]).toMatchObject({ status: 'skipped', error: { code: 'DELETED' } });
+  it('takes at most 2000 results and 100 days in one call', async () => {
+    const many = Array.from({ length: 5 }, (_, d) =>
+      garminDay(
+        `2025-09-0${d + 1}`,
+        Array.from({ length: 401 }, (_, n) => rhr(`n${n}`, 1)),
+      ),
+    );
+    await refused(days(owner, many), 400);
+    await refused(days(owner, []), 400);
+  });
+});
+
+describe('importing notes', () => {
+  const note = (id: string, body = 'Ran 5 km') => ({
+    importKey: `garmin:activity:${id}`,
+    notedOn: '2025-06-13',
+    noteType: 'observation',
+    title: 'Morning run',
+    body,
+    tags: ['garmin', 'activity', 'running'],
+    visibility: 'only_me',
+    isSelfReported: false,
+    sourceDocument: 'Garmin Connect data export',
+  });
+  it('adds them once and changes only what differs', async () => {
+    expect(await run(owner, 'health.import_notes', { notes: [note('1'), note('2')] })).toMatchObject({ created: 2 });
+    expect(await run(owner, 'health.import_notes', { notes: [note('1'), note('2', 'Ran 6 km')] })).toMatchObject({
+      created: 0,
+      updated: 1,
+      unchanged: 1,
+    });
+    const listed = await run(owner, 'health.list_notes', {});
+    expect(JSON.stringify(listed)).toContain('Ran 6 km');
+  });
+  it('answers a bad note with why', async () => {
+    const out = await run(owner, 'health.import_notes', { notes: [{ importKey: 'n:1', notedOn: '2025-06-13' }] });
+    expect(out).toMatchObject({ failed: 1, problems: [{ code: 'INVALID', importKey: 'n:1' }] });
   });
 });
 
 describe('who may import', () => {
-  it('lets an adult import for another person, and two people use the same ids', async () => {
-    const out = await imp(adult, [day0('shared:1')], { memberId: owner.memberId });
-    expect(out.created).toBe(1);
-    expect((await imp(adult, [day0('shared:1')])).created).toBe(1);
+  const plain = (key: string, date = '2025-10-01') => ({
+    importKey: key,
+    test: { collectedOn: date, sourceType: 'device' },
+    results: [{ importKey: `${key}:rhr`, biomarkerKey: 'resting-heart-rate', value: 58 }],
   });
-  it('fails only the row whose id is on a result the importer can’t see', async () => {
-    await imp(owner, [day0('secret:1', '2026-06-09')], { visibility: 'only_me' });
+  it('lets an adult import for another person, and two people use the same keys', async () => {
+    expect((await days(adult, [plain('shared:1')], { memberId: owner.memberId })).results.created).toBe(1);
+    expect((await days(adult, [plain('shared:1')])).results.created).toBe(1);
+  });
+  it('fails only the entry whose key is on a record the importer can’t see', async () => {
+    await days(owner, [garminDay('2025-10-09', [])]);
     const before = (await testsOf(adult, owner.memberId)).length;
-    const out = await imp(adult, [day0('secret:1', '2026-06-09'), day0('open:1', '2026-06-02')], {
+    const out = await days(adult, [plain('garmin:day:2025-10-09', '2025-10-09'), plain('open:1', '2025-10-02')], {
       memberId: owner.memberId,
     });
-    expect(out.rows.map((r: any) => [r.status, r.error?.code])).toEqual([
-      ['failed', 'CONFLICT'],
-      ['created', undefined],
-    ]);
+    expect(out.tests).toMatchObject({ created: 1, failed: 1, problems: [{ index: 0, code: 'CONFLICT' }] });
+    expect(out.results).toMatchObject({ created: 1, failed: 1 });
     expect(await testsOf(adult, owner.memberId)).toHaveLength(before + 1);
   });
-  it('keeps "Only me" to the person, a Kid out, and an agent to its own person', async () => {
-    await expect(imp(adult, [day0('p:1')], { memberId: owner.memberId, visibility: 'only_me' })).rejects.toMatchObject({
-      status: 403,
-    });
-    await expect(imp(kid, [day0('k:1')])).rejects.toMatchObject({ status: 403 });
+  it('keeps "Only me" to the person, a Kid out, a Teen to themselves and an agent to its own person', async () => {
+    const forOwner = await days(adult, [{ ...garminDay('2025-10-03', []) }], { memberId: owner.memberId });
+    expect(forOwner.tests.problems[0]).toMatchObject({ code: 'FORBIDDEN' });
+    await refused(days(kid, [plain('k:1')]));
+    await refused(days(teen, [plain('t:1')], { memberId: owner.memberId }));
+    expect((await days(teen, [plain('t:1')])).tests.created).toBe(1);
     const agent = await agentFor(adult);
-    expect((await imp(agent, [day0('agent:1')])).created).toBe(1);
-    await expect(imp(agent, [day0('agent:2')], { memberId: owner.memberId })).rejects.toMatchObject({ status: 403 });
+    expect((await days(agent, [plain('agent:1')])).tests.created).toBe(1);
+    await refused(days(agent, [plain('agent:2')], { memberId: owner.memberId }));
+    await refused(run(agent, 'health.import_notes', { memberId: owner.memberId, notes: [] }), 400);
   });
-  it('takes at most 500 rows and at least one', async () => {
-    await expect(imp(owner, [])).rejects.toMatchObject({ status: 400 });
-    await expect(
-      imp(
-        owner,
-        Array.from({ length: 501 }, (_, n) => day0(`big:${n}`)),
-      ),
-    ).rejects.toMatchObject({
-      status: 400,
-    });
-  });
-});
-
-const day0 = (externalId: string, collectedOn = '2026-06-01') => ({
-  externalId,
-  collectedOn,
-  biomarker: 'resting_hr',
-  value: 58,
 });
