@@ -5,6 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- People can give each other access to their health. Each person's page in Family has a Health access list: check
+  someone, and they and their agent can read and change that person's health records (visits, doctors, labs, medicines,
+  notes and files). So a parent's agent can plan a child's visits, and a Teen can see a parent's records once the parent
+  checks them. Nobody is checked at first. Each person chooses for themselves, and an adult also for a Teen or a Kid. A
+  record marked Only me stays with its person, and one for adults only stays with the adults.
 - Health has a Doctors tab: each person's doctors, dentists and others, picked from Contacts, with how to reach them
   and their last and next visit. People can share a doctor. A doctor someone no longer sees can be archived for that
   person, keeping their visits and records, and brought back. A visit's doctor is picked from the person's doctors or

@@ -80,6 +80,15 @@ function grantable(ctx: Ctx, asked: readonly string[]): string[] {
 /** The browsers' own push services. The server sends to these only, never to an address someone makes up. */
 const PUSH_HOSTS =
   /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
+/** Forget who may work with this person's health, and whose they may. */
+const endHealthAccess = (memberId: string) =>
+  elevate('system', () =>
+    db()
+      .deleteFrom('memberHealthAccess')
+      .where((eb) => eb.or([eb('memberId', '=', memberId), eb('givenTo', '=', memberId)]))
+      .execute(),
+  );
+
 export const settings = {
   'categories.list': action({
     summary: 'List task categories in order',
@@ -456,9 +465,50 @@ export const settings = {
         .executeTakeFirst();
       if (!was) throw invalid('The Owner’s role can’t change.');
       await db().updateTable('members').set({ role: i.role }).where('id', '=', i.id).execute();
+      // Whose choice it is follows the role: what an adult chose for a Teen doesn't go on once they are an Adult.
+      if (was.role !== i.role) await endHealthAccess(i.id);
       // Kids use a PIN on a device an adult approved, everyone else a password or passkey: neither carries over.
       if ((was.role === 'kid') !== (i.role === 'kid')) await elevate('auth', () => endAccess(i.id));
       await audit('member.role_changed', ctx, i);
+    },
+  }),
+  'members.set_health_access': action({
+    summary: 'Choose whether someone may work with a person’s health, themselves and through their agent',
+    area: 'health',
+    effect: 'write',
+    mcp: 'app_only',
+    reauth: true,
+    input: z.strictObject({ id, givenTo: id.describe('Who may work with it'), allowed: z.boolean() }),
+    run: async (ctx, { id: memberId, givenTo, allowed }) => {
+      const people = await db()
+        .selectFrom('members')
+        .select(['id', 'role'])
+        .where('id', 'in', [memberId, givenTo])
+        .where('deletedAt', 'is', null)
+        .execute();
+      const whose = people.find((m) => m.id === memberId),
+        to = people.find((m) => m.id === givenTo);
+      if (!whose || !to) throw notFound('person');
+      if (memberId !== ctx.memberId) {
+        if (!isAdult(ctx) || whose.role === 'owner' || whose.role === 'adult')
+          throw forbidden('Each person chooses this for themselves, and an adult for a Teen or a Kid.');
+        if (ctx.access.health !== 'all' || ctx.access.family !== 'all') throw forbidden();
+      }
+      if (memberId === givenTo) throw invalid('That is their own health already.');
+      if (allowed && to.role === 'kid') throw invalid('A Kid has no Health.');
+      if (allowed)
+        await db()
+          .insertInto('memberHealthAccess')
+          .values({ memberId, givenTo })
+          .onConflict((oc) => oc.columns(['householdId', 'memberId', 'givenTo']).doNothing())
+          .execute();
+      else
+        await db()
+          .deleteFrom('memberHealthAccess')
+          .where('memberId', '=', memberId)
+          .where('givenTo', '=', givenTo)
+          .execute();
+      await audit('member.health_access_changed', ctx, { memberId, givenTo, allowed });
     },
   }),
   'members.remove': action({
@@ -481,6 +531,7 @@ export const settings = {
       )
         throw invalid('The Owner can’t be removed.');
       await elevate('auth', () => endAccess(i.id));
+      await endHealthAccess(i.id);
       await elevate('system', () => db().deleteFrom('pushSubscriptions').where('memberId', '=', i.id).execute());
       await audit('member.removed', ctx, { memberId: i.id });
     },

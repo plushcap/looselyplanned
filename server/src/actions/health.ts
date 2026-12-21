@@ -56,11 +56,24 @@ export const num = (v: string | number | null | undefined): number | null =>
 
 // ── Who and what ──────────────────────────────────────────────────────────────────────
 
-/** The person a call is about: the caller unless named. An agent only ever reads or keeps its own person's health. */
+/**
+ * Whether the caller works with this person's health: their own, anyone's for an adult in the app, and otherwise (an
+ * agent, or a Teen) that of whoever gave it to them on their page in Family. The policies hold the same.
+ */
+async function requireReach(ctx: Ctx, memberId: string): Promise<void> {
+  if (memberId === ctx.memberId || (!ctx.agent && ctx.access.health !== 'own')) return;
+  const { rows } = await sql<{ given: boolean }>`select given_health(${memberId}) as given`.execute(db());
+  if (rows[0]?.given) return;
+  throw forbidden(
+    ctx.agent
+      ? `This agent may not work with that person’s health. Their page in Family can allow ${ctx.memberName}.`
+      : 'You see only your own health, and that of people who gave you access on their page in Family.',
+  );
+}
+/** The person a call is about: the caller unless named. */
 export async function personOf(ctx: Ctx, memberId: string | undefined): Promise<string> {
   const who = memberId ?? ctx.memberId;
-  if (ctx.agent && who !== ctx.memberId) throw forbidden('An agent sees only its own person’s health.');
-  if (ctx.access.health === 'own' && who !== ctx.memberId) throw forbidden('You see only your own health.');
+  await requireReach(ctx, who);
   if (
     !(await db()
       .selectFrom('members')
@@ -118,14 +131,13 @@ export async function recordOf(t: Record_, rid: string): Promise<{ memberId: str
 /** Making a private record seen by others is its person's to decide, as it is everywhere. */
 export const shares =
   (t: Record_) =>
-  async (ctx: Ctx, i: { id?: string | undefined; visibility?: Visibility | undefined }): Promise<'person' | null> =>
-    asksToShare(ctx) &&
-    i.id &&
-    i.visibility &&
-    i.visibility !== 'only_me' &&
-    (await recordOf(t, i.id)).visibility === 'only_me'
-      ? 'person'
-      : null;
+  async (ctx: Ctx, i: { id?: string | undefined; visibility?: Visibility | undefined }): Promise<'person' | null> => {
+    if (!asksToShare(ctx) || !i.id || !i.visibility || i.visibility === 'only_me') return null;
+    const was = await recordOf(t, i.id);
+    // What the adults keep from someone is theirs to show, not an agent's.
+    const shown = was.visibility === 'adults' && i.visibility !== 'adults' && was.memberId !== ctx.memberId;
+    return was.visibility === 'only_me' || shown ? 'person' : null;
+  };
 export const ownRecord =
   (t: Record_) =>
   async (ctx: Ctx, i: { id?: string | undefined; memberId?: string | undefined }): Promise<boolean> =>
@@ -503,10 +515,9 @@ export async function refileHealthFile(
   if (!moved.numUpdatedRows) throw notFound('document');
 }
 /** Whether the caller may change what is in this person's Health folder: what Health lets them change. */
-export function requireHealthChange(ctx: Ctx, memberId: string): void {
+export async function requireHealthChange(ctx: Ctx, memberId: string): Promise<void> {
   requireAccess(ctx, 'health', 'change');
-  if ((ctx.agent || ctx.access.health !== 'all') && memberId !== ctx.memberId)
-    throw forbidden('You can change only your own health folder.');
+  await requireReach(ctx, memberId);
 }
 /** A person's health files as Health shows them: what Health knows of each, and the file's name, type and size. */
 export const healthFiles = () =>

@@ -633,7 +633,7 @@ export const healthVisits = {
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({ contactId: id }),
-    run: async (ctx, i) => {
+    run: async (_ctx, i) => {
       // The contact itself is read under its own rules: one the caller can't see has no doctors here either.
       const c = await db()
         .selectFrom('contacts')
@@ -648,8 +648,6 @@ export const healthVisits = {
         .where('contactId', '=', i.contactId)
         .where('deletedAt', 'is', null);
       const now = await today();
-      // An agent, and a Teen, see only their own person's: the same as every other health read.
-      const onlyMe = Boolean(ctx.agent) || ctx.access.health === 'own';
       const [team, visits] = await Promise.all([
         db()
           .selectFrom('healthCareTeam as t')
@@ -658,7 +656,6 @@ export const healthVisits = {
           .select((eb) => eb.or([eb('t.endedOn', 'is', null), eb('t.endedOn', '>', now)]).as('current'))
           .where('t.providerId', 'in', providers)
           .where('m.deletedAt', 'is', null)
-          .$if(onlyMe, (q) => q.where('t.memberId', '=', ctx.memberId))
           .orderBy(sql`t.ended_on is not null and t.ended_on <= ${now}`)
           .orderBy('m.name')
           .execute(),
@@ -669,7 +666,6 @@ export const healthVisits = {
           .where('v.providerId', 'in', providers)
           .where('v.deletedAt', 'is', null)
           .where('m.deletedAt', 'is', null)
-          .$if(onlyMe, (q) => q.where('v.memberId', '=', ctx.memberId))
           .orderBy('v.visitOn', 'desc')
           .limit(20)
           .execute(),

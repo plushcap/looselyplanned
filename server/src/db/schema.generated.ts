@@ -945,6 +945,15 @@ export interface McpClients {
   scopes: Generated<string[]>;
 }
 
+export interface MemberHealthAccess {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  givenTo: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string;
+}
+
 export interface MemberProfiles {
   allergies: string | null;
   biologicalSex: string | null;
@@ -1339,6 +1348,7 @@ export interface DB {
   invitations: Invitations;
   itineraryItems: ItineraryItems;
   mcpClients: McpClients;
+  memberHealthAccess: MemberHealthAccess;
   memberProfiles: MemberProfiles;
   members: Members;
   notifications: Notifications;

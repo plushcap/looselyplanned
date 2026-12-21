@@ -50,7 +50,11 @@ once, kept only as a keyed hash, and ends after 30, 90 or 365 days, or when it i
 changes or they leave. Anyone who can see a connection can narrow it at once; only its own person can widen it, after
 confirming it is them, and the client follows either change on its next call. A token is never a refresh token. An agent never
 sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.
-Deletes and sharing something private wait for a person's approval, unless the Owner turns that off. What agents do is recorded for 90 days.
+An agent reaches only its own person's
+health, and that of people who gave its person access on their page in Family, never more of it than its person sees.
+Nobody has that access at first. Each person gives it for themselves, and an adult also for a Teen or a Kid, after
+confirming it is them; an agent never can. It also opens the records to a Teen, who otherwise sees only their own. A change
+of role ends it. Deletes and sharing something private wait for a person's approval, unless the Owner turns that off. What agents do is recorded for 90 days.
 
 **Photos.** JPEG, PNG and WebP files are saved again without their metadata, so no photo says where it was taken. HEIC files
 and PDFs are kept as they come, whatever is in them.
