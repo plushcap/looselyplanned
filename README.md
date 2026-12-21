@@ -9,7 +9,8 @@ the server enforces.
 - **Tasks** with categories, hand ranking, repeats, and links to anything else in the app
 - **Projects** with progress, a budget, people and files
 - **Trips** with an itinerary, packing list, bookings and budget
-- **Purchases** with receipts, serial numbers and warranties that warn before they end
+- **Purchases** in categories you choose, from homes with their closing papers to appliances with receipts, serial
+  numbers and warranties that warn before they end
 - **Contacts**, people and organizations, shared or private: ways to reach them, addresses, jobs, households,
   relationships, notes, birthdays and reminders
 - **Documents** that file themselves with the item they belong to

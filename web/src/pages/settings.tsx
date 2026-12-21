@@ -2,8 +2,6 @@ import type { ActionOutput } from '@lp/server/api';
 import { PRIORITIES, type AccessLevel } from '@lp/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ArrowDown,
-  ArrowUp,
   Bell,
   Bot,
   Check,
@@ -16,6 +14,7 @@ import {
   Minus,
   Plug,
   Plus,
+  Receipt,
   ScrollText,
   Tag,
   User,
@@ -40,6 +39,7 @@ import {
   PRIORITY,
   PageHead,
   Problem,
+  RankedList,
   SectionHead,
   Segmented,
   toast,
@@ -47,6 +47,7 @@ import {
 } from '../ui.tsx';
 import Backups from './backups.tsx';
 import EmailSettings, { useEmailStatus } from './email.tsx';
+import PurchaseCategories from './purchase-categories.tsx';
 import WhoopSettings from './whoop-settings.tsx';
 import { ClientAccess, ClientSetup, daysLeft, ENDING_DAYS, NewToken } from './mcp-tokens.tsx';
 import { ROLE_NAME } from './family.tsx';
@@ -863,63 +864,18 @@ function Categories({ s }: { s: Settings }) {
             </button>
           )}
         </SectionHead>
-        <div className="card list flush">
-          {data.map((c, i) => (
-            <div key={c.id} className="wrap">
-              {can && (
-                <span className="row" style={{ gap: 0 }}>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={`Move ${c.name} up`}
-                    disabled={i === 0}
-                    onClick={() => void go('categories.rank', { id: c.id, after: data[i - 2]?.id ?? null })}
-                  >
-                    <ArrowUp aria-hidden />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={`Move ${c.name} down`}
-                    disabled={i === data.length - 1}
-                    onClick={() => void go('categories.rank', { id: c.id, after: data[i + 1]!.id })}
-                  >
-                    <ArrowDown aria-hidden />
-                  </button>
-                </span>
-              )}
-              <span className="grow">
-                <span className="title">{c.name}</span>
-                <span className="meta">
-                  {plural(c.openTasks, 'open task')} · {PRIORITY[c.defaultPriority]!.name} by default
-                  {c.visibility === 'owner' ? ' · Hidden from others' : ''}
-                </span>
-              </span>
-              {can && (
-                <span className="row">
-                  <button
-                    type="button"
-                    className="link"
-                    aria-label={`Edit ${c.name}`}
-                    onClick={() => setOpen({ id: c.id, mode: 'edit' })}
-                  >
-                    Edit
-                  </button>
-                  {data.length > 1 && (
-                    <button
-                      type="button"
-                      className="link danger"
-                      aria-label={`Delete ${c.name}`}
-                      onClick={() => setOpen({ id: c.id, mode: 'delete' })}
-                    >
-                      Delete
-                    </button>
-                  )}
-                </span>
-              )}
-            </div>
-          ))}
-        </div>
+        <RankedList
+          items={data}
+          can={can}
+          meta={(c) =>
+            `${plural(c.openTasks, 'open task')} · ${PRIORITY[c.defaultPriority]!.name} by default${
+              c.visibility === 'owner' ? ' · Hidden from others' : ''
+            }`
+          }
+          onMove={(id, after) => void go('categories.rank', { id, after })}
+          onEdit={(id) => setOpen({ id, mode: 'edit' })}
+          onDelete={(id) => setOpen({ id, mode: 'delete' })}
+        />
       </section>
       {s.mayEdit && (
         <section className="stack">
@@ -1289,6 +1245,7 @@ const TABS: { id: string; name: string; icon: LucideIcon; owner?: boolean }[] = 
   { id: 'roles', name: 'Roles and agents', icon: Users },
   { id: 'mcp', name: 'MCP connections', icon: Plug },
   { id: 'categories', name: 'Task categories', icon: Tag },
+  { id: 'purchase-categories', name: 'Purchase categories', icon: Receipt, owner: true },
   { id: 'notifications', name: 'Notifications', icon: Bell },
   { id: 'account', name: 'Account', icon: User },
   { id: 'email', name: 'Email', icon: Mail, owner: true },
@@ -1310,6 +1267,7 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
   else if (at === 'notifications') page = <Notices />;
   else if (at === 'backups') page = <Backups />;
   else if (at === 'email') page = <EmailSettings />;
+  else if (at === 'purchase-categories') page = <PurchaseCategories />;
   else if (at === 'whoop') page = <WhoopSettings />;
   else if (at === 'security') page = <SecurityLog />;
   else if (!s) page = error ? <Problem error={error} /> : <Loading />;

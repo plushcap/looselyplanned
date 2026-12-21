@@ -741,6 +741,7 @@ a.card:hover {
 }
 .scroll-x {
   display: flex;
+  align-items: center;
   gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -1001,6 +1002,16 @@ tbody tr.go:hover {
 tr.on {
   background: var(--sunken);
 }
+/* Tables one under another, their columns in line. */
+@media (width >= 700px) {
+  table.even-cols {
+    table-layout: fixed;
+    min-width: 840px;
+  }
+  table.even-cols th:first-child {
+    width: 30%;
+  }
+}
 @media (width < 700px) {
   table.adapt thead {
     display: none;
@@ -1127,6 +1138,7 @@ select.input {
 }
 .input.slim {
   width: auto;
+  max-width: 100%;
 }
 .input.n {
   width: 76px;

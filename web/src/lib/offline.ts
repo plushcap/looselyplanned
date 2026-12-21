@@ -25,7 +25,10 @@ const KEPT = new Set([
 export const mayKeep = (key: readonly unknown[]): boolean => KEPT.has(String(key[0]));
 /** How long what was kept can be read with no connection. */
 export const OFFLINE_FOR_MS = 3 * 86_400_000;
+/** Moves on when an answer that is kept changes shape, so a new page never reads an old one. */
+const SHAPE = 2;
 interface Plain {
+  shape: number;
   at: number;
   session: SignedIn;
   state: DehydratedState;
@@ -107,6 +110,7 @@ export function keepForOffline(): void {
       const session = queryClient.getQueryData<SignedIn | SignedOut>(['session']);
       if (!session?.signedIn || session.savedAt) return;
       const plain: Plain = {
+        shape: SHAPE,
         at: Date.now(),
         session: { ...session, csrf: '' },
         state: withoutPrivate(
@@ -143,7 +147,7 @@ export async function openSaved(): Promise<SignedIn | null> {
     const plain = JSON.parse(
       new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: saved.iv }, key, saved.data)),
     ) as Plain;
-    if (!(Date.now() - plain.at <= OFFLINE_FOR_MS && plain.at <= Date.now())) {
+    if (plain.shape !== SHAPE || !(Date.now() - plain.at <= OFFLINE_FOR_MS && plain.at <= Date.now())) {
       await forget();
       return null;
     }

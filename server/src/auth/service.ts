@@ -12,6 +12,7 @@ import {
   DEFAULT_ACCESS,
   DEFAULT_CATEGORIES,
   DEFAULT_CONTACT_TAGS,
+  DEFAULT_PURCHASE_CATEGORIES,
   DEFAULT_RELATIONSHIP_TYPES,
   DEFAULT_SETTINGS,
   ROLES,
@@ -93,10 +94,17 @@ export async function setup(
     return { householdId: household.id, memberId: member.id };
   });
   await withScope({ kind: 'system', householdId }, async () => {
-    const ranks = generateNKeysBetween(null, null, DEFAULT_CATEGORIES.length);
+    const ranks = generateNKeysBetween(null, null, DEFAULT_CATEGORIES.length),
+      purchaseRanks = generateNKeysBetween(null, null, DEFAULT_PURCHASE_CATEGORIES.length);
     await db()
       .insertInto('taskCategories')
       .values(DEFAULT_CATEGORIES.map((name, i) => ({ name, rank: ranks[i]! })))
+      .execute();
+    await db()
+      .insertInto('purchaseCategories')
+      .values(
+        DEFAULT_PURCHASE_CATEGORIES.map(([name, icon, kind], i) => ({ name, icon, kind, rank: purchaseRanks[i]! })),
+      )
       .execute();
     await db()
       .insertInto('contactTags')
