@@ -129,10 +129,19 @@ export const purchases = {
                   .selectFrom('documents as d')
                   .innerJoin('folders as f', 'f.id', 'd.folderId')
                   .select(['f.purchaseId', 'd.kind'])
-                  .distinct()
                   .where('f.purchaseId', 'in', ids)
                   .where('d.kind', 'in', ['receipt', 'closing', 'deed'])
                   .where('d.deletedAt', 'is', null)
+                  // One filed elsewhere and linked here is on file too.
+                  .union((eb) =>
+                    eb
+                      .selectFrom('documents as d')
+                      .innerJoin('documentLinks as l', 'l.documentId', 'd.id')
+                      .select(['l.purchaseId', 'd.kind'])
+                      .where('l.purchaseId', 'in', ids)
+                      .where('d.kind', 'in', ['receipt', 'closing', 'deed'])
+                      .where('d.deletedAt', 'is', null),
+                  )
                   .execute(),
             )
           : [];
@@ -429,6 +438,7 @@ export const purchases = {
     run: async (ctx, i) => {
       mayEditCategories(ctx);
       if (i.id === i.moveTo) throw invalid('Choose another category for its purchases.');
+      await lockCategories();
       await checkCategory(i.id);
       await checkCategory(i.moveTo);
       await db().updateTable('purchases').set({ categoryId: i.moveTo }).where('categoryId', '=', i.id).execute();

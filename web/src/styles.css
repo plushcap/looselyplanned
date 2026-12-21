@@ -741,6 +741,7 @@ a.card:hover {
 }
 .scroll-x {
   display: flex;
+  align-items: center;
   gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;

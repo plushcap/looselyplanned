@@ -15,6 +15,7 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   a purchase with no type, or Other, has no category. Agents get `purchases_list_categories` and, for the Owner's,
   `purchases_create_category`, `purchases_update_category`, `purchases_rank_category` and `purchases_delete_category`.
   Purchase tools take a `categoryId` where they took a `type`.
+  A receipt filed elsewhere and linked to a purchase now counts as its receipt.
 - Health has a Doctors tab: each person's doctors, dentists and others, picked from Contacts, with how to reach them
   and their last and next visit. People can share a doctor. A doctor someone no longer sees can be archived for that
   person, keeping their visits and records, and brought back. A visit's doctor is picked from the person's doctors or

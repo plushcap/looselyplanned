@@ -237,7 +237,7 @@ export function RankedList<T extends { id: string; name: string }>({
             </span>
           )}
           {icon?.(c)}
-          <span className="grow">
+          <span className="grow" style={{ minWidth: 110 }}>
             <span className="title">{c.name}</span>
             <span className="meta">{meta(c)}</span>
           </span>

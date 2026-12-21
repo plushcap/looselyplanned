@@ -456,6 +456,13 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
   const form = page.getByRole('dialog');
   await expect(form.getByLabel('Category')).toHaveValue(/./);
   await expect(form.getByLabel('Serial number')).toHaveCount(0);
+  // One typed before the category changed is kept in sight.
+  const cabins = await form.getByLabel('Category').inputValue();
+  await form.getByLabel('Category').selectOption('Tools');
+  await form.getByLabel('Serial number').fill('SN1');
+  await form.getByLabel('Category').selectOption(cabins);
+  await expect(form.getByLabel('Serial number')).toHaveValue('SN1');
+  await form.getByLabel('Serial number').fill('');
   await form.getByLabel('Name').fill('Cabin on the ridge');
   await form.getByLabel('Address').fill('4 Ridge Road');
   await form.getByLabel('Price in dollars').fill('250,000');
@@ -473,4 +480,13 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
   await page.goto('/purchases');
   await expect(page.getByRole('row', { name: /Cabin on the ridge/ })).toContainText('$250,000');
   await expect(page.getByRole('row', { name: /Cabin on the ridge/ })).toContainText('On file');
+  // An address with a category that is mistyped or gone shows everything.
+  for (const bad of ['foo', '01a00000-0000-7000-8000-000000000001']) {
+    await page.goto(`/purchases?category=${bad}`);
+    await expect(page.getByRole('heading', { name: 'Cabins', level: 2 })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Category' }).getByRole('button', { name: 'All' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  }
 });

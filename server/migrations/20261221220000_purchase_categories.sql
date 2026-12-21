@@ -47,19 +47,21 @@ SELECT h.id, c.name, c.icon, c.kind, c.rank, NULL FROM households h CROSS JOIN (
 -- when the type says just that: a home theater is not a home. Any other type becomes a category of its own.
 UPDATE purchases p SET category_id = c.id FROM purchase_categories c
 WHERE c.household_id = p.household_id AND CASE c.name
-  WHEN 'Homes' THEN lower(trim(p.type)) IN ('home', 'homes', 'house', 'houses', 'property', 'real estate')
+  WHEN 'Homes' THEN lower(btrim(p.type, E' \t\r\n')) IN ('home', 'homes', 'house', 'houses', 'property', 'real estate')
   -- One word at most: the first category in order that the type names.
   ELSE c.rank = (SELECT min(x.rank) FROM purchase_categories x WHERE x.household_id = p.household_id AND x.name <> 'Homes'
     AND p.type ~* ('\m' || rtrim(x.name, 's') || 's?\M')) END;
 WITH types AS (
-  SELECT household_id, min(trim(type)) AS name, row_number() OVER (PARTITION BY household_id ORDER BY lower(trim(type))) AS n
-  FROM purchases WHERE category_id IS NULL AND deleted_at IS NULL AND lower(trim(type)) NOT IN ('', 'other')
-  GROUP BY household_id, lower(trim(type))
+  SELECT household_id, min(btrim(type, E' \t\r\n')) AS name, row_number() OVER (PARTITION BY household_id ORDER BY lower(btrim(type, E' \t\r\n'))) AS n
+  FROM purchases WHERE category_id IS NULL AND deleted_at IS NULL AND lower(btrim(type, E' \t\r\n')) NOT IN ('', 'other')
+  GROUP BY household_id, lower(btrim(type, E' \t\r\n'))
 )
+-- They rank after the ones above, in keys the server can put others between: 'b' and two digits, then 'c' and three.
 INSERT INTO purchase_categories (household_id, name, rank, created_by)
-SELECT household_id, name, 'b' || lpad(n::text, 2, '0'), NULL FROM types;
+SELECT household_id, name, CASE WHEN n < 100 THEN 'b' || lpad(n::text, 2, '0') ELSE 'c' || lpad(n::text, 3, '0') END, NULL
+FROM types;
 UPDATE purchases p SET category_id = c.id FROM purchase_categories c
-WHERE p.category_id IS NULL AND c.household_id = p.household_id AND lower(c.name) = lower(trim(p.type));
+WHERE p.category_id IS NULL AND c.household_id = p.household_id AND lower(c.name) = lower(btrim(p.type, E' \t\r\n'));
 ALTER TABLE purchases DROP COLUMN type;
 
 -- The papers a home, or a car, comes with.

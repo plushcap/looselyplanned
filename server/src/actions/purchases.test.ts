@@ -93,6 +93,20 @@ describe('purchase categories', () => {
     await refused(run(adult, 'purchases.create', { item: 'Shade', categoryId: q2 }), 404);
     await run(owner, 'purchases.delete', { id: p.id, files: 'delete' });
   });
+  it('never leave purchases unfiled when two are deleted into each other at once', async () => {
+    const [a, b] = [
+      (await run(owner, 'purchases.create_category', { name: 'Left' })).id,
+      (await run(owner, 'purchases.create_category', { name: 'Right' })).id,
+    ];
+    const p = await run(adult, 'purchases.create', { item: 'Rug', categoryId: a });
+    const done = await Promise.allSettled([
+      run(owner, 'purchases.delete_category', { id: a, moveTo: b }),
+      run(owner, 'purchases.delete_category', { id: b, moveTo: a }),
+    ]);
+    expect(done.map((d) => d.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((await run(adult, 'purchases.get', p)).category).not.toBeNull();
+    await run(owner, 'purchases.delete', { id: p.id, files: 'delete' });
+  });
 });
 
 describe('the list of purchases', () => {
@@ -129,5 +143,14 @@ describe('the list of purchases', () => {
       for: { type: 'purchase', id: house.id },
     });
     expect((await run(teen, 'purchases.list', { categoryId: homes })).purchases[0].hasClosingPapers).toBe(true);
+    // So does one filed elsewhere and linked here.
+    const stool = (await run(adult, 'purchases.list', { categoryId: null })).purchases[0];
+    const receipt = await run(owner, 'documents.upload', {
+      name: 'stool.pdf',
+      contentBase64: Buffer.from('%PDF-1.7 stool').toString('base64'),
+      kind: 'receipt',
+    });
+    await run(owner, 'documents.link', { id: receipt.id, to: { type: 'purchase', id: stool.id } });
+    expect((await run(adult, 'purchases.list', { categoryId: null })).purchases[0].hasReceipt).toBe(true);
   });
 });

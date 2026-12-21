@@ -1,6 +1,6 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { Check, Pencil, Phone, Plus, Receipt, ReceiptText, TriangleAlert, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Check, Pencil, Phone, Plus, Receipt, ReceiptText, Tag, TriangleAlert, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
 import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
@@ -37,6 +37,7 @@ const Coverage = ({ c, days }: { c: string; days?: number | null }) =>
   ) : (
     <Badge>{c === 'ended' ? 'Ended' : 'No warranty'}</Badge>
   );
+const CODE_NAME = { orderNo: 'Order number', model: 'Model', serial: 'Serial number' };
 function PurchaseForm({
   id,
   initial,
@@ -66,9 +67,14 @@ function PurchaseForm({
     { name: 'store', label: 'Bought from', max: 120, when: property },
     { name: 'purchasedOn', label: 'Bought', type: 'date', required: true, half: true },
     { name: 'priceCents', label: 'Price in dollars', type: 'money', half: true },
-    { name: 'orderNo', label: 'Order number', max: 100, half: true, when: item },
-    { name: 'model', label: 'Model', max: 100, half: true, when: item },
-    { name: 'serial', label: 'Serial number', max: 100, half: true, when: item },
+    // A property has none of these, but one already typed stays to be seen and cleared.
+    ...(['orderNo', 'model', 'serial'] as const).map((name) => ({
+      name,
+      label: CODE_NAME[name],
+      max: 100,
+      half: true,
+      when: (v: Values) => item(v) || !!v[name],
+    })),
   ];
   return (
     <FormDialog
@@ -159,9 +165,9 @@ function Purchase({ id }: { id: string }) {
     claim = p.warranties.find((w) => w.coverage !== 'ended' && w.claimContactId);
   const property = p.category?.kind === 'property';
   const codes: [string, string, boolean?][] = [
-    ['Order number', p.orderNo || 'None', true],
-    ['Model', p.model || 'None', true],
-    ['Serial number', p.serial || 'None', true],
+    [CODE_NAME.orderNo, p.orderNo || 'None', true],
+    [CODE_NAME.model, p.model || 'None', true],
+    [CODE_NAME.serial, p.serial || 'None', true],
   ];
   const facts: [string, string, boolean?][] = [
     ['Category', p.category?.name ?? 'None'],
@@ -416,7 +422,9 @@ export default function Purchases() {
     nav = useNavigate(),
     [status, setStatus] = useState<'all' | 'covered' | 'ends_soon' | 'ended' | 'no_receipt'>('all'),
     [params, setParams] = useSearchParams(),
-    category = params.get('category'),
+    asked = params.get('category') ?? '',
+    // An address someone mistyped shows everything.
+    category = /^(none|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(asked) ? asked : '',
     [q, setQ] = useState(''),
     search = useSettled(q.trim()),
     [adding, setAdding] = useState(false);
@@ -433,6 +441,10 @@ export default function Purchases() {
     data = pages?.[0],
     purchases = pages?.flatMap((p) => p.purchases) ?? [],
     can = me.access.purchases === 'all';
+  const gone = !!data && !!category && !data.categories.some((c) => (c.id ?? 'none') === category);
+  useEffect(() => {
+    if (gone) setParams({}, { replace: true });
+  }, [gone]); // oxlint-disable-line react-hooks/exhaustive-deps -- only once a category turns out to be deleted
   if (id) return <Purchase key={id} id={id} />;
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   const chosen = data.categories.find((c) => (c.id ?? 'none') === category),
@@ -441,7 +453,13 @@ export default function Purchases() {
       .filter((c) => c.rows.length);
   return (
     <>
-      <PageHead title="Purchases" sub="Receipts, serial numbers and warranties in one place">
+      <PageHead title="Purchases" sub="Receipts, papers and warranties in one place">
+        {me.member.role === 'owner' && (
+          <Link className="btn" to="/settings/purchase-categories">
+            <Tag aria-hidden />
+            Edit categories
+          </Link>
+        )}
         {can && (
           <button type="button" className="btn primary" onClick={() => setAdding(true)}>
             <Plus aria-hidden />
@@ -473,17 +491,12 @@ export default function Purchases() {
               type="button"
               key={c.id}
               className="filter"
-              aria-pressed={(category ?? '') === c.id}
+              aria-pressed={category === c.id}
               onClick={() => setParams(c.id ? { category: c.id } : {}, { replace: true })}
             >
               {c.name}
             </button>
           ))}
-          {me.member.role === 'owner' && (
-            <Link className="link" to="/settings/purchase-categories">
-              Edit categories
-            </Link>
-          )}
         </div>
         <SearchBox label="Search, serial numbers included" value={q} onChange={setQ} />
         <div className="scroll-x" role="group" aria-label="Status">
@@ -512,7 +525,7 @@ export default function Purchases() {
             title={
               search || status !== 'all'
                 ? 'No purchases match'
-                : chosen
+                : chosen?.id
                   ? `Nothing in ${chosen.name} yet`
                   : 'No purchases yet'
             }
