@@ -5,6 +5,15 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health has a Doctors tab: each person's doctors, dentists and others, picked from Contacts, with how to reach them
+  and their last and next visit. People can share a doctor. A doctor someone no longer sees can be archived for that
+  person, keeping their visits and records, and brought back. A visit's doctor is picked from the person's doctors or
+  any shared contact, and a new one joins their doctors. A contact's page shows whom they are a doctor to, with recent
+  visits, to people with Health. Agents get `health_archive_care_team` and `health_doctor_to`, and
+  `health_save_care_team` and `health_save_visit` take a `contactId`.
+- Pages open much faster: Home, the calendar, tasks, contacts, files, search and Health's daily readings most of all. The database looked up each person's role and
+  what it may do again for every row it checked, so a household with a few hundred contacts and files spent a second or
+  more on Home. It now reads them once as each request starts. Nothing changes in who sees what.
 - A file can show on more than one record. It still lives in one folder, and from its Edit dialog it can also be shown
   on other projects, trips, purchases, contacts and people. Each item's Files list its own files and the ones linked
   to it, with where each is filed, and a linked file can be taken off an item without deleting it. Deleting an item

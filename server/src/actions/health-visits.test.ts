@@ -242,6 +242,112 @@ describe('the care team and the reports', () => {
     expect((await run(owner, 'health.emergency_card', { memberId: kid.memberId })).doctor).toBeNull();
   });
 
+  it('makes a doctor from a shared contact, once for the household, and archives one a person no longer sees', async () => {
+    // A provider already holds the contact's key, so the new one gets the next.
+    await run(owner, 'health.save_provider', { name: 'Ana Rivera', kind: 'physician' });
+    const rivera = (await run(owner, 'contacts.create', { displayName: 'Ana Rivera' })).id;
+    await run(owner, 'contacts.add_method', { contactId: rivera, kind: 'phone', value: '+1 555 0100' });
+    const clinic = (await run(owner, 'contacts.create', { displayName: 'Hillside Clinic', kind: 'organization' })).id;
+    const mine = (await run(adult, 'contacts.create', { displayName: 'Dr. Private', visibility: 'only_me' })).id;
+
+    const kids = (
+      await run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: rivera, role: 'primary_care' })
+    ).id;
+    await run(teen, 'health.save_care_team', { contactId: rivera, role: 'primary_care' });
+    await run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: clinic, role: 'specialist' });
+    const providers = (await run(owner, 'health.list_providers')).filter((p: any) => p.contactId);
+    expect(providers.map((p: any) => [p.key, p.kind])).toEqual([
+      ['ana-rivera-2', 'physician'],
+      ['hillside-clinic', 'clinic'],
+    ]);
+    // A private contact's name would show to everyone with Health; a provider and a contact together is unclear.
+    await refused(run(adult, 'health.save_care_team', { contactId: mine }), 400);
+    await refused(
+      run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: rivera, providerId: dentist }),
+      400,
+    );
+    await refused(run(kid, 'health.save_care_team', { contactId: rivera }));
+
+    const v = (
+      await run(owner, 'health.save_visit', {
+        memberId: kid.memberId,
+        visitOn: '2099-01-05',
+        providerId: providers[0].id,
+      })
+    ).id;
+    const team = await run(owner, 'health.list_care_team', { memberId: kid.memberId, show: 'current' });
+    const ana = team.find((t: any) => t.id === kids);
+    expect([ana.provider, ana.phone, ana.contactId, ana.nextVisitOn, ana.current]).toEqual([
+      'Ana Rivera',
+      '+1 555 0100',
+      rivera,
+      '2099-01-05',
+      true,
+    ]);
+    await run(owner, 'health.delete_visit', { id: v });
+
+    // Archived: off the current list and the emergency card, kept under past, and brought back as it was.
+    await run(owner, 'health.save_care_team', { id: kids, startedOn: '2025-01-01' });
+    await refused(run(owner, 'health.archive_care_team', { id: kids, endedOn: '2024-12-31' }), 400);
+    await refused(run(teen, 'health.archive_care_team', { id: kids }), 404);
+    await run(owner, 'health.archive_care_team', { id: kids });
+    const now = (await run(owner, 'health.list_care_team', { memberId: kid.memberId, show: 'current' })).map(
+      (t: any) => t.id,
+    );
+    expect(now).not.toContain(kids);
+    const past = await run(owner, 'health.list_care_team', { memberId: kid.memberId, show: 'past' });
+    expect(past.map((t: any) => [t.id, t.current, t.role])).toEqual([[kids, false, 'primary_care']]);
+    const all = await run(owner, 'health.list_care_team', { memberId: kid.memberId });
+    expect(all.at(-1).id).toBe(kids);
+    expect((await run(owner, 'health.emergency_card', { memberId: kid.memberId })).doctor).toBeNull();
+    await run(owner, 'health.archive_care_team', { id: kids, archived: false });
+    expect((await run(owner, 'health.emergency_card', { memberId: kid.memberId })).doctor.name).toBe('Ana Rivera');
+  });
+
+  it('links a visit to a doctor by contact, and shows on the contact whom they look after', async () => {
+    const shared = (await run(owner, 'contacts.create', { displayName: 'Lee Park' })).id;
+    // A visit with a new doctor puts them on the person's care team, in the place its kind suggests.
+    const v = (await run(adult, 'health.save_visit', { visitOn: '2026-03-02', kind: 'dental', contactId: shared })).id;
+    expect((await run(adult, 'health.get_visit', { id: v })).contactId).toBe(shared);
+    const team = await run(adult, 'health.list_care_team', {});
+    expect(team.filter((t: any) => t.contactId === shared).map((t: any) => t.role)).toEqual(['dentist']);
+    // A second visit leaves the team as it is.
+    await run(adult, 'health.save_visit', { visitOn: '2026-09-02', kind: 'checkup', contactId: shared });
+    expect((await run(adult, 'health.list_care_team', {})).filter((t: any) => t.contactId === shared)).toHaveLength(1);
+    // Two people share the doctor.
+    await run(teen, 'health.save_care_team', { contactId: shared, role: 'dentist' });
+    const to = await run(owner, 'health.doctor_to', { contactId: shared });
+    expect(to.team.map((t: any) => t.person).sort()).toEqual(['Ash', 'Tee']);
+    expect(to.visits.map((x: any) => x.visitOn)).toEqual(['2026-09-02', '2026-03-02']);
+    // A Teen sees only their own.
+    const theirs = await run(teen, 'health.doctor_to', { contactId: shared });
+    expect([theirs.team.map((t: any) => t.person), theirs.visits]).toEqual([['Tee'], []]);
+    await refused(run(kid, 'health.doctor_to', { contactId: shared }));
+
+    // A shared doctor picked by their provider joins the next person's doctors too.
+    const provider = (await run(owner, 'health.list_providers')).find((p: any) => p.contactId === shared).id;
+    await run(owner, 'health.save_visit', { visitOn: '2026-10-01', kind: 'eye', providerId: provider });
+    expect(
+      (await run(owner, 'health.list_care_team', {}))
+        .filter((t: any) => t.contactId === shared)
+        .map((t: any) => t.role),
+    ).toEqual(['eye_care']);
+    // An adults-only visit adds no doctor the person would see, so they can still add them themselves.
+    const other = (await run(owner, 'contacts.create', { displayName: 'Quinn Ward' })).id;
+    await run(owner, 'health.save_visit', {
+      memberId: teen.memberId,
+      visitOn: '2026-10-02',
+      contactId: other,
+      visibility: 'adults',
+    });
+    expect(
+      (await run(owner, 'health.list_care_team', { memberId: teen.memberId })).map((t: any) => t.contactId),
+    ).not.toContain(other);
+    await run(teen, 'health.save_care_team', { contactId: other });
+    // A doctor's contact stays shared: made private, its name would still show in Health.
+    await refused(run(owner, 'contacts.update', { id: other, visibility: 'only_me' }), 409);
+  });
+
   it('keeps every vaccine with its date', async () => {
     const mmr = (await run(owner, 'health.save_medication', { name: 'MMR', kind: 'vaccine' })).id;
     for (const on of ['2021-05-01', '2025-05-01'])

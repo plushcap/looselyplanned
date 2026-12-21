@@ -722,6 +722,18 @@ export const contacts = {
       if (i.visibility && i.visibility !== c.visibility) {
         mayChange(ctx, { visibility: i.visibility });
         if (c.ownerId !== ctx.memberId) throw forbidden('Only the person who added this contact can make it private.');
+        // Health's doctors are the household's, named after their contact: a private one would still show by name.
+        if (i.visibility === 'only_me') {
+          const doctor = await elevate('system', async () =>
+            db()
+              .selectFrom('healthProviders')
+              .select('id')
+              .where('contactId', '=', cid)
+              .where('deletedAt', 'is', null)
+              .executeTakeFirst(),
+          );
+          if (doctor) throw conflict('This contact is a doctor in Health, so it stays shared.', 'CONTACT_IS_DOCTOR');
+        }
       }
       if (c.status === 'merged' && i.status) throw conflict('This contact was merged into another.');
       // The trigger that keeps employers organizations sees only this person's jobs. Jobs they can't see count too.

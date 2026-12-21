@@ -8,7 +8,8 @@ not in a public issue. Say what an attacker could do and how to reproduce it. Ne
 ## How it protects a household
 
 **Access.** PostgreSQL row-level security decides who sees each row, by household, role, person and, for an agent,
-the areas its connection was given. The app connects as a role that can't bypass it, and won't start as one that can.
+the areas its connection was given. The app connects as a role that can't bypass it, and won't start as one that can. A
+request reads its person's role and access once, as its transaction starts: a change to them applies from the next request.
 
 **Signing in.** Passkeys, or a password with an authenticator app. Owners and Adults must have a second factor.
 Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved. Sensitive
@@ -66,13 +67,13 @@ origin check plus a token on every change.
 
 ## Post-quantum cryptography
 
-| Where | What |
-|---|---|
-| Browser to server | X25519MLKEM768 key exchange, with X25519 for clients that lack it |
-| Backups | age with a hybrid ML-KEM-768 and X25519 recipient |
-| Backup signatures | ML-DSA-65 |
-| Passkeys | ML-DSA offered first; authenticators that lack it use a classic algorithm |
-| Data at rest, tokens | 256-bit symmetric keys and HMAC, which quantum computers don't break |
+| Where                | What                                                                      |
+| -------------------- | ------------------------------------------------------------------------- |
+| Browser to server    | X25519MLKEM768 key exchange, with X25519 for clients that lack it         |
+| Backups              | age with a hybrid ML-KEM-768 and X25519 recipient                         |
+| Backup signatures    | ML-DSA-65                                                                 |
+| Passkeys             | ML-DSA offered first; authenticators that lack it use a classic algorithm |
+| Data at rest, tokens | 256-bit symmetric keys and HMAC, which quantum computers don't break      |
 
 Not post-quantum yet: web certificates, and the third parties the server talks to (browser push services and Microsoft).
 

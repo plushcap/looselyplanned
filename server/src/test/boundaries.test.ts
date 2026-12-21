@@ -1,5 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import sharp from 'sharp';
+import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { actions, registry } from '../actions/registry.ts';
 import { acceptInvite, invite, loadCtx, setup, setupCode, signInWithPassword } from '../auth/service.ts';
@@ -162,6 +163,36 @@ describe('a Kid on a trip', () => {
   });
 });
 
+describe('access read once a transaction', () => {
+  const level = (area: string) =>
+    sql<{ level: string; role: string | null }>`select access_to(${area}) as level, current_member_role() as role`
+      .execute(db())
+      .then((r) => r.rows[0]!);
+  it('answers each person’s own role, whatever the connection answered before', async () => {
+    // A session-wide setting left on the connection, as a bug might leave one, is replaced for every area.
+    await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      sql`select set_config('app_access.settings', 'all', false)`.execute(db()),
+    );
+    for (let i = 0; i < 5; i++) expect(await as(kid, () => level('settings'))).toEqual({ level: 'none', role: 'kid' });
+    expect(await as(owner, () => level('settings'))).toEqual({ level: 'all', role: 'owner' });
+    expect(await system(() => level('settings'))).toEqual({ level: 'none', role: null });
+  });
+  it('narrows an agent to its areas, and gives a person who is gone nothing', async () => {
+    const agent = await agentFor(owner, ['tasks:read']);
+    const asAgent = <T>(fn: () => Promise<T>) =>
+      withScope(
+        { kind: 'member', householdId: owner.householdId, memberId: owner.memberId, agentScopes: agent.agent!.scopes },
+        fn,
+      );
+    expect((await asAgent(() => level('tasks'))).level).toBe('view');
+    expect((await asAgent(() => level('trips'))).level).toBe('none');
+    const gone = await addMember(owner, 'Gone', 'adult');
+    await system(() =>
+      db().updateTable('members').set({ deletedAt: new Date() }).where('id', '=', gone.memberId).execute(),
+    );
+    expect(await as(gone, () => level('tasks'))).toEqual({ level: 'none', role: null });
+  });
+});
 describe('the database, not only the code,', () => {
   const asAgent = <T>(a: Ctx, fn: () => Promise<T>): Promise<T> =>
     withScope({ kind: 'member', householdId: a.householdId, memberId: a.memberId, agentScopes: a.agent!.scopes }, fn);

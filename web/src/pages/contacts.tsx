@@ -3,6 +3,7 @@ import {
   Bell,
   Briefcase,
   Building2,
+  CalendarCheck,
   Camera,
   Check,
   FileText,
@@ -18,6 +19,7 @@ import {
   Phone,
   Plus,
   Star,
+  Stethoscope,
   StickyNote,
   Tag,
   Trash2,
@@ -26,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
+import { CARE_ROLES, VISIT_KINDS } from '@lp/shared';
 import { ItemFiles } from '../files.tsx';
 import { errorText, useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { dueIn, inDays, ordinal, plural, shortDate } from '../lib/format.ts';
@@ -1188,6 +1191,46 @@ type Open =
   | { note: Note }
   | { document: Doc }
   | { relationship: Relationship };
+/** Whom the contact looks after in the household, from Health: shown only to someone with Health. */
+function DoctorTo({ contactId }: { contactId: string }) {
+  const { data } = useAction('health.doctor_to', { contactId }),
+    { today } = useMe();
+  if (!data || (!data.team.length && !data.visits.length)) return null;
+  const doctors = (memberId: string) => `/wellness/doctors?p=${memberId}`;
+  return (
+    <Part title="Doctor to" icon={Stethoscope} empty={false}>
+      {data.team.map((t) => (
+        <Line
+          key={t.id}
+          icon={Stethoscope}
+          label={`care of ${t.person}`}
+          title={<Link to={doctors(t.memberId)}>{t.person}</Link>}
+          meta={[
+            CARE_ROLES[t.role as keyof typeof CARE_ROLES] ?? t.role,
+            t.isPrimary && t.current && 'Primary',
+            !t.current && t.endedOn && `Archived, until ${shortDate(t.endedOn, today)}`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        />
+      ))}
+      {data.visits.map((v) => (
+        <Line
+          key={v.id}
+          icon={CalendarCheck}
+          label={`visit by ${v.person}`}
+          title={
+            <Link to={`/wellness/visits/${v.id}?p=${v.memberId}`}>
+              {v.person}: {VISIT_KINDS[v.kind as keyof typeof VISIT_KINDS] ?? v.kind}
+            </Link>
+          }
+          meta={[shortDate(v.visitOn, today), v.status !== 'done' && v.status, v.reason].filter(Boolean).join(' · ')}
+        />
+      ))}
+    </Part>
+  );
+}
+
 function ContactPanel({ id }: { id: string }) {
   const { data: c, error } = useAction('contacts.get', { id }),
     me = useMe(),
@@ -1518,6 +1561,7 @@ function ContactPanel({ id }: { id: string }) {
           />
         ))}
       </Part>
+      {me.access.health !== 'none' && <DoctorTo contactId={c.id} />}
       <Part title="Notes" icon={StickyNote} onAdd={edit('note')} add="Add a note" empty={!c.notesLog.length}>
         {c.notesLog.map((n) => (
           <Line

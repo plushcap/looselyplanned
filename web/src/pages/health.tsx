@@ -34,7 +34,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
 import { Daily } from './health-daily.tsx';
-import { CareTeam, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
+import { CareTeam, Doctors, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
 import {
@@ -79,6 +79,7 @@ const TABS = [
   ['', 'Overview'],
   ['daily', 'Daily'],
   ['visits', 'Visits'],
+  ['doctors', 'Doctors'],
   ['results', 'Results'],
   ['medications', 'Medications'],
   ['eyes', 'Eyes'],
@@ -173,6 +174,7 @@ export default function Health() {
       {tab === 'notes' && <Notes memberId={memberId} can={can} />}
       {tab === 'documents' && <Documents memberId={memberId} can={can} />}
       {tab === 'visits' && (id ? <Visit id={id} can={can} /> : <Visits memberId={memberId} can={can} link={link} />)}
+      {tab === 'doctors' && <Doctors memberId={memberId} can={can} />}
       {tab === 'reports' && <Reports memberId={memberId} report={id} link={link} />}
     </div>
   );
@@ -193,7 +195,7 @@ function Overview({ memberId, link, can }: { memberId: string; link: (t: string)
       </div>
       <div className="split even">
         <NextVisits memberId={memberId} link={link} />
-        <CareTeam memberId={memberId} can={can} />
+        <CareTeam memberId={memberId} can={can} link={link} />
         <section className="card stack">
           <div className="pad-x">
             <SectionHead title="Out of range" sub="Each marker’s latest result" />

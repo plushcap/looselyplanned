@@ -33,6 +33,7 @@ import {
   visibility,
   type Visibility,
 } from './health.ts';
+import { slugify } from './contacts.ts';
 import { insertTask } from './tasks.ts';
 
 // Visits, the care team, and the reports a family hands to a doctor, a school or a sitter.
@@ -58,12 +59,30 @@ const careFields = {
   visibility: visibility.optional(),
 };
 
-/** A visit as the caller sees it, with its provider's name. */
+/** The contact behind a provider, when the caller sees it. */
+const providerContact = (column: string) =>
+  sql<
+    string | null
+  >`(select c.id from health_providers p join contacts c on c.id = p.contact_id and c.deleted_at is null
+    where p.id = ${sql.ref(column)})`;
+/** The place on the care team a visit of a kind suggests, for a doctor a visit brings onto it. */
+const ROLE_FOR_VISIT: Record<string, keyof typeof CARE_ROLES> = {
+  checkup: 'primary_care',
+  sick: 'primary_care',
+  telehealth: 'primary_care',
+  specialist: 'specialist',
+  dental: 'dentist',
+  eye: 'eye_care',
+  therapy: 'therapist',
+};
+
+/** A visit as the caller sees it, with its provider's name and contact. */
 async function visitOf(visitId: string) {
   const v = await db()
     .selectFrom('healthVisits as v')
     .selectAll('v')
     .select(providerName('v.providerId').as('provider'))
+    .select(providerContact('v.providerId').as('contactId'))
     .where('v.id', '=', visitId)
     .where('v.deletedAt', 'is', null)
     .executeTakeFirst();
@@ -146,8 +165,10 @@ const profileOf = (memberId: string) =>
     .select(['m.id', 'm.name', 'p.birthDate', 'p.biologicalSex', 'p.allergies', 'p.emergencyContact'])
     .where('m.id', '=', memberId)
     .executeTakeFirstOrThrow();
-/** The people looking after someone now, with a phone from their contact where the caller sees it. */
-const careTeamOf = (memberId: string, current = false) =>
+/** A person's doctors, dentists and the rest, with how to reach each from their contact where the caller sees it, and
+ * their last and next visit with that person among the visits the caller sees. "current" leaves out the ones whose
+ * time with the person has ended (archived); "past" is only those. */
+const careTeamOf = (memberId: string, now: string, which: 'current' | 'past' | 'all' = 'all') =>
   db()
     .selectFrom('healthCareTeam as t')
     .innerJoin('healthProviders as p', (j) => j.onRef('p.id', '=', 't.providerId').on('p.deletedAt', 'is', null))
@@ -166,13 +187,87 @@ const careTeamOf = (memberId: string, current = false) =>
       'p.kind as providerKind',
       'c.id as contactId',
       'c.phone',
+      'c.email',
+      'c.city',
+      'c.employer',
+      'c.jobTitle',
+    ])
+    .select((eb) => [
+      eb.or([eb('t.endedOn', 'is', null), eb('t.endedOn', '>', now)]).as('current'),
+      eb
+        .selectFrom('healthVisits as v')
+        .select((v) => v.fn.max('v.visitOn').as('d'))
+        .whereRef('v.memberId', '=', 't.memberId')
+        .whereRef('v.providerId', '=', 't.providerId')
+        .where('v.deletedAt', 'is', null)
+        .where('v.status', '=', 'done')
+        .as('lastVisitOn'),
+      eb
+        .selectFrom('healthVisits as v')
+        .select((v) => v.fn.min('v.visitOn').as('d'))
+        .whereRef('v.memberId', '=', 't.memberId')
+        .whereRef('v.providerId', '=', 't.providerId')
+        .where('v.deletedAt', 'is', null)
+        .where('v.status', '=', 'planned')
+        .where('v.visitOn', '>=', now)
+        .as('nextVisitOn'),
     ])
     .where('t.memberId', '=', memberId)
-    .$if(current, (q) => q.where('t.endedOn', 'is', null))
+    .$if(which === 'current', (q) => q.where((eb) => eb.or([eb('t.endedOn', 'is', null), eb('t.endedOn', '>', now)])))
+    .$if(which === 'past', (q) => q.where('t.endedOn', '<=', now))
+    .orderBy(sql`t.ended_on is not null and t.ended_on <= ${now}`)
     .orderBy('t.isPrimary', 'desc')
     .orderBy('t.role')
     .orderBy('p.name')
     .execute();
+
+/** The provider row for a contact, made the first time the contact becomes someone's doctor. A private contact can't
+ * be one: Health's providers are the household's, so its name would show to everyone with Health. */
+async function providerForContact(contactId: string): Promise<string> {
+  const c = await db()
+    .selectFrom('contacts')
+    .select(['id', 'displayName', 'kind', 'visibility'])
+    .where('id', '=', contactId)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+  if (!c) throw notFound('contact');
+  if (c.visibility !== 'everyone')
+    throw invalid('This contact is private. Share it in Contacts first, since everyone with Health sees the doctors.');
+  const had = await db()
+    .selectFrom('healthProviders')
+    .select('id')
+    .where('contactId', '=', contactId)
+    .where('deletedAt', 'is', null)
+    .orderBy('active', 'desc')
+    .orderBy('createdAt')
+    .executeTakeFirst();
+  if (had) return had.id;
+  // Keys are unique among the living providers: a second "Dr. Lane" gets dr-lane-2.
+  const base = slugify(c.displayName, 76) || 'provider';
+  const taken = new Set(
+    (
+      await db()
+        .selectFrom('healthProviders')
+        .select('key')
+        .where('deletedAt', 'is', null)
+        .where((eb) => eb.or([eb('key', '=', base), eb('key', 'like', `${base.replace(/[\\%_]/g, '\\$&')}-%`)]))
+        .execute()
+    ).map((r) => r.key),
+  );
+  let key = base;
+  for (let n = 2; taken.has(key); n++) key = `${base}-${n}`;
+  const made = await db()
+    .insertInto('healthProviders')
+    .values({
+      key,
+      name: c.displayName.slice(0, 200),
+      kind: c.kind === 'organization' ? 'clinic' : 'physician',
+      contactId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  return made.id;
+}
 /** What the person takes on a day, in the few fields a doctor or a sitter reads. */
 const takingOn = async (memberId: string, on: string) =>
   (await activeCourses(memberId, on)).map((c) => ({
@@ -279,16 +374,49 @@ export const healthVisits = {
     },
   }),
   'health.save_visit': action({
-    summary: 'Plan a visit, or change one. A follow-up day adds a private task to book the next visit',
+    summary:
+      'Plan a visit, or change one. A doctor from Contacts not yet among the person’s doctors joins them. A follow-up day adds a private task to book the next visit',
     area: 'health',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id: id.optional(), ...person, ...partial(visitFields) }),
+    input: z.strictObject({
+      id: id.optional(),
+      ...person,
+      ...partial(visitFields),
+      contactId: id.optional().describe('The doctor’s contact, in place of providerId'),
+    }),
     ownOnly: ownRecord('healthVisits'),
     consent: shares('healthVisits'),
-    run: async (ctx, { id: vid, memberId, ...v }) => {
+    run: async (ctx, { id: vid, memberId, contactId, ...v }) => {
       if (!vid && !v.visitOn) throw invalid('Give the day of the visit.');
+      if (contactId) {
+        if (v.providerId) throw invalid('Choose a contact or a provider, not both.');
+        v.providerId = await providerForContact(contactId);
+      }
       const { id: saved } = await saveRecord(ctx, 'healthVisits', { id: vid, memberId, visibility: v.visibility }, v);
+      if (v.providerId) {
+        // Seeing a doctor from Contacts makes them one of the person's doctors; one already there stays. An adults-only
+        // visit adds none: the person would see on their doctors whom the adults kept from them.
+        const stored = await db()
+          .selectFrom('healthVisits as v')
+          .innerJoin('healthProviders as p', 'p.id', 'v.providerId')
+          .select(['v.memberId', 'v.providerId', 'v.kind', 'v.visibility'])
+          .where('v.id', '=', saved)
+          .where('p.contactId', 'is not', null)
+          .where('p.deletedAt', 'is', null)
+          .executeTakeFirst();
+        if (stored?.providerId && stored.visibility !== 'adults')
+          await db()
+            .insertInto('healthCareTeam')
+            .values({
+              memberId: stored.memberId,
+              providerId: stored.providerId,
+              role: ROLE_FOR_VISIT[stored.kind] ?? 'other',
+              visibility: stored.visibility,
+            })
+            .onConflict((oc) => oc.columns(['householdId', 'memberId', 'providerId']).doNothing())
+            .execute();
+      }
       if (v.followUpOn !== undefined) {
         const stored = await db()
           .selectFrom('healthVisits')
@@ -426,28 +554,67 @@ export const healthVisits = {
 
   // ── Care team ──
   'health.list_care_team': action({
-    summary: 'Who looks after a person: their doctor, dentist, eye doctor and others, with a phone number',
+    summary:
+      'A person’s doctors: their doctor, dentist, eye doctor and others, with phone, email, city and their last and next visit. Archived ones, whose time with the person ended, come last',
     area: 'health',
     effect: 'read',
     mcp: 'open',
-    input: z.strictObject({ ...person }),
-    run: async (ctx, i) => careTeamOf(await personOf(ctx, i.memberId)),
+    input: z.strictObject({
+      ...person,
+      show: z.enum(['current', 'past', 'all']).default('all').describe('past: only the archived ones'),
+    }),
+    run: async (ctx, i) => careTeamOf(await personOf(ctx, i.memberId), await today(), i.show),
   }),
   'health.save_care_team': action({
-    summary: 'Add a provider to a person’s care team, or change their place on it',
+    summary:
+      'Add a doctor to a person’s care team, from their contact or a provider already in Health, or change their place on it',
     area: 'health',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id: id.optional(), ...person, ...partial(careFields) }),
+    input: z.strictObject({
+      id: id.optional(),
+      ...person,
+      ...partial(careFields),
+      contactId: id.optional().describe('The doctor’s contact, in place of providerId. A shared contact only'),
+    }),
     ownOnly: ownRecord('healthCareTeam'),
     consent: shares('healthCareTeam'),
-    run: (ctx, { id: tid, memberId, ...v }) => {
-      if (!tid && !v.providerId) throw invalid('Choose the provider.');
+    run: async (ctx, { id: tid, memberId, contactId, ...v }) => {
+      if (contactId) {
+        if (v.providerId) throw invalid('Choose a contact or a provider, not both.');
+        v.providerId = await providerForContact(contactId);
+      }
+      if (!tid && !v.providerId) throw invalid('Choose the doctor.');
       return saveRecord(ctx, 'healthCareTeam', { id: tid, memberId, visibility: v.visibility }, v);
     },
   }),
+  'health.archive_care_team': action({
+    summary:
+      'Archive a doctor on a person’s care team when they no longer see them, from today or a given day; or bring an archived one back',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      id,
+      archived: z.boolean().default(true).describe('false brings the doctor back'),
+      endedOn: date.optional().describe('The last day with this doctor. Today when left out'),
+    }),
+    ownOnly: ownRecord('healthCareTeam'),
+    run: async (ctx, i) => {
+      const rec = await db().selectFrom('healthCareTeam').select('startedOn').where('id', '=', i.id).executeTakeFirst();
+      if (!rec) throw notFound('care team entry');
+      let endedOn: string | null = null;
+      if (i.archived) {
+        endedOn = i.endedOn ?? (await today());
+        if (rec.startedOn && endedOn < rec.startedOn)
+          throw invalid('The last day can’t come before the day they started.');
+      }
+      return saveRecord(ctx, 'healthCareTeam', { id: i.id }, { endedOn });
+    },
+  }),
   'health.remove_care_team': action({
-    summary: 'Take a provider off a person’s care team',
+    summary:
+      'Delete a doctor from a person’s care team, for one added by mistake. To keep the history, archive them instead',
     area: 'health',
     effect: 'delete',
     mcp: 'open',
@@ -456,6 +623,58 @@ export const healthVisits = {
     run: async (_ctx, i) => {
       await recordOf('healthCareTeam', i.id);
       await db().deleteFrom('healthCareTeam').where('id', '=', i.id).execute();
+    },
+  }),
+
+  'health.doctor_to': action({
+    summary:
+      'Whom a contact is a doctor to in the household, among the people whose health the caller sees, with their recent visits to them',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ contactId: id }),
+    run: async (ctx, i) => {
+      // The contact itself is read under its own rules: one the caller can't see has no doctors here either.
+      const c = await db()
+        .selectFrom('contacts')
+        .select('id')
+        .where('id', '=', i.contactId)
+        .where('deletedAt', 'is', null)
+        .executeTakeFirst();
+      if (!c) throw notFound('contact');
+      const providers = db()
+        .selectFrom('healthProviders')
+        .select('id')
+        .where('contactId', '=', i.contactId)
+        .where('deletedAt', 'is', null);
+      const now = await today();
+      // An agent, and a Teen, see only their own person's: the same as every other health read.
+      const onlyMe = Boolean(ctx.agent) || ctx.access.health === 'own';
+      const [team, visits] = await Promise.all([
+        db()
+          .selectFrom('healthCareTeam as t')
+          .innerJoin('members as m', 'm.id', 't.memberId')
+          .select(['t.id', 't.memberId', 'm.name as person', 't.role', 't.isPrimary', 't.startedOn', 't.endedOn'])
+          .select((eb) => eb.or([eb('t.endedOn', 'is', null), eb('t.endedOn', '>', now)]).as('current'))
+          .where('t.providerId', 'in', providers)
+          .where('m.deletedAt', 'is', null)
+          .$if(onlyMe, (q) => q.where('t.memberId', '=', ctx.memberId))
+          .orderBy(sql`t.ended_on is not null and t.ended_on <= ${now}`)
+          .orderBy('m.name')
+          .execute(),
+        db()
+          .selectFrom('healthVisits as v')
+          .innerJoin('members as m', 'm.id', 'v.memberId')
+          .select(['v.id', 'v.memberId', 'm.name as person', 'v.visitOn', 'v.kind', 'v.status', 'v.reason'])
+          .where('v.providerId', 'in', providers)
+          .where('v.deletedAt', 'is', null)
+          .where('m.deletedAt', 'is', null)
+          .$if(onlyMe, (q) => q.where('v.memberId', '=', ctx.memberId))
+          .orderBy('v.visitOn', 'desc')
+          .limit(20)
+          .execute(),
+      ]);
+      return { team, visits };
     },
   }),
 
@@ -474,7 +693,7 @@ export const healthVisits = {
         profileOf(memberId),
         conditionsOf(memberId),
         takingOn(memberId, now),
-        careTeamOf(memberId, true),
+        careTeamOf(memberId, now, 'current'),
         latestResults(memberId),
         db()
           .selectFrom('healthVisits as v')
@@ -504,7 +723,7 @@ export const healthVisits = {
         profileOf(memberId),
         conditionsOf(memberId),
         takingOn(memberId, now),
-        careTeamOf(memberId, true),
+        careTeamOf(memberId, now, 'current'),
       ]);
       // The care team comes primary first, so the first primary-care entry is the primary one when there is one.
       const doctor = careTeam.find((t) => t.role === 'primary_care') ?? (careTeam[0]?.isPrimary ? careTeam[0] : null);

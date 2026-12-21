@@ -1,12 +1,15 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { CARE_ROLES, CONDITION_STATUSES, VISIT_KINDS, VISIT_STATUSES, type ResultStatus } from '@lp/shared';
 import {
+  Archive,
+  ArchiveRestore,
   CalendarCheck,
   CalendarClock,
   ClipboardList,
   FileHeart,
   FlaskConical,
   IdCard,
+  Mail,
   Pencil,
   Phone,
   Pill,
@@ -17,13 +20,24 @@ import {
   Trash2,
   Upload,
   UserRound,
-  X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { clock, fullDate, plural } from '../lib/format.ts';
-import { Back, Badge, Confirm, Empty, FormDialog, Loading, Problem, SectionHead, Tile, type Tint } from '../ui.tsx';
+import {
+  Back,
+  Badge,
+  Confirm,
+  Empty,
+  FormDialog,
+  Loading,
+  Problem,
+  SectionHead,
+  Tile,
+  type Tint,
+  type Values,
+} from '../ui.tsx';
 import {
   DocumentList,
   NoteForm,
@@ -40,7 +54,6 @@ import {
   numbers,
   opts,
   testFields,
-  useProviders,
   valueText,
 } from './health.tsx';
 
@@ -53,6 +66,34 @@ const visitTitle = (v: { kind: string; provider: string | null }) =>
 const when = (v: { visitOn: string; visitTime: string | null }) =>
   `${fullDate(v.visitOn)}${v.visitTime ? ` at ${clock(v.visitTime)}` : ''}`;
 const print = () => window.print();
+
+/**
+ * Whom a visit can be with: the person's doctors first, then the household's other shared contacts (as "c:<id>", which
+ * makes them one of the person's doctors), then the labs and clinics Health has that no contact holds.
+ */
+function useVisitDoctors(memberId: string): [string, string][] {
+  const team = useAction('health.list_care_team', { memberId, show: 'current' }).data ?? [],
+    contacts = useAction('contacts.list', { view: 'shared', limit: 200 }).data?.contacts ?? [],
+    providers = useAction('health.list_providers', {}).data ?? [];
+  const onTeam = new Set(team.map((t) => t.providerId)),
+    linked = new Set([...team.map((t) => t.contactId), ...providers.map((p) => p.contactId)]);
+  return [
+    ['', 'None'],
+    ...team.map(
+      (t) => [t.providerId, `${t.provider} (${label(CARE_ROLES, t.role).toLowerCase()})`] as [string, string],
+    ),
+    ...providers.filter((p) => p.contactId && !onTeam.has(p.id)).map((p) => [p.id, p.name] as [string, string]),
+    ...contacts.filter((c) => !linked.has(c.id)).map((c) => [`c:${c.id}`, c.displayName] as [string, string]),
+    ...providers
+      .filter((p) => !p.contactId && !onTeam.has(p.id) && p.kind !== 'self' && p.kind !== 'device')
+      .map((p) => [p.id, p.name] as [string, string]),
+  ];
+}
+/** A choice of "c:<id>" goes to the server as the contact. */
+const withDoctor = (v: Values): Values => {
+  const p = String(v['providerId'] ?? '');
+  return p.startsWith('c:') ? { ...v, providerId: undefined, contactId: p.slice(2) } : v;
+};
 
 function visitFields(providers: [string, string][]) {
   return [
@@ -102,22 +143,19 @@ export function NextVisits({ memberId, link }: { memberId: string; link: (t: str
   );
 }
 
-export function CareTeam({ memberId, can }: { memberId: string; can: boolean }) {
-  const { data, error } = useAction('health.list_care_team', { memberId }),
-    providers = useProviders().filter(([id]) => id),
-    act = useAct(),
-    run = useDo(),
+type Doctor = ActionOutput<'health.list_care_team'>[number];
+
+/** Who looks after the person now, on the overview; the Doctors tab has the rest. */
+export function CareTeam({ memberId, can, link }: { memberId: string; can: boolean; link: (t: string) => string }) {
+  const { data, error } = useAction('health.list_care_team', { memberId, show: 'current' }),
     [open, setOpen] = useState(false);
   return (
     <section className="card stack">
       <div className="pad-x">
-        <SectionHead title="Care team">
-          {can && (
-            <button type="button" className="btn" onClick={() => setOpen(true)}>
-              <Plus aria-hidden />
-              Add
-            </button>
-          )}
+        <SectionHead title="Doctors">
+          <Link className="btn" to={link('doctors')}>
+            All doctors
+          </Link>
         </SectionHead>
       </div>
       {error && <Problem error={error} />}
@@ -125,57 +163,238 @@ export function CareTeam({ memberId, can }: { memberId: string; can: boolean }) 
         (data.length ? (
           <div className="list flush">
             {data.map((t) => (
-              <div key={t.id}>
-                <Tile icon={Stethoscope} tint={t.isPrimary ? 'green' : 'quiet'} />
-                <span className="grow">
-                  <span className="title">{t.provider}</span>
-                  <span className="meta">
-                    {[label(CARE_ROLES, t.role), t.isPrimary && 'Primary', t.endedOn && `Until ${fullDate(t.endedOn)}`]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                </span>
-                {t.phone && (
-                  <a className="icon-btn" href={`tel:${t.phone}`} aria-label={`Call ${t.provider}`}>
-                    <Phone aria-hidden />
-                  </a>
-                )}
-                {can && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={`Take ${t.provider} off the care team`}
-                    onClick={() => void run('health.remove_care_team', { id: t.id }, 'Taken off the care team')}
-                  >
-                    <X aria-hidden />
-                  </button>
-                )}
-              </div>
+              <DoctorRow key={t.id} t={t} />
             ))}
           </div>
         ) : (
-          <p className="muted pad-x">Nobody yet. Add their doctor, dentist and eye doctor.</p>
+          <p className="muted pad-x">
+            Nobody yet.{' '}
+            {can && (
+              <button type="button" className="link" onClick={() => setOpen(true)}>
+                Add their doctor
+              </button>
+            )}
+          </p>
         ))}
-      {open && (
-        <FormDialog
-          title="Add to the care team"
-          submit="Add"
-          onClose={() => setOpen(false)}
-          initial={{ role: 'primary_care' }}
-          fields={[
-            f('providerId', 'Who', {
-              type: 'select',
-              required: true,
-              options: providers,
-              help: 'Doctors, clinics and labs are added with a draw, or in Coralbase’s import.',
-            }),
-            half('role', 'Role', { type: 'select', options: opts(CARE_ROLES) }),
-            half('isPrimary', 'Their main one', { type: 'check' }),
-          ]}
-          onSubmit={(v) => act('health.save_care_team', { memberId, ...v } as ActionInput<'health.save_care_team'>)}
-        />
-      )}
+      {open && <DoctorForm memberId={memberId} onClose={() => setOpen(false)} />}
     </section>
+  );
+}
+
+/** The Doctors tab: the person's doctors now, and the ones they no longer see, kept for their history. */
+export function Doctors({ memberId, can }: { memberId: string; can: boolean }) {
+  const { data, error } = useAction('health.list_care_team', { memberId }),
+    run = useDo(),
+    act = useAct(),
+    [open, setOpen] = useState<Doctor | 'new' | null>(null),
+    [removing, setRemoving] = useState<Doctor | null>(null);
+  if (!data) return error ? <Problem error={error} /> : <Loading />;
+  const current = data.filter((t) => t.current),
+    past = data.filter((t) => !t.current);
+  const actions = (t: Doctor) =>
+    can && (
+      <>
+        <button type="button" className="icon-btn" aria-label={`Edit ${t.provider}`} onClick={() => setOpen(t)}>
+          <Pencil aria-hidden />
+        </button>
+        {t.current ? (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`Archive ${t.provider}`}
+            onClick={() => void run('health.archive_care_team', { id: t.id }, `${t.provider} archived`)}
+          >
+            <Archive aria-hidden />
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Bring back ${t.provider}`}
+              onClick={() =>
+                void run('health.archive_care_team', { id: t.id, archived: false }, `${t.provider} brought back`)
+              }
+            >
+              <ArchiveRestore aria-hidden />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Delete ${t.provider}`}
+              onClick={() => setRemoving(t)}
+            >
+              <Trash2 aria-hidden />
+            </button>
+          </>
+        )}
+      </>
+    );
+  return (
+    <div className="stack lg">
+      <SectionHead title="Doctors" sub="Doctors, dentists and others who look after them, from Contacts">
+        {can && (
+          <button type="button" className="btn primary" onClick={() => setOpen('new')}>
+            <Plus aria-hidden />
+            Add a doctor
+          </button>
+        )}
+      </SectionHead>
+      <section className="card">
+        {current.length ? (
+          <div className="list flush">
+            {current.map((t) => (
+              <DoctorRow key={t.id} t={t} wide>
+                {actions(t)}
+              </DoctorRow>
+            ))}
+          </div>
+        ) : (
+          <Empty icon={Stethoscope} title="No doctors yet">
+            Add their doctor, dentist and eye doctor from Contacts.
+          </Empty>
+        )}
+      </section>
+      {past.length > 0 && (
+        <>
+          <SectionHead title="Archived" sub="Doctors they no longer see, kept with their visits and records" />
+          <section className="card">
+            <div className="list flush">
+              {past.map((t) => (
+                <DoctorRow key={t.id} t={t} wide>
+                  {actions(t)}
+                </DoctorRow>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+      {open && <DoctorForm memberId={memberId} t={open === 'new' ? undefined : open} onClose={() => setOpen(null)} />}
+      {removing && (
+        <Confirm
+          title={`Delete ${removing.provider}?`}
+          action="Delete"
+          onClose={() => setRemoving(null)}
+          onConfirm={() => act('health.remove_care_team', { id: removing.id })}
+        >
+          They come off this person’s doctors for good. Their contact, visits and records stay.
+        </Confirm>
+      )}
+    </div>
+  );
+}
+
+function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?: ReactNode }) {
+  const what = [
+    label(CARE_ROLES, t.role),
+    t.isPrimary && t.current && 'Primary',
+    wide && (t.jobTitle || t.employer) && [t.jobTitle, t.employer].filter(Boolean).join(', '),
+    wide && t.city,
+  ];
+  const when = [
+    t.endedOn && `Until ${fullDate(t.endedOn)}`,
+    wide && t.startedOn && `Since ${fullDate(t.startedOn)}`,
+    wide && t.lastVisitOn && `Last visit ${fullDate(t.lastVisitOn)}`,
+    t.nextVisitOn && t.current && `Next visit ${fullDate(t.nextVisitOn)}`,
+  ];
+  return (
+    <div>
+      <Tile icon={Stethoscope} tint={!t.current ? 'quiet' : t.isPrimary ? 'green' : 'quiet'} />
+      <span className="grow">
+        {t.contactId ? (
+          <Link className="title" to={`/contacts/${t.contactId}`}>
+            {t.provider}
+          </Link>
+        ) : (
+          <span className="title">{t.provider}</span>
+        )}
+        <span className="meta">{[...what, ...when].filter(Boolean).join(' · ')}</span>
+        {wide && t.notes && <span className="meta">{t.notes}</span>}
+      </span>
+      {t.phone && (
+        <a className="icon-btn" href={`tel:${t.phone}`} aria-label={`Call ${t.provider}`}>
+          <Phone aria-hidden />
+        </a>
+      )}
+      {wide && t.email && (
+        <a className="icon-btn" href={`mailto:${t.email}`} aria-label={`Email ${t.provider}`}>
+          <Mail aria-hidden />
+        </a>
+      )}
+      {children}
+    </div>
+  );
+}
+
+/** Add a doctor from Contacts (or a provider Health already has), or change one's place on the team. */
+function DoctorForm({ memberId, t, onClose }: { memberId: string; t?: Doctor | undefined; onClose: () => void }) {
+  const act = useAct(),
+    contacts = useAction('contacts.list', { view: 'shared', limit: 200 }).data?.contacts ?? [],
+    providers = useAction('health.list_providers', {}).data ?? [],
+    team = useAction('health.list_care_team', { memberId }).data ?? [];
+  // Medical contacts first. One already among their doctors, archived ones too, isn't offered: an archived one is
+  // brought back from the list.
+  const onTeam = new Set(team.flatMap((d) => [d.contactId, d.providerId]));
+  const fromContacts = contacts
+    .filter((c) => !onTeam.has(c.id))
+    .sort((a, b) => Number(b.tags.includes('medical')) - Number(a.tags.includes('medical')))
+    .map((c) => [c.id, [c.displayName, c.jobTitle ?? c.employer].filter(Boolean).join(' · ')] as [string, string]);
+  const unlinked = providers
+    .filter((p) => !p.contactId && !onTeam.has(p.id) && p.kind !== 'device' && p.kind !== 'self')
+    .map((p) => [p.id, p.name] as [string, string]);
+  const fields = [
+    ...(t
+      ? []
+      : [
+          f('from', 'From', {
+            type: 'select',
+            options: [
+              ['contact', 'Contacts'],
+              ['provider', 'A provider already in Health'],
+            ],
+            when: () => unlinked.length > 0,
+          }),
+          f('contactId', 'Who', {
+            type: 'select',
+            required: true,
+            options: [['', 'Choose a contact'], ...fromContacts],
+            when: (v: Values) => v['from'] !== 'provider',
+            help: fromContacts.length ? (
+              'Shared contacts. Medical ones come first.'
+            ) : (
+              <>
+                Add them in <Link to="/contacts">Contacts</Link> first.
+              </>
+            ),
+          }),
+          f('providerId', 'Who', {
+            type: 'select',
+            required: true,
+            options: [['', 'Choose a provider'], ...unlinked],
+            when: (v: Values) => v['from'] === 'provider',
+          }),
+        ]),
+    half('role', 'Role', { type: 'select', options: opts(CARE_ROLES) }),
+    half('isPrimary', 'Their main one', { type: 'check' }),
+    half('startedOn', 'Since', { type: 'date' }),
+    half('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
+    f('notes', 'Notes', { type: 'textarea', max: 10_000 }),
+  ];
+  return (
+    <FormDialog
+      title={t ? `Edit ${t.provider}` : 'Add a doctor'}
+      submit={t ? 'Save' : 'Add'}
+      onClose={onClose}
+      initial={t ? { ...t } : { from: 'contact', role: 'primary_care' }}
+      fields={fields}
+      onSubmit={async ({ from: _from, ...v }) => {
+        await act(
+          'health.save_care_team',
+          (t ? { id: t.id, ...v } : { memberId, ...v }) as ActionInput<'health.save_care_team'>,
+        );
+        onClose();
+      }}
+    />
   );
 }
 
@@ -184,7 +403,7 @@ export function CareTeam({ memberId, can }: { memberId: string; can: boolean }) 
 export function Visits({ memberId, can, link }: { memberId: string; can: boolean; link: (t: string) => string }) {
   const { data, error } = useAction('health.list_visits', { memberId }),
     me = useMe(),
-    providers = useProviders(),
+    providers = useVisitDoctors(memberId),
     act = useAct(),
     nav = useNavigate(),
     [open, setOpen] = useState(false);
@@ -234,7 +453,10 @@ export function Visits({ memberId, can, link }: { memberId: string; can: boolean
           initial={{ visitOn: me.today, kind: 'checkup' }}
           fields={visitFields(providers)}
           onSubmit={async (v) => {
-            const { id } = await act('health.save_visit', { memberId, ...v } as ActionInput<'health.save_visit'>);
+            const { id } = await act('health.save_visit', {
+              memberId,
+              ...withDoctor(v),
+            } as ActionInput<'health.save_visit'>);
             void nav(healthPath(`visits/${id}`, memberId));
           }}
         />
@@ -246,7 +468,8 @@ export function Visits({ memberId, can, link }: { memberId: string; can: boolean
 type Open = 'edit' | 'done' | 'cancel' | 'delete' | 'draw' | 'course' | 'upload' | 'note' | null;
 export function Visit({ id, can }: { id: string; can: boolean }) {
   const { data: v, error } = useAction('health.get_visit', { id }),
-    providers = useProviders(),
+    me = useMe(),
+    providers = useVisitDoctors(v?.memberId ?? me.member.id),
     act = useAct(),
     nav = useNavigate(),
     [open, setOpen] = useState<Open>(null);
@@ -262,6 +485,12 @@ export function Visit({ id, can }: { id: string; can: boolean }) {
           <p className="meta">
             {when(v)}
             {v.reason && ` · ${v.reason}`}
+            {v.contactId && (
+              <>
+                {' · '}
+                <Link to={`/contacts/${v.contactId}`}>{v.provider}’s contact</Link>
+              </>
+            )}
           </p>
         </div>
         <div className="row wrap">
@@ -396,7 +625,7 @@ export function Visit({ id, can }: { id: string; can: boolean }) {
                 ]
               : []),
           ]}
-          onSubmit={(x) => act('health.save_visit', { id, ...x } as ActionInput<'health.save_visit'>)}
+          onSubmit={(x) => act('health.save_visit', { id, ...withDoctor(x) } as ActionInput<'health.save_visit'>)}
         />
       )}
       {open === 'done' && <DoneForm v={v} onClose={() => setOpen(null)} />}

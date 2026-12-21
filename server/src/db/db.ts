@@ -77,12 +77,10 @@ const hooks = (): Hooks => {
 };
 function inTransaction<T>(scope: Scope, hooks: Hooks, fn: () => Promise<T>): Promise<T> {
   return base.transaction().execute(async (trx) => {
-    await sql`select set_config('app.scope', ${scope.kind}, true),
-      set_config('app.household_id', ${scope.kind === 'auth' ? '' : scope.householdId}, true),
-      set_config('app.member_id', ${scope.kind === 'member' ? scope.memberId : ''}, true),
-      set_config('app.agent_scopes', ${scope.kind === 'member' && scope.agentScopes ? scope.agentScopes.join(' ') || 'nothing' : ''}, true)`.execute(
-      trx,
-    );
+    // Sets the scope, and reads the person's role and access once for the policies (start_scope in the migrations).
+    await sql`select start_scope(${scope.kind}, ${scope.kind === 'auth' ? '' : scope.householdId},
+      ${scope.kind === 'member' ? scope.memberId : ''},
+      ${scope.kind === 'member' && scope.agentScopes ? scope.agentScopes.join(' ') || 'nothing' : ''})`.execute(trx);
     return current.run({ trx, scope, hooks }, fn);
   });
 }
