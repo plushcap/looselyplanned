@@ -23,8 +23,10 @@ END $$;
 
 CREATE OR REPLACE FUNCTION current_member_role() RETURNS member_role LANGUAGE sql STABLE
   RETURN nullif(current_setting('app.role', true), '')::member_role;
+-- Setting names ignore case: an area is asked for as it is spelt, or answers nothing.
 CREATE OR REPLACE FUNCTION access_to(area_name text) RETURNS access_level LANGUAGE sql STABLE
   RETURN CASE
+    WHEN area_name IS DISTINCT FROM lower(area_name) THEN 'none'
     WHEN coalesce(current_setting('app.agent_scopes', true), '') = ''
       OR area_name || ':write' = ANY (string_to_array(current_setting('app.agent_scopes', true), ' '))
       THEN coalesce(nullif(current_setting('app_access.' || area_name, true), ''), 'none')::access_level
