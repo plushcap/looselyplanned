@@ -10,7 +10,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { registry } from '../actions/registry.ts';
-import { insertHealthFile } from '../actions/health.ts';
+import { insertHealthFile, type FileRecord } from '../actions/health.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
@@ -330,10 +330,20 @@ export async function importCoralbaseHealth(
     const name =
       (row['source_document'] as string | null) ??
       `${(row['title'] as string | null) ?? 'Document'}${sniff(plain) === 'application/pdf' ? '.pdf' : ''}`;
+    // Coralbase keeps one record on a file; here it is the file's first link.
+    const { testId, visionPrescriptionId, medicationCourseId, ...values } = keepPrivate(
+      columns(row, RENAME.health_document!, people),
+    );
+    const records: FileRecord[] = [
+      ...(testId ? [{ type: 'test' as const, id: testId as string }] : []),
+      ...(visionPrescriptionId ? [{ type: 'vision' as const, id: visionPrescriptionId as string }] : []),
+      ...(medicationCourseId ? [{ type: 'course' as const, id: medicationCourseId as string }] : []),
+    ];
     await insertHealthFile(
-      keepPrivate(columns(row, RENAME.health_document!, people)) as Parameters<typeof insertHealthFile>[0],
+      values as Parameters<typeof insertHealthFile>[0],
       { name: name.slice(0, 200), plain },
       row['id'] as string,
+      records,
     );
     count('healthDocuments', true);
   }

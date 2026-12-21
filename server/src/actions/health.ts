@@ -330,13 +330,27 @@ const visitRef = { visitId: recordRefs.visitId.describe('The visit where it was 
 
 // ── Documents ─────────────────────────────────────────────────────────────────────────
 
+/** What a health file can be about: any number of its person's draws, visits, courses and eye prescriptions. */
+const FILE_RECORD = {
+  test: 'testId',
+  visit: 'visitId',
+  course: 'medicationCourseId',
+  vision: 'visionPrescriptionId',
+} as const satisfies Record<string, HangsOnColumn>;
+type FileRecordType = keyof typeof FILE_RECORD;
+const fileRecord = z.strictObject({ type: z.enum(keys(FILE_RECORD) as [FileRecordType]), id });
+export type FileRecord = z.infer<typeof fileRecord>;
+const fileRecords = z
+  .array(fileRecord)
+  .max(50)
+  .describe('The draws, visits, medication courses and eye prescriptions it is about. On a change, the whole list');
 const docMeta = {
   documentType: z.enum(keys(HEALTH_DOCUMENT_TYPES)),
   datedOn: date.nullable().optional(),
   title: opt(200),
   panelName: opt(100),
   sourceDocument: opt(300),
-  ...recordRefs,
+  records: fileRecords.optional(),
   isPrimary: z.boolean().optional(),
   notes,
   visibility: visibility.optional(),
@@ -347,9 +361,43 @@ export const healthDocumentInput = z.strictObject({
   folderId: id.optional().describe('A folder in the person’s Health folder in Documents. Leave it out for theirs'),
   ...docMeta,
 });
-const oneTarget = (i: Partial<Record<HangsOnColumn, unknown>>) => {
-  if (HANGS_ON_COLUMNS.filter((k) => i[k]).length > 1) throw invalid('A document belongs to one record at most.');
-};
+const fileTarget = (r: FileRecord): Targets => ({ [FILE_RECORD[r.type]]: r.id });
+/** Each record once, each the person's own: a file is never about someone else's record. */
+async function checkFileRecords(memberId: string, records: FileRecord[]): Promise<FileRecord[]> {
+  const unique = [...new Map(records.map((r) => [`${r.type}:${r.id}`, r])).values()];
+  for (const r of unique)
+    if ((await recordOf(HANGS_ON[FILE_RECORD[r.type]], r.id)).memberId !== memberId)
+      throw invalid('A file is about its own person’s records only.');
+  return unique;
+}
+/** A file on any "Only me" record is "Only me" too. */
+async function privateWithAll(records: FileRecord[], vis: Visibility | undefined): Promise<Visibility | undefined> {
+  let v = vis;
+  for (const r of records) v = await privateWith(fileTarget(r), v);
+  return v;
+}
+/** The records of a file that this person sees. Links to records hidden from them stay as they are. */
+async function storedFileRecords(did: string): Promise<FileRecord[]> {
+  const rows = await db()
+    .selectFrom('healthDocumentLinks')
+    .select(['testId', 'visitId', 'medicationCourseId', 'visionPrescriptionId'])
+    .where('healthDocumentId', '=', did)
+    .execute();
+  return rows.flatMap((row) =>
+    (Object.keys(FILE_RECORD) as FileRecordType[])
+      .filter((t) => row[FILE_RECORD[t]])
+      .map((t) => ({ type: t, id: row[FILE_RECORD[t]]! })),
+  );
+}
+/** Link a file to these records, besides any it has. */
+async function linkFileRecords(did: string, memberId: string, records: FileRecord[]): Promise<void> {
+  if (!records.length) return;
+  await db()
+    .insertInto('healthDocumentLinks')
+    .values(records.map((r) => ({ healthDocumentId: did, memberId, [FILE_RECORD[r.type]]: r.id })))
+    .onConflict((oc) => oc.doNothing())
+    .execute();
+}
 
 /**
  * Every health file is stored this way: re-encoded, under a key of its own, in Documents, in the person's Health folder
@@ -359,6 +407,7 @@ export async function insertHealthFile(
   values: Record<string, unknown> & { memberId: string; visibility?: Visibility | undefined },
   file: { name: string; plain: Buffer; folderId?: string | undefined },
   documentId: string = randomUUID(),
+  records: FileRecord[] = [],
 ): Promise<{ id: string }> {
   const folderId = file.folderId ?? (await ensureFolder({ type: 'health', id: values.memberId }));
   if (file.folderId && (await healthPersonOf(file.folderId)) !== values.memberId)
@@ -385,6 +434,7 @@ export async function insertHealthFile(
       visibility: values.visibility ?? 'person_and_adults',
     })
     .execute();
+  await linkFileRecords(documentId, values.memberId, records);
   return { id: documentId };
 }
 /** The web app's upload, health.upload_document and an upload to a Health folder in Documents alike. */
@@ -395,11 +445,16 @@ export async function addHealthDocument(
 ): Promise<{ id: string }> {
   requireAccess(ctx, 'health', 'change');
   const memberId = await personOf(ctx, i.memberId);
-  oneTarget(i);
-  const visibility = await privateWith(i, i.visibility);
+  const records = await checkFileRecords(memberId, i.records ?? []);
+  const visibility = await privateWithAll(records, i.visibility);
   checkPrivate(ctx, memberId, visibility);
-  const { memberId: _m, name: fileName, folderId, ...meta } = i;
-  return insertHealthFile({ ...given({ ...meta, visibility }), memberId }, { name: fileName, plain, folderId });
+  const { memberId: _m, name: fileName, folderId, records: _r, ...meta } = i;
+  return insertHealthFile(
+    { ...given({ ...meta, visibility }), memberId },
+    { name: fileName, plain, folderId },
+    undefined,
+    records,
+  );
 }
 /** A file as Health's rules let the caller see it; larger than maxBytes is refused before it is read. */
 export async function readHealthDocument(
@@ -459,10 +514,6 @@ export const healthFiles = () =>
       'h.title',
       'h.panelName',
       'h.sourceDocument',
-      'h.testId',
-      'h.visionPrescriptionId',
-      'h.medicationCourseId',
-      'h.visitId',
       'h.isPrimary',
       'h.notes',
       'f.name',
@@ -474,6 +525,41 @@ export const healthFiles = () =>
     ])
     .where('h.deletedAt', 'is', null)
     .where('f.deletedAt', 'is', null);
+/** Files linked to one record, for healthFiles().where(...). */
+const LINK_COLUMN = {
+  testId: 'test_id',
+  visitId: 'visit_id',
+  medicationCourseId: 'medication_course_id',
+  visionPrescriptionId: 'vision_prescription_id',
+} as const satisfies Record<HangsOnColumn, string>;
+export const filesOn = (column: HangsOnColumn, rid: string) =>
+  sql<boolean>`h.id in (select l.health_document_id from health_document_links l where ${sql.ref(`l.${LINK_COLUMN[column]}`)} = ${rid})`;
+/** Each file with the records it is about that this person sees, named so a list can show them. */
+export async function withFileRecords<T extends { id: string }>(
+  files: T[],
+): Promise<(T & { records: (FileRecord & { on: string | null; label: string | null })[] })[]> {
+  const ids = [...files.map((f) => f.id), sql<string>`null`];
+  const { rows } = await sql<{
+    documentId: string;
+    type: FileRecordType;
+    id: string;
+    on: string | null;
+    label: string | null;
+  }>`
+    select l.health_document_id as "documentId", 'test' as type, x.id, x.collected_on::text as "on", x.name as label
+      from health_document_links l join health_tests x on x.id = l.test_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
+    union all select l.health_document_id, 'visit', x.id, x.visit_on::text, coalesce(x.reason, x.kind)
+      from health_document_links l join health_visits x on x.id = l.visit_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
+    union all select l.health_document_id, 'course', x.id, x.started_on::text, m.name
+      from health_document_links l join health_medication_courses x on x.id = l.medication_course_id
+      left join health_medications m on m.id = x.medication_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
+    union all select l.health_document_id, 'vision', x.id, x.examined_on::text, x.eye
+      from health_document_links l join health_vision_prescriptions x on x.id = l.vision_prescription_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
+    order by 4, 2`.execute(db());
+  const by = new Map<string, (FileRecord & { on: string | null; label: string | null })[]>();
+  for (const { documentId, ...r } of rows) by.set(documentId, [...(by.get(documentId) ?? []), r]);
+  return files.map((f) => ({ ...f, records: by.get(f.id) ?? [] }));
+}
 
 // ── The actions ───────────────────────────────────────────────────────────────────────
 
@@ -775,12 +861,17 @@ async function hangersPrivate(t: Record_, rid: string, keptFromPerson: boolean):
     }
   if (keptFromPerson)
     await db()
-      .updateTable('healthDocuments')
-      .set({ [column]: null } as never)
+      .deleteFrom('healthDocumentLinks')
       .where(column, '=', rid)
-      .where('visibility', '=', 'adults')
+      .where('healthDocumentId', 'in', (eb) =>
+        eb.selectFrom('healthDocuments').select('id').where('visibility', '=', 'adults'),
+      )
       .execute();
-  await db().updateTable('healthDocuments').set({ visibility: 'only_me' }).where(column, '=', rid).execute();
+  await db()
+    .updateTable('healthDocuments')
+    .set({ visibility: 'only_me' })
+    .where('id', 'in', (eb) => eb.selectFrom('healthDocumentLinks').select('healthDocumentId').where(column, '=', rid))
+    .execute();
   const onIt = (eb: ExpressionBuilder<DB, 'healthNotes'>) =>
     eb.or([
       eb(column, '=', rid),
@@ -798,16 +889,14 @@ async function hangersPrivate(t: Record_, rid: string, keptFromPerson: boolean):
   await db().updateTable('healthNotes').set({ visibility: 'only_me' }).where(onIt).execute();
 }
 /** A note's or a file's record, the one it is given or else the one it has. */
-async function storedTargets(t: 'healthNotes' | 'healthDocuments', rid: string): Promise<Targets> {
-  const row =
-    t === 'healthNotes'
-      ? await db()
-          .selectFrom('healthNotes')
-          .select([...HANGS_ON_COLUMNS, 'resultId'])
-          .where('id', '=', rid)
-          .executeTakeFirst()
-      : await db().selectFrom('healthDocuments').select(HANGS_ON_COLUMNS).where('id', '=', rid).executeTakeFirst();
-  return row ?? {};
+async function storedTargets(rid: string): Promise<Targets> {
+  return (
+    (await db()
+      .selectFrom('healthNotes')
+      .select([...HANGS_ON_COLUMNS, 'resultId'])
+      .where('id', '=', rid)
+      .executeTakeFirst()) ?? {}
+  );
 }
 
 export const health = {
@@ -900,9 +989,10 @@ export const health = {
             .whereRef('r.testId', '=', 't.id')
             .as('results'),
           eb
-            .selectFrom('healthDocuments as d')
+            .selectFrom('healthDocumentLinks as l')
+            .innerJoin('healthDocuments as d', 'd.id', 'l.healthDocumentId')
             .select(eb.fn.countAll<string>().as('n'))
-            .whereRef('d.testId', '=', 't.id')
+            .whereRef('l.testId', '=', 't.id')
             .where('d.deletedAt', 'is', null)
             .as('documents'),
         ])
@@ -941,7 +1031,7 @@ export const health = {
           .orderBy('b.sortOrder')
           .orderBy('b.name')
           .execute(),
-        healthFiles().where('h.testId', '=', t.id).execute(),
+        healthFiles().where(filesOn('testId', t.id)).execute().then(withFileRecords),
         db()
           .selectFrom('healthNotes')
           .select(['id', 'notedOn', 'noteType', 'title', 'body', 'status'])
@@ -1795,10 +1885,7 @@ export const health = {
       const set: typeof v = { ...v };
       // Pointing it at one record lets go of any other.
       if (named.length) for (const k of Object.keys(noteTargets) as (keyof typeof noteTargets)[]) set[k] ??= null;
-      set.visibility = await privateWith(
-        named.length || !nid ? v : await storedTargets('healthNotes', nid),
-        v.visibility,
-      );
+      set.visibility = await privateWith(named.length || !nid ? v : await storedTargets(nid), v.visibility);
       return saveRecord(ctx, 'healthNotes', { id: nid, memberId, visibility: set.visibility }, set);
     },
   }),
@@ -1827,11 +1914,31 @@ export const health = {
         .orderBy('h.createdAt', 'desc')
         .limit(i.limit)
         .offset(i.offset)
-        .execute();
+        .execute()
+        .then(withFileRecords);
+    },
+  }),
+  'health.list_file_records': action({
+    summary: 'The draws, visits, medication courses and eye prescriptions of a person that a file can be about',
+    area: 'health',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ ...person }),
+    run: async (ctx, i) => {
+      const memberId = await personOf(ctx, i.memberId);
+      const { rows } = await sql<FileRecord & { on: string; label: string | null }>`
+        select 'test' as type, id, collected_on::text as "on", name as label from health_tests where member_id = ${memberId} and deleted_at is null
+        union all select 'visit', id, visit_on::text, coalesce(reason, kind) from health_visits where member_id = ${memberId} and deleted_at is null
+        union all select 'course', c.id, c.started_on::text, m.name from health_medication_courses c left join health_medications m on m.id = c.medication_id
+          where c.member_id = ${memberId} and c.deleted_at is null
+        union all select 'vision', id, examined_on::text, eye from health_vision_prescriptions where member_id = ${memberId} and deleted_at is null
+        order by 3 desc, 1, 4 limit 500`.execute(db());
+      return rows;
     },
   }),
   'health.upload_document': action({
-    summary: 'Add a report or scan to a person’s health records, optionally for one draw, eye prescription or course',
+    summary:
+      'Add a report or scan to a person’s health records, optionally about their draws, visits, courses or eye prescriptions',
     area: 'health',
     effect: 'write',
     mcp: 'open',
@@ -1851,7 +1958,7 @@ export const health = {
     },
   }),
   'health.update_document': action({
-    summary: 'Change what a health document is, its date, or the record it belongs to',
+    summary: 'Change what a health document is, its date, or the records it is about',
     area: 'health',
     effect: 'write',
     mcp: 'open',
@@ -1863,16 +1970,27 @@ export const health = {
     }),
     ownOnly: ownRecord('healthDocuments'),
     consent: shares('healthDocuments'),
-    run: async (ctx, { id: did, name: fileName, folderId, ...v }) => {
-      oneTarget(v);
+    run: async (ctx, { id: did, name: fileName, folderId, records, ...v }) => {
+      const { memberId } = await recordOf('healthDocuments', did);
+      const chosen = records && (await checkFileRecords(memberId, records));
       if (fileName || folderId) await refileHealthFile(did, { name: fileName, folderId });
       const set = given(v);
-      // Pointing it at one record lets go of any other.
-      const pointed = HANGS_ON_COLUMNS.some((k) => set[k]);
-      if (pointed) for (const k of HANGS_ON_COLUMNS) set[k] ??= null;
-      const visibility = await privateWith(pointed ? set : await storedTargets('healthDocuments', did), v.visibility);
+      const visibility = await privateWithAll(chosen ?? (await storedFileRecords(did)), v.visibility);
       if (visibility) set.visibility = visibility;
       await saveRecord(ctx, 'healthDocuments', { id: did, visibility }, set);
+      if (chosen) {
+        // The list given is the whole list: what it leaves out lets go.
+        const keep = await storedFileRecords(did);
+        const key = (r: FileRecord) => `${r.type}:${r.id}`;
+        const wanted = new Set(chosen.map(key));
+        for (const r of keep.filter((x) => !wanted.has(key(x))))
+          await db()
+            .deleteFrom('healthDocumentLinks')
+            .where('healthDocumentId', '=', did)
+            .where(FILE_RECORD[r.type], '=', r.id)
+            .execute();
+        await linkFileRecords(did, memberId, chosen);
+      }
     },
   }),
   'health.delete_document': action({

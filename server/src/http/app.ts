@@ -9,7 +9,7 @@ import { z } from 'zod';
 import * as auth from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
 import { addDocument, readDocument } from '../actions/library.ts';
-import { addHealthDocument, healthDocumentInput, readHealthDocument } from '../actions/health.ts';
+import { addHealthDocument, healthDocumentInput, readHealthDocument, type FileRecord } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
 import * as whoop from '../services/whoop.ts';
@@ -578,14 +578,30 @@ export function createApp(): express.Express {
     '/health-files',
     rawUpload,
     ok((r) => {
+      // A query string carries the records as one list each of ids: ?testId=…&visitId=…
+      const ids = z.union([z.uuid(), z.array(z.uuid()).max(50)]).optional();
       const q = parse(
-        healthDocumentInput.omit({ isPrimary: true }).extend({ isPrimary: z.enum(['true', 'false']).optional() }),
+        healthDocumentInput.omit({ isPrimary: true, records: true }).extend({
+          isPrimary: z.enum(['true', 'false']).optional(),
+          testId: ids,
+          visitId: ids,
+          medicationCourseId: ids,
+          visionPrescriptionId: ids,
+        }),
         r.query,
       );
       const bytes = bodyBytes(r);
-      const { isPrimary, ...meta } = q;
+      const { isPrimary, testId, visitId, medicationCourseId, visionPrescriptionId, ...meta } = q;
+      const all = (type: FileRecord['type'], v: string | string[] | undefined) =>
+        (v === undefined ? [] : [v].flat()).map((x) => ({ type, id: x }));
+      const records = [
+        ...all('test', testId),
+        ...all('visit', visitId),
+        ...all('course', medicationCourseId),
+        ...all('vision', visionPrescriptionId),
+      ];
       return member(r, (ctx) =>
-        addHealthDocument(ctx, { ...meta, ...(isPrimary ? { isPrimary: isPrimary === 'true' } : {}) }, bytes),
+        addHealthDocument(ctx, { ...meta, records, ...(isPrimary ? { isPrimary: isPrimary === 'true' } : {}) }, bytes),
       );
     }),
   );

@@ -5,6 +5,14 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- A file can show on more than one record. It still lives in one folder, and from its Edit dialog it can also be shown
+  on other projects, trips, purchases, contacts and people. Each item's Files list its own files and the ones linked
+  to it, with where each is filed, and a linked file can be taken off an item without deleting it. Deleting an item
+  with its files keeps any file that is linked somewhere else. A health file can be about several of its person's draws,
+  visits, medication courses and eye exams at once (choose them from the link button beside it in Health), and it is
+  private when any of them is. Agents get `documents_of_item`, `documents_link`, `documents_unlink` and
+  `health_list_file_records`; `health_upload_document` and `health_update_document` take a `records` list in place of
+  one record id.
 - Bulk imports for Health, for agents and the API: markers (`health_import_biomarkers`), days of results
   (`health_import_results`: each day a draw with its results nested in it, the draw made when it isn't there yet) and
   notes (`health_import_notes`). Every record carries an import key such as `garmin:2025-06-13:resting_hr`, so sending

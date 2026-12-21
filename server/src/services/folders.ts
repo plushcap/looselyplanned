@@ -91,21 +91,51 @@ export const renameFolder = (o: Owner): Promise<void> =>
       .where(FOLDER_COLUMN[o.type], '=', o.id)
       .execute();
   });
+/** The column of document_links that names each kind of item a file can be linked to. */
+export const DOCUMENT_LINK_COLUMN = {
+  project: 'projectId',
+  trip: 'tripId',
+  purchase: 'purchaseId',
+  person: 'memberId',
+} as const;
 /**
  * When an item goes, its files go with it, or stay in a folder of their own. 'delete' takes only
- * files this person could delete one by one: someone else's private file stays, and so does its folder.
+ * files this person could delete one by one: someone else's private file stays, and so does its folder,
+ * and so does a file linked to another item, which still shows there.
  */
 export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<void> {
-  const inside = await elevate('system', async () =>
-    (
+  const { inside, linkedElsewhere } = await elevate('system', async () => {
+    // Its links go with it, those to files this person can't see included.
+    if (o.type in DOCUMENT_LINK_COLUMN)
+      await db()
+        .deleteFrom('documentLinks')
+        .where(DOCUMENT_LINK_COLUMN[o.type as keyof typeof DOCUMENT_LINK_COLUMN], '=', o.id)
+        .execute();
+    const folders = (
       await sql<{
         id: string;
       }>`with recursive f as (select id from folders where ${sql.ref(FOLDER_COLUMN[o.type])} = ${o.id} and deleted_at is null
     union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`.execute(
         db(),
       )
-    ).rows.map((r) => r.id),
-  );
+    ).rows.map((r) => r.id);
+    const linked = folders.length
+      ? (
+          await sql<{
+            id: string;
+          }>`select d.id from documents d where d.folder_id = any(${folders}::uuid[]) and d.deleted_at is null and (
+        exists (select 1 from document_links l
+          left join projects p on p.id = l.project_id left join trips t on t.id = l.trip_id
+          left join purchases u on u.id = l.purchase_id left join members m on m.id = l.member_id
+          where l.document_id = d.id and coalesce(p.deleted_at, t.deleted_at, u.deleted_at, m.deleted_at) is null)
+        or exists (select 1 from contact_documents x join contacts c on c.id = x.contact_id
+          where x.document_id = d.id and c.deleted_at is null and x.contact_id is distinct from ${o.type === 'contact' ? o.id : null}::uuid))`.execute(
+            db(),
+          )
+        ).rows.map((r) => r.id)
+      : [];
+    return { inside: folders, linkedElsewhere: linked };
+  });
   if (!inside.length) return;
   const now = new Date();
   if (files === 'delete')
@@ -114,6 +144,7 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
       .set({ deletedAt: now })
       .where('folderId', 'in', inside)
       .where('deletedAt', 'is', null)
+      .$if(linkedElsewhere.length > 0, (q) => q.where('id', 'not in', linkedElsewhere))
       .execute();
   await elevate('system', async () => {
     // The innermost empty folders first, then the ones that leaves empty.

@@ -54,6 +54,27 @@ test('a file goes into its project’s folder and opens again', async ({ page })
   await page.getByRole('link', { name: /Documents › Projects/ }).click();
   await expect(page.getByRole('link', { name: /framing-quote/ })).toBeVisible();
 });
+test('a file shows on another item too, and stops when unlinked there', async ({ page }) => {
+  await page.goto('/projects');
+  await page.getByRole('link', { name: 'Finish the basement' }).click();
+  await page.getByLabel('Choose files').setInputFiles({
+    name: 'tile-receipt.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Tile: 300 dollars'),
+  });
+  await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit tile-receipt.txt' }).click();
+  await page.getByRole('button', { name: 'Show on another item' }).click();
+  await page.getByRole('dialog', { name: 'Link to' }).getByLabel('Search by name').fill('Grandparents');
+  await page.getByRole('button', { name: /Grandparents in spring/ }).click();
+  await expect(page.getByLabel('tile-receipt.txt also shows on').getByText('Grandparents in spring')).toBeVisible();
+  await page.goto('/trips');
+  await page.getByRole('link', { name: 'Grandparents in spring' }).click();
+  await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Filed in .*Finish the basement Project/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Stop showing tile-receipt.txt here' }).click();
+  await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeHidden();
+});
 test('an ID number shows only when asked for', async ({ page }) => {
   await page.goto('/family');
   const card = page.getByRole('region', { name: /passport/i });

@@ -183,7 +183,7 @@ describe('who sees what', () => {
       await run(adult, 'health.upload_document', {
         name: 'private.pdf',
         documentType: 'lab_report',
-        testId: privateOne,
+        records: [{ type: 'test', id: privateOne }],
         contentBase64: PDF,
       })
     ).id;
@@ -220,7 +220,7 @@ describe('who sees what', () => {
         memberId: teen.memberId,
         name: 'r.pdf',
         documentType: 'lab_report',
-        testId: teenDraw,
+        records: [{ type: 'test', id: teenDraw }],
         visibility: 'adults',
         contentBase64: PDF,
       })
@@ -232,9 +232,10 @@ describe('who sees what', () => {
     expect(kept).toMatchObject({ visibility: 'adults', testId: null });
     expect((await run(teen, 'health.list_notes', {})).map((n: any) => n.id)).not.toContain(adultsNote);
     await refused(run(teen, 'health.download_document', { id: adultsFile }), 404);
-    expect((await run(owner, 'health.list_documents', { memberId: teen.memberId })).map((d: any) => d.id)).toContain(
-      adultsFile,
+    const keptFile = (await run(owner, 'health.list_documents', { memberId: teen.memberId })).find(
+      (d: any) => d.id === adultsFile,
     );
+    expect(keptFile).toMatchObject({ visibility: 'adults', records: [] });
   });
   it('lets a Teen change only the providers they added, and delete none', async () => {
     const family = (await run(owner, 'health.save_provider', { name: 'Family Practice', kind: 'clinic' })).id;
@@ -333,7 +334,7 @@ describe('notes and documents', () => {
       name: 'labs.pdf',
       documentType: 'lab_report',
       datedOn: '2026-06-03',
-      testId: t,
+      records: [{ type: 'test', id: t }],
       contentBase64: PDF,
     });
     expect((await run(adult, 'health.download_document', { id: d.id })).contentBase64).toBe(PDF);
@@ -344,18 +345,91 @@ describe('notes and documents', () => {
     expect([found.id, found.kind]).toEqual([d.id, 'health']);
     expect((await run(owner, 'documents.folder', { id: found.folderId })).folder.healthMemberId).toBe(owner.memberId);
     expect((await run(teen, 'documents.search', { search: 'labs' })).files).toEqual([]);
+    // A record of the wrong kind is no record at all.
     await refused(
       run(owner, 'health.upload_document', {
         name: 'x.pdf',
         documentType: 'other',
-        testId: t,
-        medicationCourseId: t,
+        records: [{ type: 'course', id: t }],
         contentBase64: PDF,
       }),
-      400,
+      404,
     );
     const agent = await agentFor(owner);
     expect(JSON.stringify(await run(agent, 'health.list_documents'))).not.toMatch(/storageKey|keySealed/);
+  });
+  it('can be about several of the person’s records, and never another person’s', async () => {
+    const t1 = (await run(owner, 'health.save_test', { collectedOn: '2026-07-01', name: 'Lipids' })).id;
+    const t2 = (await run(owner, 'health.save_test', { collectedOn: '2026-07-01', name: 'Thyroid' })).id;
+    const v = (await run(owner, 'health.save_visit', { visitOn: '2026-07-01', reason: 'Physical' })).id;
+    const d = (
+      await run(owner, 'health.upload_document', {
+        name: 'summary.pdf',
+        documentType: 'visit_summary',
+        records: [
+          { type: 'test', id: t1 },
+          { type: 'visit', id: v },
+          { type: 'test', id: t1 },
+        ],
+        contentBase64: PDF,
+      })
+    ).id;
+    const names = async (rid: string) =>
+      (await run(owner, 'health.get_test', { id: rid })).documents.map((x: any) => x.id);
+    expect(await names(t1)).toEqual([d]);
+    expect(await names(t2)).toEqual([]);
+    expect((await run(owner, 'health.get_visit', { id: v })).documents.map((x: any) => x.id)).toEqual([d]);
+    const listed = (await run(owner, 'health.list_documents')).find((x: any) => x.id === d);
+    expect(listed.records.map((r: any) => [r.type, r.label])).toEqual([
+      ['test', 'Lipids'],
+      ['visit', 'Physical'],
+    ]);
+    expect((await run(owner, 'health.list_tests')).find((x: any) => x.id === t1).documents).toBe(1);
+    // The list given is the whole list.
+    await run(owner, 'health.update_document', {
+      id: d,
+      records: [
+        { type: 'test', id: t2 },
+        { type: 'visit', id: v },
+      ],
+    });
+    expect(await names(t1)).toEqual([]);
+    expect(await names(t2)).toEqual([d]);
+    // Changing anything else leaves the records alone.
+    await run(owner, 'health.update_document', { id: d, title: 'Physical, July' });
+    expect(await names(t2)).toEqual([d]);
+    const theirs = (await run(owner, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-07-02' })).id;
+    await refused(run(owner, 'health.update_document', { id: d, records: [{ type: 'test', id: theirs }] }), 400);
+    // On a private record too, it is private.
+    const mine = (await run(owner, 'health.save_test', { collectedOn: '2026-07-03', visibility: 'only_me' })).id;
+    await run(owner, 'health.update_document', {
+      id: d,
+      records: [
+        { type: 'test', id: t2 },
+        { type: 'test', id: mine },
+      ],
+    });
+    await refused(run(adult, 'health.download_document', { id: d }), 404);
+    await refused(run(owner, 'health.update_document', { id: d, visibility: 'everyone' }), 400);
+  });
+  it('take a private record’s privacy along when it changes, whatever else they are on', async () => {
+    const shared = (await run(owner, 'health.save_test', { collectedOn: '2026-07-05' })).id;
+    const v = (await run(owner, 'health.save_visit', { visitOn: '2026-07-05' })).id;
+    const d = (
+      await run(owner, 'health.upload_document', {
+        name: 'both.pdf',
+        documentType: 'lab_report',
+        records: [
+          { type: 'test', id: shared },
+          { type: 'visit', id: v },
+        ],
+        contentBase64: PDF,
+      })
+    ).id;
+    expect((await run(adult, 'health.download_document', { id: d })).name).toBe('both.pdf');
+    await run(owner, 'health.save_visit', { id: v, visibility: 'only_me' });
+    await refused(run(adult, 'health.download_document', { id: d }), 404);
+    expect((await run(adult, 'health.get_test', { id: shared })).documents).toEqual([]);
   });
   it('go for good a month after they are deleted, with their files', async () => {
     const t = (await run(owner, 'health.save_test', { collectedOn: '2026-06-04' })).id;

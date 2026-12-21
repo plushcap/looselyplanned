@@ -10,8 +10,17 @@ import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/
 import { db, elevate, onRollback, today } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
-import { FOLDER_COLUMN, ensureFolder, healthPersonOf, isPrivateFolder, renameFolder } from '../services/folders.ts';
-import { assertVisible, linkTask } from '../services/links.ts';
+import {
+  DOCUMENT_LINK_COLUMN,
+  FOLDER_COLUMN,
+  ensureFolder,
+  findFolder,
+  healthPersonOf,
+  isPrivateFolder,
+  renameFolder,
+} from '../services/folders.ts';
+import { assertVisible, linkTask, type Chip, type LinkType } from '../services/links.ts';
+import { changeable as changeableContact } from './contacts.ts';
 import { addHealthDocument, refileHealthFile, requireHealthChange, softDelete } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
@@ -46,6 +55,56 @@ const isPrivate = async (did: string): Promise<boolean> => {
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
+/** Files as the lists show them. ID scans show only on their ID. */
+const fileLines = () =>
+  db()
+    .selectFrom('documents as d')
+    .leftJoin('members as m', 'm.id', 'd.createdBy')
+    // A health file's record says who sees it.
+    .leftJoin('healthDocuments as h', 'h.id', 'd.healthDocumentId')
+    .select((eb) => [
+      'd.id',
+      'd.name',
+      'd.kind',
+      'd.mime',
+      'd.sizeBytes',
+      'd.expiresOn',
+      eb.fn.coalesce('h.visibility', 'd.visibility').as('visibility'),
+      'd.folderId',
+      'd.createdAt',
+      'm.name as addedBy',
+    ])
+    .where('d.deletedAt', 'is', null)
+    .where('d.identityDocumentId', 'is', null);
+/** Where else each file shows: the items it is linked to that this person sees. */
+export async function linksOf(documentIds: string[]): Promise<Map<string, Chip[]>> {
+  const map = new Map<string, Chip[]>(documentIds.map((d) => [d, []]));
+  if (!documentIds.length) return map;
+  const ids = sql`any(${documentIds}::uuid[])`;
+  const { rows } = await sql<{ documentId: string; type: LinkType; id: string; name: string }>`
+    select l.document_id as "documentId", 'project' as type, x.id, x.name from document_links l join projects x on x.id = l.project_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'trip', x.id, x.name from document_links l join trips x on x.id = l.trip_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'purchase', x.id, x.item from document_links l join purchases x on x.id = l.purchase_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'person', x.id, x.name from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'contact', x.id, x.display_name from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
+    order by 2, 4`.execute(db());
+  for (const { documentId, ...chip } of rows) map.get(documentId)?.push(chip);
+  return map;
+}
+const withLinks = async <T extends { id: string }>(files: T[]): Promise<(T & { links: Chip[] })[]> => {
+  const links = await linksOf(files.map((f) => f.id));
+  return files.map((f) => ({ ...f, links: links.get(f.id) ?? [] }));
+};
+/** A file a person may link to an item: one of their Documents, never an ID scan or a health file. */
+async function linkable(ctx: Ctx, did: string, to: z.infer<typeof owner>) {
+  const d = await getDocument(did);
+  if (d.kind === 'id') throw invalid('An ID scan stays with its ID.');
+  if (d.healthDocumentId) throw invalid('Link a health file to health records, on its Health page.');
+  if (ctx.agent && to.type === 'person') throw forbidden('Agents can never add or open a person’s own family files.');
+  await assertVisible(to);
+  if (to.type === 'contact') await changeableContact(ctx, to.id);
+  return d;
+}
 /** A folder in a person's Health folder is changed only by whoever may change that person's health records. */
 const healthFolderChange = async (ctx: Ctx, folderId: string | null): Promise<void> => {
   const person = await healthPersonOf(folderId);
@@ -180,27 +239,12 @@ export const documents = {
         .orderBy('f.root', (o) => o.asc().nullsLast())
         .orderBy('f.name', 'desc')
         .execute();
-      const files = await db()
-        .selectFrom('documents as d')
-        .leftJoin('members as m', 'm.id', 'd.createdBy')
-        // A health file's record says who sees it.
-        .leftJoin('healthDocuments as h', 'h.id', 'd.healthDocumentId')
-        .select((eb) => [
-          'd.id',
-          'd.name',
-          'd.kind',
-          'd.mime',
-          'd.sizeBytes',
-          'd.expiresOn',
-          eb.fn.coalesce('h.visibility', 'd.visibility').as('visibility'),
-          'd.createdAt',
-          'm.name as addedBy',
-        ])
-        .where('d.deletedAt', 'is', null)
-        .where('d.identityDocumentId', 'is', null)
-        .where('d.folderId', folder ? '=' : 'is', folder?.id ?? null)
-        .orderBy('d.createdAt', 'desc')
-        .execute();
+      const files = await withLinks(
+        await fileLines()
+          .where('d.folderId', folder ? '=' : 'is', folder?.id ?? null)
+          .orderBy('d.createdAt', 'desc')
+          .execute(),
+      );
       const path: { id: string; name: string }[] = [];
       for (let at = folder?.parentId ?? null, n = 0; at && n < 20; n++) {
         const f = await getFolder(at);
@@ -277,6 +321,106 @@ export const documents = {
         (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())
           ?.visibility === 'only_me'),
     run: (ctx, { contentBase64, ...i }) => addDocument(ctx, { ...i, bytes: Buffer.from(contentBase64, 'base64') }),
+  }),
+  'documents.of_item': action({
+    summary:
+      'The files of a project, trip, purchase, contact or person: those in its folder and those linked to it from elsewhere',
+    area: 'documents',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({ for: owner }),
+    run: async (ctx, i) => {
+      if (ctx.agent && i.for.type === 'person')
+        throw forbidden('Agents can never add or open a person’s own family files.');
+      await assertVisible(i.for);
+      const folder = (await findFolder(i.for)) ?? null;
+      const linked =
+        i.for.type === 'contact'
+          ? db().selectFrom('contactDocuments').select('documentId').where('contactId', '=', i.for.id)
+          : db()
+              .selectFrom('documentLinks')
+              .select('documentId')
+              .where(DOCUMENT_LINK_COLUMN[i.for.type], '=', i.for.id);
+      const files = await withLinks(
+        await fileLines()
+          .where((eb) =>
+            eb.or([...(folder ? [eb('d.folderId', '=', folder.id)] : []), eb('d.id', 'in', linked as never)]),
+          )
+          .orderBy('d.createdAt', 'desc')
+          .execute(),
+      );
+      // A file linked here from elsewhere says where it lives.
+      const homes = new Map(
+        (
+          await db()
+            .selectFrom('folders')
+            .select(['id', 'name'])
+            .where('deletedAt', 'is', null)
+            .where('id', 'in', [...new Set(files.map((f) => f.folderId).filter((x) => !!x)), sql<string>`null`])
+            .execute()
+        ).map((f) => [f.id, f.name]),
+      );
+      return {
+        folder,
+        files: files.map((f) => ({
+          ...f,
+          linked: !folder || f.folderId !== folder.id,
+          home: f.folderId && homes.has(f.folderId) ? { id: f.folderId, name: homes.get(f.folderId)! } : null,
+          links: f.links.filter((l) => !(l.type === i.for.type && l.id === i.for.id)),
+        })),
+      };
+    },
+  }),
+  'documents.link': action({
+    summary:
+      'Show a file on another project, trip, purchase, contact or person as well. It stays in its folder, and still shows there',
+    area: 'documents',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, to: owner }),
+    ownOnly: (_ctx, i) => isPrivate(i.id),
+    run: async (ctx, i) => {
+      const d = await linkable(ctx, i.id, i.to);
+      if (d.folderId && d.folderId === (await findFolder(i.to))?.id)
+        throw conflict('This file is already in its folder.');
+      if (i.to.type === 'contact') {
+        await db()
+          .insertInto('contactDocuments')
+          .values({ contactId: i.to.id, documentId: d.id, kind: 'document' })
+          .onConflict((oc) => oc.columns(['contactId', 'documentId']).doNothing())
+          .execute();
+        return;
+      }
+      await db()
+        .insertInto('documentLinks')
+        .values({ documentId: d.id, [DOCUMENT_LINK_COLUMN[i.to.type]]: i.to.id })
+        .onConflict((oc) => oc.doNothing())
+        .execute();
+    },
+  }),
+  'documents.unlink': action({
+    summary: 'Stop showing a file on an item it was linked to. The file stays in its folder',
+    area: 'documents',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, from: owner }),
+    ownOnly: (_ctx, i) => isPrivate(i.id),
+    run: async (ctx, i) => {
+      await linkable(ctx, i.id, i.from);
+      const gone =
+        i.from.type === 'contact'
+          ? await db()
+              .deleteFrom('contactDocuments')
+              .where('contactId', '=', i.from.id)
+              .where('documentId', '=', i.id)
+              .executeTakeFirst()
+          : await db()
+              .deleteFrom('documentLinks')
+              .where('documentId', '=', i.id)
+              .where(DOCUMENT_LINK_COLUMN[i.from.type], '=', i.from.id)
+              .executeTakeFirst();
+      if (!gone.numDeletedRows) throw notFound('link');
+    },
   }),
   'documents.download': action({
     summary: 'Read a file (up to 10 MB)',
