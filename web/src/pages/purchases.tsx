@@ -1,7 +1,7 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { Check, Pencil, Phone, Plus, Receipt, ReceiptText, TriangleAlert, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
 import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { fullDate, money, plural } from '../lib/format.ts';
@@ -15,12 +15,14 @@ import {
   PageHead,
   Problem,
   SearchBox,
+  SectionHead,
   ShowMore,
-  Tile,
   useSettled,
   type FieldSpec,
+  type Values,
 } from '../ui.tsx';
 import { Notes } from './projects.tsx';
+import { CategoryTile } from './purchase-categories.tsx';
 import { LinkedTasks } from './tasks.tsx';
 
 const Coverage = ({ c, days }: { c: string; days?: number | null }) =>
@@ -45,17 +47,28 @@ function PurchaseForm({
   onClose: (id?: string) => void;
 }) {
   const act = useAct(),
-    me = useMe();
+    me = useMe(),
+    categories = useAction('purchases.list_categories', {}).data ?? [];
+  const property = (v: Values) => categories.find((c) => c.id === v['categoryId'])?.kind === 'property',
+    item = (v: Values) => !property(v);
   const fields: FieldSpec[] = [
-    { name: 'item', label: 'Item', required: true, max: 160 },
-    { name: 'type', label: 'Type', max: 40, half: true, placeholder: 'Appliance' },
-    { name: 'location', label: 'Where it is', max: 120, half: true, placeholder: 'Kitchen' },
-    { name: 'store', label: 'Store', max: 120, half: true },
-    { name: 'orderNo', label: 'Order number', max: 100, half: true },
+    {
+      name: 'categoryId',
+      label: 'Category',
+      type: 'select',
+      options: [['', 'No category'], ...categories.map((c) => [c.id, c.name] as const)],
+    },
+    { name: 'item', label: 'Item', required: true, max: 160, when: item },
+    { name: 'item', label: 'Name', required: true, max: 160, placeholder: 'The lake house', when: property },
+    { name: 'location', label: 'Where it is', max: 120, half: true, placeholder: 'Kitchen', when: item },
+    { name: 'location', label: 'Address', max: 120, when: property },
+    { name: 'store', label: 'Store', max: 120, half: true, when: item },
+    { name: 'store', label: 'Bought from', max: 120, when: property },
     { name: 'purchasedOn', label: 'Bought', type: 'date', required: true, half: true },
     { name: 'priceCents', label: 'Price in dollars', type: 'money', half: true },
-    { name: 'model', label: 'Model', max: 100, half: true },
-    { name: 'serial', label: 'Serial number', max: 100, half: true },
+    { name: 'orderNo', label: 'Order number', max: 100, half: true, when: item },
+    { name: 'model', label: 'Model', max: 100, half: true, when: item },
+    { name: 'serial', label: 'Serial number', max: 100, half: true, when: item },
   ];
   return (
     <FormDialog
@@ -63,7 +76,7 @@ function PurchaseForm({
       submit={id ? 'Save' : 'Add purchase'}
       onClose={() => onClose()}
       fields={fields}
-      initial={initial ?? { purchasedOn: me.today }}
+      initial={{ purchasedOn: me.today, ...initial }}
       onSubmit={async (v) => {
         if (id) await act('purchases.update', { id, ...v });
         else {
@@ -144,24 +157,34 @@ function Purchase({ id }: { id: string }) {
     );
   const best = p.warranties.filter((w) => w.coverage !== 'ended').at(-1),
     claim = p.warranties.find((w) => w.coverage !== 'ended' && w.claimContactId);
-  const facts: [string, string, boolean?][] = [
-    ['Bought', fullDate(p.purchasedOn)],
-    ['Price', money(p.priceCents)],
-    ['Store', p.store || 'None'],
+  const property = p.category?.kind === 'property';
+  const codes: [string, string, boolean?][] = [
     ['Order number', p.orderNo || 'None', true],
     ['Model', p.model || 'None', true],
     ['Serial number', p.serial || 'None', true],
+  ];
+  const facts: [string, string, boolean?][] = [
+    ['Category', p.category?.name ?? 'None'],
+    ['Bought', fullDate(p.purchasedOn)],
+    ['Price', money(p.priceCents)],
+    [property ? 'Bought from' : 'Store', p.store || 'None'],
+    // A property has none of these, but one filed as something else before may.
+    ...codes.filter(([, v]) => !property || v !== 'None'),
   ];
   return (
     <>
       <Back to="/purchases">Purchases</Back>
       <div className="row" style={{ gap: 20 }}>
-        <Tile icon={Receipt} tint="rose" big />
+        <CategoryTile icon={p.category?.icon ?? 'package'} tint="rose" big />
         <div className="grow">
           <PageHead
             big
             title={p.item}
-            sub={[p.location, p.store && `Bought at ${p.store}`, p.addedBy && `Added by ${p.addedBy}`]
+            sub={[
+              p.location,
+              p.store && `Bought ${property ? 'from' : 'at'} ${p.store}`,
+              p.addedBy && `Added by ${p.addedBy}`,
+            ]
               .filter(Boolean)
               .join(' · ')}
           >
@@ -280,11 +303,15 @@ function Purchase({ id }: { id: string }) {
         </div>
         <div className="stack">
           <ItemFiles
-            kinds
+            kinds={property ? 'property' : 'item'}
             of={{ type: 'purchase', id }}
             folder={p.folder}
             root="Purchases"
-            hint="Drop receipts, warranty cards or photos"
+            hint={
+              property
+                ? 'Drop closing papers, the deed, inspections, the mortgage or insurance'
+                : 'Drop receipts, warranty cards or photos'
+            }
           />
           {can && (
             <button type="button" className="link danger" onClick={() => setOpen('delete')}>
@@ -314,29 +341,108 @@ function Purchase({ id }: { id: string }) {
     </>
   );
 }
+type Listed = ActionOutput<'purchases.list'>;
+const OnFile = ({ yes, late }: { yes: boolean; late?: boolean }) =>
+  yes ? (
+    <Badge tint="green" icon={Check}>
+      On file
+    </Badge>
+  ) : late ? (
+    <Badge tint="amber" icon={ReceiptText}>
+      Missing
+    </Badge>
+  ) : (
+    <Badge>Not added</Badge>
+  );
+/** One category's purchases. A property's row has who sold it and its closing papers in place of a serial and receipt. */
+function Category({ c, purchases }: { c: Listed['categories'][number]; purchases: Listed['purchases'] }) {
+  const property = c.kind === 'property',
+    [code, papers] = property ? ['Bought from', 'Closing papers'] : ['Serial', 'Receipt'];
+  return (
+    <section className="stack sm">
+      <div className="row">
+        <CategoryTile icon={c.icon} />
+        <div className="grow">
+          <SectionHead title={c.name} sub={`${plural(c.count, 'purchase')} · ${money(c.valueCents)}`} />
+        </div>
+      </div>
+      <div className="card clip">
+        <div className="table-wrap">
+          <table className="adapt even-cols">
+            <thead>
+              <tr>
+                <th>{property ? 'Property' : 'Item'}</th>
+                <th>Bought</th>
+                <th className="num">Price</th>
+                <th>{code}</th>
+                <th>Warranty</th>
+                <th>{papers}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {purchases.map((p) => (
+                <tr key={p.id} className="go">
+                  <td data-label="" className="lead">
+                    <Link className="title" to={`/purchases/${p.id}`}>
+                      {p.item}
+                    </Link>
+                    <span className="meta">{[!property && p.store, p.location].filter(Boolean).join(' · ')}</span>
+                  </td>
+                  <td data-label="Bought">{fullDate(p.purchasedOn)}</td>
+                  <td data-label="Price" className="num">
+                    {money(p.priceCents)}
+                  </td>
+                  <td data-label={code} className={property ? '' : 'mono'}>
+                    {(property ? p.store : p.serialLast4) || 'None'}
+                  </td>
+                  <td data-label="Warranty">
+                    <Coverage c={p.coverage} days={p.daysLeft} />
+                  </td>
+                  <td data-label={papers}>
+                    {property ? <OnFile yes={p.hasClosingPapers} /> : <OnFile yes={p.hasReceipt} late />}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}
 export default function Purchases() {
   const { id } = useParams(),
     me = useMe(),
     nav = useNavigate(),
     [status, setStatus] = useState<'all' | 'covered' | 'ends_soon' | 'ended' | 'no_receipt'>('all'),
-    [type, setType] = useState(''),
+    [params, setParams] = useSearchParams(),
+    category = params.get('category'),
     [q, setQ] = useState(''),
     search = useSettled(q.trim()),
     [adding, setAdding] = useState(false);
   const { pages, error, more } = useActionPages(
       'purchases.list',
-      { status, ...(type ? { type } : {}), ...(search ? { search } : {}) },
+      {
+        status,
+        ...(category ? { categoryId: category === 'none' ? null : category } : {}),
+        ...(search ? { search } : {}),
+      },
       (p) => p.purchases.length,
       !id,
     ),
     data = pages?.[0],
-    purchases = pages?.flatMap((p) => p.purchases) ?? [];
+    purchases = pages?.flatMap((p) => p.purchases) ?? [],
+    can = me.access.purchases === 'all';
   if (id) return <Purchase key={id} id={id} />;
   if (!data) return error ? <Problem error={error} /> : <Loading />;
+  const chosen = data.categories.find((c) => (c.id ?? 'none') === category),
+    groups = data.categories
+      .map((c) => ({ ...c, rows: purchases.filter((p) => p.categoryId === c.id) }))
+      .filter((c) => c.rows.length);
   return (
     <>
       <PageHead title="Purchases" sub="Receipts, serial numbers and warranties in one place">
-        {me.access.purchases === 'all' && (
+        {can && (
           <button type="button" className="btn primary" onClick={() => setAdding(true)}>
             <Plus aria-hidden />
             Add purchase
@@ -361,6 +467,24 @@ export default function Purchases() {
         </dl>
       </div>
       <div className="stack sm">
+        <div className="scroll-x" role="group" aria-label="Category">
+          {[{ id: '', name: 'All' }, ...data.categories.map((c) => ({ id: c.id ?? 'none', name: c.name }))].map((c) => (
+            <button
+              type="button"
+              key={c.id}
+              className="filter"
+              aria-pressed={(category ?? '') === c.id}
+              onClick={() => setParams(c.id ? { category: c.id } : {}, { replace: true })}
+            >
+              {c.name}
+            </button>
+          ))}
+          {me.member.role === 'owner' && (
+            <Link className="link" to="/settings/purchase-categories">
+              Edit categories
+            </Link>
+          )}
+        </div>
         <SearchBox label="Search, serial numbers included" value={q} onChange={setQ} />
         <div className="scroll-x" role="group" aria-label="Status">
           {(
@@ -377,76 +501,32 @@ export default function Purchases() {
             </button>
           ))}
         </div>
-        {data.types.filter(Boolean).length > 0 && (
-          <label className="row">
-            <span className="muted">Type</span>
-            <select className="input slim" value={type} onChange={(e) => setType(e.target.value)}>
-              <option value="">Any</option>
-              {data.types.filter(Boolean).map((t) => (
-                <option key={t}>{t}</option>
-              ))}
-            </select>
-          </label>
-        )}
       </div>
-      <div className="card clip">
-        {purchases.length ? (
-          <div className="table-wrap">
-            <table className="adapt">
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th>Bought</th>
-                  <th className="num">Price</th>
-                  <th>Serial</th>
-                  <th>Warranty</th>
-                  <th>Receipt</th>
-                </tr>
-              </thead>
-              <tbody>
-                {purchases.map((p) => (
-                  <tr key={p.id} className="go">
-                    <td data-label="" className="lead">
-                      <Link className="title" to={`/purchases/${p.id}`}>
-                        {p.item}
-                      </Link>
-                      <span className="meta">{[p.store, p.location].filter(Boolean).join(' · ')}</span>
-                    </td>
-                    <td data-label="Bought">{fullDate(p.purchasedOn)}</td>
-                    <td data-label="Price" className="num">
-                      {money(p.priceCents)}
-                    </td>
-                    <td data-label="Serial" className="mono">
-                      {p.serialLast4 || 'None'}
-                    </td>
-                    <td data-label="Warranty">
-                      <Coverage c={p.coverage} days={p.daysLeft} />
-                    </td>
-                    <td data-label="Receipt">
-                      {p.hasReceipt ? (
-                        <Badge tint="green" icon={Check}>
-                          On file
-                        </Badge>
-                      ) : (
-                        <Badge tint="amber" icon={ReceiptText}>
-                          Missing
-                        </Badge>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <Empty icon={Receipt} title={search || type || status !== 'all' ? 'No purchases match' : 'No purchases yet'}>
-            Add things worth keeping a receipt for.
+      {groups.map((c) => (
+        <Category key={c.id ?? 'none'} c={c} purchases={c.rows} />
+      ))}
+      {!groups.length && (
+        <div className="card">
+          <Empty
+            icon={Receipt}
+            title={
+              search || status !== 'all'
+                ? 'No purchases match'
+                : chosen
+                  ? `Nothing in ${chosen.name} yet`
+                  : 'No purchases yet'
+            }
+          >
+            {chosen?.kind === 'property'
+              ? 'Add a home or land, and keep its closing papers, deed and inspections with it.'
+              : 'Add things worth keeping a receipt for.'}
           </Empty>
-        )}
-      </div>
+        </div>
+      )}
       <ShowMore more={more} />
       {adding && (
         <PurchaseForm
+          {...(chosen?.id ? { initial: { categoryId: chosen.id } } : {})}
           onClose={(made) => {
             setAdding(false);
             if (made) void nav(`/purchases/${made}`);

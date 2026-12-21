@@ -2,6 +2,8 @@ import type { ActionOutput, Chip as ChipData } from '@lp/server/api';
 import { describeRepeat } from '@lp/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -186,6 +188,81 @@ export const SectionHead = ({ title, sub, children }: { title: string; sub?: Rea
     {children}
   </div>
 );
+/** Categories in their order, with buttons to move, change and delete them for whoever may. */
+export function RankedList<T extends { id: string; name: string }>({
+  items,
+  can,
+  mayEmpty,
+  icon,
+  meta,
+  onMove,
+  onEdit,
+  onDelete,
+}: {
+  items: T[];
+  can: boolean;
+  /** Whether the last one can be deleted. */
+  mayEmpty?: boolean;
+  icon?: (item: T) => ReactNode;
+  meta: (item: T) => ReactNode;
+  /** Put it just after another, or first. */
+  onMove: (id: string, after: string | null) => void;
+  onEdit: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <div className="card list flush">
+      {items.map((c, i) => (
+        <div key={c.id} className="wrap">
+          {can && (
+            <span className="row" style={{ gap: 0 }}>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`Move ${c.name} up`}
+                disabled={i === 0}
+                onClick={() => onMove(c.id, items[i - 2]?.id ?? null)}
+              >
+                <ArrowUp aria-hidden />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`Move ${c.name} down`}
+                disabled={i === items.length - 1}
+                onClick={() => onMove(c.id, items[i + 1]!.id)}
+              >
+                <ArrowDown aria-hidden />
+              </button>
+            </span>
+          )}
+          {icon?.(c)}
+          <span className="grow">
+            <span className="title">{c.name}</span>
+            <span className="meta">{meta(c)}</span>
+          </span>
+          {can && (
+            <span className="row">
+              <button type="button" className="link" aria-label={`Edit ${c.name}`} onClick={() => onEdit(c.id)}>
+                Edit
+              </button>
+              {(mayEmpty || items.length > 1) && (
+                <button
+                  type="button"
+                  className="link danger"
+                  aria-label={`Delete ${c.name}`}
+                  onClick={() => onDelete(c.id)}
+                >
+                  Delete
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
 export const Progress = ({ value, of, label }: { value: number; of: number; label: string }) => (
   <div className="row">
     <div className="progress" aria-hidden>

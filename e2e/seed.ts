@@ -147,10 +147,12 @@ export async function seed(page: Page, today: string) {
   ).id as string;
   await act(page, 'projects.link', { id: project, to: { type: 'contact', id: plumber } });
   await act(page, 'projects.add_budget_line', { id: project, name: 'Lumber', amountCents: 213050 });
+  const kinds: { id: string; name: string }[] = await act(page, 'purchases.list_categories');
+  const kept = (name: string) => kinds.find((c) => c.name === name)!.id;
   const purchase = (
     await act(page, 'purchases.create', {
       item: 'Dishwasher',
-      type: 'Appliance',
+      categoryId: kept('Appliances'),
       location: 'Kitchen',
       store: 'Harbor Home',
       purchasedOn: on(-340),
@@ -168,11 +170,22 @@ export async function seed(page: Page, today: string) {
   });
   await act(page, 'purchases.create', {
     item: 'Cordless drill',
-    type: 'Tool',
+    categoryId: kept('Tools'),
     store: 'Tool Shed',
     purchasedOn: on(-30),
     priceCents: 12900,
   });
+  const home = (
+    await act(page, 'purchases.create', {
+      item: 'The house on Alder Street',
+      categoryId: kept('Homes'),
+      location: '18 Alder Street, Dover, DE 19904',
+      store: 'The Marsh family',
+      purchasedOn: on(-900),
+      priceCents: 41250000,
+    })
+  ).id as string;
+  await act(page, 'purchases.create', { item: 'Piano stool', purchasedOn: on(-60), priceCents: 8000 });
   const task = async (input: object) => (await act(page, 'tasks.create', input)).id as string;
   const first = await task({
     title: 'Call about the framing quote',
@@ -372,5 +385,5 @@ export async function seed(page: Page, today: string) {
     endedOn: on(-40),
     status: 'completed',
   });
-  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, first, draw, visit, past };
+  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, home, first, draw, visit, past };
 }

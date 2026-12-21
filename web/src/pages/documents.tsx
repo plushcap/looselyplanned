@@ -1,7 +1,7 @@
 import { Folder, FolderPlus, HeartPulse, Pencil, Trash2, User } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Dropzone, FILE_KINDS, FileRow } from '../files.tsx';
+import { Dropzone, FileRow, KIND_NAME, kindOptions, type FileKind } from '../files.tsx';
 import { useAct, useAction, useMe } from '../lib/api.ts';
 import { fileSize, plural } from '../lib/format.ts';
 import {
@@ -143,7 +143,7 @@ export default function Documents() {
                   type="document"
                   id={x.id}
                   title={x.name}
-                  meta={`${FILE_KINDS.find(([k]) => k === x.kind)?.[1] ?? 'File'} · ${fileSize(x.sizeBytes)}`}
+                  meta={`${KIND_NAME[x.kind as FileKind] ?? 'File'} · ${fileSize(x.sizeBytes)}`}
                 />
               ))}
             </div>
@@ -209,7 +209,7 @@ export default function Documents() {
                 <label className="field">
                   <span className="label">What you are adding</span>
                   <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
-                    {FILE_KINDS.map(([v, t]) => (
+                    {kindOptions().map(([v, t]) => (
                       <option key={v} value={v}>
                         {t}
                       </option>

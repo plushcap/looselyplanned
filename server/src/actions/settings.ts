@@ -13,6 +13,7 @@ import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
 import { ensureFolder } from '../services/folders.ts';
 import { audit } from '../services/audit.ts';
+import { rankAfter } from '../services/rank.ts';
 
 const mayEditCategories = (ctx: Ctx, creating = false): void => {
   requireAccess(ctx, 'tasks', 'change');
@@ -173,19 +174,15 @@ export const settings = {
       mayEditCategories(ctx);
       await getCategory(i.id);
       await sql`select pg_advisory_xact_lock(hashtext('lp-category-rank'))`.execute(db());
-      const all = (
-        await db()
-          .selectFrom('taskCategories')
-          .select(['id', 'rank'])
-          .where('deletedAt', 'is', null)
-          .orderBy('rank')
-          .execute()
-      ).filter((c) => c.id !== i.id);
-      const at = i.after ? all.findIndex((c) => c.id === i.after) : -1;
-      if (i.after && at < 0) throw notFound('category');
+      const all = await db()
+        .selectFrom('taskCategories')
+        .select(['id', 'rank'])
+        .where('deletedAt', 'is', null)
+        .orderBy('rank')
+        .execute();
       await db()
         .updateTable('taskCategories')
-        .set({ rank: generateKeyBetween(all[at]?.rank ?? null, all[at + 1]?.rank ?? null) })
+        .set({ rank: rankAfter(all, i.id, i.after) })
         .where('id', '=', i.id)
         .execute();
     },

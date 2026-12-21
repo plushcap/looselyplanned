@@ -1094,7 +1094,21 @@ export interface ProjectTrips {
   tripId: string;
 }
 
+export interface PurchaseCategories {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  householdId: Generated<string>;
+  icon: Generated<string>;
+  id: Generated<string>;
+  kind: Generated<string>;
+  name: string;
+  rank: string;
+  updatedAt: Generated<Timestamp>;
+}
+
 export interface Purchases {
+  categoryId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
@@ -1109,7 +1123,6 @@ export interface Purchases {
   purchasedOn: string;
   serial: Generated<string>;
   store: Generated<string>;
-  type: Generated<string>;
   updatedAt: Generated<Timestamp>;
 }
 
@@ -1353,6 +1366,7 @@ export interface DB {
   projectPurchases: ProjectPurchases;
   projects: Projects;
   projectTrips: ProjectTrips;
+  purchaseCategories: PurchaseCategories;
   purchases: Purchases;
   pushSubscriptions: PushSubscriptions;
   recoveryCodes: RecoveryCodes;

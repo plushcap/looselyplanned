@@ -290,6 +290,7 @@ export async function retention(householdId: string): Promise<void> {
     'projects',
     'trips',
     'purchases',
+    'purchaseCategories',
     'healthNotes',
     'healthVisits',
     'healthConditions',

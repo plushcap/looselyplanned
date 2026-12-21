@@ -86,6 +86,51 @@ export const ID_TYPES = {
 } as const;
 export type IdType = keyof typeof ID_TYPES;
 export const DEFAULT_CATEGORIES = ['Household', 'Work', 'Trips', 'Errands', 'School', 'Health'] as const;
+/** What a purchase category holds: a property has an address and closing papers, where an item has a serial number and a receipt. */
+export const PURCHASE_KINDS = ['item', 'property'] as const;
+export const PURCHASE_ICONS = [
+  'package',
+  'house',
+  'car',
+  'refrigerator',
+  'laptop',
+  'sofa',
+  'wrench',
+  'trees',
+  'sailboat',
+  'bike',
+  'dumbbell',
+  'music',
+  'gem',
+  'shirt',
+  'baby',
+  'paw-print',
+] as const;
+export type PurchaseIcon = (typeof PURCHASE_ICONS)[number];
+/** The purchase categories a new household starts with. */
+export const DEFAULT_PURCHASE_CATEGORIES = [
+  ['Homes', 'house', 'property'],
+  ['Vehicles', 'car', 'item'],
+  ['Appliances', 'refrigerator', 'item'],
+  ['Electronics', 'laptop', 'item'],
+  ['Furniture', 'sofa', 'item'],
+  ['Tools', 'wrench', 'item'],
+  ['Outdoor', 'trees', 'item'],
+] as const satisfies readonly (readonly [string, PurchaseIcon, (typeof PURCHASE_KINDS)[number]])[];
+/** What a person or an agent may say a file is. ID scans and health files are set apart by where they are added. */
+export const FILE_KINDS = [
+  'receipt',
+  'warranty',
+  'manual',
+  'closing',
+  'deed',
+  'contract',
+  'inspection',
+  'loan',
+  'insurance',
+  'photo',
+  'other',
+] as const;
 /** The contact tags a new household starts with. */
 export const DEFAULT_CONTACT_TAGS = [
   ['family', 'Family'],

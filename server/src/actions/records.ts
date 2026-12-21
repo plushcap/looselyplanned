@@ -1,17 +1,21 @@
-import { addMonths, daysBetween } from '@lp/shared';
+import { PURCHASE_ICONS, PURCHASE_KINDS, addMonths, daysBetween } from '@lp/shared';
+import { generateKeyBetween } from 'fractional-indexing';
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
-import { invalid, notFound } from '../core/errors.ts';
+import type { Ctx } from '../core/context.ts';
+import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { rankAfter } from '../services/rank.ts';
 import { allTasksOf, files } from './plans.ts';
 
 // ── Purchases ────────────────────────────────────────────────────────────────────────
 const purchaseFields = {
   item: name(160),
-  type: text(40),
+  categoryId: id.nullable().describe('One from purchases.list_categories, or null for none.'),
   store: text(120),
-  location: text(120),
+  location: text(120).describe('Where it is: a room, or a property’s address.'),
   purchasedOn: date,
   priceCents: cents.nullable(),
   orderNo: text(100),
@@ -47,15 +51,41 @@ const getPurchase = async (pid: string) =>
   (() => {
     throw notFound('purchase');
   })();
+const categoryFields = {
+  name: name(40),
+  icon: z.enum(PURCHASE_ICONS),
+  kind: z
+    .enum(PURCHASE_KINDS)
+    .describe("'property' is for homes and land: an address and closing papers, with no receipt or serial number."),
+};
+/** The household's categories are the Owner's to keep. The policies on the table say the same. */
+const mayEditCategories = (ctx: Ctx, creating = false): void => {
+  if (ctx.role !== 'owner') throw forbidden('Only the Owner changes the purchase categories.');
+  if (ctx.agent && creating && !ctx.settings.agentsMayCreateCategories)
+    throw forbidden('This household doesn’t let agents add categories.');
+};
+const listCategories = () =>
+  db()
+    .selectFrom('purchaseCategories')
+    .select(['id', 'name', 'icon', 'kind', 'rank'])
+    .where('deletedAt', 'is', null)
+    .orderBy('rank')
+    .execute();
+const checkCategory = async (cid: string | null | undefined): Promise<void> => {
+  if (cid && !(await listCategories()).some((c) => c.id === cid)) throw notFound('category');
+};
+/** One at a time, so two changes at once never land on the same place in the order. */
+const lockCategories = () => sql`select pg_advisory_xact_lock(hashtext('lp-purchase-category-rank'))`.execute(db());
 export const purchases = {
   'purchases.list': action({
-    summary: 'List purchases with coverage, and the totals',
+    summary:
+      'List purchases by category, newest first in each, with coverage and the totals. The totals are of the category asked for',
     area: 'purchases',
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({
       status: z.enum(['all', 'covered', 'ends_soon', 'ended', 'no_receipt']).default('all'),
-      type: text(40).optional(),
+      categoryId: id.nullable().optional().describe('One category, or null for purchases in none.'),
       search: text(200).optional(),
       ...page,
     }),
@@ -67,7 +97,7 @@ export const purchases = {
         .select([
           'p.id',
           'p.item',
-          'p.type',
+          'p.categoryId',
           'p.store',
           'p.location',
           'p.purchasedOn',
@@ -87,55 +117,78 @@ export const purchases = {
         .orderBy('p.purchasedOn', 'desc')
         .orderBy('p.id')
         .execute();
-      // Only whether there is a receipt, read whole so one someone can't open still counts as there.
+      const categories = await listCategories(),
+        place = new Map(categories.map((c, n) => [c.id, n]));
+      // Only whether there is a receipt, or closing papers, read whole so one someone can't open still counts as there.
       const ids = rows.map((r) => r.id),
-        withReceipt = new Set(
-          ids.length
-            ? await elevate('system', async () =>
-                (
-                  await db()
-                    .selectFrom('documents as d')
-                    .innerJoin('folders as f', 'f.id', 'd.folderId')
-                    .select('f.purchaseId')
-                    .distinct()
-                    .where('f.purchaseId', 'in', ids)
-                    .where('d.kind', '=', 'receipt')
-                    .where('d.deletedAt', 'is', null)
-                    .execute()
-                ).map((d) => d.purchaseId),
-              )
-            : [],
-        );
-      const all = rows.map((r) => ({
-        ...r,
-        hasReceipt: withReceipt.has(r.id),
-        coverage: coverage(r.coveredUntil, now),
-        daysLeft: r.coveredUntil ? daysBetween(now, r.coveredUntil) : null,
-      }));
+        papers = ids.length
+          ? await elevate(
+              'system',
+              async () =>
+                await db()
+                  .selectFrom('documents as d')
+                  .innerJoin('folders as f', 'f.id', 'd.folderId')
+                  .select(['f.purchaseId', 'd.kind'])
+                  .distinct()
+                  .where('f.purchaseId', 'in', ids)
+                  .where('d.kind', 'in', ['receipt', 'closing', 'deed'])
+                  .where('d.deletedAt', 'is', null)
+                  .execute(),
+            )
+          : [];
+      const withReceipt = new Set(papers.filter((d) => d.kind === 'receipt').map((d) => d.purchaseId)),
+        withClosing = new Set(papers.filter((d) => d.kind !== 'receipt').map((d) => d.purchaseId));
+      const all = rows
+        .map((r) => {
+          const at = place.get(r.categoryId ?? '');
+          return {
+            ...r,
+            // One deleted as this was filed in it counts as none.
+            categoryId: at === undefined ? null : r.categoryId,
+            at: at ?? categories.length,
+            property: at !== undefined && categories[at]!.kind === 'property',
+            hasReceipt: withReceipt.has(r.id),
+            hasClosingPapers: withClosing.has(r.id),
+            coverage: coverage(r.coveredUntil, now),
+            daysLeft: r.coveredUntil ? daysBetween(now, r.coveredUntil) : null,
+          };
+        })
+        // Stable, so the newest stays first in each category. Those in none come last.
+        .sort((a, b) => a.at - b.at);
+      // A home has closing papers, and is never short of a receipt.
+      const noReceipt = (p: (typeof all)[number]) => !p.property && !p.hasReceipt;
       const q = i.search?.toLowerCase();
-      const found = all.filter(
+      const matching = all.filter(
         (p) =>
           (i.status === 'all' ||
             (i.status === 'no_receipt'
-              ? !p.hasReceipt
+              ? noReceipt(p)
               : i.status === 'covered'
                 ? p.coverage === 'covered' || p.coverage === 'ends_soon'
                 : p.coverage === i.status)) &&
-          (!i.type || p.type === i.type) &&
           (!q || [p.item, p.store, p.location, p.serial, p.model, p.orderNo].some((v) => v.toLowerCase().includes(q))),
       );
+      const inCategory = (p: { categoryId: string | null }) =>
+          i.categoryId === undefined || p.categoryId === i.categoryId,
+        found = matching.filter(inCategory),
+        counted = all.filter(inCategory);
+      const value = (of: typeof all) => of.reduce((a, p) => a + (p.priceCents ?? 0), 0);
       return {
         totals: {
-          underWarranty: all.filter((p) => p.coverage === 'covered' || p.coverage === 'ends_soon').length,
-          endsSoon: all.filter((p) => p.coverage === 'ends_soon').length,
-          noReceipt: all.filter((p) => !p.hasReceipt).length,
-          valueCents: all.reduce((a, p) => a + (p.priceCents ?? 0), 0),
+          underWarranty: counted.filter((p) => p.coverage === 'covered' || p.coverage === 'ends_soon').length,
+          endsSoon: counted.filter((p) => p.coverage === 'ends_soon').length,
+          noReceipt: counted.filter(noReceipt).length,
+          valueCents: value(counted),
         },
-        types: [...new Set(all.map((p) => p.type))].sort(),
+        // Every category in order, with how many of the purchases that match the status and search are in it.
+        categories: [...categories, { id: null, name: 'No category', icon: 'package', kind: 'item' }].map((c, n) => {
+          const of = matching.filter((p) => p.at === n);
+          return { id: c.id, name: c.name, icon: c.icon, kind: c.kind, count: of.length, valueCents: value(of) };
+        }),
         total: found.length,
         purchases: found
           .slice(i.offset, i.offset + i.limit)
-          .map(({ serial, orderNo: _o, ...p }) => ({ ...p, serialLast4: last4(serial) })),
+          .map(({ serial, orderNo: _o, at: _a, property: _p, ...p }) => ({ ...p, serialLast4: last4(serial) })),
       };
     },
   }),
@@ -167,8 +220,11 @@ export const purchases = {
       const addedBy =
         p.createdBy &&
         (await db().selectFrom('members').select('name').where('id', '=', p.createdBy).executeTakeFirst());
+      const category = (await listCategories()).find((c) => c.id === p.categoryId);
       return {
         ...p,
+        categoryId: category?.id ?? null,
+        category: category ? { id: category.id, name: category.name, icon: category.icon, kind: category.kind } : null,
         addedBy: (addedBy && addedBy.name) || null,
         warranties: warranties.map((w) => ({
           ...w,
@@ -187,12 +243,14 @@ export const purchases = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject(purchaseFields).partial().required({ item: true }),
-    run: async (_ctx, i) =>
-      db()
+    run: async (_ctx, i) => {
+      await checkCategory(i.categoryId);
+      return db()
         .insertInto('purchases')
         .values({ ...given(i), item: i.item, purchasedOn: i.purchasedOn ?? (await today()) })
         .returning('id')
-        .executeTakeFirstOrThrow(),
+        .executeTakeFirstOrThrow();
+    },
   }),
   'purchases.update': action({
     summary: 'Change a purchase',
@@ -203,6 +261,7 @@ export const purchases = {
     input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape }),
     run: async (_ctx, { id: pid, ...i }) => {
       await getPurchase(pid);
+      await checkCategory(i.categoryId);
       const set = given(i);
       if (Object.keys(set).length) await db().updateTable('purchases').set(set).where('id', '=', pid).execute();
       if (i.item || i.purchasedOn) await renameFolder({ type: 'purchase', id: pid });
@@ -284,6 +343,96 @@ export const purchases = {
     input: byId,
     run: async (_ctx, i) => {
       await db().deleteFrom('warranties').where('id', '=', i.id).execute();
+    },
+  }),
+  'purchases.list_categories': action({
+    summary: 'List purchase categories in order',
+    area: 'purchases',
+    effect: 'read',
+    mcp: 'open',
+    input: z.strictObject({}),
+    run: async () => {
+      const counts = new Map(
+        (
+          await db()
+            .selectFrom('purchases')
+            .select((eb) => ['categoryId', eb.fn.countAll<number>().as('n')])
+            .where('deletedAt', 'is', null)
+            .groupBy('categoryId')
+            .execute()
+        ).map((c) => [c.categoryId, Number(c.n)]),
+      );
+      return (await listCategories()).map(({ rank: _r, ...c }) => ({ ...c, purchases: counts.get(c.id) ?? 0 }));
+    },
+  }),
+  'purchases.create_category': action({
+    summary: 'Add a purchase category, last in the order',
+    area: 'purchases',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject(categoryFields).partial().required({ name: true }),
+    run: async (ctx, i) => {
+      mayEditCategories(ctx, true);
+      await lockCategories();
+      return db()
+        .insertInto('purchaseCategories')
+        .values({
+          ...given(i),
+          name: i.name,
+          rank: generateKeyBetween((await listCategories()).at(-1)?.rank ?? null, null),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    },
+  }),
+  'purchases.update_category': action({
+    summary: 'Rename a purchase category, or change its icon or what it holds',
+    area: 'purchases',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, ...z.strictObject(categoryFields).partial().shape }),
+    run: async (ctx, { id: cid, ...i }) => {
+      mayEditCategories(ctx);
+      await checkCategory(cid);
+      const set = given(i);
+      if (Object.keys(set).length)
+        await db().updateTable('purchaseCategories').set(set).where('id', '=', cid).execute();
+    },
+  }),
+  'purchases.rank_category': action({
+    summary: 'Move a purchase category to just after another, or first',
+    area: 'purchases',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, after: id.nullable() }),
+    run: async (ctx, i) => {
+      mayEditCategories(ctx);
+      await lockCategories();
+      await checkCategory(i.id);
+      await db()
+        .updateTable('purchaseCategories')
+        .set({ rank: rankAfter(await listCategories(), i.id, i.after) })
+        .where('id', '=', i.id)
+        .execute();
+    },
+  }),
+  'purchases.delete_category': action({
+    summary: 'Delete a purchase category. Its purchases move to another, or to none',
+    area: 'purchases',
+    need: 'all',
+    effect: 'delete',
+    mcp: 'open',
+    input: z.strictObject({ id, moveTo: id.nullable() }),
+    run: async (ctx, i) => {
+      mayEditCategories(ctx);
+      if (i.id === i.moveTo) throw invalid('Choose another category for its purchases.');
+      await checkCategory(i.id);
+      await checkCategory(i.moveTo);
+      await db().updateTable('purchases').set({ categoryId: i.moveTo }).where('categoryId', '=', i.id).execute();
+      await db().updateTable('purchaseCategories').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
 };
