@@ -236,6 +236,7 @@ const resultColumns = [
   'r.method',
   'r.resultStatus',
   'r.notes',
+  'r.importKey',
   't.collectedOn',
   'b.key as biomarkerKey',
   'b.name as biomarkerName',
@@ -278,6 +279,7 @@ export const shapeResult = (r: ResultRow, targets: Target[]) => ({
   method: r.method,
   resultStatus: r.resultStatus,
   notes: r.notes,
+  importKey: r.importKey,
   decimalPlaces: r.decimalPlaces,
   ...judged(
     r,
@@ -475,7 +477,7 @@ export const healthFiles = () =>
 
 // ── The actions ───────────────────────────────────────────────────────────────────────
 
-const testFields = {
+export const testFields = {
   collectedOn: date,
   collectedTime: z.iso.time().nullable().optional(),
   orderedOn: date.nullable().optional(),
@@ -500,7 +502,7 @@ const testFields = {
   notes,
   visibility: visibility.optional(),
 };
-const resultFields = {
+export const resultFields = {
   biomarkerId: id,
   panel: opt(200),
   value: optNum,
@@ -518,7 +520,7 @@ const resultFields = {
   resultStatus: z.enum(['final', 'preliminary', 'corrected']).nullable().optional(),
   notes,
 };
-const biomarkerFields = {
+export const biomarkerFields = {
   key: key.optional(),
   name: name(200),
   shortCode: opt(40),
@@ -609,14 +611,14 @@ const visionFields = {
   notes,
   visibility: visibility.optional(),
 };
-const noteTargets = {
+export const noteTargets = {
   ...recordRefs,
   biomarkerId: id.nullable().optional(),
   resultId: id.nullable().optional(),
   medicationId: id.nullable().optional(),
   providerId: id.nullable().optional(),
 };
-const noteFields = {
+export const noteFields = {
   notedOn: date,
   noteType: z.enum(keys(NOTE_TYPES)).optional(),
   title: opt(200),
@@ -1020,8 +1022,21 @@ export const health = {
       return r?.memberId === ctx.memberId;
     },
     run: async (_ctx, i) => {
-      if (!(await db().deleteFrom('healthResults').where('id', '=', i.id).returning('id').executeTakeFirst()))
-        throw notFound('result');
+      const gone = await db()
+        .deleteFrom('healthResults')
+        .where('id', '=', i.id)
+        .returning(['memberId', 'importKey'])
+        .executeTakeFirst();
+      if (!gone) throw notFound('result');
+      // An imported result stays deleted: the next import of its key skips it.
+      if (gone.importKey)
+        await elevate('system', () =>
+          db()
+            .insertInto('healthDeletedImportKeys')
+            .values({ memberId: gone.memberId, importKey: gone.importKey! })
+            .onConflict((oc) => oc.doNothing())
+            .execute(),
+        );
     },
   }),
 

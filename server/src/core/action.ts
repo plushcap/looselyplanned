@@ -162,7 +162,7 @@ export async function runAction(
   }
 }
 /** Database refusals that mean something to a person. Anything else stays an internal error. */
-function friendly(error: unknown): unknown {
+export function friendly(error: unknown): unknown {
   const code = (error as { code?: unknown }).code;
   if (code === '42501') return forbidden();
   if (code === '23503') return invalid("Something this links to isn't there any more.");

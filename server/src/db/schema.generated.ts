@@ -442,6 +442,7 @@ export interface HealthBiomarkers {
   domain: string;
   householdId: Generated<string>;
   id: Generated<string>;
+  importKey: string | null;
   influencedBy: Generated<string[]>;
   key: string;
   loincCode: string | null;
@@ -506,6 +507,14 @@ export interface HealthConditions {
   status: Generated<string>;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
+}
+
+export interface HealthDeletedImportKeys {
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  importKey: string;
+  memberId: string;
 }
 
 export interface HealthDeviceConnections {
@@ -661,6 +670,7 @@ export interface HealthNotes {
   followUpOn: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  importKey: string | null;
   isSelfReported: Generated<boolean>;
   medicationCourseId: string | null;
   medicationId: string | null;
@@ -720,6 +730,7 @@ export interface HealthResults {
   createdAt: Generated<Timestamp>;
   householdId: Generated<string>;
   id: Generated<string>;
+  importKey: string | null;
   inLabRange: boolean | null;
   inOptimalRange: boolean | null;
   isCalculated: Generated<boolean>;
@@ -750,6 +761,7 @@ export interface HealthTests {
   fasting: boolean | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  importKey: string | null;
   labRefNumber: string | null;
   memberId: string;
   name: string | null;
@@ -1285,6 +1297,7 @@ export interface DB {
   healthBiomarkerTargets: HealthBiomarkerTargets;
   healthCareTeam: HealthCareTeam;
   healthConditions: HealthConditions;
+  healthDeletedImportKeys: HealthDeletedImportKeys;
   healthDeviceConnections: HealthDeviceConnections;
   healthDocuments: HealthDocuments;
   healthLoinc: HealthLoinc;
