@@ -431,6 +431,20 @@ describe('notes and documents', () => {
     await refused(run(adult, 'health.download_document', { id: d }), 404);
     expect((await run(adult, 'health.get_test', { id: shared })).documents).toEqual([]);
   });
+  it('still change after a record they are about is deleted', async () => {
+    const t = (await run(owner, 'health.save_test', { collectedOn: '2026-07-06' })).id;
+    const d = (
+      await run(owner, 'health.upload_document', {
+        name: 'gone.pdf',
+        documentType: 'lab_report',
+        records: [{ type: 'test', id: t }],
+        contentBase64: PDF,
+      })
+    ).id;
+    await run(owner, 'health.delete_test', { id: t });
+    await expect(run(owner, 'health.update_document', { id: d, title: 'Kept' })).resolves.toBeDefined();
+    await expect(run(owner, 'health.update_document', { id: d, records: [] })).resolves.toBeDefined();
+  });
   it('go for good a month after they are deleted, with their files', async () => {
     const t = (await run(owner, 'health.save_test', { collectedOn: '2026-06-04' })).id;
     const d = await run(owner, 'health.upload_document', {

@@ -376,18 +376,25 @@ async function privateWithAll(records: FileRecord[], vis: Visibility | undefined
   for (const r of records) v = await privateWith(fileTarget(r), v);
   return v;
 }
-/** The records of a file that this person sees. Links to records hidden from them stay as they are. */
+/**
+ * The records of a file that this person sees, leaving out deleted ones, which decide nothing any more.
+ * Links to records hidden from them stay as they are.
+ */
 async function storedFileRecords(did: string): Promise<FileRecord[]> {
   const rows = await db()
     .selectFrom('healthDocumentLinks')
     .select(['testId', 'visitId', 'medicationCourseId', 'visionPrescriptionId'])
     .where('healthDocumentId', '=', did)
     .execute();
-  return rows.flatMap((row) =>
+  const records = rows.flatMap((row) =>
     (Object.keys(FILE_RECORD) as FileRecordType[])
       .filter((t) => row[FILE_RECORD[t]])
       .map((t) => ({ type: t, id: row[FILE_RECORD[t]]! })),
   );
+  const live: FileRecord[] = [];
+  for (const r of records)
+    if (await recordOf(HANGS_ON[FILE_RECORD[r.type]], r.id).then(Boolean, () => false)) live.push(r);
+  return live;
 }
 /** Link a file to these records, besides any it has. */
 async function linkFileRecords(did: string, memberId: string, records: FileRecord[]): Promise<void> {

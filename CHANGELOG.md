@@ -11,8 +11,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   with its files keeps any file that is linked somewhere else. A health file can be about several of its person's draws,
   visits, medication courses and eye exams at once (choose them from the link button beside it in Health), and it is
   private when any of them is. Agents get `documents_of_item`, `documents_link`, `documents_unlink` and
-  `health_list_file_records`; `health_upload_document` and `health_update_document` take a `records` list in place of
-  one record id.
+  `health_list_file_records`. `health_upload_document` and `health_update_document` take a `records` list, and refuse
+  the single `testId`, `visitId`, `medicationCourseId` and `visionPrescriptionId` they took before.
 - Bulk imports for Health, for agents and the API: markers (`health_import_biomarkers`), days of results
   (`health_import_results`: each day a draw with its results nested in it, the draw made when it isn't there yet) and
   notes (`health_import_notes`). Every record carries an import key such as `garmin:2025-06-13:resting_hr`, so sending

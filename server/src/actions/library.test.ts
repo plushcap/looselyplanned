@@ -81,6 +81,10 @@ describe('a file on several items', () => {
     await refused(run(agent, 'documents.link', { id: file, to: { type: 'person', id: owner.memberId } }));
     await run(owner, 'documents.link', { id: file, to: { type: 'person', id: owner.memberId } });
     await refused(run(agent, 'documents.of_item', { for: { type: 'person', id: owner.memberId } }));
+    // Taking a file off a contact waits for a person's approval, through the contact's own action.
+    const card = await upload(owner, 'card.pdf', { for: { type: 'project', id: project } });
+    await run(owner, 'documents.link', { id: card, to: { type: 'contact', id: contact } });
+    await refused(run(agent, 'documents.unlink', { id: card, from: { type: 'contact', id: contact } }));
     const seen = await run(agent, 'documents.of_item', { for: { type: 'project', id: project } });
     expect(seen.files.find((f: any) => f.id === file).links).toEqual([]);
     expect(

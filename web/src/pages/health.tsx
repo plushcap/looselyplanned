@@ -1457,7 +1457,10 @@ function FileRecords({ doc, onClose }: { doc: Doc; onClose: () => void }) {
     try {
       await act('health.update_document', {
         id: doc.id,
-        records: (data ?? []).filter((r) => chosen.has(key(r))).map(({ type, id }) => ({ type, id })),
+        // A record past the end of the list it can choose from stays as it is.
+        records: [...new Map([...doc.records, ...(data ?? [])].map((r) => [key(r), r])).values()]
+          .filter((r) => chosen.has(key(r)))
+          .map(({ type, id }) => ({ type, id })),
       });
       toast('Saved');
       onClose();

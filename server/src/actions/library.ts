@@ -406,6 +406,9 @@ export const documents = {
     input: z.strictObject({ id, from: owner }),
     ownOnly: (_ctx, i) => isPrivate(i.id),
     run: async (ctx, i) => {
+      // Taking a file off a contact is a delete there, which waits for a person's approval.
+      if (ctx.agent && i.from.type === 'contact')
+        throw forbidden('An agent takes a file off a contact with contacts.detach_document.');
       await linkable(ctx, i.id, i.from);
       const gone =
         i.from.type === 'contact'
