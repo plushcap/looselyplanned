@@ -1,5 +1,7 @@
 import type { Chip as ChipData } from '@lp/server/api';
+import type { FILE_KINDS } from '@lp/shared';
 import {
+  FileSignature,
   FileText,
   Folder,
   FolderInput,
@@ -21,18 +23,35 @@ import { fileSize, fileType, fullDate, moment } from './lib/format.ts';
 import { LinkPicker } from './pages/tasks.tsx';
 import { Chip, Confirm, FormDialog, Modal, SearchBox, Tile, fileHref, toast, useSettled } from './ui.tsx';
 
-export const FILE_KINDS = [
-  ['other', 'Something else'],
-  ['receipt', 'Receipt'],
-  ['warranty', 'Warranty'],
-  ['manual', 'Manual'],
-  ['photo', 'Photo'],
-] as const;
+export const KIND_NAME: Record<(typeof FILE_KINDS)[number], string> = {
+  other: 'Something else',
+  receipt: 'Receipt',
+  warranty: 'Warranty',
+  manual: 'Manual',
+  photo: 'Photo',
+  closing: 'Closing papers',
+  deed: 'Deed or title',
+  contract: 'Contract',
+  inspection: 'Inspection or appraisal',
+  loan: 'Loan or mortgage',
+  insurance: 'Insurance',
+};
+export type FileKind = keyof typeof KIND_NAME;
+const PROPERTY_KINDS: FileKind[] = ['closing', 'deed', 'contract', 'inspection', 'loan', 'insurance'];
+/** The kinds to choose from: 'Something else' first, then those a property has before the rest, or after them. */
+export const kindOptions = (property = false): (readonly [FileKind, string])[] => {
+  const kinds = Object.keys(KIND_NAME) as FileKind[];
+  return (property ? ['other' as const, ...PROPERTY_KINDS, ...kinds.slice(1, 5)] : kinds).map((k) => [k, KIND_NAME[k]]);
+};
 const ICON = {
   receipt: ReceiptText,
   warranty: Shield,
   manual: FileText,
   photo: Image,
+  closing: FileSignature,
+  deed: FileSignature,
+  contract: FileSignature,
+  insurance: Shield,
   health: HeartPulse,
   other: FileText,
 } as Record<string, typeof FileText>;
@@ -169,6 +188,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
           <span className="title">{f.name}</span>
           <span className="meta">
             {[
+              f.kind !== 'other' && KIND_NAME[f.kind as FileKind],
               fileType(f.mime),
               fileSize(f.sizeBytes),
               f.addedBy && `Added by ${f.addedBy}`,
@@ -237,7 +257,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
             ...(f.kind === 'health'
               ? []
               : ([
-                  { name: 'kind', label: 'What it is', type: 'select', options: FILE_KINDS, half: true },
+                  { name: 'kind', label: 'What it is', type: 'select', options: kindOptions(), half: true },
                   { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
                   {
                     name: 'visibility',
@@ -306,7 +326,8 @@ export function ItemFiles({
   folder: { id: string; name: string } | null;
   root: string;
   hint: string;
-  kinds?: boolean;
+  /** Ask what each file is, with a property's papers first for one. */
+  kinds?: 'item' | 'property';
   /** Off where the page lists what is linked itself, as a contact's Documents do. */
   showLinked?: boolean;
 }) {
@@ -338,7 +359,7 @@ export function ItemFiles({
             <label className="field">
               <span className="label">What you are adding</span>
               <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
-                {FILE_KINDS.map(([v, t]) => (
+                {kindOptions(kinds === 'property').map(([v, t]) => (
                   <option key={v} value={v}>
                     {t}
                   </option>

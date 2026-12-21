@@ -455,3 +455,52 @@ test('a doctor comes from Contacts, is archived and brought back, and shows on t
   await expect(part).toContainText('Eye care');
   await expect(part.getByRole('link', { name: /Alex: Checkup/ })).toBeVisible();
 });
+test('the Owner keeps the purchase categories, and a home is kept with its papers', async ({ page }) => {
+  await page.goto('/purchases');
+  await expect(page.getByRole('heading', { name: 'Homes', level: 2 })).toBeVisible();
+  await page.getByRole('link', { name: 'Edit categories' }).click();
+  await page.getByRole('button', { name: 'Add category' }).click();
+  await page.getByLabel('Name').fill('Cabins');
+  await page.getByLabel('Icon').selectOption('House');
+  await page.getByLabel('What goes in it').selectOption('property');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.getByRole('button', { name: 'Move Cabins up' }).click();
+  await page.goto('/purchases');
+  await page.getByLabel('Category', { exact: true }).selectOption('Cabins');
+  await expect(page.getByText('Nothing in Cabins yet')).toBeVisible();
+  // A new purchase starts in the category being looked at, and a home isn't asked for a serial number.
+  await page.getByRole('button', { name: 'Add purchase' }).click();
+  const form = page.getByRole('dialog');
+  await expect(form.getByLabel('Category')).toHaveValue(/./);
+  await expect(form.getByLabel('Serial number')).toHaveCount(0);
+  // One typed before the category changed is kept in sight.
+  const cabins = await form.getByLabel('Category').inputValue();
+  await form.getByLabel('Category').selectOption('Tools');
+  await form.getByLabel('Serial number').fill('SN1');
+  await form.getByLabel('Category').selectOption(cabins);
+  await expect(form.getByLabel('Serial number')).toHaveValue('SN1');
+  await form.getByLabel('Serial number').fill('');
+  await form.getByLabel('Name').fill('Cabin on the ridge');
+  await form.getByLabel('Address').fill('4 Ridge Road');
+  await form.getByLabel('Price in dollars').fill('250,000');
+  const files = page.waitForResponse(/documents\.of_item/);
+  await form.getByRole('button', { name: 'Add purchase' }).click();
+  await expect(page.getByRole('heading', { name: 'Cabin on the ridge' })).toBeVisible();
+  await files;
+  await page.getByLabel('What you are adding').selectOption('Closing papers');
+  await page.getByLabel('Choose files').setInputFiles({
+    name: 'settlement.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.7 settlement'),
+  });
+  await expect(page.getByText(/Closing papers · PDF/)).toBeVisible();
+  await page.goto('/purchases');
+  await expect(page.getByRole('row', { name: /Cabin on the ridge/ })).toContainText('$250,000');
+  await expect(page.getByRole('row', { name: /Cabin on the ridge/ })).toContainText('On file');
+  // An address with a category that is mistyped or gone shows everything.
+  for (const bad of ['foo', '01a00000-0000-7000-8000-000000000001']) {
+    await page.goto(`/purchases?category=${bad}`);
+    await expect(page.getByRole('heading', { name: 'Cabins', level: 2 })).toBeVisible();
+    await expect(page.getByLabel('Category', { exact: true })).toHaveValue('');
+  }
+});

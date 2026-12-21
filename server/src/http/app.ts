@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { FILE_KINDS } from '@lp/shared';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
@@ -534,7 +535,7 @@ export function createApp(): express.Express {
       const q = parse(
         z.strictObject({
           name: name(200),
-          kind: z.enum(['receipt', 'warranty', 'manual', 'id', 'photo', 'other']).optional(),
+          kind: z.enum([...FILE_KINDS, 'id']).optional(),
           forType: z.enum(['project', 'trip', 'contact', 'purchase', 'person']).optional(),
           forId: z.uuid().optional(),
           folderId: z.uuid().optional(),

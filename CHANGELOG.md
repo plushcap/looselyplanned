@@ -10,6 +10,17 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   notes and files). So a parent's agent can plan a child's visits, and a Teen can see a parent's records once the parent
   checks them. Nobody is checked at first. Each person chooses for themselves, and an adult also for a Teen or a Kid. A
   record marked Only me stays with its person, and one for adults only stays with the adults.
+- Purchases are grouped by category: Homes, Vehicles, Appliances, Electronics, Furniture, Tools and Outdoor to start
+  with. The Owner adds, renames, orders and deletes them in the new Settings › Purchase categories, and gives each an
+  icon. The filters above the list can show one category, with totals of its own. A category can be for homes or land:
+  what is in it has an address, who it was bought from and closing papers in place of a serial number and receipt. Any
+  file can now be marked as closing papers, a deed or title, a contract, an inspection or appraisal, a loan or
+  mortgage, or insurance. Categories replace the Type that was typed on each purchase. When the server is updated, a
+  type naming one of the starting categories becomes it ("Kitchen appliance" becomes Appliances), any other becomes a
+  category of its own, and a purchase with no type, or Other, has no category. Agents get `purchases_list_categories`
+  and, for the Owner's, `purchases_create_category`, `purchases_update_category`, `purchases_rank_category` and
+  `purchases_delete_category`. Purchase tools take a `categoryId` where they took a `type`. A receipt filed elsewhere
+  and linked to a purchase now counts as its receipt.
 - Health has a Doctors tab: each person's doctors, dentists and others, picked from Contacts, with how to reach them
   and their last and next visit. People can share a doctor. A doctor someone no longer sees can be archived for that
   person, keeping their visits and records, and brought back. A visit's doctor is picked from the person's doctors or

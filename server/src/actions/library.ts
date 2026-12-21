@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/shared';
+import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { recentlyReauthenticated } from '../auth/service.ts';
@@ -308,7 +308,7 @@ export const documents = {
     input: z.strictObject({
       name: name(200),
       contentBase64: z.base64().max(14_000_000),
-      kind: z.enum(['receipt', 'warranty', 'manual', 'photo', 'other']).default('other'),
+      kind: z.enum(FILE_KINDS).default('other'),
       for: owner.optional(),
       folderId: id.optional(),
       expiresOn: date.optional(),
@@ -446,7 +446,7 @@ export const documents = {
     input: z.strictObject({
       id,
       name: name(200).optional(),
-      kind: z.enum(['receipt', 'warranty', 'manual', 'photo', 'other']).optional(),
+      kind: z.enum(FILE_KINDS).optional(),
       folderId: id.nullable().optional(),
       expiresOn: date.nullable().optional(),
       visibility: visibility.optional(),
