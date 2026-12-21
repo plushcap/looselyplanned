@@ -572,4 +572,38 @@ describe('health someone gave access to', () => {
     expect(await chosen(teen)).toEqual([]);
     await role(teen, 'teen');
   });
+
+  it('says that allergies and who to call are hidden, rather than none, to someone given only the health', async () => {
+    const ofAdult = { memberId: adult.memberId };
+    await run(owner, 'family.update_profile', { id: adult.memberId, allergies: 'Penicillin' });
+    await allow(adult, adult, teen);
+    await allow(adult, adult, owner);
+    const { id } = await run(adult, 'health.save_visit', { visitOn: '2026-11-20' });
+    const cards = async (c: Ctx) => [
+      (await run(c, 'health.emergency_card', ofAdult)).person,
+      (await run(c, 'health.report_summary', ofAdult)).person,
+      (await run(c, 'health.prep_sheet', { id })).person,
+    ];
+    for (const c of [teen, await agentFor(teen), await agentFor(owner, ['health:read'])])
+      for (const p of await cards(c)) expect(p).toMatchObject({ allergies: null, familyHidden: true });
+    for (const c of [adult, owner, await agentFor(owner)])
+      for (const p of await cards(c)) expect(p).toMatchObject({ allergies: 'Penicillin', familyHidden: false });
+    expect((await run(teen, 'health.emergency_card', {})).person.familyHidden).toBe(false);
+  });
+
+  it('waits for a change of role under way, so nobody is given health their new role can’t have', async () => {
+    const become = (role: 'kid' | 'teen') =>
+      db().updateTable('members').set({ role }).where('id', '=', teen.memberId).execute();
+    const system = { kind: 'system', householdId: owner.householdId } as const;
+    let giving: Promise<unknown> | undefined;
+    await withScope(system, async () => {
+      await become('kid');
+      giving = refused(allow(adult, adult, teen), 400);
+      expect(await Promise.race([giving.then(() => 'done'), new Promise((r) => setTimeout(r, 300, 'waiting'))])).toBe(
+        'waiting',
+      );
+    });
+    await giving;
+    await withScope(system, () => become('teen'));
+  });
 });

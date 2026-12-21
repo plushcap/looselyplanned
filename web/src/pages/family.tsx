@@ -462,7 +462,15 @@ function HealthAccess({ p }: { p: ActionOutput<'family.get'> }) {
     <section className="stack">
       <SectionHead
         title="Health access"
-        sub={`${may ? `Allow these people, and their agents, to work with ${whose} health records.` : `Only ${p.name} can change this.`} Adults see them in the app either way: checking one adds their agent.`}
+        sub={`${
+          may
+            ? `Allow these people, and their agents, to work with ${whose} health records.`
+            : own
+              ? 'Your role can’t change this.'
+              : grown
+                ? `Only ${p.name} can change this.`
+                : `Only ${p.name} or an adult can change this.`
+        } For an adult who already sees them in the app, it adds their agent.`}
       />
       <div className="card list flush">
         {others.map((x) => (

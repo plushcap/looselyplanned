@@ -480,12 +480,18 @@ export const settings = {
     reauth: true,
     input: z.strictObject({ id, givenTo: id.describe('Who may work with it'), allowed: z.boolean() }),
     run: async (ctx, { id: memberId, givenTo, allowed }) => {
-      const people = await db()
-        .selectFrom('members')
-        .select(['id', 'role'])
-        .where('id', 'in', [memberId, givenTo])
-        .where('deletedAt', 'is', null)
-        .execute();
+      // Locked, so a change of role or a removal at the same moment waits, and then ends what this gives.
+      const people = await elevate('system', () =>
+        db()
+          .selectFrom('members')
+          .select(['id', 'role'])
+          .where('id', 'in', [memberId, givenTo])
+          .where('householdId', '=', ctx.householdId)
+          .where('deletedAt', 'is', null)
+          .orderBy('id')
+          .forShare()
+          .execute(),
+      );
       const whose = people.find((m) => m.id === memberId),
         to = people.find((m) => m.id === givenTo);
       if (!whose || !to) throw notFound('person');

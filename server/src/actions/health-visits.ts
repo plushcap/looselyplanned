@@ -157,12 +157,17 @@ async function lastVisitBefore(memberId: string, on: string, providerId: string 
   )?.visitOn;
 }
 
-/** What the person keeps in Family that a doctor or a sitter needs, as far as the caller sees it. */
+/** What the person keeps in Family that a doctor or a sitter needs, as far as the caller sees it. Someone given only a
+ * person's health may not see their Family page: `familyHidden` says so, so nobody reads a hidden allergy as none. */
 const profileOf = (memberId: string) =>
   db()
     .selectFrom('members as m')
     .leftJoin('memberProfiles as p', 'p.memberId', 'm.id')
     .select(['m.id', 'm.name', 'p.birthDate', 'p.biologicalSex', 'p.allergies', 'p.emergencyContact'])
+    .select(
+      sql<boolean>`not (access_to('family') in ('all', 'view')
+        or (m.id = current_member_id() and (access_to('family') = 'own' or is_person())))`.as('familyHidden'),
+    )
     .where('m.id', '=', memberId)
     .executeTakeFirstOrThrow();
 /** A person's doctors, dentists and the rest, with how to reach each from their contact where the caller sees it, and
@@ -504,7 +509,7 @@ export const healthVisits = {
   }),
   'health.prep_sheet': action({
     summary:
-      'What to bring to a visit: the reason, open questions, what the person takes, conditions and allergies, and results and symptoms since their last visit',
+      'What to bring to a visit: the reason, open questions, what the person takes, conditions and allergies, and results and symptoms since their last visit. When familyHidden is true, the birth date, allergies and emergency contact are hidden from you, not missing: say so',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -541,7 +546,12 @@ export const healthVisits = {
       ]);
       return {
         visit: v,
-        person: { name: profile.name, birthDate: profile.birthDate, allergies: profile.allergies },
+        person: {
+          name: profile.name,
+          birthDate: profile.birthDate,
+          allergies: profile.allergies,
+          familyHidden: profile.familyHidden,
+        },
         since: since ?? null,
         questions,
         courses,
@@ -677,7 +687,7 @@ export const healthVisits = {
   // ── Reports ──
   'health.report_summary': action({
     summary:
-      'A one-page health summary of a person for a new doctor: conditions, allergies, medicines, care team, latest results and recent visits',
+      'A one-page health summary of a person for a new doctor: conditions, allergies, medicines, care team, latest results and recent visits. When familyHidden is true, the birth date, allergies and emergency contact are hidden from you, not missing: say so',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -707,7 +717,7 @@ export const healthVisits = {
   }),
   'health.emergency_card': action({
     summary:
-      'A wallet card for a person: birth date, allergies, conditions, medicines, their primary doctor’s phone and who to call',
+      'A wallet card for a person: birth date, allergies, conditions, medicines, their primary doctor’s phone and who to call. When familyHidden is true, the birth date, allergies and emergency contact are hidden from you, not missing: say so',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -755,7 +765,10 @@ export const healthVisits = {
           provider: c.prescriber,
         }))
         .sort((a, b) => a.vaccine.localeCompare(b.vaccine) || a.startedOn.localeCompare(b.startedOn));
-      return { person: { name: profile.name, birthDate: profile.birthDate }, doses };
+      return {
+        person: { name: profile.name, birthDate: profile.birthDate, familyHidden: profile.familyHidden },
+        doses,
+      };
     },
   }),
 };
