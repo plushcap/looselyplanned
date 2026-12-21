@@ -46,12 +46,14 @@ export async function calendarItems(
   return rows;
 }
 
-async function birthdayCards(ctx: Ctx) {
+type Upcoming = Awaited<ReturnType<typeof upcomingDates>>;
+/** The day-of cards, from the year's upcoming dates (upcomingDates(366)). */
+async function birthdayCards(ctx: Ctx, year: Upcoming) {
   const now = await today(),
     yesterday = addDays(now, -1);
-  const soon = (await upcomingDates(0)).filter((d) => d.dayOfNudge);
+  const soon = year.filter((d) => d.daysUntil <= 0 && d.dayOfNudge);
   // A day's date that came yesterday next falls a year, less a day, from now.
-  const missed = (await upcomingDates(366)).filter(
+  const missed = year.filter(
     (d) => d.dayOfNudge && d.month === Number(yesterday.slice(5, 7)) && d.day === Number(yesterday.slice(8)),
   );
   const cards = [
@@ -202,15 +204,16 @@ export const overview = {
         (select 'trip', id, name, created_at from trips where deleted_at is null order by created_at desc limit 5)) r order by created_at desc limit 5`.execute(
         db(),
       );
+      const year = await upcomingDates(366);
       return {
         today: now,
         name: ctx.memberName,
         thisWeek: weekItems.length,
-        birthdays: await birthdayCards(ctx),
+        birthdays: await birthdayCards(ctx, year),
         nextTrip: trip,
         tasks: week.tasks,
         openTasks: week.total,
-        dates: (await upcomingDates(366)).slice(0, 3),
+        dates: year.slice(0, 3),
         needsAttention: await needsAttention(ctx),
         recent: recent.rows,
       };
