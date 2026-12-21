@@ -89,6 +89,23 @@ test('an ID number shows only when asked for', async ({ page }) => {
   await card.getByRole('button', { name: 'Hide' }).click();
   await expect(page.getByText('X12345678')).toHaveCount(0);
 });
+test('an adult chooses who works with a child’s health, but not with another adult’s', async ({ page }) => {
+  const people = page.getByRole('navigation', { name: 'People' }),
+    access = page.locator('section', { has: page.getByRole('heading', { name: 'Health access' }) });
+  await page.goto('/family');
+  await people.getByRole('link', { name: 'Noah' }).click();
+  const alex = access.getByRole('checkbox', { name: 'Alex' }),
+    sam = access.getByRole('checkbox', { name: 'Sam' });
+  await expect(sam).not.toBeChecked();
+  await alex.click();
+  await expect(page.getByText('Saved')).toBeVisible();
+  await page.reload();
+  await expect(alex).toBeChecked();
+  await expect(sam).not.toBeChecked();
+  await people.getByRole('link', { name: 'Sam' }).click();
+  await expect(alex).toBeDisabled();
+  await expect(access.getByText(/Only Sam can change this/)).toBeVisible();
+});
 test('an adult joins by invitation, needs a second factor, and can’t reach the owner’s pages', async ({
   page,
   browser,

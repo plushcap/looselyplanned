@@ -444,6 +444,60 @@ function IdCardView({ d, can, passports }: { d: Id; can: boolean; passports: Id[
     </section>
   );
 }
+/** Who else may work with this person's health: each person chooses for themselves, and an adult for a Teen or a Kid. */
+function HealthAccess({ p }: { p: ActionOutput<'family.get'> }) {
+  const me = useMe(),
+    go = useDo(),
+    people = useAction('family.list', {}).data ?? [],
+    own = p.id === me.member.id,
+    whose = own ? 'your' : `${p.name}’s`,
+    grown = p.role === 'owner' || p.role === 'adult',
+    may = own
+      ? me.access.health === 'all' || me.access.health === 'own'
+      : isAdult(me) && !grown && me.access.health === 'all' && me.access.family === 'all',
+    // A Kid's role has no Health to use it with.
+    others = people.filter((x) => x.id !== p.id && x.role !== 'kid');
+  if (me.access.health === 'none' || !others.length) return null;
+  return (
+    <section className="stack">
+      <SectionHead
+        title="Health access"
+        sub={`${
+          may
+            ? `Allow these people, and their agents, to work with ${whose} health records.`
+            : own
+              ? 'Your role can’t change this.'
+              : grown
+                ? `Only ${p.name} can change this.`
+                : `Only ${p.name} or an adult can change this.`
+        } For an adult who already sees them in the app, it adds their agent.`}
+      />
+      <div className="card list flush">
+        {others.map((x) => (
+          <div key={x.id}>
+            <input
+              id={`health-${x.id}`}
+              type="checkbox"
+              disabled={!may}
+              checked={p.healthAccess.includes(x.id)}
+              onChange={(e) =>
+                void go('members.set_health_access', { id: p.id, givenTo: x.id, allowed: e.target.checked }, 'Saved')
+              }
+            />
+            <label className="grow" htmlFor={`health-${x.id}`}>
+              <span className="title">{x.name}</span>
+              <span className="meta">
+                {[x.role && ROLE_NAME[x.role], x.agentName ? `Agent: ${x.agentName}` : 'No agent yet']
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </label>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
 function Person({ id }: { id: string }) {
   const { data: p, error } = useAction('family.get', { id }),
     me = useMe(),
@@ -521,6 +575,7 @@ function Person({ id }: { id: string }) {
           <p className="muted">No IDs yet.</p>
         )}
       </section>
+      <HealthAccess p={p} />
       <LinkedTasks
         tasks={p.tasks}
         link={{ type: 'person', id }}

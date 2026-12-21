@@ -108,7 +108,7 @@ async function linkable(ctx: Ctx, did: string, to: z.infer<typeof owner>) {
 /** A folder in a person's Health folder is changed only by whoever may change that person's health records. */
 const healthFolderChange = async (ctx: Ctx, folderId: string | null): Promise<void> => {
   const person = await healthPersonOf(folderId);
-  if (person) requireHealthChange(ctx, person);
+  if (person) await requireHealthChange(ctx, person);
 };
 /** Every file comes through here: the web app's upload and documents.upload alike. */
 export async function addDocument(
@@ -761,6 +761,10 @@ export const family = {
         allergies: p?.allergies ?? null,
         emergencyContact: p?.emergencyContact ?? null,
         agent: agent ?? null,
+        // Who else may work with this person's health.
+        healthAccess: (
+          await db().selectFrom('memberHealthAccess').select('givenTo').where('memberId', '=', m.id).execute()
+        ).map((x) => x.givenTo),
         ids: ctx.access.family === 'none' ? [] : await listIds(ctx, m.id),
         tasks: await allTasksOf(ctx, 'person', m.id),
         folder: folder ?? null,

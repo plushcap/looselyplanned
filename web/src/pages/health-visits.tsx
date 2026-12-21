@@ -747,6 +747,9 @@ function PrescriptionForm({ v, onClose }: { v: VisitFull; onClose: () => void })
   );
 }
 
+/** On the person's Family page, which the reader can't see: never to be read as none. */
+const HIDDEN = 'Not shown to you. Ask an adult.';
+
 /** What to bring to a planned visit, ready to print. */
 function PrepSheet({ id }: { id: string }) {
   const { data: p, error } = useAction('health.prep_sheet', { id });
@@ -778,7 +781,7 @@ function PrepSheet({ id }: { id: string }) {
         </div>
         <div>
           <dt>Allergies</dt>
-          <dd>{p.person.allergies || 'None on file'}</dd>
+          <dd>{p.person.familyHidden ? HIDDEN : p.person.allergies || 'None on file'}</dd>
         </div>
         <div>
           <dt>Conditions</dt>
@@ -932,7 +935,7 @@ function Summary({ memberId }: { memberId: string }) {
       <dl className="facts-grid">
         <div>
           <dt>Allergies</dt>
-          <dd>{s.person.allergies || 'None on file'}</dd>
+          <dd>{s.person.familyHidden ? HIDDEN : s.person.allergies || 'None on file'}</dd>
         </div>
         <div>
           <dt>Conditions</dt>
@@ -991,7 +994,7 @@ function EmergencyCard({ memberId }: { memberId: string }) {
       <dl className="facts">
         <div>
           <dt>Allergies</dt>
-          <dd className="strong">{c.person.allergies || 'None known'}</dd>
+          <dd className="strong">{c.person.familyHidden ? HIDDEN : c.person.allergies || 'None known'}</dd>
         </div>
         <div>
           <dt>Conditions</dt>
@@ -1007,7 +1010,7 @@ function EmergencyCard({ memberId }: { memberId: string }) {
         </div>
         <div>
           <dt>In an emergency, call</dt>
-          <dd>{c.person.emergencyContact || 'None on file'}</dd>
+          <dd>{c.person.familyHidden ? HIDDEN : c.person.emergencyContact || 'None on file'}</dd>
         </div>
       </dl>
     </article>

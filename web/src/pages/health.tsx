@@ -142,7 +142,10 @@ export default function Health() {
     me = useMe(),
     [memberId, setMember, people] = usePerson(),
     [params] = useSearchParams(),
-    can = me.access.health === 'all' || (me.access.health === 'own' && memberId === me.member.id);
+    // With only their own health, the people listed are themselves and whoever gave them access.
+    can =
+      me.access.health === 'all' ||
+      (me.access.health === 'own' && (memberId === me.member.id || people.some((p) => p.id === memberId)));
   const person = people.find((p) => p.id === memberId);
   const link = (t: string) => `/wellness${t ? `/${t}` : ''}${params.get('p') ? `?p=${params.get('p')}` : ''}`;
   return (

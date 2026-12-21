@@ -10,7 +10,8 @@ order, so the days can name the markers:
 3. `health.import_notes` with `{ memberId?, notes: [...] }`: `health.save_note`'s fields plus `importKey`, without the
    fields that tie a note to one record. At most 1,000 in one call.
 
-`memberId` is whose health it is; leave it out for your own. An agent only ever imports for its own person.
+`memberId` is whose health it is; leave it out for your own. An agent imports for its own person,
+and for anyone who gave its person access to their health in Family.
 
 ## A day
 
