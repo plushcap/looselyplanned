@@ -87,3 +87,49 @@ CREATE POLICY wishes_update ON date_wishes FOR UPDATE USING (in_household(househ
   AND EXISTS (SELECT 1 FROM contact_dates d WHERE d.id = contact_date_id AND can_change_contact(d.contact_id)));
 CREATE POLICY wishes_delete ON date_wishes FOR DELETE USING (in_household(household_id)
   AND EXISTS (SELECT 1 FROM contact_dates d WHERE d.id = contact_date_id AND can_change_contact(d.contact_id)));
+
+-- The same, for a task, a file's link to an item, and a health file's link to a record.
+CREATE OR REPLACE FUNCTION can_see_task(creator uuid, assignee uuid, category uuid, private boolean) RETURNS boolean
+  LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF creator = current_member_id() OR assignee = current_member_id() THEN RETURN true; END IF;
+  IF private IS NOT false OR access_to('tasks') NOT IN ('all', 'view') THEN RETURN false; END IF;
+  RETURN EXISTS (SELECT 1 FROM task_categories c WHERE c.id = category AND c.visibility = 'everyone');
+END $$;
+CREATE OR REPLACE FUNCTION can_see_document_link(doc uuid, project uuid, trip uuid, purchase uuid, person uuid)
+  RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF access_to('documents') = 'none' OR NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = doc) THEN RETURN false; END IF;
+  IF project IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM projects x WHERE x.id = project); END IF;
+  IF trip IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM trips x WHERE x.id = trip); END IF;
+  IF purchase IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM purchases x WHERE x.id = purchase); END IF;
+  RETURN is_person() AND coalesce(access_to('documents') IN ('all', 'view') OR person = current_member_id(), false);
+END $$;
+CREATE OR REPLACE FUNCTION health_link_target_seen(test uuid, visit uuid, course uuid, vision uuid) RETURNS boolean
+  LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF test IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM health_tests x WHERE x.id = test); END IF;
+  IF visit IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM health_visits x WHERE x.id = visit); END IF;
+  IF course IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM health_medication_courses x WHERE x.id = course); END IF;
+  RETURN EXISTS (SELECT 1 FROM health_vision_prescriptions x WHERE x.id = vision);
+END $$;
+
+-- A policy with no FOR clause also answers reads, so every read paid for the write check too, though the read policy
+-- beside it already shows every row the write one does. Each such write policy on a table with a read policy becomes
+-- one for inserting, one for changing and one for deleting, with the same conditions.
+DO $$
+DECLARE p record;
+BEGIN
+  FOR p IN SELECT w.tablename, w.policyname, w.qual, coalesce(w.with_check, w.qual) AS checks FROM pg_policies w
+    WHERE w.schemaname = 'public' AND w.cmd = 'ALL' AND w.qual IS NOT NULL
+      -- The household's jobs, and sign-in's own, have no read policy beside them to stand for them.
+      AND w.policyname <> 'system_jobs' AND w.policyname NOT LIKE '%auth'
+      AND EXISTS (SELECT 1 FROM pg_policies r WHERE r.schemaname = 'public' AND r.tablename = w.tablename AND r.cmd = 'SELECT')
+  LOOP
+    EXECUTE format('DROP POLICY %I ON %I', p.policyname, p.tablename);
+    EXECUTE format('CREATE POLICY %I ON %I FOR INSERT WITH CHECK (%s)', p.policyname || '_insert', p.tablename, p.checks);
+    EXECUTE format('CREATE POLICY %I ON %I FOR UPDATE USING (%s) WITH CHECK (%s)', p.policyname || '_update', p.tablename,
+      p.qual, p.checks);
+    EXECUTE format('CREATE POLICY %I ON %I FOR DELETE USING (%s)', p.policyname || '_delete', p.tablename, p.qual);
+  END LOOP;
+END $$;

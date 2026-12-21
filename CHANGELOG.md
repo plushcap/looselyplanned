@@ -5,7 +5,7 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
-- Pages open much faster, Home and Health's daily readings most of all. The database looked up each person's role and
+- Pages open much faster: Home, the calendar, tasks, contacts, files, search and Health's daily readings most of all. The database looked up each person's role and
   what it may do again for every row it checked, so a household with a few hundred contacts and files spent a second or
   more on Home. It now reads them once as each request starts. Nothing changes in who sees what.
 - A file can show on more than one record. It still lives in one folder, and from its Edit dialog it can also be shown
