@@ -374,7 +374,8 @@ export const healthVisits = {
     },
   }),
   'health.save_visit': action({
-    summary: 'Plan a visit, or change one. A follow-up day adds a private task to book the next visit',
+    summary:
+      'Plan a visit, or change one. A doctor from Contacts not yet among the person’s doctors joins them. A follow-up day adds a private task to book the next visit',
     area: 'health',
     effect: 'write',
     mcp: 'open',
@@ -382,9 +383,7 @@ export const healthVisits = {
       id: id.optional(),
       ...person,
       ...partial(visitFields),
-      contactId: id
-        .optional()
-        .describe('The doctor’s contact, in place of providerId. One not yet on the person’s care team joins it'),
+      contactId: id.optional().describe('The doctor’s contact, in place of providerId'),
     }),
     ownOnly: ownRecord('healthVisits'),
     consent: shares('healthVisits'),
@@ -395,23 +394,28 @@ export const healthVisits = {
         v.providerId = await providerForContact(contactId);
       }
       const { id: saved } = await saveRecord(ctx, 'healthVisits', { id: vid, memberId, visibility: v.visibility }, v);
-      if (contactId) {
-        // Seeing a doctor makes them one of the person's doctors, as private as the visit; one already there stays.
+      if (v.providerId) {
+        // Seeing a doctor from Contacts makes them one of the person's doctors; one already there stays. An adults-only
+        // visit adds none: the person would see on their doctors whom the adults kept from them.
         const stored = await db()
-          .selectFrom('healthVisits')
-          .select(['memberId', 'kind', 'visibility'])
-          .where('id', '=', saved)
-          .executeTakeFirstOrThrow();
-        await db()
-          .insertInto('healthCareTeam')
-          .values({
-            memberId: stored.memberId,
-            providerId: v.providerId as string,
-            role: ROLE_FOR_VISIT[stored.kind] ?? 'other',
-            visibility: stored.visibility,
-          })
-          .onConflict((oc) => oc.columns(['householdId', 'memberId', 'providerId']).doNothing())
-          .execute();
+          .selectFrom('healthVisits as v')
+          .innerJoin('healthProviders as p', 'p.id', 'v.providerId')
+          .select(['v.memberId', 'v.providerId', 'v.kind', 'v.visibility'])
+          .where('v.id', '=', saved)
+          .where('p.contactId', 'is not', null)
+          .where('p.deletedAt', 'is', null)
+          .executeTakeFirst();
+        if (stored?.providerId && stored.visibility !== 'adults')
+          await db()
+            .insertInto('healthCareTeam')
+            .values({
+              memberId: stored.memberId,
+              providerId: stored.providerId,
+              role: ROLE_FOR_VISIT[stored.kind] ?? 'other',
+              visibility: stored.visibility,
+            })
+            .onConflict((oc) => oc.columns(['householdId', 'memberId', 'providerId']).doNothing())
+            .execute();
       }
       if (v.followUpOn !== undefined) {
         const stored = await db()

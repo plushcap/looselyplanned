@@ -330,13 +330,17 @@ function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?
 function DoctorForm({ memberId, t, onClose }: { memberId: string; t?: Doctor | undefined; onClose: () => void }) {
   const act = useAct(),
     contacts = useAction('contacts.list', { view: 'shared', limit: 200 }).data?.contacts ?? [],
-    providers = useAction('health.list_providers', {}).data ?? [];
-  // Medical contacts first. A provider linked to a contact is offered as that contact.
-  const fromContacts = [...contacts]
+    providers = useAction('health.list_providers', {}).data ?? [],
+    team = useAction('health.list_care_team', { memberId }).data ?? [];
+  // Medical contacts first. One already among their doctors, archived ones too, isn't offered: an archived one is
+  // brought back from the list.
+  const onTeam = new Set(team.flatMap((d) => [d.contactId, d.providerId]));
+  const fromContacts = contacts
+    .filter((c) => !onTeam.has(c.id))
     .sort((a, b) => Number(b.tags.includes('medical')) - Number(a.tags.includes('medical')))
     .map((c) => [c.id, [c.displayName, c.jobTitle ?? c.employer].filter(Boolean).join(' · ')] as [string, string]);
   const unlinked = providers
-    .filter((p) => !p.contactId && p.kind !== 'device' && p.kind !== 'self')
+    .filter((p) => !p.contactId && !onTeam.has(p.id) && p.kind !== 'device' && p.kind !== 'self')
     .map((p) => [p.id, p.name] as [string, string]);
   const fields = [
     ...(t

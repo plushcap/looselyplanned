@@ -323,6 +323,29 @@ describe('the care team and the reports', () => {
     const theirs = await run(teen, 'health.doctor_to', { contactId: shared });
     expect([theirs.team.map((t: any) => t.person), theirs.visits]).toEqual([['Tee'], []]);
     await refused(run(kid, 'health.doctor_to', { contactId: shared }));
+
+    // A shared doctor picked by their provider joins the next person's doctors too.
+    const provider = (await run(owner, 'health.list_providers')).find((p: any) => p.contactId === shared).id;
+    await run(owner, 'health.save_visit', { visitOn: '2026-10-01', kind: 'eye', providerId: provider });
+    expect(
+      (await run(owner, 'health.list_care_team', {}))
+        .filter((t: any) => t.contactId === shared)
+        .map((t: any) => t.role),
+    ).toEqual(['eye_care']);
+    // An adults-only visit adds no doctor the person would see, so they can still add them themselves.
+    const other = (await run(owner, 'contacts.create', { displayName: 'Quinn Ward' })).id;
+    await run(owner, 'health.save_visit', {
+      memberId: teen.memberId,
+      visitOn: '2026-10-02',
+      contactId: other,
+      visibility: 'adults',
+    });
+    expect(
+      (await run(owner, 'health.list_care_team', { memberId: teen.memberId })).map((t: any) => t.contactId),
+    ).not.toContain(other);
+    await run(teen, 'health.save_care_team', { contactId: other });
+    // A doctor's contact stays shared: made private, its name would still show in Health.
+    await refused(run(owner, 'contacts.update', { id: other, visibility: 'only_me' }), 409);
   });
 
   it('keeps every vaccine with its date', async () => {
