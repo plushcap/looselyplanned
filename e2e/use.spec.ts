@@ -407,3 +407,34 @@ test('a contact’s photo is cropped to the square chosen, by keyboard', async (
   expect(channels[0]!.mean).toBeGreaterThan(200);
   expect(channels[2]!.mean).toBeLessThan(50);
 });
+test('a doctor comes from Contacts, is archived and brought back, and shows on their contact', async ({ page }) => {
+  await page.goto('/wellness/doctors');
+  await act(page, 'contacts.create', { firstName: 'Priya', lastName: 'Nair', tags: ['medical'] });
+  await page.reload();
+  const main = page.getByRole('main');
+  await main.getByRole('button', { name: 'Add a doctor' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Who', { exact: true }).selectOption({ label: 'Priya Nair' });
+  await dialog.getByLabel('Role').selectOption({ label: 'Eye care' });
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const row = main.locator('.list > div', { hasText: 'Priya Nair' });
+  await expect(row).toContainText('Eye care');
+  await row.getByRole('button', { name: 'Archive Priya Nair' }).click();
+  await expect(
+    main.locator('section', { hasText: 'Priya Nair' }).getByRole('button', { name: 'Bring back Priya Nair' }),
+  ).toBeVisible();
+  await main.getByRole('button', { name: 'Bring back Priya Nair' }).click();
+  await expect(main.getByRole('button', { name: 'Archive Priya Nair' })).toBeVisible();
+  // A visit with them is picked from the person's doctors, and the contact shows whom they look after.
+  await page.goto('/wellness/visits');
+  await main.getByRole('button', { name: 'Plan a visit' }).click();
+  await dialog.getByLabel('With').selectOption({ label: 'Priya Nair (eye care)' });
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('link', { name: 'Priya Nair’s contact' })).toBeVisible();
+  await page.getByRole('link', { name: 'Priya Nair’s contact' }).click();
+  const part = page.getByRole('region', { name: 'Doctor to' });
+  await expect(part).toContainText('Alex');
+  await expect(part).toContainText('Eye care');
+  await expect(part.getByRole('link', { name: /Alex: Checkup/ })).toBeVisible();
+});

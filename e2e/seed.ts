@@ -322,11 +322,19 @@ export async function seed(page: Page, today: string) {
     body: 'Should the dose change now that LDL is under 90?',
     biomarkerId: ldl,
   });
-  // Visits: one done, with a draw and the answer to a question, one planned with a prep sheet, and a care team.
-  const doctor = (await act(page, 'health.save_provider', { name: 'Dr. Rowan Hale', kind: 'physician' })).id as string;
-  const dentist = (await act(page, 'health.save_provider', { name: 'Harbor Dental', kind: 'clinic' })).id as string;
-  await act(page, 'health.save_care_team', { providerId: doctor, role: 'primary_care', isPrimary: true });
-  await act(page, 'health.save_care_team', { providerId: dentist, role: 'dentist' });
+  // Visits: one done, with a draw and the answer to a question, one planned with a prep sheet, and doctors from
+  // Contacts, one of them archived.
+  const hale = await contact({ firstName: 'Rowan', lastName: 'Hale', tags: ['medical'] });
+  await act(page, 'contacts.add_method', { contactId: hale, kind: 'phone', value: '+1 555 0140' });
+  const harbor = await contact({ displayName: 'Harbor Dental', kind: 'organization', tags: ['medical'] });
+  const oldDoc = await contact({ firstName: 'Ines', lastName: 'Marsh', tags: ['medical'] });
+  await act(page, 'health.save_care_team', { contactId: hale, role: 'primary_care', isPrimary: true });
+  await act(page, 'health.save_care_team', { contactId: harbor, role: 'dentist' });
+  const marsh = (await act(page, 'health.save_care_team', { contactId: oldDoc, role: 'specialist' })).id as string;
+  await act(page, 'health.archive_care_team', { id: marsh });
+  const providers = (await act(page, 'health.list_providers', {})) as { id: string; contactId: string | null }[];
+  const doctor = providers.find((p) => p.contactId === hale)!.id,
+    dentist = providers.find((p) => p.contactId === harbor)!.id;
   const past = (
     await act(page, 'health.save_visit', {
       visitOn: on(-5),
