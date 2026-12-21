@@ -1138,6 +1138,7 @@ select.input {
 }
 .input.slim {
   width: auto;
+  max-width: 100%;
 }
 .input.n {
   width: 76px;

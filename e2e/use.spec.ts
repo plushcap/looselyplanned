@@ -449,7 +449,7 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByRole('button', { name: 'Move Cabins up' }).click();
   await page.goto('/purchases');
-  await page.getByRole('button', { name: 'Cabins' }).click();
+  await page.getByLabel('Category', { exact: true }).selectOption('Cabins');
   await expect(page.getByText('Nothing in Cabins yet')).toBeVisible();
   // A new purchase starts in the category being looked at, and a home isn't asked for a serial number.
   await page.getByRole('button', { name: 'Add purchase' }).click();
@@ -484,9 +484,6 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
   for (const bad of ['foo', '01a00000-0000-7000-8000-000000000001']) {
     await page.goto(`/purchases?category=${bad}`);
     await expect(page.getByRole('heading', { name: 'Cabins', level: 2 })).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Category' }).getByRole('button', { name: 'All' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(page.getByLabel('Category', { exact: true })).toHaveValue('');
   }
 });

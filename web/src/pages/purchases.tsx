@@ -485,34 +485,36 @@ export default function Purchases() {
         </dl>
       </div>
       <div className="stack sm">
-        <div className="scroll-x" role="group" aria-label="Category">
-          {[{ id: '', name: 'All' }, ...data.categories.map((c) => ({ id: c.id ?? 'none', name: c.name }))].map((c) => (
-            <button
-              type="button"
-              key={c.id}
-              className="filter"
-              aria-pressed={category === c.id}
-              onClick={() => setParams(c.id ? { category: c.id } : {}, { replace: true })}
-            >
-              {c.name}
-            </button>
-          ))}
-        </div>
         <SearchBox label="Search, serial numbers included" value={q} onChange={setQ} />
-        <div className="scroll-x" role="group" aria-label="Status">
-          {(
-            [
-              ['all', 'All'],
-              ['covered', 'Covered'],
-              ['ends_soon', 'Ends soon'],
-              ['ended', 'Ended'],
-              ['no_receipt', 'No receipt'],
-            ] as const
-          ).map(([v, t]) => (
-            <button type="button" key={v} className="filter" aria-pressed={status === v} onClick={() => setStatus(v)}>
-              {t}
-            </button>
-          ))}
+        <div className="row wrap" style={{ minWidth: 0 }}>
+          <select
+            className="input slim"
+            aria-label="Category"
+            value={category}
+            onChange={(e) => setParams(e.target.value ? { category: e.target.value } : {}, { replace: true })}
+          >
+            <option value="">All categories</option>
+            {data.categories.map((c) => (
+              <option key={c.id ?? 'none'} value={c.id ?? 'none'}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <div className="scroll-x" role="group" aria-label="Status">
+            {(
+              [
+                ['all', 'All'],
+                ['covered', 'Covered'],
+                ['ends_soon', 'Ends soon'],
+                ['ended', 'Ended'],
+                ['no_receipt', 'No receipt'],
+              ] as const
+            ).map(([v, t]) => (
+              <button type="button" key={v} className="filter" aria-pressed={status === v} onClick={() => setStatus(v)}>
+                {t}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
       {groups.map((c) => (
