@@ -243,7 +243,7 @@ const anyContacts = (ctx: Ctx) => {
 /** The household's lists (tags, households, relationship kinds) are kept by whoever may change shared contacts. */
 const keepsLists = (ctx: Ctx) => mayChange(ctx, { visibility: 'everyone' });
 const isPrivate = async (cid: string) => (await visible.contact(cid)).visibility === 'only_me';
-const changeable = async (ctx: Ctx, cid: string) => {
+export const changeable = async (ctx: Ctx, cid: string) => {
   const c = await visible.contact(cid);
   mayChange(ctx, c);
   return c;

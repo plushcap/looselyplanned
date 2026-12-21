@@ -9,7 +9,9 @@ import {
   activeCourses,
   conditionsOf,
   coursesOf,
+  filesOn,
   healthFiles,
+  withFileRecords,
   keys,
   latestResults,
   notes,
@@ -255,7 +257,7 @@ export const healthVisits = {
           .orderBy('notedOn')
           .orderBy('id')
           .execute(),
-        healthFiles().where('h.visitId', '=', v.id).execute(),
+        healthFiles().where(filesOn('visitId', v.id)).execute().then(withFileRecords),
         v.taskId
           ? db()
               .selectFrom('tasks')

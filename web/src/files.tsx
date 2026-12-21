@@ -1,3 +1,4 @@
+import type { Chip as ChipData } from '@lp/server/api';
 import {
   FileText,
   Folder,
@@ -5,6 +6,8 @@ import {
   FolderOpen,
   HeartPulse,
   Image,
+  Link2,
+  Link2Off,
   ReceiptText,
   Shield,
   Trash2,
@@ -15,7 +18,8 @@ import { useId, useState } from 'react';
 import { Link } from 'react-router';
 import { errorText, isAdult, uploadFile, useAct, useAction, useDo, useMe, type OwnerRef } from './lib/api.ts';
 import { fileSize, fileType, fullDate, moment } from './lib/format.ts';
-import { Confirm, FormDialog, Modal, SearchBox, Tile, fileHref, toast, useSettled } from './ui.tsx';
+import { LinkPicker } from './pages/tasks.tsx';
+import { Chip, Confirm, FormDialog, Modal, SearchBox, Tile, fileHref, toast, useSettled } from './ui.tsx';
 
 export const FILE_KINDS = [
   ['other', 'Something else'],
@@ -110,6 +114,11 @@ interface FileLine {
   visibility: string;
   createdAt: string;
   addedBy: string | null;
+  /** The other items it shows on. */
+  links: ChipData[];
+  /** On an item's page: shown there by a link, from the folder it lives in. */
+  linked?: boolean;
+  home?: { id: string; name: string } | null;
 }
 function MoveFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
   const go = useDo(),
@@ -144,38 +153,76 @@ function MoveFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
     </Modal>
   );
 }
-export function FileRow({ f, canEdit }: { f: FileLine; canEdit: boolean }) {
+export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; here?: OwnerRef }) {
   const go = useDo(),
     act = useAct(),
     adult = isAdult(useMe()),
-    [open, setOpen] = useState<'edit' | 'move' | 'delete' | null>(null);
+    [open, setOpen] = useState<'edit' | 'move' | 'link' | 'delete' | null>(null);
+  // Health files are linked to health records, on their Health page.
+  const linkable = canEdit && f.kind !== 'health';
+  const unlink = (from: OwnerRef) => void go('documents.unlink', { id: f.id, from }, 'Link removed');
   return (
     <div>
       <Tile icon={ICON[f.kind] ?? FileText} />
-      <a className="grow" href={fileHref(f.id)} target="_blank" rel="noreferrer">
-        <span className="title">{f.name}</span>
-        <span className="meta">
-          {[
-            fileType(f.mime),
-            fileSize(f.sizeBytes),
-            f.addedBy && `Added by ${f.addedBy}`,
-            moment(f.createdAt).split(',').slice(0, 2).join(','),
-            f.expiresOn && `Expires ${fullDate(f.expiresOn)}`,
-            f.kind === 'health' && 'Health record',
-            f.visibility === 'adults' ? 'Adults only' : f.visibility === 'only_me' ? 'Only you' : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </span>
-      </a>
+      <span className="grow stack sm">
+        <a href={fileHref(f.id)} target="_blank" rel="noreferrer">
+          <span className="title">{f.name}</span>
+          <span className="meta">
+            {[
+              fileType(f.mime),
+              fileSize(f.sizeBytes),
+              f.addedBy && `Added by ${f.addedBy}`,
+              moment(f.createdAt).split(',').slice(0, 2).join(','),
+              f.expiresOn && `Expires ${fullDate(f.expiresOn)}`,
+              f.kind === 'health' && 'Health record',
+              f.visibility === 'adults' ? 'Adults only' : f.visibility === 'only_me' ? 'Only you' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        </a>
+        {f.linked && f.home && (
+          <Link className="meta link" to={`/documents/${f.home.id}`}>
+            <FolderOpen aria-hidden />
+            Filed in {f.home.name}
+          </Link>
+        )}
+        {f.links.length > 0 && (
+          <span className="chips" aria-label={`${f.name} also shows on`}>
+            {f.links.map((l) => (
+              <Chip
+                key={l.type + l.id}
+                link={l}
+                {...(linkable ? { onRemove: () => unlink({ type: l.type, id: l.id }) } : {})}
+              />
+            ))}
+          </span>
+        )}
+      </span>
       {canEdit && (
         <>
           <button type="button" className="link" aria-label={`Edit ${f.name}`} onClick={() => setOpen('edit')}>
             Edit
           </button>
-          <button type="button" className="icon-btn" aria-label={`Delete ${f.name}`} onClick={() => setOpen('delete')}>
-            <Trash2 aria-hidden />
-          </button>
+          {f.linked && here ? (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Stop showing ${f.name} here`}
+              onClick={() => unlink(here)}
+            >
+              <Link2Off aria-hidden />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Delete ${f.name}`}
+              onClick={() => setOpen('delete')}
+            >
+              <Trash2 aria-hidden />
+            </button>
+          )}
         </>
       )}
       {open === 'edit' && (
@@ -205,10 +252,18 @@ export function FileRow({ f, canEdit }: { f: FileLine; canEdit: boolean }) {
                 ] as const)),
           ]}
           intro={
-            <button type="button" className="link" onClick={() => setOpen('move')}>
-              <FolderInput aria-hidden />
-              Move to another folder
-            </button>
+            <span className="row wrap">
+              <button type="button" className="link" onClick={() => setOpen('move')}>
+                <FolderInput aria-hidden />
+                Move to another folder
+              </button>
+              {linkable && (
+                <button type="button" className="link" onClick={() => setOpen('link')}>
+                  <Link2 aria-hidden />
+                  Show on another item
+                </button>
+              )}
+            </span>
           }
           onSubmit={(v) =>
             act('documents.update', f.kind === 'health' ? { id: f.id, name: v['name'] } : { id: f.id, ...v })
@@ -216,6 +271,13 @@ export function FileRow({ f, canEdit }: { f: FileLine; canEdit: boolean }) {
         />
       )}
       {open === 'move' && <MoveFile f={f} onClose={() => setOpen(null)} />}
+      {open === 'link' && (
+        <LinkPicker
+          types={['project', 'trip', 'purchase', 'contact', 'person']}
+          onClose={() => setOpen(null)}
+          onPick={(to) => go('documents.link', { id: f.id, to }, `${f.name} shows there too`)}
+        />
+      )}
       {open === 'delete' && (
         <Confirm
           title="Delete this file"
@@ -231,25 +293,29 @@ export function FileRow({ f, canEdit }: { f: FileLine; canEdit: boolean }) {
     </div>
   );
 }
-/** The files of one item, with the folder they live in. */
+/** The files of one item: those in its folder, and those linked to it from elsewhere. */
 export function ItemFiles({
   of,
   folder,
   root,
   hint,
   kinds,
+  showLinked = true,
 }: {
   of: OwnerRef;
   folder: { id: string; name: string } | null;
   root: string;
   hint: string;
   kinds?: boolean;
+  /** Off where the page lists what is linked itself, as a contact's Documents do. */
+  showLinked?: boolean;
 }) {
   const { access } = useMe(),
     can = access.documents === 'all' || access.documents === 'own',
-    { data } = useAction('documents.folder', folder ? { id: folder.id } : {}, !!folder && access.documents !== 'none'),
+    { data } = useAction('documents.of_item', { for: of }, access.documents !== 'none'),
     [kind, setKind] = useState('other');
   if (access.documents === 'none') return null;
+  const files = (data?.files ?? []).filter((f) => showLinked || !f.linked);
   return (
     <section className="card pad stack">
       <h2>Files</h2>
@@ -259,10 +325,10 @@ export function ItemFiles({
           Documents › {root} › {folder.name}
         </Link>
       )}
-      {data && folder && data.files.length > 0 && (
+      {files.length > 0 && (
         <div className="list flush" style={{ margin: '0 -16px' }}>
-          {data.files.map((f) => (
-            <FileRow key={f.id} f={f} canEdit={can} />
+          {files.map((f) => (
+            <FileRow key={f.id} f={f} canEdit={can} here={of} />
           ))}
         </div>
       )}

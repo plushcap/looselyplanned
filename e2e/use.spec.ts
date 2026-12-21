@@ -40,7 +40,9 @@ test('a task: add it, rank it by keyboard and by dragging, finish it and take th
 });
 test('a file goes into its project’s folder and opens again', async ({ page }) => {
   await page.goto('/projects');
+  const files = page.waitForResponse(/documents\.of_item/);
   await page.getByRole('link', { name: 'Finish the basement' }).click();
+  await files;
   await page.getByLabel('Choose files').setInputFiles({
     name: 'framing-quote.txt',
     mimeType: 'text/plain',
@@ -53,6 +55,29 @@ test('a file goes into its project’s folder and opens again', async ({ page })
   expect(answer.headers()['x-content-type-options']).toBe('nosniff');
   await page.getByRole('link', { name: /Documents › Projects/ }).click();
   await expect(page.getByRole('link', { name: /framing-quote/ })).toBeVisible();
+});
+test('a file shows on another item too, and stops when unlinked there', async ({ page }) => {
+  await page.goto('/projects');
+  const files = page.waitForResponse(/documents\.of_item/);
+  await page.getByRole('link', { name: 'Finish the basement' }).click();
+  await files;
+  await page.getByLabel('Choose files').setInputFiles({
+    name: 'tile-receipt.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Tile: 300 dollars'),
+  });
+  await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit tile-receipt.txt' }).click();
+  await page.getByRole('button', { name: 'Show on another item' }).click();
+  await page.getByRole('dialog', { name: 'Link to' }).getByLabel('Search by name').fill('Grandparents');
+  await page.getByRole('button', { name: /Grandparents in spring/ }).click();
+  await expect(page.getByLabel('tile-receipt.txt also shows on').getByText('Grandparents in spring')).toBeVisible();
+  await page.goto('/trips');
+  await page.getByRole('link', { name: 'Grandparents in spring' }).click();
+  await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Filed in .*Finish the basement Project/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Stop showing tile-receipt.txt here' }).click();
+  await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeHidden();
 });
 test('an ID number shows only when asked for', async ({ page }) => {
   await page.goto('/family');
@@ -338,7 +363,7 @@ test('a file dropped in a person’s Health folder is one of their health record
     .setInputFiles({ name: 'allergy-letter.txt', mimeType: 'text/plain', buffer: Buffer.from('Peanuts') });
   await expect(page.getByRole('link', { name: /allergy-letter/ })).toContainText('Health record');
   await page.getByRole('link', { name: 'Open in Health' }).click();
-  await expect(page.getByRole('link', { name: 'allergy-letter.txt' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'allergy-letter.txt', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Open the folder allergy-letter.txt is in' }).click();
   await expect(page.getByRole('heading', { name: 'Allergist', level: 1 })).toBeVisible();
 });

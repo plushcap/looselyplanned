@@ -374,6 +374,18 @@ export interface DateWishes {
   year: number;
 }
 
+export interface DocumentLinks {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  documentId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string | null;
+  projectId: string | null;
+  purchaseId: string | null;
+  tripId: string | null;
+}
+
 export interface Documents {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -535,6 +547,18 @@ export interface HealthDeviceConnections {
   visibility: Generated<ItemVisibility>;
 }
 
+export interface HealthDocumentLinks {
+  createdAt: Generated<Timestamp>;
+  healthDocumentId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  medicationCourseId: string | null;
+  memberId: string;
+  testId: string | null;
+  visionPrescriptionId: string | null;
+  visitId: string | null;
+}
+
 export interface HealthDocuments {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -544,17 +568,13 @@ export interface HealthDocuments {
   householdId: Generated<string>;
   id: Generated<string>;
   isPrimary: Generated<boolean>;
-  medicationCourseId: string | null;
   memberId: string;
   notes: Generated<string>;
   panelName: string | null;
   sourceDocument: string | null;
-  testId: string | null;
   title: string | null;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
-  visionPrescriptionId: string | null;
-  visitId: string | null;
 }
 
 export interface HealthLoinc {
@@ -1290,6 +1310,7 @@ export interface DB {
   contactTags: ContactTags;
   credentials: Credentials;
   dateWishes: DateWishes;
+  documentLinks: DocumentLinks;
   documents: Documents;
   filesToReseal: FilesToReseal;
   folders: Folders;
@@ -1299,6 +1320,7 @@ export interface DB {
   healthConditions: HealthConditions;
   healthDeletedImportKeys: HealthDeletedImportKeys;
   healthDeviceConnections: HealthDeviceConnections;
+  healthDocumentLinks: HealthDocumentLinks;
   healthDocuments: HealthDocuments;
   healthLoinc: HealthLoinc;
   healthMedicationCourses: HealthMedicationCourses;

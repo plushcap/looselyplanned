@@ -11,6 +11,7 @@ import {
   NOTE_TYPES,
   RX_TYPES,
   SOURCE_TYPES,
+  VISIT_KINDS,
   rangeText,
   type ResultStatus,
 } from '@lp/shared';
@@ -20,6 +21,7 @@ import {
   Eye,
   FileText,
   FlaskConical,
+  Link2,
   MessageCircleQuestion,
   NotebookPen,
   Pencil,
@@ -42,12 +44,14 @@ import {
   Empty,
   FormDialog,
   Loading,
+  Modal,
   PageHead,
   Problem,
   SearchBox,
   SectionHead,
   Segmented,
   Tile,
+  toast,
   type FieldSpec,
   type Tint,
   type Values,
@@ -1353,23 +1357,67 @@ function Notes({ memberId, can }: { memberId: string; can: boolean }) {
 // ── Documents ─────────────────────────────────────────────────────────────────────────
 
 type Doc = ActionOutput<'health.list_documents'>[number];
+type FileRecord = Doc['records'][number];
+const RECORD_KIND = { test: 'Draw', visit: 'Visit', course: 'Course', vision: 'Eye exam' } as const;
+/** What a record is called beside a file: its kind, its name and its day. */
+const recordName = (r: Omit<FileRecord, 'id'>) =>
+  [
+    RECORD_KIND[r.type],
+    r.label && (r.type === 'vision' ? `${r.label} eye` : r.type === 'visit' ? label(VISIT_KINDS, r.label) : r.label),
+    r.on && fullDate(r.on),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+const recordPath = (r: FileRecord, memberId: string) =>
+  healthPath(
+    r.type === 'test'
+      ? `draws/${r.id}`
+      : r.type === 'visit'
+        ? `visits/${r.id}`
+        : r.type === 'course'
+          ? 'medications'
+          : 'eyes',
+    memberId,
+  );
 export function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
-  const run = useDo();
+  const run = useDo(),
+    [linking, setLinking] = useState<Doc | null>(null);
   return (
     <div className="card list">
       {docs.map((d) => (
         <div key={d.id}>
           <Tile icon={FileText} />
-          <span className="grow">
-            <a className="title" href={healthFile(d.id)} target="_blank" rel="noreferrer">
-              {d.title ?? d.name}
-            </a>
-            <span className="meta">
-              {[label(HEALTH_DOCUMENT_TYPES, d.documentType), d.datedOn && fullDate(d.datedOn), fileSize(d.sizeBytes)]
-                .filter(Boolean)
-                .join(' · ')}
+          <span className="grow stack sm">
+            <span>
+              <a className="title" href={healthFile(d.id)} target="_blank" rel="noreferrer">
+                {d.title ?? d.name}
+              </a>
+              <span className="meta">
+                {[label(HEALTH_DOCUMENT_TYPES, d.documentType), d.datedOn && fullDate(d.datedOn), fileSize(d.sizeBytes)]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
             </span>
+            {d.records.length > 0 && (
+              <span className="chips" aria-label={`What ${d.title ?? d.name} is about`}>
+                {d.records.map((r) => (
+                  <Link key={r.type + r.id} className="chip" to={recordPath(r, d.memberId)}>
+                    {recordName(r)}
+                  </Link>
+                ))}
+              </span>
+            )}
           </span>
+          {can && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Choose what ${d.title ?? d.name} is about`}
+              onClick={() => setLinking(d)}
+            >
+              <Link2 aria-hidden />
+            </button>
+          )}
           {d.folderId && (
             <Link
               className="link"
@@ -1391,7 +1439,73 @@ export function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
           )}
         </div>
       ))}
+      {linking && <FileRecords doc={linking} onClose={() => setLinking(null)} />}
     </div>
+  );
+}
+/** Choose every record a file is about: any of its person's draws, visits, courses and eye exams. */
+function FileRecords({ doc, onClose }: { doc: Doc; onClose: () => void }) {
+  const act = useAct(),
+    { data, error } = useAction('health.list_file_records', { memberId: doc.memberId }),
+    key = (r: { type: string; id: string }) => `${r.type}:${r.id}`,
+    [chosen, setChosen] = useState(() => new Set(doc.records.map(key))),
+    [problem, setProblem] = useState<unknown>(null),
+    [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await act('health.update_document', {
+        id: doc.id,
+        // A record past the end of the list it can choose from stays as it is.
+        records: [...new Map([...doc.records, ...(data ?? [])].map((r) => [key(r), r])).values()]
+          .filter((r) => chosen.has(key(r)))
+          .map(({ type, id }) => ({ type, id })),
+      });
+      toast('Saved');
+      onClose();
+    } catch (e) {
+      setProblem(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal narrow title={`What ${doc.title ?? doc.name} is about`} onClose={onClose}>
+      <p className="muted">A file on any private record is private too.</p>
+      {error && <Problem error={error} />}
+      {!data ? (
+        <Loading />
+      ) : data.length ? (
+        <div className="card list">
+          {data.map((r) => (
+            <label key={key(r)}>
+              <input
+                type="checkbox"
+                checked={chosen.has(key(r))}
+                onChange={(e) =>
+                  setChosen((c) => {
+                    const next = new Set(c);
+                    if (e.target.checked) next.add(key(r));
+                    else next.delete(key(r));
+                    return next;
+                  })
+                }
+              />
+              <span className="grow">{recordName(r)}</span>
+            </label>
+          ))}
+        </div>
+      ) : (
+        <p className="muted">There are no draws, visits, courses or eye exams to choose yet.</p>
+      )}
+      {problem !== null && <Problem error={problem} />}
+      <div className="dlg-foot">
+        <button type="button" className="btn primary" disabled={busy || !data} onClick={() => void save()}>
+          {busy ? 'One moment…' : 'Save'}
+        </button>
+      </div>
+    </Modal>
   );
 }
 export function UploadForm({

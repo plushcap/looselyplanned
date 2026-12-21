@@ -1579,7 +1579,13 @@ function ContactPanel({ id }: { id: string }) {
           </div>
         </section>
       )}
-      <ItemFiles of={{ type: 'contact', id }} folder={c.folder} root="Contacts" hint="Drop files about this contact" />
+      <ItemFiles
+        of={{ type: 'contact', id }}
+        folder={c.folder}
+        root="Contacts"
+        hint="Drop files about this contact"
+        showLinked={false}
+      />
       {can && (
         <div className="row wrap between">
           <button type="button" className="link" onClick={() => setOpen('merge')}>
