@@ -61,8 +61,8 @@ const addsContacts = (ctx: Ctx) =>
   ctx.access.shared_contacts === 'all' &&
   (!ctx.agent || (ctx.role !== 'teen' && ctx.agent.scopes.includes('shared_contacts:write')));
 /**
- * The place of this name: one Health has, else the shared contact, else a new shared contact. Someone who can't add
- * contacts adds the place to Health alone.
+ * The place of this name: one Health has, else the shared contact, else a new shared contact, for those who may
+ * add one.
  */
 async function placeNamed(ctx: Ctx, organization: string): Promise<string> {
   const had = await db()
@@ -86,21 +86,15 @@ async function placeNamed(ctx: Ctx, organization: string): Promise<string> {
     .orderBy('createdAt')
     .executeTakeFirst();
   if (contact) return providerForContact(contact.id);
-  if (addsContacts(ctx)) {
-    const medical = await db().selectFrom('contactTags').select('key').where('key', '=', 'medical').execute();
-    const added = await insertContact({
-      kind: 'organization',
-      displayName: organization,
-      tags: medical.map((t) => t.key),
-    });
-    return providerForContact(added.id);
-  }
-  const made = await db()
-    .insertInto('healthProviders')
-    .values({ key: await freeKey('healthProviders', organization), name: organization, kind: 'clinic' })
-    .returning('id')
-    .executeTakeFirstOrThrow();
-  return made.id;
+  if (!addsContacts(ctx))
+    throw forbidden('That place isn’t in shared Contacts yet. Choose one that is, or ask someone who can add it.');
+  const medical = await db().selectFrom('contactTags').select('key').where('key', '=', 'medical').execute();
+  const added = await insertContact({
+    kind: 'organization',
+    displayName: organization,
+    tags: medical.map((t) => t.key),
+  });
+  return providerForContact(added.id);
 }
 
 export const healthVaccines = {

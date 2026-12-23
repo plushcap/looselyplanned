@@ -75,9 +75,8 @@ describe('a vaccine', () => {
       tags: ['medical'],
     });
     const agent = await agentFor(owner, ['health:write']);
-    await run(agent, 'health.save_vaccine', { ...flu, organization: 'Pop-up Clinic' });
-    const after = await run(owner, 'contacts.list', { view: 'shared' });
-    expect(after.contacts.map((c: any) => c.displayName)).not.toContain('Pop-up Clinic');
+    await refused(run(agent, 'health.save_vaccine', { ...flu, organization: 'Pop-up Clinic' }));
+    await run(agent, 'health.save_vaccine', { ...flu, organization: 'Harbor Clinic' });
   });
 
   it('needs all three, a day that has come, and a vaccine to change', async () => {
