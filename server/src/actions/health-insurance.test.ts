@@ -105,6 +105,21 @@ describe('the photos of a card', () => {
     await refused(opens(owner, second), 404);
   });
 
+  it('never outlive a card deleted, or changed, as they are added', async () => {
+    for (let n = 0; n < 8; n++) {
+      const id = await add(owner);
+      const first = await snap(owner, id);
+      const [gone, added] = await Promise.allSettled([
+        run(owner, 'health.delete_insurance', { id }),
+        snap(owner, id),
+        run(owner, 'health.delete_document', { id: first }),
+      ]);
+      expect(gone.status).toBe('fulfilled');
+      if (added.status === 'fulfilled') await refused(opens(owner, added.value), 404);
+      else expect(added.reason).toMatchObject({ status: 404 });
+    }
+  });
+
   it('are pictures, added by someone who may change the card', async () => {
     const id = await add(owner);
     await refused(

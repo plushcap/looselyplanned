@@ -15,7 +15,6 @@ import {
   ownRecord,
   person,
   personOf,
-  recordOf,
   saveRecord,
   shares,
   softDelete,
@@ -76,6 +75,22 @@ const photosOf = (cardId: string) =>
     .where('id', '=', cardId)
     .executeTakeFirstOrThrow();
 
+/**
+ * A card, held until this is done, so a photo added as another is, or as the card is deleted, never outlives its place
+ * on the card. Only whoever may change the card can hold it.
+ */
+async function lockCard(cardId: string) {
+  const card = await db()
+    .selectFrom('healthInsurance')
+    .select(['memberId', 'visibility', 'frontDocumentId', 'backDocumentId'])
+    .where('id', '=', cardId)
+    .where('deletedAt', 'is', null)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!card) throw notFound('insurance card');
+  return card;
+}
+
 /** Add or replace the photo of one side of a card. It is a health file, seen by whoever sees the card. */
 export async function setCardPhoto(
   ctx: Ctx,
@@ -88,15 +103,7 @@ export async function setCardPhoto(
   // The page shows it as a picture, so it has to be one every browser can show.
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(sniff(plain)))
     throw invalid('Choose a photo of the card: JPEG, PNG or WebP.');
-  // Locked, so two photos of one side at once leave one of them. Only whoever may change the card can lock it.
-  const card = await db()
-    .selectFrom('healthInsurance')
-    .select(['memberId', 'visibility', 'frontDocumentId', 'backDocumentId'])
-    .where('id', '=', cardId)
-    .where('deletedAt', 'is', null)
-    .forUpdate()
-    .executeTakeFirst();
-  if (!card) throw notFound('insurance card');
+  const card = await lockCard(cardId);
   const old = card[PHOTO[side]];
   if (old) await softDelete('healthDocuments', old);
   const made = await insertHealthFile(
@@ -199,8 +206,8 @@ export const healthInsurance = {
     input: byId,
     ownOnly: ownRecord('healthInsurance'),
     run: async (_ctx, i) => {
-      await recordOf('healthInsurance', i.id);
-      for (const photo of Object.values(await photosOf(i.id))) if (photo) await softDelete('healthDocuments', photo);
+      const { frontDocumentId, backDocumentId } = await lockCard(i.id);
+      for (const photo of [frontDocumentId, backDocumentId]) if (photo) await softDelete('healthDocuments', photo);
       await softDelete('healthInsurance', i.id);
     },
   }),

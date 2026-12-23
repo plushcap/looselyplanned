@@ -507,6 +507,8 @@ function Person({ id }: { id: string }) {
     all = me.access.family === 'all',
     can = all || (me.access.family === 'own' && id === me.member.id);
   if (!p || p.id !== id) return error ? <Problem error={error} /> : <Loading />;
+  // With only their own health, it is theirs and that of whoever gave them access.
+  const ownHealth = me.access.health === 'own' && (id === me.member.id || p.healthAccess.includes(me.member.id));
   const ids = p.ids as Id[],
     passports = ids.filter((i) => i.type === 'passport'),
     age = p.birthDate
@@ -576,11 +578,8 @@ function Person({ id }: { id: string }) {
           <p className="muted">No IDs yet.</p>
         )}
       </section>
-      {me.access.health !== 'none' && (
-        <Insurance
-          memberId={id}
-          can={me.access.health === 'all' || (me.access.health === 'own' && id === me.member.id)}
-        />
+      {(me.access.health === 'all' || me.access.health === 'view' || ownHealth) && (
+        <Insurance memberId={id} can={me.access.health === 'all' || ownHealth} />
       )}
       <HealthAccess p={p} />
       <LinkedTasks

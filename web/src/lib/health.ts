@@ -15,12 +15,13 @@ export function contactLine(line: string): { name: string; value: string; href: 
   const at = line.search(/:(?!\/\/)/),
     name = at < 0 ? '' : line.slice(0, at).trim(),
     value = (at < 0 ? line : line.slice(at + 1)).trim();
-  // "800-555-BLUE (2583)" is dialed by its capitals' keys, without the digits that spell them out again.
-  const dial = value
-    .replace(/\s*\(\d+\)$/, '')
-    .replace(/[A-Z]/g, (c) => '22233344455566677778889999'[c.charCodeAt(0) - 65]!)
-    .replace(/[\s().-]/g, '');
-  const phone = /^[+(]?\d/.test(value) && /^\+?\d{3,15}$/.test(dial),
+  // "800-555-CARE (2273) ext. 5" is dialed by its capitals' keys, without the digits that spell them again or the
+  // extension. Only what has a phone number's length is one: hours, dates and addresses aren't.
+  const number = value.replace(/\s*(?:ext\.?|x)\s*\d+$/i, '').replace(/\s*\(\d+\)$/, ''),
+    dial = number
+      .replace(/[A-Z]/g, (c) => '22233344455566677778889999'[c.charCodeAt(0) - 65]!)
+      .replace(/[\s().-]/g, '');
+  const phone = /^[+(]?\d/.test(number) && !/\s[A-Z]/.test(number) && /^(?:[2-9]11|1?\d{10}|\+\d{8,15})$/.test(dial),
     site = /^(?:https?:\/\/)?((?:[a-z\d-]+\.)+[a-z]{2,}(?:\/\S*)?)$/i.exec(value);
   return { name, value, href: phone ? `tel:${dial}` : site ? `https://${site[1]}` : null };
 }

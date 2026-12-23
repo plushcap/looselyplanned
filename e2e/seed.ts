@@ -393,7 +393,7 @@ export async function seed(page: Page, today: string) {
     groupName: 'Acme Robotics',
     planName: 'Gold Plan',
     network: 'Example PPO',
-    memberName: 'JOSIE EXAMPLE',
+    memberName: 'ALEX EXAMPLE',
     memberPrefix: 'XYZ',
     memberNumber: '000111222',
     memberSuffix: '01',

@@ -153,6 +153,14 @@ export function checkPrivate(ctx: Ctx, memberId: string, vis: Visibility | undef
 }
 export async function softDelete(t: Record_, rid: string): Promise<void> {
   await recordOf(t, rid);
+  // An insurance card is held before its photo, in the order adding one takes them, so the two never wait on each other.
+  if (t === 'healthDocuments')
+    await db()
+      .selectFrom('healthInsurance')
+      .select('id')
+      .where((eb) => eb.or([eb('frontDocumentId', '=', rid), eb('backDocumentId', '=', rid)]))
+      .forUpdate()
+      .execute();
   // The policies leave out, without a word, a record the caller sees but may not change.
   const done = await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
   if (!done.numAffectedRows) throw notFound('record');
