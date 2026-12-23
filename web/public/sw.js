@@ -31,12 +31,26 @@ self.addEventListener('fetch', (event) => {
     })));
   }
 });
+// The message is a declarative one (server/src/services/push.ts): Safari shows it without asking here.
 self.addEventListener('push', (event) => {
-  const { title, link } = event.data.json();
-  event.waitUntil(self.registration.showNotification(title, { icon: '/icon-192.png', data: { link } }));
+  const { app_badge: unread, notification: n } = event.data.json();
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(n.title, { body: n.body, tag: n.tag, icon: '/icon-192.png', badge: '/badge-96.png', data: { link: n.navigate } }),
+    self.navigator.setAppBadge?.(Number(unread)).catch(() => undefined),
+  ]));
 });
+// In the window that is already open when there is one, else a new one.
+async function open(link) {
+  const window = (await self.clients.matchAll({ type: 'window' }))[0];
+  try {
+    if (window) return await (await window.focus()).navigate(link);
+  } catch {
+    // It has gone, or won't come to the front.
+  }
+  return self.clients.openWindow(link);
+}
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const link = new URL(event.notification.data?.link || '/', location.origin);
-  if (link.origin === location.origin) event.waitUntil(self.clients.openWindow(link.href));
+  if (link.origin === location.origin) event.waitUntil(open(link.href));
 });

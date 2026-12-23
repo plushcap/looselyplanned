@@ -1,5 +1,6 @@
 import { dehydrate, hydrate, type DehydratedState } from '@tanstack/react-query';
-import { call, queryClient, send, type SignedIn, type SignedOut } from './api.ts';
+import { queryClient, send, type SignedIn, type SignedOut } from './api.ts';
+import { badge, turnOffPush } from './device.ts';
 
 /**
  * The lists and items last looked at, kept in this browser so they can be read without a
@@ -161,15 +162,9 @@ export async function openSaved(): Promise<SignedIn | null> {
 
 /** Sign out, and leave nothing of this person on the device: no notices, nothing kept. Throws when it couldn't. */
 export async function signOut(): Promise<void> {
-  const subscription =
-    'serviceWorker' in navigator && 'PushManager' in window
-      ? await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription()
-      : null;
-  if (subscription) {
-    await call('notifications.unsubscribe', { endpoint: subscription.endpoint });
-    await subscription.unsubscribe();
-  }
+  await turnOffPush();
   await send('POST', '/sign-out', { body: {} });
+  badge(0);
   clearTimeout(timer);
   await forget();
   queryClient.clear();

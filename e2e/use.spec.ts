@@ -602,3 +602,81 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
     await expect(page.getByLabel('Category', { exact: true })).toHaveValue('');
   }
 });
+test('a phone is shown how to install the app', async ({ browser }) => {
+  const agents = {
+    'Tap Share':
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/26.0 Safari/604.1',
+    'Tap the ⋮ menu': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/150.0.0.0 Mobile Safari/537.36',
+  };
+  for (const [step, userAgent] of Object.entries(agents)) {
+    const context = await browser.newContext({
+        userAgent,
+        storageState: 'e2e/results/state.json',
+        viewport: { width: 390, height: 844 },
+      }),
+      page = await context.newPage();
+    await page.goto('/');
+    await page.getByRole('button', { name: 'More' }).click();
+    await page.getByRole('link', { name: 'Install the app' }).click();
+    await expect(page.getByRole('listitem').filter({ hasText: step })).toBeVisible();
+    // An iPhone has none until the app is on its Home Screen, so there is nothing to switch.
+    await expect(page.getByRole('switch', { name: 'Notifications' })).toHaveCount(step === 'Tap Share' ? 0 : 1);
+    await context.close();
+  }
+});
+test('a browser that offers to install the app gets a button for it', async ({ page }) => {
+  await page.goto('/settings/notifications');
+  await expect(page.getByRole('heading', { name: 'This device' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Install' })).toHaveCount(0);
+  await page.evaluate(() => {
+    const offer = Object.assign(new Event('beforeinstallprompt'), {
+      prompt: () => {
+        document.title = 'asked';
+        return Promise.resolve({ outcome: 'accepted' });
+      },
+    });
+    dispatchEvent(offer);
+  });
+  await page.getByRole('button', { name: 'Install' }).click();
+  await expect(page).toHaveTitle('asked');
+  await expect(page.getByRole('button', { name: 'Install' })).toHaveCount(0);
+});
+test('a push shows as a notification, and opening one marks it read', async ({ page, context }) => {
+  await context.grantPermissions(['notifications']);
+  await page.goto('/');
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  const cdp = await context.newCDPSession(page),
+    registration = new Promise<string>((done) => {
+      cdp.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
+        if (registrations[0]) done(registrations[0].registrationId);
+      });
+    });
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.deliverPushMessage', {
+    origin: 'http://localhost:8090',
+    registrationId: await registration,
+    data: JSON.stringify({
+      web_push: 8030,
+      app_badge: '3',
+      notification: {
+        title: 'Gran’s birthday',
+        body: 'It is in 7 days',
+        navigate: 'http://localhost:8090/tasks',
+        tag: 'x',
+      },
+    }),
+  });
+  const shown = () =>
+    page.evaluate(async () => {
+      const all = await (await navigator.serviceWorker.ready).getNotifications();
+      return all.map((n) => ({ title: n.title, body: n.body, link: (n.data as { link: string }).link }));
+    });
+  await expect
+    .poll(shown)
+    .toEqual([{ title: 'Gran’s birthday', body: 'It is in 7 days', link: 'http://localhost:8090/tasks' }]);
+  const read = page.waitForRequest(/notifications\.mark_read/),
+    id = '0190f5a0-0000-7000-8000-000000000001';
+  await page.goto(`/tasks?category=x&notice=${id}`);
+  expect((await read).postDataJSON()).toEqual({ ids: [id] });
+  await expect(page).toHaveURL(/\/tasks\?category=x$/);
+});

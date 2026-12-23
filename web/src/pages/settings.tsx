@@ -46,6 +46,7 @@ import {
   type FieldSpec,
 } from '../ui.tsx';
 import Backups from './backups.tsx';
+import { ThisDevice } from './device.tsx';
 import EmailSettings, { useEmailStatus } from './email.tsx';
 import PurchaseCategories from './purchase-categories.tsx';
 import WhoopSettings from './whoop-settings.tsx';
@@ -955,18 +956,6 @@ function Categories({ s }: { s: Settings }) {
 }
 
 // ── Notifications ────────────────────────────────────────────────────────────────────
-async function subscribe(): Promise<void> {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window))
-    throw new Error('This browser can’t get notifications. On an iPhone, add the app to your Home Screen first.');
-  if ((await Notification.requestPermission()) !== 'granted')
-    throw new Error('Notifications are blocked for this site in your browser’s settings.');
-  const { key } = await send<{ key: string }>('GET', '/push-key'),
-    registration = await navigator.serviceWorker.ready;
-  const { endpoint, keys } = (
-    await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
-  ).toJSON();
-  await send('POST', '/actions/notifications.subscribe', { body: { subscription: { endpoint, keys } } });
-}
 function Notices() {
   const { data, error } = useAction('notifications.list', { limit: 50 }),
     go = useDo(),
@@ -975,28 +964,14 @@ function Notices() {
   return (
     <>
       <Approvals />
+      <ThisDevice />
       <section className="stack">
         <SectionHead title="Notifications" sub={data.unread ? `${data.unread} unread` : 'All read'}>
-          <div className="row wrap">
-            <button
-              type="button"
-              className="btn"
-              onClick={() =>
-                void subscribe().then(
-                  () => toast('This device gets notifications now'),
-                  (e: unknown) => toast(errorText(e), { bad: true }),
-                )
-              }
-            >
-              <Bell aria-hidden />
-              Turn on for this device
+          {data.unread > 0 && (
+            <button type="button" className="link" onClick={() => void go('notifications.mark_read', {})}>
+              Mark all read
             </button>
-            {data.unread > 0 && (
-              <button type="button" className="link" onClick={() => void go('notifications.mark_read', {})}>
-                Mark all read
-              </button>
-            )}
-          </div>
+          )}
         </SectionHead>
         <div className="card">
           {data.notifications.length ? (

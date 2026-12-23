@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { ACCESS_LEVELS, AREAS, AREA_NAMES, PRIORITIES, ROLES, type Area, type HouseholdSettings } from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
@@ -11,6 +11,7 @@ import { endAccess, recentlyReauthenticated } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
+import { hashEndpoint } from '../services/push.ts';
 import { ensureFolder } from '../services/folders.ts';
 import { audit } from '../services/audit.ts';
 import { rankAfter } from '../services/rank.ts';
@@ -281,7 +282,7 @@ export const settings = {
       }),
     }),
     run: async (_ctx, i) => {
-      const endpointHash = createHash('sha256').update(i.subscription.endpoint).digest('base64url'),
+      const endpointHash = hashEndpoint(i.subscription.endpoint),
         sid = randomUUID();
       // One person per device: whoever turned it on last. The earlier row may be someone else's.
       await elevate('system', () =>
@@ -297,6 +298,20 @@ export const settings = {
         .execute();
     },
   }),
+  'notifications.subscribed': action({
+    summary: 'Whether this device gets your notifications',
+    area: null,
+    effect: 'read',
+    mcp: 'app_only',
+    input: z.strictObject({ endpoint: z.string().max(2000) }),
+    run: async (_ctx, i) => ({
+      on: !!(await db()
+        .selectFrom('pushSubscriptions')
+        .select('id')
+        .where('endpointHash', '=', hashEndpoint(i.endpoint))
+        .executeTakeFirst()),
+    }),
+  }),
   'notifications.unsubscribe': action({
     summary: 'Stop notifications on this device',
     area: null,
@@ -304,10 +319,7 @@ export const settings = {
     mcp: 'app_only',
     input: z.strictObject({ endpoint: z.string().max(2000) }),
     run: async (_ctx, i) => {
-      await db()
-        .deleteFrom('pushSubscriptions')
-        .where('endpointHash', '=', createHash('sha256').update(i.endpoint).digest('base64url'))
-        .execute();
+      await db().deleteFrom('pushSubscriptions').where('endpointHash', '=', hashEndpoint(i.endpoint)).execute();
     },
   }),
   'account.set_theme': action({
