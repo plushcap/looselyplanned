@@ -50,6 +50,8 @@ once, kept only as a keyed hash, and ends after 30, 90 or 365 days, or when it i
 changes or they leave. Anyone who can see a connection can narrow it at once; only its own person can widen it, after
 confirming it is them, and the client follows either change on its next call. A token is never a refresh token. An agent never
 sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.
+The member number and photos of an insurance card are kept from agents the same way. A person who may see the card sees
+both without signing in again, unlike an ID's number, because a card is there to be shown at a front desk.
 An agent reaches only its own person's
 health, and that of people who gave its person access on their page in Family, never more of it than its person sees.
 Nobody has that access at first. Each person gives it for themselves, and an adult also for a Teen or a Kid, after

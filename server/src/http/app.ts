@@ -10,6 +10,7 @@ import { z } from 'zod';
 import * as auth from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
 import { addDocument, readDocument } from '../actions/library.ts';
+import { setCardPhoto } from '../actions/health-insurance.ts';
 import { addHealthDocument, healthDocumentInput, readHealthDocument, type FileRecord } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
@@ -611,6 +612,17 @@ export function createApp(): express.Express {
       return member(r, (ctx) =>
         addHealthDocument(ctx, { ...meta, records, ...(isPrimary ? { isPrimary: isPrimary === 'true' } : {}) }, bytes),
       );
+    }),
+  );
+  // One side of an insurance card, as a photo.
+  api.post(
+    '/insurance-cards/:id/:side',
+    rawUpload,
+    ok((r) => {
+      const p = parse(z.strictObject({ id: z.uuid(), side: z.enum(['front', 'back']) }), r.params),
+        q = parse(z.strictObject({ name: name(200) }), r.query),
+        bytes = bodyBytes(r);
+      return member(r, (ctx) => setCardPhoto(ctx, p.id, p.side, q.name, bytes));
     }),
   );
   api.get('/health-files/:id', async (req, res) =>

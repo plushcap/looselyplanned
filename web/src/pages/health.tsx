@@ -35,6 +35,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
 import { Daily } from './health-daily.tsx';
 import { Vaccines } from './health-vaccines.tsx';
+import { Insurance } from './insurance.tsx';
 import { CareTeam, Doctors, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
@@ -1562,6 +1563,7 @@ function Documents({ memberId, can }: { memberId: string; can: boolean }) {
     [open, setOpen] = useState(false);
   return (
     <div className="stack lg">
+      <Insurance memberId={memberId} can={can} />
       <SectionHead
         title="Documents"
         sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder, and shows by Health’s rules"

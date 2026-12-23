@@ -553,6 +553,39 @@ test('a vaccine is recorded with what, where and when, then corrected and delete
   await dialog.getByRole('button', { name: 'Delete' }).click();
   await expect(row).toHaveCount(0);
 });
+test('an insurance card is added in Family with its photos, and shows in Health', async ({ page }) => {
+  await page.goto('/family');
+  const photo = { name: 'IMG_0001.png', mimeType: 'image/png', buffer: await page.screenshot() };
+  await page.getByRole('button', { name: 'Add insurance card' }).click();
+  const form = page.getByRole('dialog');
+  await form.getByLabel('Insurance company').fill('Sample Dental');
+  await form.getByLabel('Covers').selectOption('Dental');
+  await form.getByLabel('Member number').fill('DENTAL-0077');
+  await form.getByLabel('Primary care').fill('12.50');
+  await form.getByLabel('Phone numbers and websites').fill('Claims: 800-555-0199');
+  await form.getByLabel('Front of the card').setInputFiles(photo);
+  await form.getByLabel('Back of the card').setInputFiles(photo);
+  await form.getByRole('button', { name: 'Add card' }).click();
+  await expect(form).toBeHidden();
+  const card = page.getByRole('article', { name: 'Sample Dental card' });
+  await expect(card.getByText('DENTAL-0077')).toBeVisible();
+  await page.goto('/wellness/documents');
+  await expect(card.getByText('$12.50')).toBeVisible();
+  await expect(card.getByRole('link', { name: '800-555-0199' })).toHaveAttribute('href', 'tel:8005550199');
+  for (const side of ['Front', 'Back']) {
+    const picture = card.getByRole('img', { name: `${side} of the Sample Dental card` });
+    await expect.poll(() => picture.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0);
+  }
+  await card.getByRole('button', { name: 'Edit the Sample Dental card' }).click();
+  await expect(form.getByLabel('Member number')).toHaveValue('DENTAL-0077');
+  await form.getByLabel('Remove the back photo').check();
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(form).toBeHidden();
+  await expect(card.getByRole('img')).toHaveCount(1);
+  await card.getByRole('button', { name: 'Delete the Sample Dental card' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(card).toBeHidden();
+});
 test('the Owner keeps the purchase categories, and a home is kept with its papers', async ({ page }) => {
   await page.goto('/purchases');
   await expect(page.getByRole('heading', { name: 'Homes', level: 2 })).toBeVisible();

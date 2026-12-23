@@ -1,0 +1,167 @@
+import sharp from 'sharp';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { registry } from './registry.ts';
+import { setCardPhoto } from './health-insurance.ts';
+import { readHealthDocument } from './health.ts';
+import { readDocument } from './library.ts';
+import { runAction } from '../core/action.ts';
+import type { Ctx } from '../core/context.ts';
+import { ownerClient } from '../db/migrate.ts';
+import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
+
+// Everything on this card is made up.
+const CARD = {
+  insurer: 'Example Mutual',
+  groupName: 'Acme Robotics',
+  planName: 'Gold Plan',
+  network: 'Example PPO',
+  memberName: 'ASH EXAMPLE',
+  memberPrefix: 'XYZ',
+  memberNumber: 'MEMBERNUM-0042',
+  memberSuffix: '01',
+  groupNumber: '1234567',
+  planCode: '999',
+  rxGroup: 'ACMERX',
+  rxBin: '000001',
+  rxPcn: 'Z9',
+  primaryCareCents: 2500,
+  preventiveCents: 0,
+  deductibleFamilyOutCents: 300_000,
+  contactLines: 'Customer service: 800-555-0100',
+  printedOn: '2026-01-02',
+};
+let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, photo: Buffer;
+const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
+const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
+const add = async (who: Ctx, input: object = {}) =>
+  (await run(who, 'health.save_insurance', { ...CARD, ...input })).id as string;
+const snap = async (who: Ctx, id: string, side: 'front' | 'back' = 'front') =>
+  (await as(who, () => setCardPhoto(who, id, side, `Insurance card ${side}.png`, photo))).id;
+const cardOf = async (who: Ctx, id: string, memberId?: string) =>
+  (await run(who, 'health.list_insurance', memberId ? { memberId } : {})).find((c: any) => c.id === id);
+const opens = (who: Ctx, did: string) => as(who, () => readHealthDocument(who, did));
+
+beforeAll(async () => {
+  ({ owner } = await freshHousehold());
+  [adult, teen, kid] = [
+    await addMember(owner, 'Ash', 'adult'),
+    await addMember(owner, 'Tee', 'teen'),
+    await addMember(owner, 'Kit', 'kid'),
+  ];
+  photo = await sharp({ create: { width: 8, height: 5, channels: 3, background: 'navy' } })
+    .png()
+    .toBuffer();
+});
+
+describe('an insurance card', () => {
+  it('keeps what is printed on it, and changes only the fields sent', async () => {
+    const id = await add(owner, { memberId: kid.memberId });
+    expect(await cardOf(adult, id, kid.memberId)).toMatchObject({ ...CARD, kind: 'medical', hasMemberNumber: true });
+    await run(adult, 'health.save_insurance', { id, planName: 'Silver Plan' });
+    expect(await cardOf(owner, id, kid.memberId)).toMatchObject({ ...CARD, planName: 'Silver Plan' });
+    await run(owner, 'health.save_insurance', { id, memberNumber: '' });
+    expect(await cardOf(owner, id, kid.memberId)).toMatchObject({ memberNumber: null, hasMemberNumber: false });
+    await refused(run(owner, 'health.save_insurance', { planName: 'No insurer' }), 400);
+  });
+
+  it('is stored with its member number sealed', async () => {
+    await add(owner);
+    const c = ownerClient();
+    await c.connect();
+    const { rows } = await c.query<{ row: string }>('select to_jsonb(h)::text as row from health_insurance h');
+    await c.end();
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.map((r) => r.row).join('')).not.toContain('MEMBERNUM');
+  });
+
+  it('shows to the person and the adults, by Health’s rules', async () => {
+    const mine = await add(teen),
+      hers = await add(owner);
+    expect(await cardOf(adult, mine, teen.memberId)).toBeTruthy();
+    expect(await cardOf(teen, mine)).toBeTruthy();
+    await refused(run(teen, 'health.list_insurance', { memberId: owner.memberId }));
+    await refused(run(teen, 'health.save_insurance', { id: hers, planName: 'x' }), 404);
+    await refused(run(kid, 'health.list_insurance'));
+    await refused(run(owner, 'health.save_insurance', { ...CARD, memberId: teen.memberId, visibility: 'only_me' }));
+  });
+});
+
+describe('the photos of a card', () => {
+  it('replace each other, one for each side, and stay out of the other documents', async () => {
+    const id = await add(owner),
+      first = await snap(owner, id),
+      back = await snap(owner, id, 'back'),
+      second = await snap(owner, id);
+    expect(await cardOf(owner, id)).toMatchObject({ frontDocumentId: second, backDocumentId: back });
+    await refused(opens(owner, first), 404);
+    expect((await opens(adult, second)).mime).toBe('image/png');
+    const listed = (await run(owner, 'health.list_documents')).map((d: any) => d.id);
+    expect(listed).not.toContain(second);
+    expect(listed).not.toContain(back);
+    await run(owner, 'health.delete_document', { id: back });
+    expect(await cardOf(owner, id)).toMatchObject({ frontDocumentId: second, backDocumentId: null });
+    await run(owner, 'health.delete_insurance', { id });
+    expect(await cardOf(owner, id)).toBeUndefined();
+    await refused(opens(owner, second), 404);
+  });
+
+  it('are pictures, added by someone who may change the card', async () => {
+    const id = await add(owner);
+    await refused(
+      as(owner, () => setCardPhoto(owner, id, 'front', 'card.pdf', Buffer.from('%PDF-1.7 x'))),
+      400,
+    );
+    await refused(snap(teen, id), 404);
+    await refused(snap(kid, id));
+  });
+
+  it('show to exactly who sees the card', async () => {
+    const id = await add(teen),
+      front = await snap(teen, id);
+    await opens(adult, front);
+    await run(teen, 'health.save_insurance', { id, visibility: 'only_me' });
+    await refused(opens(adult, front), 404);
+    await opens(teen, front);
+    await run(teen, 'health.save_insurance', { id, visibility: 'person_and_adults' });
+    await opens(adult, front);
+    for (const change of [{ visibility: 'everyone' }, { documentType: 'other' }, { records: [] }])
+      await refused(run(teen, 'health.update_document', { id: front, ...change }), 400);
+  });
+});
+
+describe('an agent', () => {
+  it('reads the plan, never the member number or a photo, and never sets either', async () => {
+    const id = await add(owner),
+      front = await snap(owner, id),
+      agent = await agentFor(owner),
+      approved = { ...agent, approved: { memberId: owner.memberId, adult: true } };
+    const seen = await cardOf(agent, id);
+    expect(seen).toMatchObject({ insurer: 'Example Mutual', primaryCareCents: 2500, hasMemberNumber: true });
+    for (const [a, i] of [
+      ['health.list_insurance', {}],
+      ['health.list_documents', {}],
+      ['documents.search', { search: 'Insurance' }],
+      ['search.all', { search: 'MEMBERNUM' }],
+    ] as const)
+      expect(JSON.stringify(await run(agent, a, i)), a).not.toContain('MEMBERNUM');
+    for (const [a, i] of [
+      ['health.save_insurance', { id, memberNumber: '1' }],
+      ['health.download_document', { id: front }],
+      ['documents.download', { id: front }],
+      ['health.update_document', { id: front, name: 'x' }],
+      ['health.delete_document', { id: front }],
+    ] as const)
+      await refused(run(approved, a, i));
+    await refused(as(owner, () => readDocument(agent, front)));
+    await run(agent, 'health.save_insurance', { id, planName: 'Bronze Plan' });
+    expect(await cardOf(owner, id)).toMatchObject({ memberNumber: CARD.memberNumber, planName: 'Bronze Plan' });
+  });
+
+  it('asks its person before it shows a private card to others', async () => {
+    const id = await add(owner, { visibility: 'only_me' }),
+      agent = await agentFor(owner);
+    const asked = await run(agent, 'health.save_insurance', { id, visibility: 'everyone' });
+    expect(asked.status).toBe('pending_approval');
+    expect(await cardOf(owner, id)).toMatchObject({ visibility: 'only_me' });
+  });
+});

@@ -36,6 +36,7 @@ import {
   type FieldSpec,
   type Values,
 } from '../ui.tsx';
+import { Insurance } from './insurance.tsx';
 import { LinkedTasks } from './tasks.tsx';
 
 export const ROLE_NAME: Record<string, string> = { owner: 'Owner', adult: 'Adult', teen: 'Teen', kid: 'Kid' };
@@ -575,6 +576,12 @@ function Person({ id }: { id: string }) {
           <p className="muted">No IDs yet.</p>
         )}
       </section>
+      {me.access.health !== 'none' && (
+        <Insurance
+          memberId={id}
+          can={me.access.health === 'all' || (me.access.health === 'own' && id === me.member.id)}
+        />
+      )}
       <HealthAccess p={p} />
       <LinkedTasks
         tasks={p.tasks}

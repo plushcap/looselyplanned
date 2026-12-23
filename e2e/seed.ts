@@ -388,5 +388,32 @@ export async function seed(page: Page, today: string) {
     ['Tdap', 'Lakeside Clinic', -900],
   ] as const)
     await act(page, 'health.save_vaccine', { vaccine, organization, givenOn: on(days) });
+  await act(page, 'health.save_insurance', {
+    insurer: 'Example Mutual',
+    groupName: 'Acme Robotics',
+    planName: 'Gold Plan',
+    network: 'Example PPO',
+    memberName: 'JOSIE EXAMPLE',
+    memberPrefix: 'XYZ',
+    memberNumber: '000111222',
+    memberSuffix: '01',
+    groupNumber: '7654321',
+    planCode: '999',
+    rxGroup: 'ACMERX',
+    rxBin: '000001',
+    rxPcn: 'Z9',
+    primaryCareCents: 2500,
+    preventiveCents: 0,
+    specialistCents: 5000,
+    urgentCareCents: 4000,
+    emergencyCents: 25_000,
+    deductibleIndividualInCents: 0,
+    deductibleIndividualOutCents: 100_000,
+    outOfPocketFamilyInCents: 600_000,
+    outOfPocketFamilyOutCents: 1_200_000,
+    contactLines: 'Customer service: 800-555-0100\nPharmacy: www.example.com/rx',
+    claimsAddress: 'Example Mutual Claims\nP.O. Box 100\nSpringfield, IL 62701',
+    printedOn: on(-300),
+  });
   return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, home, first, draw, visit, past, hale };
 }
