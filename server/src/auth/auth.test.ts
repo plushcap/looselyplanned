@@ -22,7 +22,7 @@ import {
   startTotp,
 } from './service.ts';
 
-let owner: Ctx, token: string, totp: TOTP, recovery: string[];
+let owner: Ctx, token: string, used: string, recovery: string[];
 beforeAll(async () => {
   ({ owner, token } = await freshHousehold());
 });
@@ -38,15 +38,16 @@ describe('sign-in', () => {
   it('holds an Owner with only a password to setting up a second factor', async () => {
     expect((await ctxForSession(token))!.mfaSetupRequired).toBe(true);
     const { secret } = await startTotp(owner);
-    totp = new TOTP({ secret: Secret.fromBase32(secret) });
-    ({ recoveryCodes: recovery } = await confirmTotp(owner, totp.generate()));
+    used = new TOTP({ secret: Secret.fromBase32(secret) }).generate();
+    ({ recoveryCodes: recovery } = await confirmTotp(owner, used));
     expect((await ctxForSession(token))!.mfaSetupRequired).toBe(false);
     await expect(removeTotp(owner)).rejects.toMatchObject({ status: 409 });
   });
   it('asks for the code only once the password is right, and takes each code once', async () => {
     await expect(signIn(undefined, 'wrong password here')).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
     await expect(signIn()).rejects.toMatchObject({ code: 'CODE_REQUIRED' });
-    await expect(signIn(totp.generate())).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
+    // The same code, not a new one: when the half minute turns in between, a new one is rightly taken.
+    await expect(signIn(used)).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
     expect(await ctxForSession(sessionCookie((await signIn(recovery[0])).token))).not.toBeNull();
     await expect(signIn(recovery[0])).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
   });
