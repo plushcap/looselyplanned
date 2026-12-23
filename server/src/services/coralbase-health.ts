@@ -197,11 +197,13 @@ export async function importCoralbaseHealth(
     if (mapped) {
       const c = await db()
         .selectFrom('contacts')
-        .select('id')
+        .select(['id', 'visibility'])
         .where('key', '=', mapped)
         .where('deletedAt', 'is', null)
         .executeTakeFirst();
       if (!c) throw invalid(`The mapping names a contact, ${mapped}, that isn't here.`);
+      if (c.visibility !== 'everyone')
+        throw invalid(`The mapping names a private contact, ${mapped}. Share it first: Health's doctors are shared.`);
       return c.id;
     }
     const known = await db()

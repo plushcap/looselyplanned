@@ -433,7 +433,7 @@ test('a doctor comes from Contacts, is archived and brought back, and shows on t
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Who', { exact: true }).selectOption({ label: 'Priya Nair' });
   await dialog.getByLabel('Role').selectOption({ label: 'Eye care' });
-  await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Add doctor' }).click();
   await expect(dialog).toBeHidden();
   const row = main.locator('.list > div', { hasText: 'Priya Nair' });
   await expect(row).toContainText('Eye care');
@@ -454,6 +454,62 @@ test('a doctor comes from Contacts, is archived and brought back, and shows on t
   await expect(part).toContainText('Alex');
   await expect(part).toContainText('Eye care');
   await expect(part.getByRole('link', { name: /Alex: Checkup/ })).toBeVisible();
+});
+test('a new doctor is a shared contact, with its links, changed from both pages in the one form', async ({ page }) => {
+  await page.goto('/wellness/doctors');
+  const main = page.getByRole('main'),
+    dialog = page.getByRole('dialog'),
+    row = main.locator('.list > div', { hasText: 'Bloom' });
+  await main.getByRole('button', { name: 'Add a doctor' }).click();
+  await expect(dialog.getByLabel('Who', { exact: true })).toHaveValue('');
+  await expect(dialog.getByLabel('Type')).toHaveValue('physician');
+  await dialog.getByLabel('First name').fill('Tess');
+  await dialog.getByLabel('Last name').fill('Bloom');
+  await dialog.getByLabel('Website').fill('bloom.example.com');
+  await dialog.getByLabel('Booking link').fill('not a page');
+  await dialog.getByLabel('Role').selectOption({ label: 'Dentist' });
+  await dialog.getByRole('button', { name: 'Add doctor' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('web address');
+  await dialog.getByLabel('Booking link').fill('https://book.example.com/bloom');
+  await dialog.getByRole('button', { name: 'Add doctor' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(row).toContainText('Dentist');
+  await expect(row.getByRole('link', { name: 'Tess Bloom’s website' })).toHaveAttribute(
+    'href',
+    'https://bloom.example.com',
+  );
+  await expect(row.getByRole('link', { name: 'Book a visit with Tess Bloom' })).toHaveAttribute(
+    'href',
+    'https://book.example.com/bloom',
+  );
+  // Care and contact change together from the Doctors page.
+  await row.getByRole('button', { name: 'Edit Tess Bloom' }).click();
+  await dialog.getByLabel('Phone').fill('843-555-0123');
+  await dialog.getByLabel('Notes on their care').fill('Cleaning every six months');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(row).toContainText('Cleaning every six months');
+  // The contact is found among the doctors in Contacts, and can't be deleted while someone has them.
+  await page.goto('/contacts');
+  await main.getByLabel('Doctors', { exact: true }).check();
+  await main.getByLabel('Search contacts').fill('Bloom');
+  await main.getByRole('link', { name: /Tess Bloom/ }).click();
+  await expect(main.getByRole('link', { name: 'Call' })).toHaveAttribute('href', 'tel:+18435550123');
+  await expect(main.getByRole('link', { name: 'Book a visit' })).toBeVisible();
+  const part = page.getByRole('region', { name: 'Doctor to' });
+  await part.getByRole('button', { name: 'Edit care of Alex' }).click();
+  await dialog.getByLabel('Role').selectOption({ label: 'Specialist' });
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(part).toContainText('Specialist');
+  await main.getByRole('button', { name: 'Edit', exact: true }).click();
+  await dialog.getByLabel('Health notes').fill('Takes our insurance');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(main.getByText('Takes our insurance')).toBeVisible();
+  await main.getByRole('button', { name: 'Delete contact' }).click();
+  await dialog.getByRole('button', { name: 'Delete' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('can’t be deleted');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(main.getByRole('heading', { name: 'Tess Bloom' })).toBeVisible();
 });
 test('a vaccine is recorded with what, where and when, then corrected and deleted', async ({ page }) => {
   await page.goto('/wellness/vaccines');

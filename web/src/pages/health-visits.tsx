@@ -5,9 +5,11 @@ import {
   ArchiveRestore,
   CalendarCheck,
   CalendarClock,
+  CalendarPlus,
   ClipboardList,
   FileHeart,
   FlaskConical,
+  Globe,
   IdCard,
   Mail,
   Pencil,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
+import { ContactForm } from '../contact-form.tsx';
 import { useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { clock, fullDate, plural } from '../lib/format.ts';
 import {
@@ -32,6 +35,7 @@ import {
   Empty,
   FormDialog,
   Loading,
+  Modal,
   Problem,
   SectionHead,
   Tile,
@@ -70,8 +74,8 @@ const when = (v: { visitOn: string; visitTime: string | null }) =>
 const print = () => window.print();
 
 /**
- * Whom a visit can be with: the person's doctors first, then the household's other shared contacts (as "c:<id>", which
- * makes them one of the person's doctors), then the labs and clinics Health has that no contact holds.
+ * Whom a visit can be with: the person's doctors first, then the household's others, then its other shared contacts (as
+ * "c:<id>", which makes them one of the person's doctors).
  */
 function useVisitDoctors(memberId: string): [string, string][] {
   const team = useAction('health.list_care_team', { memberId, show: 'current' }).data ?? [],
@@ -86,9 +90,6 @@ function useVisitDoctors(memberId: string): [string, string][] {
     ),
     ...providers.filter((p) => p.contactId && !onTeam.has(p.id)).map((p) => [p.id, p.name] as [string, string]),
     ...contacts.filter((c) => !linked.has(c.id)).map((c) => [`c:${c.id}`, c.displayName] as [string, string]),
-    ...providers
-      .filter((p) => !p.contactId && !onTeam.has(p.id) && p.kind !== 'self' && p.kind !== 'device')
-      .map((p) => [p.id, p.name] as [string, string]),
   ];
 }
 /** A choice of "c:<id>" goes to the server as the contact. */
@@ -178,7 +179,7 @@ export function CareTeam({ memberId, can, link }: { memberId: string; can: boole
             )}
           </p>
         ))}
-      {open && <DoctorForm memberId={memberId} onClose={() => setOpen(false)} />}
+      {open && <ContactForm care={{ memberId }} onClose={() => setOpen(false)} />}
     </section>
   );
 }
@@ -253,7 +254,7 @@ export function Doctors({ memberId, can }: { memberId: string; can: boolean }) {
           </div>
         ) : (
           <Empty icon={Stethoscope} title="No doctors yet">
-            Add their doctor, dentist and eye doctor from Contacts.
+            Add their doctor, dentist and eye doctor. Each is a shared contact.
           </Empty>
         )}
       </section>
@@ -271,7 +272,8 @@ export function Doctors({ memberId, can }: { memberId: string; can: boolean }) {
           </section>
         </>
       )}
-      {open && <DoctorForm memberId={memberId} t={open === 'new' ? undefined : open} onClose={() => setOpen(null)} />}
+      {open === 'new' && <ContactForm care={{ memberId }} onClose={() => setOpen(null)} />}
+      {open && open !== 'new' && <EditDoctor memberId={memberId} t={open} onClose={() => setOpen(null)} />}
       {removing && (
         <Confirm
           title={`Delete ${removing.provider}?`}
@@ -293,6 +295,7 @@ function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?
     wide && (t.jobTitle || t.employer) && [t.jobTitle, t.employer].filter(Boolean).join(', '),
     wide && t.city,
   ];
+  const [website, booking] = [t.website, t.booking].map((v) => (v && /^https?:\/\//i.test(v) ? v : null));
   const when = [
     t.endedOn && `Until ${fullDate(t.endedOn)}`,
     wide && t.startedOn && `Since ${fullDate(t.startedOn)}`,
@@ -312,6 +315,34 @@ function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?
         )}
         <span className="meta">{[...what, ...when].filter(Boolean).join(' · ')}</span>
         {wide && t.notes && <span className="meta">{t.notes}</span>}
+        {(website || booking) && (
+          <span className="row wrap small">
+            {website && (
+              <a
+                className="link"
+                href={website}
+                target="_blank"
+                rel="noreferrer noopener"
+                aria-label={`${t.provider}’s website`}
+              >
+                <Globe aria-hidden />
+                Website
+              </a>
+            )}
+            {booking && (
+              <a
+                className="link"
+                href={booking}
+                target="_blank"
+                rel="noreferrer noopener"
+                aria-label={`Book a visit with ${t.provider}`}
+              >
+                <CalendarPlus aria-hidden />
+                Book a visit
+              </a>
+            )}
+          </span>
+        )}
       </span>
       {t.phone && (
         <a className="icon-btn" href={`tel:${t.phone}`} aria-label={`Call ${t.provider}`}>
@@ -328,75 +359,14 @@ function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?
   );
 }
 
-/** Add a doctor from Contacts (or a provider Health already has), or change one's place on the team. */
-function DoctorForm({ memberId, t, onClose }: { memberId: string; t?: Doctor | undefined; onClose: () => void }) {
-  const act = useAct(),
-    contacts = useAction('contacts.list', { view: 'shared', limit: 200 }).data?.contacts ?? [],
-    providers = useAction('health.list_providers', {}).data ?? [],
-    team = useAction('health.list_care_team', { memberId }).data ?? [];
-  // Medical contacts first. One already among their doctors, archived ones too, isn't offered: an archived one is
-  // brought back from the list.
-  const onTeam = new Set(team.flatMap((d) => [d.contactId, d.providerId]));
-  const fromContacts = contacts
-    .filter((c) => !onTeam.has(c.id))
-    .sort((a, b) => Number(b.tags.includes('medical')) - Number(a.tags.includes('medical')))
-    .map((c) => [c.id, [c.displayName, c.jobTitle ?? c.employer].filter(Boolean).join(' · ')] as [string, string]);
-  const unlinked = providers
-    .filter((p) => !p.contactId && !onTeam.has(p.id) && p.kind !== 'device' && p.kind !== 'self')
-    .map((p) => [p.id, p.name] as [string, string]);
-  const fields = [
-    ...(t
-      ? []
-      : [
-          f('from', 'From', {
-            type: 'select',
-            options: [
-              ['contact', 'Contacts'],
-              ['provider', 'A provider already in Health'],
-            ],
-            when: () => unlinked.length > 0,
-          }),
-          f('contactId', 'Who', {
-            type: 'select',
-            required: true,
-            options: [['', 'Choose a contact'], ...fromContacts],
-            when: (v: Values) => v['from'] !== 'provider',
-            help: fromContacts.length ? (
-              'Shared contacts. Medical ones come first.'
-            ) : (
-              <>
-                Add them in <Link to="/contacts">Contacts</Link> first.
-              </>
-            ),
-          }),
-          f('providerId', 'Who', {
-            type: 'select',
-            required: true,
-            options: [['', 'Choose a provider'], ...unlinked],
-            when: (v: Values) => v['from'] === 'provider',
-          }),
-        ]),
-    half('role', 'Role', { type: 'select', options: opts(CARE_ROLES) }),
-    half('isPrimary', 'Their main one', { type: 'check' }),
-    half('startedOn', 'Since', { type: 'date' }),
-    half('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
-    f('notes', 'Notes', { type: 'textarea', max: 10_000 }),
-  ];
+/** Change a doctor: their place on this person's team and their contact, in the one form Contacts uses. */
+function EditDoctor({ memberId, t, onClose }: { memberId: string; t: Doctor; onClose: () => void }) {
+  const { data, error } = useAction('contacts.get', { id: t.contactId! });
+  if (data) return <ContactForm contact={data} care={{ memberId, entry: t }} onClose={onClose} />;
   return (
-    <FormDialog
-      title={t ? `Edit ${t.provider}` : 'Add a doctor'}
-      submit={t ? 'Save' : 'Add'}
-      onClose={onClose}
-      initial={t ? { ...t } : { from: 'contact', role: 'primary_care' }}
-      fields={fields}
-      onSubmit={async ({ from: _from, ...v }) => {
-        await act(
-          'health.save_care_team',
-          (t ? { id: t.id, ...v } : { memberId, ...v }) as ActionInput<'health.save_care_team'>,
-        );
-        onClose();
-      }}
-    />
+    <Modal title={`Edit ${t.provider}`} onClose={onClose}>
+      {error ? <Problem error={error} /> : <Loading />}
+    </Modal>
   );
 }
 

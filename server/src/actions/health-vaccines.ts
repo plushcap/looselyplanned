@@ -7,6 +7,7 @@ import { db, today } from '../db/db.ts';
 import {
   coursesOf,
   freeKey,
+  medicalContact,
   notes,
   ownRecord,
   person,
@@ -17,7 +18,6 @@ import {
   shares,
   visibility,
 } from './health.ts';
-import { insertContact } from './contacts.ts';
 
 // Vaccines: each dose is a finished course of a medication of kind vaccine, on the day it was given, so visits, files,
 // notes and the vaccine record see it as they see any other. Here it is recorded by names: what, where and when.
@@ -54,13 +54,6 @@ async function vaccineNamed(ctx: Ctx, vaccine: string): Promise<string> {
 }
 
 /**
- * Whether the caller may add a shared contact on the way, by the rules contacts.create goes by. A Teen's agent asks first
- * there, so it adds none here.
- */
-const addsContacts = (ctx: Ctx) =>
-  ctx.access.shared_contacts === 'all' &&
-  (!ctx.agent || (ctx.role !== 'teen' && ctx.agent.scopes.includes('shared_contacts:write')));
-/**
  * The place of this name: one Health has, else the shared contact, else a new shared contact, for those who may
  * add one.
  */
@@ -86,15 +79,7 @@ async function placeNamed(ctx: Ctx, organization: string): Promise<string> {
     .orderBy('createdAt')
     .executeTakeFirst();
   if (contact) return providerForContact(contact.id);
-  if (!addsContacts(ctx))
-    throw forbidden('That place isn’t in shared Contacts yet. Choose one that is, or ask someone who can add it.');
-  const medical = await db().selectFrom('contactTags').select('key').where('key', '=', 'medical').execute();
-  const added = await insertContact({
-    kind: 'organization',
-    displayName: organization,
-    tags: medical.map((t) => t.key),
-  });
-  return providerForContact(added.id);
+  return providerForContact(await medicalContact(ctx, organization, 'organization'));
 }
 
 export const healthVaccines = {
