@@ -730,14 +730,19 @@ test('a device the push service gave up on gets a new address, once', async ({ p
   });
   const on = page.getByRole('switch', { name: 'Notifications' });
   await page.goto('/settings/notifications');
-  // The first load has no service worker yet; the next ones do.
+  // The first load may be too early for a service worker, and is left at any point. The next one has it.
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
   await page.reload();
   await expect(on).toBeChecked();
+  const made = () => page.evaluate(() => localStorage.getItem('made')),
+    last = await made();
+  expect(sent.at(-1)).toContain(`e2e-${last}"`);
+  // Known now, so opening the app again changes nothing.
+  sent.length = 0;
   await page.reload();
   await expect(on).toBeChecked();
-  expect(sent).toHaveLength(1);
-  expect(sent[0]).toContain('e2e-1');
+  expect(await made()).toBe(last);
+  expect(sent).toEqual([]);
   await on.click();
   await expect(on).not.toBeChecked();
 });

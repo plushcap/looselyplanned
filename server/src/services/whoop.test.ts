@@ -79,10 +79,14 @@ setWhoopFetch(async (input, init) => {
       return json({ error: 'invalid_grant' }, 400);
     fake.tokens++;
     if (body.get('grant_type') === 'refresh_token' && fake.refreshStatus) return json({}, fake.refreshStatus);
-    return json({ access_token: `a${fake.tokens}`, refresh_token: `r${fake.tokens}`, expires_in: fake.expiresIn });
+    return json({
+      access_token: `whoop-access-${fake.tokens}`,
+      refresh_token: `r${fake.tokens}`,
+      expires_in: fake.expiresIn,
+    });
   }
   const bearer = String((init?.headers as Record<string, string> | undefined)?.['authorization']);
-  if (!bearer.startsWith('Bearer a') || bearer === `Bearer ${fake.rejectToken}`) return json({}, 401);
+  if (!bearer.startsWith('Bearer whoop-access-') || bearer === `Bearer ${fake.rejectToken}`) return json({}, 401);
   const page = <T>(all: T[]) => {
     fake.starts.push(url.searchParams.get('start'));
     const from = Number(url.searchParams.get('nextToken') ?? 0),
@@ -268,7 +272,7 @@ describe('connecting', () => {
     const c = (await connection(adult.memberId))!;
     expect(c).toMatchObject({ status: 'active', visibility: 'only_me', externalUserId: '1001' });
     expect(c.backfilledAt).not.toBeNull();
-    expect(c.accessTokenSealed).not.toContain('a1');
+    expect(c.accessTokenSealed).not.toContain('whoop-access');
     // The first read has no start: everything there is.
     expect(fake.starts.every((s) => s === null)).toBe(true);
     // Paged: 40 cycles at 25 a page.

@@ -101,7 +101,11 @@ export async function turnOffPush(): Promise<void> {
 export async function keepPush(): Promise<void> {
   if (!canPush() || Notification.permission !== 'granted' || !(await subscription()) || (await pushState()) !== 'off')
     return;
-  await subscribe().finally(() => queryClient.invalidateQueries({ queryKey: ['push-state'] }));
+  await subscribe().finally(async () => {
+    // A first answer still on its way is from before, and asking again would only wait for it.
+    await queryClient.cancelQueries({ queryKey: ['push-state'] });
+    await queryClient.invalidateQueries({ queryKey: ['push-state'] });
+  });
 }
 export async function testPush(): Promise<void> {
   const here = await subscription();
