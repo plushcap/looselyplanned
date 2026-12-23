@@ -674,9 +674,62 @@ test('a push shows as a notification, and opening one marks it read', async ({ p
   await expect
     .poll(shown)
     .toEqual([{ title: 'Gran’s birthday', body: 'It is in 7 days', link: 'http://localhost:8090/tasks' }]);
-  const read = page.waitForRequest(/notifications\.mark_read/),
-    id = '0190f5a0-0000-7000-8000-000000000001';
-  await page.goto(`/tasks?category=x&notice=${id}`);
+  // Tapping it goes there in the open window, but never from under a form. A test can't tap, so focus is stood in for.
+  const tap = (link: string) =>
+    context.serviceWorkers()[0]!.evaluate(async (to) => {
+      Object.assign(Object.getPrototypeOf((await (self as any).clients.matchAll())[0]), { focus: async () => null });
+      await (self as any).open(to);
+    }, link);
+  const id = '0190f5a0-0000-7000-8000-000000000001',
+    link = `http://localhost:8090/tasks?category=x&notice=${id}`;
+  await page.goto('/tasks');
+  await page.getByRole('button', { name: 'Add task' }).click();
+  await page.getByRole('dialog').getByLabel('Task', { exact: true }).fill('Half typed');
+  await tap(link);
+  await expect(page.getByText(/Finish here first/)).toBeVisible();
+  await expect(page.getByRole('dialog').getByLabel('Task', { exact: true })).toHaveValue('Half typed');
+  await page.goto('/calendar');
+  await expect(page.getByRole('heading', { name: 'Calendar', level: 1 })).toBeVisible();
+  const read = page.waitForRequest(/notifications\.mark_read/);
+  await tap(link);
   expect((await read).postDataJSON()).toEqual({ ids: [id] });
   await expect(page).toHaveURL(/\/tasks\?category=x$/);
+});
+test('a device the push service gave up on gets a new address, once', async ({ page }) => {
+  // No push service answers a test, so the browser's side is stood in for.
+  await page.addInitScript(() => {
+    let made = Number(localStorage.getItem('made') ?? 0);
+    const device = () => ({
+      endpoint: `https://fcm.googleapis.com/fcm/send/e2e-${made}`,
+      toJSON: () => ({
+        endpoint: `https://fcm.googleapis.com/fcm/send/e2e-${made}`,
+        keys: { p256dh: 'x', auth: 'y' },
+      }),
+      unsubscribe: () => Promise.resolve(true),
+    });
+    Object.defineProperty(Notification, 'permission', { get: () => 'granted' });
+    Object.assign(PushManager.prototype, {
+      getSubscription: () => Promise.resolve(device()),
+      subscribe: () => {
+        localStorage.setItem('made', String(++made));
+        return Promise.resolve(device());
+      },
+    });
+  });
+  const sent: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().endsWith('/notifications.subscribe')) sent.push(r.postData() ?? '');
+  });
+  const on = page.getByRole('switch', { name: 'Notifications' });
+  await page.goto('/settings/notifications');
+  // The first load has no service worker yet; the next ones do.
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  await page.reload();
+  await expect(on).toBeChecked();
+  await page.reload();
+  await expect(on).toBeChecked();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain('e2e-1');
+  await on.click();
+  await expect(on).not.toBeChecked();
 });

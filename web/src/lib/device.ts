@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from 'react';
-import { ApiError, call, send } from './api.ts';
+import { ApiError, call, queryClient, send } from './api.ts';
 
 /** Chrome’s offer to install the app, which it makes once as the page loads. */
 interface InstallPrompt extends Event {
   prompt: () => Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
-let offer: InstallPrompt | null = null;
+let offer: InstallPrompt | null = null,
+  installedNow = false;
 const watching = new Set<() => void>();
 const changed = (next: InstallPrompt | null): void => {
   offer = next;
@@ -21,7 +22,10 @@ export function listenForInstall(): void {
     event.preventDefault();
     changed(event as InstallPrompt);
   });
-  addEventListener('appinstalled', () => changed(null));
+  addEventListener('appinstalled', () => {
+    installedNow = true;
+    changed(null);
+  });
 }
 export async function install(): Promise<void> {
   const now = offer;
@@ -40,7 +44,7 @@ export const onApple = (): boolean => isApple(navigator.userAgent, navigator.max
 /** How this browser installs the app: it is, a button can, or by hand from the browser's own menu. */
 export type Install = 'installed' | 'offer' | 'apple' | 'android' | 'none';
 const howToInstall = (): Install =>
-  isInstalled()
+  isInstalled() || installedNow
     ? 'installed'
     : offer
       ? 'offer'
@@ -70,14 +74,10 @@ async function subscribe(): Promise<void> {
   const registration = await navigator.serviceWorker.getRegistration();
   if (!registration) throw new Error('The app hasn’t finished loading. Reload it, then try again.');
   const { key } = await send<{ key: string }>('GET', '/push-key');
-  const options = { userVisibleOnly: true, applicationServerKey: key };
-  const made = await registration.pushManager.subscribe(options).catch(async (error: unknown) => {
-    // One made with another server's key is in the way, and could never get anything from this one.
-    const old = await registration.pushManager.getSubscription();
-    if (!old) throw error;
-    await old.unsubscribe();
-    return registration.pushManager.subscribe(options);
-  });
+  // One the server doesn't have was given up by the push service, or made for someone else or with another key. The
+  // browser would hand the same one back, and nothing would ever come to it.
+  await (await registration.pushManager.getSubscription())?.unsubscribe();
+  const made = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
   const { endpoint, keys } = made.toJSON();
   await send('POST', '/actions/notifications.subscribe', { body: { subscription: { endpoint, keys } } });
 }
@@ -99,8 +99,9 @@ export async function turnOffPush(): Promise<void> {
  * shared device the notifications have to be those of whoever is signed in now. Changes nothing where they are off.
  */
 export async function keepPush(): Promise<void> {
-  if (canPush() && Notification.permission === 'granted' && (await subscription()) && (await pushState()) === 'off')
-    await subscribe();
+  if (!canPush() || Notification.permission !== 'granted' || !(await subscription()) || (await pushState()) !== 'off')
+    return;
+  await subscribe().finally(() => queryClient.invalidateQueries({ queryKey: ['push-state'] }));
 }
 export async function testPush(): Promise<void> {
   const here = await subscription();

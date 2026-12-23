@@ -10,7 +10,7 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   has Install the app until it is. The icon fills its shape on Android, and holding it offers Tasks, Calendar and Trips.
 - Notifications have a switch for each device that shows whether it gets them, and a button that sends a test. They say
   more than their title, the app's icon shows how many are unread where the phone does that, and opening one marks it read
-  and uses the window that is already open. On an iPhone they no longer depend on the app having been opened lately. On
+  and uses the window that is already open, unless a form is open in it. On an iPhone they no longer depend on the app having been opened lately. On
   Android, open the app once after the update, or the first notification can come without its words.
 - Every doctor, clinic and lab in Health is a shared contact, so all of them are found in Contacts, where a Doctors
   filter lists them alone. When the server is updated, any that had no shared contact gets one: a shared contact of the

@@ -39,15 +39,12 @@ self.addEventListener('push', (event) => {
     self.navigator.setAppBadge?.(Number(unread)).catch(() => undefined),
   ]));
 });
-// In the window that is already open when there is one, else a new one.
+// A window that is already open goes there itself (web/src/app.tsx): loading it anew would lose what is half typed.
 async function open(link) {
-  const window = (await self.clients.matchAll({ type: 'window' }))[0];
-  try {
-    if (window) return await (await window.focus()).navigate(link);
-  } catch {
-    // It has gone, or won't come to the front.
-  }
-  return self.clients.openWindow(link);
+  const app = (await self.clients.matchAll({ type: 'window' })).find((c) => !/^\/(api|oauth|mcp)\b/.test(new URL(c.url).pathname));
+  if (!app) return self.clients.openWindow(link);
+  app.postMessage({ open: link });
+  return app.focus();
 }
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

@@ -69,22 +69,11 @@ export function ThisDevice() {
             )}
           </div>
         )}
-        <div className="wrap">
+        <div>
           <label className="grow" htmlFor="push-here">
             <span className="title">Notifications</span>
             <span className="meta">{push ? PUSH_TEXT[push] : error ? errorText(error) : 'Checking this device.'}</span>
           </label>
-          {push === 'on' && (
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => void work(testPush, 'Sent. It should show in a few seconds.')}
-            >
-              <Send aria-hidden />
-              Send a test
-            </button>
-          )}
           {(push === 'on' || push === 'off') && (
             <input
               id="push-here"
@@ -101,6 +90,20 @@ export function ThisDevice() {
             />
           )}
         </div>
+        {push === 'on' && (
+          <div>
+            <span className="grow meta">Check that they arrive.</span>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => void work(testPush, 'Sent. It should show in a few seconds.')}
+            >
+              <Send aria-hidden />
+              Send a test
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

@@ -24,7 +24,7 @@ import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSe
 import { call, useAction, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
 import { badge, keepPush, useInstall } from './lib/device.ts';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
-import { Avatar, Empty, Loading, Modal, Problem, Toasts } from './ui.tsx';
+import { Avatar, Empty, Loading, Modal, Problem, Toasts, toast } from './ui.tsx';
 import { Home } from './pages/home.tsx';
 import { Tasks } from './pages/tasks.tsx';
 
@@ -167,6 +167,25 @@ function useOpenedNotice(): void {
       .catch(() => undefined);
   }, [notice, setParams, client]);
 }
+/** A notification tapped while the app is open: the service worker says where it leads. */
+function useNotificationTaps(): void {
+  const go = useNavigate();
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const opened = ({ data }: MessageEvent<{ open?: string }>): void => {
+      if (!data.open) return;
+      // A form is open: what is typed in it matters more, and the notice stays unread.
+      if (document.querySelector('dialog[open]')) {
+        toast('Finish here first. What you tapped is in Notifications.');
+        return;
+      }
+      const { pathname, search } = new URL(data.open);
+      void go(pathname + search);
+    };
+    navigator.serviceWorker.addEventListener('message', opened);
+    return () => navigator.serviceWorker.removeEventListener('message', opened);
+  }, [go]);
+}
 function Shell({ me }: { me: SignedIn }) {
   const { pathname } = useLocation(),
     main = useRef<HTMLElement>(null),
@@ -181,6 +200,7 @@ function Shell({ me }: { me: SignedIn }) {
     dot = unread + waiting,
     installable = !['installed', 'none'].includes(useInstall());
   useOpenedNotice();
+  useNotificationTaps();
   useEffect(() => {
     if (notices) badge(notices.unread);
   }, [notices]);

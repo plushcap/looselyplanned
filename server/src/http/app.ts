@@ -512,7 +512,7 @@ export function createApp(): express.Express {
   // A route, not an action: it waits on the browser's push service, which no transaction may.
   api.post(
     '/push-test',
-    limiter(20, 60),
+    limiter(20, 60, (req) => `member:${ctxOf(req).memberId}`),
     small,
     ok((r) => sendTestPush(ctxOf(r), parse(z.strictObject({ endpoint: z.string().max(2000) }), r.body).endpoint)),
   );

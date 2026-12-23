@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { generateVAPIDKeys, sendNotification, type PushSubscription } from 'web-push';
 import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
@@ -56,7 +56,7 @@ export function pushPayload(m: Message): string {
     web_push: 8030,
     // The first Safari releases to know this format read the count inside the notification, later ones beside it.
     app_badge,
-    notification: { title: m.title, body: m.body, navigate: to.href, tag: m.id ?? 'test', app_badge },
+    notification: { title: m.title, body: m.body, navigate: to.href, tag: m.id ?? randomUUID(), app_badge },
   });
 }
 
