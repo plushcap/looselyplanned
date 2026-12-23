@@ -12,6 +12,9 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   more than their title, the app's icon shows how many are unread where the phone does that, and opening one marks it read
   and uses the window that is already open, unless a form is open in it. On an iPhone they no longer depend on the app having been opened lately. On
   Android, open the app once after the update, or the first notification can come without its words.
+- Reminders of a shared contact's birthday or other date go to everyone who can see shared contacts, not only to whoever
+  added the contact. Who to remind can still name some people instead. A private contact's go to its owner alone, as
+  before.
 - Every doctor, clinic and lab in Health is a shared contact, so all of them are found in Contacts, where a Doctors
   filter lists them alone. When the server is updated, any that had no shared contact gets one: a shared contact of the
   same name when there is one, else a new one. A contact can have a website and a booking link, and the Doctors tab

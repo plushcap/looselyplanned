@@ -234,7 +234,12 @@ const dateFields = {
   notify: z.boolean().describe('Whether this date reminds anyone and shows on Home and the calendar.'),
   dayOfNudge: z.boolean(),
   notifyDaysBefore: z.number().int().min(0).max(365).nullable(),
-  remindMemberIds: z.array(id).max(20),
+  remindMemberIds: z
+    .array(id)
+    .max(20)
+    .describe(
+      'For a shared contact, who to remind. Empty for everyone. A private contact’s reminders go to its owner.',
+    ),
   taskTitle: text(200).nullable().describe('A task to make each year, such as "Send Grandma a card". null for none.'),
   taskLeadDays: z.number().int().min(0).max(365).nullable(),
   taskAssigneeId: id.nullable(),

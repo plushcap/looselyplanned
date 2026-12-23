@@ -332,6 +332,42 @@ describe('deleting an item with its files', () => {
 });
 
 describe('the daily round', () => {
+  it('tells everyone who can see a shared contact of its dates, and only the owner of a private one', async () => {
+    const add = async (displayName: string, visibility: string, more: object = {}) => {
+      const c = await run(adult, 'contacts.create', { displayName, visibility });
+      await run(adult, 'contacts.add_date', {
+        contactId: c.id,
+        kind: 'birthday',
+        month: 9,
+        day: 9,
+        dayOfNudge: true,
+        notifyDaysBefore: 7,
+        ...more,
+      });
+    };
+    await add('Shared Sue', 'everyone');
+    await add('Private Pat', 'only_me');
+    await add('Private Pam', 'only_me', { remindMemberIds: [owner.memberId] });
+    await add('Chosen Cho', 'everyone', { remindMemberIds: [teen.memberId, kid.memberId] });
+    await add('Kids Kim', 'everyone', { remindMemberIds: [kid.memberId] });
+    const told = async (name: string, title: string) => {
+      const rows = await system(() =>
+        db().selectFrom('notifications').select('memberId').where('title', '=', title.replace('*', name)).execute(),
+      );
+      return rows.map((r) => r.memberId).sort();
+    };
+    const all = [owner.memberId, adult.memberId, teen.memberId].sort();
+    await dailyRound(owner.householdId, '2027-09-02');
+    await dailyRound(owner.householdId, '2027-09-09');
+    for (const title of ['*’s birthday is in 7 days', 'Today is *’s birthday']) {
+      // A Kid can't open shared contacts, so is told of none.
+      expect(await told('Shared Sue', title)).toEqual(all);
+      expect(await told('Private Pat', title)).toEqual([adult.memberId]);
+      expect(await told('Private Pam', title)).toEqual([adult.memberId]);
+      expect(await told('Chosen Cho', title)).toEqual([teen.memberId]);
+      expect(await told('Kids Kim', title)).toEqual(all);
+    }
+  });
   it('refuses reminders for strangers, survives a bad row, and leaves removed people alone', async () => {
     const c = await run(owner, 'contacts.create', { displayName: 'Uncle Bo' }),
       nobody = '019b0000-0000-7000-8000-000000000000';

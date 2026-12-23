@@ -86,13 +86,20 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, adults, dates, ids, warranties } = await inSystem(householdId, async () => {
+  const { now, here, adults, readers, dates, ids, warranties } = await inSystem(householdId, async () => {
     const now = on ?? (await today());
     const here = await db().selectFrom('members').select(['id', 'role']).where('deletedAt', 'is', null).execute();
+    const levels = await db()
+      .selectFrom('roleAccess')
+      .select(['role', 'level'])
+      .where('area', '=', 'shared_contacts')
+      .execute();
     return {
       now,
       here: new Set(here.map((m) => m.id)),
       adults: here.filter((m) => m.role === 'owner' || m.role === 'adult').map((m) => m.id),
+      /** Who can open a shared contact, so may be told of its dates. */
+      readers: here.filter((m) => levels.some((l) => l.role === m.role && l.level !== 'none')).map((m) => m.id),
       dates: await db()
         .selectFrom('contactDates as d')
         .innerJoin('contacts as c', 'c.id', 'd.contactId')
@@ -131,12 +138,13 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
     };
   });
   for (const d of dates) {
-    // A private contact's dates are its owner's business alone, and nobody's once its owner has gone.
+    // A private contact's dates are its owner's business alone, and nobody's once its owner has gone. A shared one's are
+    // everyone's who can open it, or only theirs who were chosen.
     const only = d.visibility === 'only_me',
       area = only ? 'private_contacts' : 'shared_contacts';
     if (only && !here.has(d.ownerId)) continue;
-    const asked = (only || !d.remindMemberIds.length ? [d.ownerId] : d.remindMemberIds).filter((m) => here.has(m)),
-      audience = asked.length ? asked : adults;
+    const chosen = readers.filter((m) => d.remindMemberIds.includes(m)),
+      audience = only ? [d.ownerId] : chosen.length ? chosen : readers;
     await alone(householdId, `date ${d.id}`, async () => {
       const next = nextOccurrence(d.month, d.day, now),
         year = next.slice(0, 4);
