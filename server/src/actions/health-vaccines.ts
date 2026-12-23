@@ -17,6 +17,7 @@ import {
   shares,
   visibility,
 } from './health.ts';
+import { insertContact } from './contacts.ts';
 
 // Vaccines: each dose is a finished course of a medication of kind vaccine, on the day it was given, so visits, files,
 // notes and the vaccine record see it as they see any other. Here it is recorded by names: what, where and when.
@@ -52,8 +53,18 @@ async function vaccineNamed(ctx: Ctx, vaccine: string): Promise<string> {
   return made.id;
 }
 
-/** The place of this name: one Health has, else the shared contact, else a new one in Health. */
-async function placeNamed(organization: string): Promise<string> {
+/**
+ * Whether the caller may add a shared contact on the way, by the rules contacts.create goes by. A Teen's agent asks first
+ * there, so it adds none here.
+ */
+const addsContacts = (ctx: Ctx) =>
+  ctx.access.shared_contacts === 'all' &&
+  (!ctx.agent || (ctx.role !== 'teen' && ctx.agent.scopes.includes('shared_contacts:write')));
+/**
+ * The place of this name: one Health has, else the shared contact, else a new shared contact. Someone who can't add
+ * contacts adds the place to Health alone.
+ */
+async function placeNamed(ctx: Ctx, organization: string): Promise<string> {
   const had = await db()
     .selectFrom('healthProviders')
     .select('id')
@@ -75,6 +86,15 @@ async function placeNamed(organization: string): Promise<string> {
     .orderBy('createdAt')
     .executeTakeFirst();
   if (contact) return providerForContact(contact.id);
+  if (addsContacts(ctx)) {
+    const medical = await db().selectFrom('contactTags').select('key').where('key', '=', 'medical').execute();
+    const added = await insertContact({
+      kind: 'organization',
+      displayName: organization,
+      tags: medical.map((t) => t.key),
+    });
+    return providerForContact(added.id);
+  }
   const made = await db()
     .insertInto('healthProviders')
     .values({ key: await freeKey('healthProviders', organization), name: organization, kind: 'clinic' })
@@ -104,7 +124,7 @@ export const healthVaccines = {
   }),
   'health.save_vaccine': action({
     summary:
-      'Record a vaccine a person was given: what, the organization that gave it, and the day; or change one. Names not known yet join the household’s lists. Delete one with health.delete_course',
+      'Record a vaccine a person was given: what, the organization that gave it, and the day; or change one. A place not known yet becomes a shared contact. Delete one with health.delete_course',
     area: 'health',
     effect: 'write',
     mcp: 'open',
@@ -146,7 +166,7 @@ export const healthVaccines = {
           ...v,
           medicationId: vaccine && vaccine !== same?.vaccine ? await vaccineNamed(ctx, vaccine) : undefined,
           prescriberId:
-            organization && organization !== same?.organization ? await placeNamed(organization) : undefined,
+            organization && organization !== same?.organization ? await placeNamed(ctx, organization) : undefined,
           // Given and done with in a day, so it never counts as something being taken.
           ...(givenOn ? { startedOn: givenOn, endedOn: givenOn, status: 'completed' } : {}),
         },

@@ -466,12 +466,12 @@ test('a vaccine is recorded with what, where and when, then corrected and delete
   await dialog.getByLabel('Date').fill('2026-03-14');
   await dialog.getByRole('button', { name: 'Add vaccine' }).click();
   await expect(dialog).toBeHidden();
-  await expect(row).toContainText('March 14, 2026');
+  await expect(row).toContainText('Mar 14, 2026');
   await expect(row).toContainText('Travel Clinic');
   await row.getByRole('button', { name: /^Edit Hepatitis A/ }).click();
   await dialog.getByLabel('Date').fill('2026-03-15');
   await dialog.getByRole('button', { name: 'Save' }).click();
-  await expect(row).toContainText('March 15, 2026');
+  await expect(row).toContainText('Mar 15, 2026');
   // The printed record has it, and Medications doesn't.
   await main.getByRole('link', { name: 'Vaccine record' }).click();
   await expect(main.getByRole('row', { name: /Hepatitis A/ })).toContainText('Travel Clinic');

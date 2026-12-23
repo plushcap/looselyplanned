@@ -50,7 +50,7 @@ describe('a vaccine', () => {
     );
   });
 
-  it('links a place that is a shared contact, and never a private one', async () => {
+  it('keeps each place as a shared contact, and never links a private one', async () => {
     const shared = (
       await run(owner, 'contacts.create', {
         kind: 'organization',
@@ -58,7 +58,7 @@ describe('a vaccine', () => {
         visibility: 'everyone',
       })
     ).id;
-    await run(owner, 'contacts.create', {
+    const own = await run(owner, 'contacts.create', {
       kind: 'organization',
       displayName: 'Quiet Clinic',
       visibility: 'only_me',
@@ -67,7 +67,17 @@ describe('a vaccine', () => {
       await run(owner, 'health.save_vaccine', { ...flu, vaccine: 'Tdap', organization });
     const at = (await run(owner, 'health.list_providers')).filter((p: any) => /Clinic/.test(p.name));
     expect(at.find((p: any) => p.name === 'Harbor Clinic').contactId).toBe(shared);
-    expect(at.find((p: any) => p.name === 'Quiet Clinic').contactId).toBe(null);
+    expect(at.find((p: any) => p.name === 'Quiet Clinic').contactId).not.toBe(own.id);
+    // A new place joins Contacts, unless the writer is an agent that may not add contacts.
+    const { contacts } = await run(owner, 'contacts.list', { view: 'shared' });
+    expect(contacts.find((c: any) => c.displayName === 'Corner Pharmacy')).toMatchObject({
+      kind: 'organization',
+      tags: ['medical'],
+    });
+    const agent = await agentFor(owner, ['health:write']);
+    await run(agent, 'health.save_vaccine', { ...flu, organization: 'Pop-up Clinic' });
+    const after = await run(owner, 'contacts.list', { view: 'shared' });
+    expect(after.contacts.map((c: any) => c.displayName)).not.toContain('Pop-up Clinic');
   });
 
   it('needs all three, a day that has come, and a vaccine to change', async () => {

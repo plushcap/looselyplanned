@@ -127,6 +127,7 @@ export function VaccineForm({
           // One recorded before without a place can still be changed.
           required: !edit || !!edit.organization,
           placeholder: 'Pharmacy, clinic or practice',
+          help: 'A new place is added to shared Contacts.',
           suggestions: [...new Set(places)].toSorted((a, b) => a.localeCompare(b)),
         }),
         half('givenOn', 'Date', { type: 'date', required: true }),
