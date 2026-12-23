@@ -34,6 +34,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
 import { Daily } from './health-daily.tsx';
+import { Vaccines } from './health-vaccines.tsx';
 import { CareTeam, Doctors, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
@@ -82,6 +83,7 @@ const TABS = [
   ['doctors', 'Doctors'],
   ['results', 'Results'],
   ['medications', 'Medications'],
+  ['vaccines', 'Vaccines'],
   ['eyes', 'Eyes'],
   ['notes', 'Notes'],
   ['documents', 'Documents'],
@@ -97,6 +99,9 @@ export const half = (name: string, label: string, more: Partial<FieldSpec> = {})
   f(name, label, { half: true, ...more });
 /** A decimal field: typed as text so a minus sign and decimals go in as written. */
 export const decimal = (name: string, label: string) => half(name, label, { max: 20 });
+/** What a course can be of. Vaccines are recorded on their own page. */
+const TAKEN_KINDS = opts(MEDICATION_KINDS).filter(([k]) => k !== 'vaccine');
+export const notVaccine = (m: { kind: string }) => m.kind !== 'vaccine';
 const toNumber = (v: unknown): number | null => {
   const s = String(v ?? '').trim();
   if (!s) return null;
@@ -173,6 +178,7 @@ export default function Health() {
         (id ? <Marker memberId={memberId} id={id} can={can} /> : <Results memberId={memberId} can={can} link={link} />)}
       {tab === 'draws' && id && <Draw id={id} can={can} />}
       {tab === 'medications' && <Medications memberId={memberId} can={can} />}
+      {tab === 'vaccines' && <Vaccines memberId={memberId} can={can} link={link} />}
       {tab === 'eyes' && <Eyes memberId={memberId} can={can} />}
       {tab === 'notes' && <Notes memberId={memberId} can={can} />}
       {tab === 'documents' && <Documents memberId={memberId} can={can} />}
@@ -955,10 +961,12 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
     [open, setOpen] = useState<'course' | 'medication' | { dose: Course } | { stop: Course } | null>(null);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   // Taken today (a dose that changes later is still taken until then), starting later, or over.
-  const covers = (c: Course) => c.startedOn <= data.today && (!c.endedOn || c.endedOn >= data.today),
-    now = data.courses.filter((c) => (c.status === 'active' || c.status === 'superseded') && covers(c)),
-    later = data.courses.filter((c) => (c.status === 'active' || c.status === 'planned') && c.startedOn > data.today),
-    past = data.courses.filter((c) => !now.includes(c) && !later.includes(c)),
+  // Vaccines are on their own page.
+  const courses = data.courses.filter(notVaccine),
+    covers = (c: Course) => c.startedOn <= data.today && (!c.endedOn || c.endedOn >= data.today),
+    now = courses.filter((c) => (c.status === 'active' || c.status === 'superseded') && covers(c)),
+    later = courses.filter((c) => (c.status === 'active' || c.status === 'planned') && c.startedOn > data.today),
+    past = courses.filter((c) => !now.includes(c) && !later.includes(c)),
     changes = (c: Course) => c.status !== 'superseded' && !past.includes(c);
   const row = (c: Course) => (
     <div key={c.id} className="med">
@@ -1028,7 +1036,7 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
           onClose={() => setOpen(null)}
           fields={[
             f('name', 'Name', { required: true }),
-            half('kind', 'Kind', { type: 'select', options: opts(MEDICATION_KINDS) }),
+            half('kind', 'Kind', { type: 'select', options: TAKEN_KINDS }),
             half('defaultDoseUnit', 'Usual unit', { placeholder: 'mg', max: 20 }),
             f('drugClass', 'Class', { placeholder: 'Statin' }),
             f('whyTaken', 'Why it is taken', { type: 'textarea', max: 10_000 }),
@@ -1046,7 +1054,7 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
             f('medicationId', 'What', {
               type: 'select',
               required: true,
-              options: data.medications.map((m) => [m.id, m.name] as [string, string]),
+              options: data.medications.filter(notVaccine).map((m) => [m.id, m.name] as [string, string]),
             }),
             half('startedOn', 'Started', { type: 'date', required: true }),
             decimal('dailyDose', 'Amount a day'),
@@ -1367,7 +1375,7 @@ const RECORD_KIND = { test: 'Draw', visit: 'Visit', course: 'Course', vision: 'E
 /** What a record is called beside a file: its kind, its name and its day. */
 const recordName = (r: Omit<FileRecord, 'id'>) =>
   [
-    RECORD_KIND[r.type],
+    r.vaccine ? 'Vaccine' : RECORD_KIND[r.type],
     r.label && (r.type === 'vision' ? `${r.label} eye` : r.type === 'visit' ? label(VISIT_KINDS, r.label) : r.label),
     r.on && fullDate(r.on),
   ]
@@ -1380,7 +1388,9 @@ const recordPath = (r: FileRecord, memberId: string) =>
       : r.type === 'visit'
         ? `visits/${r.id}`
         : r.type === 'course'
-          ? 'medications'
+          ? r.vaccine
+            ? 'vaccines'
+            : 'medications'
           : 'eyes',
     memberId,
   );

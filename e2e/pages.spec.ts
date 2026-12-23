@@ -24,6 +24,7 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['health-marker', '/wellness/results/ldl-c'],
   ['health-draw', `/wellness/draws/${ids['draw']}`],
   ['health-medications', '/wellness/medications'],
+  ['health-vaccine-list', '/wellness/vaccines'],
   ['health-eyes', '/wellness/eyes'],
   ['health-notes', '/wellness/notes'],
   ['health-documents', '/wellness/documents'],

@@ -266,7 +266,7 @@ async function assertHousehold(hid: string | null | undefined) {
  * Keys are unique among shared contacts, and among each person's private ones, so a taken key never gives away a contact
  * the person can't see. One they can see is never given the same key: the check runs on their own access.
  */
-async function insertContact(
+export async function insertContact(
   values: Record<string, unknown> & { displayName: string; visibility?: string | undefined },
   key?: string,
 ) {

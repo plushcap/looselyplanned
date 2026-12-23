@@ -5,6 +5,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health has a Vaccines tab: each vaccine a person was given, with where and the date. What and where are typed, with
+  the vaccines and places already known offered: each place is a shared contact, and a new one is added to Contacts. A vaccine can also be added from the visit where it was given. Vaccines recorded before as medications
+  of kind Vaccine show here, and no longer among Medications or under Taking now. Agents get `health_list_vaccines` and
+  `health_save_vaccine`.
 - People can give each other access to their health. Each person's page in Family has a Health access list: check
   someone, and they and their agent can read and change that person's health records (visits, doctors, labs, medicines,
   notes and files). So a parent's agent can plan a child's visits, and a Teen can see a parent's records once the parent

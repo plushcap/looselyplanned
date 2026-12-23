@@ -378,12 +378,10 @@ export async function seed(page: Page, today: string) {
       reason: 'Cleaning',
     })
   ).id as string;
-  const flu = (await act(page, 'health.save_medication', { name: 'Influenza vaccine', kind: 'vaccine' })).id as string;
-  await act(page, 'health.save_course', {
-    medicationId: flu,
-    startedOn: on(-40),
-    endedOn: on(-40),
-    status: 'completed',
-  });
+  for (const [vaccine, organization, days] of [
+    ['Influenza', 'Corner Pharmacy', -40],
+    ['Tdap', 'Lakeside Clinic', -900],
+  ] as const)
+    await act(page, 'health.save_vaccine', { vaccine, organization, givenOn: on(days) });
   return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, home, first, draw, visit, past };
 }

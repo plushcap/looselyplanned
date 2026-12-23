@@ -166,6 +166,57 @@ export async function softDelete(t: Record_, rid: string): Promise<void> {
 export const providerName = (column: string) =>
   sql<string | null>`(select p.name from health_providers p where p.id = ${sql.ref(column)})`;
 
+/** Keys are unique among a catalogue's living rows: a second "Dr. Lane" gets dr-lane-2. */
+export async function freeKey(table: 'healthProviders' | 'healthMedications', called: string): Promise<string> {
+  const base = slugify(called, 76);
+  const taken = new Set(
+    (
+      await db()
+        .selectFrom(table as 'healthProviders')
+        .select('key')
+        .where('deletedAt', 'is', null)
+        .where((eb) => eb.or([eb('key', '=', base), eb('key', 'like', `${base.replace(/[\\%_]/g, '\\$&')}-%`)]))
+        .execute()
+    ).map((r) => r.key),
+  );
+  let key = base;
+  for (let n = 2; taken.has(key); n++) key = `${base}-${n}`;
+  return key;
+}
+/** The provider row for a contact, made the first time the contact becomes someone's doctor. A private contact can't
+ * be one: Health's providers are the household's, so its name would show to everyone with Health. */
+export async function providerForContact(contactId: string): Promise<string> {
+  const c = await db()
+    .selectFrom('contacts')
+    .select(['id', 'displayName', 'kind', 'visibility'])
+    .where('id', '=', contactId)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+  if (!c) throw notFound('contact');
+  if (c.visibility !== 'everyone')
+    throw invalid('This contact is private. Share it in Contacts first, since everyone with Health sees the doctors.');
+  const had = await db()
+    .selectFrom('healthProviders')
+    .select('id')
+    .where('contactId', '=', contactId)
+    .where('deletedAt', 'is', null)
+    .orderBy('active', 'desc')
+    .orderBy('createdAt')
+    .executeTakeFirst();
+  if (had) return had.id;
+  const made = await db()
+    .insertInto('healthProviders')
+    .values({
+      key: await freeKey('healthProviders', c.displayName),
+      name: c.displayName.slice(0, 200),
+      kind: c.kind === 'organization' ? 'clinic' : 'physician',
+      contactId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  return made.id;
+}
+
 // ── Ranges ────────────────────────────────────────────────────────────────────────────
 
 interface Marker {
@@ -552,10 +603,12 @@ const LINK_COLUMN = {
 } as const satisfies Record<HangsOnColumn, string>;
 export const filesOn = (column: HangsOnColumn, rid: string) =>
   sql<boolean>`h.id in (select l.health_document_id from health_document_links l where ${sql.ref(`l.${LINK_COLUMN[column]}`)} = ${rid})`;
+/** A record as a list of files names it. A vaccine is a course, shown on a page of its own. */
+type NamedRecord = FileRecord & { on: string | null; label: string | null; vaccine: boolean };
 /** Each file with the records it is about that this person sees, named so a list can show them. */
 export async function withFileRecords<T extends { id: string }>(
   files: T[],
-): Promise<(T & { records: (FileRecord & { on: string | null; label: string | null })[] })[]> {
+): Promise<(T & { records: NamedRecord[] })[]> {
   const ids = [...files.map((f) => f.id), sql<string>`null`];
   const { rows } = await sql<{
     documentId: string;
@@ -563,18 +616,19 @@ export async function withFileRecords<T extends { id: string }>(
     id: string;
     on: string | null;
     label: string | null;
+    vaccine: boolean;
   }>`
-    select l.health_document_id as "documentId", 'test' as type, x.id, x.collected_on::text as "on", x.name as label
+    select l.health_document_id as "documentId", 'test' as type, x.id, x.collected_on::text as "on", x.name as label, false as vaccine
       from health_document_links l join health_tests x on x.id = l.test_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
-    union all select l.health_document_id, 'visit', x.id, x.visit_on::text, coalesce(x.reason, x.kind)
+    union all select l.health_document_id, 'visit', x.id, x.visit_on::text, coalesce(x.reason, x.kind), false
       from health_document_links l join health_visits x on x.id = l.visit_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
-    union all select l.health_document_id, 'course', x.id, x.started_on::text, m.name
+    union all select l.health_document_id, 'course', x.id, x.started_on::text, m.name, m.kind is not distinct from 'vaccine'
       from health_document_links l join health_medication_courses x on x.id = l.medication_course_id
       left join health_medications m on m.id = x.medication_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
-    union all select l.health_document_id, 'vision', x.id, x.examined_on::text, x.eye
+    union all select l.health_document_id, 'vision', x.id, x.examined_on::text, x.eye, false
       from health_document_links l join health_vision_prescriptions x on x.id = l.vision_prescription_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
     order by 4, 2`.execute(db());
-  const by = new Map<string, (FileRecord & { on: string | null; label: string | null })[]>();
+  const by = new Map<string, NamedRecord[]>();
   for (const { documentId, ...r } of rows) by.set(documentId, [...(by.get(documentId) ?? []), r]);
   return files.map((f) => ({ ...f, records: by.get(f.id) ?? [] }));
 }
@@ -1276,6 +1330,7 @@ export const health = {
         ])
         .where('c.memberId', '=', memberId)
         .where('c.deletedAt', 'is', null)
+        .where('med.kind', '!=', 'vaccine')
         .where((eb) =>
           eb.or([
             eb(eb.val(m.key), '=', eb.fn.any('med.affectsBiomarkers')),
@@ -1944,12 +1999,12 @@ export const health = {
     input: z.strictObject({ ...person }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
-      const { rows } = await sql<FileRecord & { on: string; label: string | null }>`
-        select 'test' as type, id, collected_on::text as "on", name as label from health_tests where member_id = ${memberId} and deleted_at is null
-        union all select 'visit', id, visit_on::text, coalesce(reason, kind) from health_visits where member_id = ${memberId} and deleted_at is null
-        union all select 'course', c.id, c.started_on::text, m.name from health_medication_courses c left join health_medications m on m.id = c.medication_id
+      const { rows } = await sql<NamedRecord>`
+        select 'test' as type, id, collected_on::text as "on", name as label, false as vaccine from health_tests where member_id = ${memberId} and deleted_at is null
+        union all select 'visit', id, visit_on::text, coalesce(reason, kind), false from health_visits where member_id = ${memberId} and deleted_at is null
+        union all select 'course', c.id, c.started_on::text, m.name, m.kind is not distinct from 'vaccine' from health_medication_courses c left join health_medications m on m.id = c.medication_id
           where c.member_id = ${memberId} and c.deleted_at is null
-        union all select 'vision', id, examined_on::text, eye from health_vision_prescriptions where member_id = ${memberId} and deleted_at is null
+        union all select 'vision', id, examined_on::text, eye, false from health_vision_prescriptions where member_id = ${memberId} and deleted_at is null
         order by 3 desc, 1, 4 limit 500`.execute(db());
       return rows;
     },
@@ -2067,8 +2122,10 @@ export async function coursesOf(
   if (only.visitId) q = q.where('c.visitId', '=', only.visitId);
   if (only.kind) q = q.where('m.kind', '=', only.kind);
   // Taken on a day: an active course, or one whose dose changes later and is still taken until then.
+  // A vaccine is given, never being taken.
   if (only.activeOn)
     q = q
+      .where('m.kind', '!=', 'vaccine')
       .where('c.status', 'in', ['active', 'superseded'])
       .where('c.startedOn', '<=', only.activeOn)
       .where((eb) => eb.or([eb('c.endedOn', 'is', null), eb('c.endedOn', '>=', only.activeOn!)]));

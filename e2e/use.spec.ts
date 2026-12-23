@@ -455,6 +455,34 @@ test('a doctor comes from Contacts, is archived and brought back, and shows on t
   await expect(part).toContainText('Eye care');
   await expect(part.getByRole('link', { name: /Alex: Checkup/ })).toBeVisible();
 });
+test('a vaccine is recorded with what, where and when, then corrected and deleted', async ({ page }) => {
+  await page.goto('/wellness/vaccines');
+  const main = page.getByRole('main'),
+    dialog = page.getByRole('dialog'),
+    row = main.locator('.list > div', { hasText: 'Hepatitis A' });
+  await main.getByRole('button', { name: 'Add vaccine' }).click();
+  await dialog.getByLabel('What').fill('Hepatitis A');
+  await dialog.getByLabel('Where').fill('Travel Clinic');
+  await dialog.getByLabel('Date').fill('2026-03-14');
+  await dialog.getByRole('button', { name: 'Add vaccine' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(row).toContainText('Mar 14, 2026');
+  await expect(row).toContainText('Travel Clinic');
+  await row.getByRole('button', { name: /^Edit Hepatitis A/ }).click();
+  await dialog.getByLabel('Date').fill('2026-03-15');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(row).toContainText('Mar 15, 2026');
+  // The printed record has it, and Medications doesn't.
+  await main.getByRole('link', { name: 'Vaccine record' }).click();
+  await expect(main.getByRole('row', { name: /Hepatitis A/ })).toContainText('Travel Clinic');
+  await page.goto('/wellness/medications');
+  await expect(main.getByRole('heading', { name: 'Taking now' })).toBeVisible();
+  await expect(main.getByText('Hepatitis A')).toHaveCount(0);
+  await page.goto('/wellness/vaccines');
+  await row.getByRole('button', { name: /^Delete Hepatitis A/ }).click();
+  await dialog.getByRole('button', { name: 'Delete' }).click();
+  await expect(row).toHaveCount(0);
+});
 test('the Owner keeps the purchase categories, and a home is kept with its papers', async ({ page }) => {
   await page.goto('/purchases');
   await expect(page.getByRole('heading', { name: 'Homes', level: 2 })).toBeVisible();

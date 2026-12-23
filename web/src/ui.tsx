@@ -512,6 +512,8 @@ export interface FieldSpec {
     | 'file'
     | 'code';
   options?: readonly (readonly [string, string])[];
+  /** What the browser offers while typing in a text field. Anything else can be typed too. */
+  suggestions?: readonly string[];
   accept?: string;
   /** Show it only when the form's current values say so. */
   when?: (v: Values) => boolean;
@@ -591,6 +593,7 @@ function FieldInput({ f, value, set }: { f: FieldSpec; value: unknown; set: (v: 
       ) : (
         <input
           {...common}
+          list={f.suggestions && `${id}-l`}
           type={type}
           inputMode={f.type === 'money' ? 'decimal' : f.type === 'code' ? 'numeric' : undefined}
           autoComplete={f.autoComplete ?? (f.type === 'code' ? 'one-time-code' : 'off')}
@@ -598,6 +601,13 @@ function FieldInput({ f, value, set }: { f: FieldSpec; value: unknown; set: (v: 
           maxLength={type === 'number' ? undefined : f.max}
           min={type === 'number' ? 0 : undefined}
         />
+      )}
+      {f.suggestions && (
+        <datalist id={`${id}-l`}>
+          {f.suggestions.map((v) => (
+            <option key={v}>{v}</option>
+          ))}
+        </datalist>
       )}
       {f.help && (
         <p className="help" id={help}>
