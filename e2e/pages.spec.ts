@@ -16,6 +16,7 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['home-purchase', `/purchases/${ids['home']}`],
   ['contacts', '/contacts'],
   ['contact', `/contacts/${ids['gran']}`],
+  ['doctor-contact', `/contacts/${ids['hale']}`],
   ['documents', '/documents'],
   ['family', '/family'],
   ['health', '/wellness'],

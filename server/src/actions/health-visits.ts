@@ -178,7 +178,8 @@ const careTeamOf = (memberId: string, now: string, which: 'current' | 'past' | '
   db()
     .selectFrom('healthCareTeam as t')
     .innerJoin('healthProviders as p', (j) => j.onRef('p.id', '=', 't.providerId').on('p.deletedAt', 'is', null))
-    .leftJoin('contactDirectory as c', 'c.id', 'p.contactId')
+    .leftJoin('contacts as k', (j) => j.onRef('k.id', '=', 'p.contactId').on('k.deletedAt', 'is', null))
+    .leftJoin('contactDirectory as c', 'c.id', 'k.id')
     .select([
       't.id',
       't.memberId',
@@ -191,9 +192,12 @@ const careTeamOf = (memberId: string, now: string, which: 'current' | 'past' | '
       't.visibility',
       'p.name as provider',
       'p.kind as providerKind',
-      'c.id as contactId',
+      // An archived contact is out of the directory, and still the doctor's.
+      'k.id as contactId',
       'c.phone',
       'c.email',
+      'c.website',
+      'c.booking',
       'c.city',
       'c.employer',
       'c.jobTitle',
@@ -519,7 +523,7 @@ export const healthVisits = {
   // ── Care team ──
   'health.list_care_team': action({
     summary:
-      'A person’s doctors: their doctor, dentist, eye doctor and others, with phone, email, city and their last and next visit. Archived ones, whose time with the person ended, come last',
+      'A person’s doctors: their doctor, dentist, eye doctor and others, with phone, email, website, booking link, city and their last and next visit. Archived ones, whose time with the person ended, come last',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -616,7 +620,17 @@ export const healthVisits = {
         db()
           .selectFrom('healthCareTeam as t')
           .innerJoin('members as m', 'm.id', 't.memberId')
-          .select(['t.id', 't.memberId', 'm.name as person', 't.role', 't.isPrimary', 't.startedOn', 't.endedOn'])
+          .select([
+            't.id',
+            't.memberId',
+            'm.name as person',
+            't.role',
+            't.isPrimary',
+            't.startedOn',
+            't.endedOn',
+            't.notes',
+            't.visibility',
+          ])
           .select((eb) => eb.or([eb('t.endedOn', 'is', null), eb('t.endedOn', '>', now)]).as('current'))
           .where('t.providerId', 'in', providers)
           .where('m.deletedAt', 'is', null)

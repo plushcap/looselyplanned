@@ -251,11 +251,13 @@ describe('who sees what', () => {
     const r = (await run(owner, 'health.save_result', { testId: a, biomarkerId: hdl, value: 60 })).id;
     await refused(run(owner, 'health.save_result', { id: r, testId: b, value: 61 }), 400);
   });
-  it('never links a provider to a contact its writer can’t see', async () => {
+  it('never links a provider to a private contact, its writer’s own or another’s', async () => {
     const hidden = (await run(adult, 'contacts.create', { displayName: 'Dr. Private', visibility: 'only_me' })).id;
-    await refused(run(owner, 'health.save_provider', { name: 'Dr. Private', kind: 'physician', contactId: hidden }));
-    const p = await run(adult, 'health.save_provider', { name: 'Dr. Private', kind: 'physician', contactId: hidden });
-    expect((await run(owner, 'health.list_providers')).find((x: any) => x.id === p.id).contactName).toBe(null);
+    await refused(
+      run(owner, 'health.save_provider', { name: 'Dr. Private', kind: 'physician', contactId: hidden }),
+      404,
+    );
+    await refused(run(adult, 'health.save_provider', { kind: 'physician', contactId: hidden }), 400);
   });
 });
 

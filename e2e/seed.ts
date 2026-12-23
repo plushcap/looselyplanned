@@ -338,7 +338,12 @@ export async function seed(page: Page, today: string) {
   // Visits: one done, with a draw and the answer to a question, one planned with a prep sheet, and doctors from
   // Contacts, one of them archived.
   const hale = await contact({ firstName: 'Rowan', lastName: 'Hale', tags: ['medical'] });
-  await act(page, 'contacts.add_method', { contactId: hale, kind: 'phone', value: '+1 555 0140' });
+  await act(page, 'contacts.update', {
+    id: hale,
+    phone: '+1 555 0140',
+    website: 'https://hale.example.com',
+    booking: 'https://hale.example.com/book',
+  });
   const harbor = await contact({ displayName: 'Harbor Dental', kind: 'organization', tags: ['medical'] });
   const oldDoc = await contact({ firstName: 'Ines', lastName: 'Marsh', tags: ['medical'] });
   await act(page, 'health.save_care_team', { contactId: hale, role: 'primary_care', isPrimary: true });
@@ -383,5 +388,5 @@ export async function seed(page: Page, today: string) {
     ['Tdap', 'Lakeside Clinic', -900],
   ] as const)
     await act(page, 'health.save_vaccine', { vaccine, organization, givenOn: on(days) });
-  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, home, first, draw, visit, past };
+  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, home, first, draw, visit, past, hale };
 }

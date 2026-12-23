@@ -28,7 +28,7 @@ allowed). Then add `mapping.json`, which says who each Coralbase person is here:
 ```
 
 `people` maps each Coralbase person key to a member's name. `contacts` is optional: it names a contact that already is
-that lab, clinic or doctor. Any provider it doesn't name gets a new contact, tagged `medical`: a doctor as a person
+that lab, clinic or doctor, which has to be a shared one. Any provider it doesn't name gets a new contact, tagged `medical`: a doctor as a person
 (with "Dr." and a job at their practice), anything else as an organization.
 
 ## 2. Try it, then run it

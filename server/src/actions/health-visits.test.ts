@@ -234,16 +234,19 @@ describe('the care team and the reports', () => {
     const summary = await run(owner, 'health.report_summary', { memberId: kid.memberId });
     expect(summary.careTeam).toHaveLength(2);
     await refused(run(teen, 'health.emergency_card', { memberId: kid.memberId }));
-    // A deleted provider is off the team and the card at once.
-    await run(owner, 'health.delete_provider', { id: doctor });
-    expect((await run(owner, 'health.list_care_team', { memberId: kid.memberId })).map((t: any) => t.provider)).toEqual(
-      ['Bright Smiles'],
-    );
+    // A doctor someone has stays, in Health and in Contacts.
+    const { contactId } = (await run(owner, 'health.list_providers')).find((p: any) => p.id === doctor);
+    await expect(run(owner, 'health.delete_provider', { id: doctor })).rejects.toMatchObject({ code: 'DOCTOR_IN_USE' });
+    await expect(run(owner, 'contacts.delete', { id: contactId })).rejects.toMatchObject({ code: 'DOCTOR_IN_USE' });
+    expect((await run(owner, 'health.emergency_card', { memberId: kid.memberId })).doctor.name).toBe('Dr. Lane');
+    // Taken off the person's doctors, they leave the card at once.
+    const lane = (await run(owner, 'health.list_care_team', { memberId: kid.memberId }))[0].id;
+    await run(owner, 'health.remove_care_team', { id: lane });
     expect((await run(owner, 'health.emergency_card', { memberId: kid.memberId })).doctor).toBeNull();
   });
 
   it('makes a doctor from a shared contact, once for the household, and archives one a person no longer sees', async () => {
-    // A provider already holds the contact's key, so the new one gets the next.
+    // Another doctor of the same name already holds the key, so the new one gets the next.
     await run(owner, 'health.save_provider', { name: 'Ana Rivera', kind: 'physician' });
     const rivera = (await run(owner, 'contacts.create', { displayName: 'Ana Rivera' })).id;
     await run(owner, 'contacts.add_method', { contactId: rivera, kind: 'phone', value: '+1 555 0100' });
@@ -255,7 +258,9 @@ describe('the care team and the reports', () => {
     ).id;
     await run(teen, 'health.save_care_team', { contactId: rivera, role: 'primary_care' });
     await run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: clinic, role: 'specialist' });
-    const providers = (await run(owner, 'health.list_providers')).filter((p: any) => p.contactId);
+    const providers = (await run(owner, 'health.list_providers')).filter((p: any) =>
+      [rivera, clinic].includes(p.contactId),
+    );
     expect(providers.map((p: any) => [p.key, p.kind])).toEqual([
       ['ana-rivera-2', 'physician'],
       ['hillside-clinic', 'clinic'],

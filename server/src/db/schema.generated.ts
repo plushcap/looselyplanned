@@ -187,6 +187,7 @@ export interface ContactDates {
 }
 
 export interface ContactDirectory {
+  booking: string | null;
   city: string | null;
   displayName: string | null;
   email: string | null;
@@ -203,6 +204,7 @@ export interface ContactDirectory {
   phone: string | null;
   tags: string[] | null;
   visibility: string | null;
+  website: string | null;
 }
 
 export interface ContactDocuments {

@@ -5,6 +5,17 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Every doctor, clinic and lab in Health is a shared contact, so all of them are found in Contacts, where a Doctors
+  filter lists them alone. When the server is updated, any that had no shared contact gets one: a shared contact of the
+  same name when there is one, else a new one. A contact can have a website and a booking link, and the Doctors tab
+  shows both. Adding or editing a contact uses the same form in Contacts and on the Doctors tab, with the phone, email,
+  links and what Health keeps (the type, a lab's CLIA number, other names and notes). On the Doctors tab it also holds
+  the doctor's place in the person's care, and a new one starts with the type Doctor. A contact's page can change whom
+  a doctor looks after, and add a person. A doctor on anyone's doctors or health records can't be deleted, from Health
+  or from Contacts. Renaming a doctor's contact renames them in Health, and merging two contacts merges the doctor too.
+  For agents: `health_save_provider` adds a contact for a name it is given and no longer renames one,
+  `contacts_create` and `contacts_update` take `phone`, `email`, `website` and `booking`, and `contacts_list` takes
+  `doctors`.
 - Health has a Vaccines tab: each vaccine a person was given, with where and the date. What and where are typed, with
   the vaccines and places already known offered: each place is a shared contact, and a new one is added to Contacts. A vaccine can also be added from the visit where it was given. Vaccines recorded before as medications
   of kind Vaccine show here, and no longer among Medications or under Taking now. Agents get `health_list_vaccines` and

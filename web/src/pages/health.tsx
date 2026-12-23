@@ -38,6 +38,7 @@ import { Vaccines } from './health-vaccines.tsx';
 import { CareTeam, Doctors, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
+import { VISIBILITY, label, opts } from '../lib/health.ts';
 import {
   Back,
   Badge,
@@ -58,18 +59,10 @@ import {
   type Values,
 } from '../ui.tsx';
 
+export { VISIBILITY, label, opts };
 type Result = ActionOutput<'health.get_test'>['results'][number];
-/** A stored value's label, or the value itself when the list has none for it. */
-export const label = (o: Record<string, string>, v: string): string => o[v] ?? v;
 /** A Health page for one person. */
 export const healthPath = (tab: string, memberId: string) => `/wellness/${tab}?p=${memberId}`;
-export const opts = (o: Record<string, string>) => Object.entries(o) as [string, string][];
-export const VISIBILITY: [string, string][] = [
-  ['person_and_adults', 'The person and the adults'],
-  ['adults', 'Adults only'],
-  ['everyone', 'Everyone with Health'],
-  ['only_me', 'Only me'],
-];
 const STATUS: Record<ResultStatus, { name: string; tint: Tint }> = {
   optimal: { name: 'Optimal', tint: 'green' },
   in_range: { name: 'In range', tint: 'quiet' },

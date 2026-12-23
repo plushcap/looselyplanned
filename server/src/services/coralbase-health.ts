@@ -197,21 +197,24 @@ export async function importCoralbaseHealth(
     if (mapped) {
       const c = await db()
         .selectFrom('contacts')
-        .select('id')
+        .select(['id', 'visibility', 'status'])
         .where('key', '=', mapped)
         .where('deletedAt', 'is', null)
         .executeTakeFirst();
       if (!c) throw invalid(`The mapping names a contact, ${mapped}, that isn't here.`);
+      if (c.visibility !== 'everyone')
+        throw invalid(`The mapping names a private contact, ${mapped}. Share it first: Health's doctors are shared.`);
+      if (c.status === 'merged') throw invalid(`The mapping names ${mapped}, which was merged into another contact.`);
       return c.id;
     }
     const known = await db()
       .selectFrom('contacts')
-      .select('id')
+      .select(['id', 'mergedIntoId'])
       .where('source', '=', 'import')
       .where('sourceRef', '=', `coralbase:${p['id'] as string}`)
       .where('deletedAt', 'is', null)
       .executeTakeFirst();
-    if (known) return known.id;
+    if (known) return known.mergedIntoId ?? known.id;
     const name = p['name'] as string;
     const person = kind === 'physician';
     const parts = name.replace(/^dr\.?\s+/i, '').split(/\s+/);

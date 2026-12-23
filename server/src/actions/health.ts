@@ -23,12 +23,13 @@ import { z } from 'zod';
 import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
-import { forbidden, invalid, notFound } from '../core/errors.ts';
+import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, onRollback, today } from '../db/db.ts';
 import type { DB } from '../db/schema.generated.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
 import { ensureFolder, healthPersonOf } from '../services/folders.ts';
-import { slugify } from './contacts.ts';
+import { insertContact, slugify } from './contacts.ts';
+import { holdContacts, providersInUse } from '../services/providers.ts';
 
 // ── Inputs ────────────────────────────────────────────────────────────────────────────
 
@@ -183,18 +184,25 @@ export async function freeKey(table: 'healthProviders' | 'healthMedications', ca
   for (let n = 2; taken.has(key); n++) key = `${base}-${n}`;
   return key;
 }
-/** The provider row for a contact, made the first time the contact becomes someone's doctor. A private contact can't
- * be one: Health's providers are the household's, so its name would show to everyone with Health. */
-export async function providerForContact(contactId: string): Promise<string> {
+/** A contact that can be a provider. A private one can't: Health's providers are the household's, so its name would show to
+ * everyone with Health. */
+async function sharedContact(contactId: string) {
+  await holdContacts([contactId], 'use');
   const c = await db()
     .selectFrom('contacts')
-    .select(['id', 'displayName', 'kind', 'visibility'])
+    .select(['id', 'displayName', 'kind', 'visibility', 'status'])
     .where('id', '=', contactId)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!c) throw notFound('contact');
+  if (c.status === 'merged') throw invalid('This contact was merged into another. Choose that one.');
   if (c.visibility !== 'everyone')
     throw invalid('This contact is private. Share it in Contacts first, since everyone with Health sees the doctors.');
+  return c;
+}
+/** The provider row for a contact, made the first time the contact becomes someone's doctor. */
+export async function providerForContact(contactId: string): Promise<string> {
+  const c = await sharedContact(contactId);
   const had = await db()
     .selectFrom('healthProviders')
     .select('id')
@@ -216,6 +224,56 @@ export async function providerForContact(contactId: string): Promise<string> {
     .executeTakeFirstOrThrow();
   return made.id;
 }
+
+/**
+ * Whether the caller may add a shared contact on the way, by the rules contacts.create goes by. A Teen's agent asks first
+ * there, so it adds none here.
+ */
+const addsContacts = (ctx: Ctx) =>
+  ctx.access.shared_contacts === 'all' &&
+  (!ctx.agent || (ctx.role !== 'teen' && ctx.agent.scopes.includes('shared_contacts:write')));
+/** "Dr. Jo Rivera, MD" as a contact keeps a name. */
+function personParts(called: string) {
+  const [main = '', ...after] = called.trim().split(',');
+  const words = main
+    .replace(/^dr\.?\s+/i, '')
+    .trim()
+    .split(/\s+/);
+  return {
+    prefix: /^dr\.?\s/i.test(main) ? 'Dr.' : null,
+    firstName: words.slice(0, -1).join(' ').slice(0, 80) || null,
+    lastName: words.at(-1)?.slice(0, 80) || null,
+    suffix: after.join(',').trim().slice(0, 20) || null,
+  };
+}
+/** The shared contact of a doctor, clinic or lab known only by name, or a new one, for those who may add one. */
+export async function medicalContact(ctx: Ctx, called: string, kind: 'person' | 'organization'): Promise<string> {
+  const bare = kind === 'person' ? called.replace(/^dr\.?\s+/i, '') : called;
+  const had = await db()
+    .selectFrom('contacts')
+    .select('id')
+    .where('deletedAt', 'is', null)
+    .where('visibility', '=', 'everyone')
+    .where('status', '=', 'active')
+    .where('kind', '=', kind)
+    .where(sql<boolean>`lower(display_name) in (lower(${called}), lower(${bare}))`)
+    .orderBy('createdAt')
+    .executeTakeFirst();
+  if (had) return had.id;
+  if (!addsContacts(ctx))
+    throw forbidden(`${called} isn’t in shared Contacts yet. Choose one that is, or ask someone who can add it.`);
+  if (called.length > 120) throw invalid('Give a name of 120 characters or fewer.');
+  const medical = await db().selectFrom('contactTags').select('key').where('key', '=', 'medical').execute();
+  const made = await insertContact({
+    kind,
+    displayName: called,
+    ...(kind === 'person' ? personParts(called) : {}),
+    tags: medical.map((t) => t.key),
+  });
+  return made.id;
+}
+/** A device, or the person themselves: the only providers that are nobody's contact. */
+const noContact = (kind: string) => kind === 'device' || kind === 'self';
 
 // ── Ranges ────────────────────────────────────────────────────────────────────────────
 
@@ -1474,7 +1532,8 @@ export const health = {
     },
   }),
   'health.save_provider': action({
-    summary: 'Add a lab, doctor, clinic, program or device, or change one. Link the contact that holds its address',
+    summary:
+      'Add a lab, doctor, clinic, program or device, or change one. All but a device are shared contacts: give the contact, or a name to add one. Their name, phone, address and links are changed on the contact',
     area: 'health',
     effect: 'write',
     mcp: 'open',
@@ -1490,36 +1549,69 @@ export const health = {
       active: z.boolean().optional(),
     }),
     run: async (ctx, { id: pid, ...v }) => {
-      if (pid) {
-        const set = given(v);
-        const p = await db()
-          .selectFrom('healthProviders')
-          .select('createdBy')
-          .where('id', '=', pid)
-          .where('deletedAt', 'is', null)
-          .executeTakeFirst();
-        if (!p) throw notFound('provider');
-        if (ctx.access.health !== 'all' && p.createdBy !== ctx.memberId)
-          throw forbidden('You can change only the providers you added.');
-        if (Object.keys(set).length) await db().updateTable('healthProviders').set(set).where('id', '=', pid).execute();
-        return { id: pid };
+      if (!pid && !v.contactId) {
+        if (!v.name || !v.kind) throw invalid('Give the provider’s name and kind.');
+        if (noContact(v.kind))
+          return db()
+            .insertInto('healthProviders')
+            .values({ ...given(v), name: v.name, kind: v.kind, key: v.key ?? slugify(v.name, 80) })
+            .returning(['id', 'key'])
+            .executeTakeFirstOrThrow();
+        v.contactId = await medicalContact(ctx, v.name, v.kind === 'physician' ? 'person' : 'organization');
       }
-      if (!v.name || !v.kind) throw invalid('Give the provider’s name and kind.');
-      return db()
-        .insertInto('healthProviders')
-        .values({ ...given(v), name: v.name, kind: v.kind, key: v.key ?? slugify(v.name, 80) })
-        .returning(['id', 'key'])
-        .executeTakeFirstOrThrow();
+      // A contact Health already has is that provider, and is changed.
+      const target = pid ?? (await providerForContact(v.contactId!));
+      const p = await db()
+        .selectFrom('healthProviders')
+        .select(['id', 'key', 'name', 'kind', 'contactId', 'createdBy'])
+        .where('id', '=', target)
+        .where('deletedAt', 'is', null)
+        .executeTakeFirst();
+      if (!p) throw notFound('provider');
+      if (ctx.access.health !== 'all' && p.createdBy !== ctx.memberId)
+        throw forbidden('You can change only the providers you added.');
+      const { contactId, name: called, ...set } = v;
+      const link: { contactId?: string; name?: string } = {};
+      if (noContact(v.kind ?? p.kind)) {
+        if (p.contactId || contactId) throw invalid('A device isn’t a contact. Add it as a provider of its own.');
+        if (called) link.name = called;
+      } else {
+        if (contactId === null) throw invalid('A doctor, clinic or lab is always a contact.');
+        const other = contactId && contactId !== p.contactId ? contactId : null;
+        if (other || !p.contactId) {
+          const to =
+            other ?? (await medicalContact(ctx, called ?? p.name, v.kind === 'physician' ? 'person' : 'organization'));
+          const c = await sharedContact(to);
+          const taken = await db()
+            .selectFrom('healthProviders')
+            .select('id')
+            .where('contactId', '=', to)
+            .where('deletedAt', 'is', null)
+            .executeTakeFirst();
+          if (taken) throw conflict('That contact is already another provider in Health.');
+          Object.assign(link, { contactId: to, name: c.displayName });
+        } else if (called && called !== p.name && !v.contactId)
+          throw invalid('A provider goes by its contact’s name. Change it there, with contacts.update.');
+      }
+      const changes = { ...given(set), ...link };
+      if (Object.keys(changes).length)
+        await db().updateTable('healthProviders').set(changes).where('id', '=', p.id).execute();
+      return { id: p.id, key: v.key ?? p.key };
     },
   }),
   'health.delete_provider': action({
-    summary: 'Delete a provider. Records keep their dates; they lose the link',
+    summary: 'Take a provider out of Health. Its contact stays. One on anyone’s doctors or records can’t be deleted',
     area: 'health',
     need: 'all',
     effect: 'delete',
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
+      if (await providersInUse([i.id]))
+        throw conflict(
+          'This provider is on someone’s doctors or health records. Take them off there first.',
+          'DOCTOR_IN_USE',
+        );
       if (
         !(await db()
           .updateTable('healthProviders')

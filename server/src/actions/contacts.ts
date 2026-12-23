@@ -8,6 +8,14 @@ import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
 import { discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import {
+  holdContacts,
+  mergeProviders,
+  providersInUse,
+  providersOf,
+  renameProviders,
+  retireProviders,
+} from '../services/providers.ts';
 import { allTasksOf, files } from './plans.ts';
 
 // The address book: a contact is a person or an organization, and everything else hangs off it. What a contact's
@@ -36,7 +44,7 @@ const url = z
   .max(2000)
   .nullable();
 
-const METHOD_KINDS = ['phone', 'email', 'url', 'social', 'messaging', 'other'] as const;
+const METHOD_KINDS = ['phone', 'email', 'url', 'booking', 'social', 'messaging', 'other'] as const;
 /** What lookups and duplicates go by: + and digits for a phone, lower case for an email. */
 export function normalizeMethod(kind: (typeof METHOD_KINDS)[number], value: string): string {
   const v = value.trim();
@@ -49,8 +57,19 @@ export function normalizeMethod(kind: (typeof METHOD_KINDS)[number], value: stri
     if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
     return digits || v;
   }
-  return kind === 'url' || kind === 'social' ? v.toLowerCase() : v;
+  return kind === 'url' || kind === 'booking' || kind === 'social' ? v.toLowerCase() : v;
 }
+/** A website or booking link opens in a browser, so it is a web address: brightsmiles.com is https://brightsmiles.com. */
+export function webAddress(value: string): string {
+  const v = value.trim();
+  const full = /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(v) ? v : `https://${v}`;
+  const at = URL.canParse(full) ? new URL(full) : null;
+  if (!at || !/^https?:$/.test(at.protocol) || !at.hostname.includes('.') || /\s/.test(full) || full.length > 500)
+    throw invalid('Give a web address, such as https://brightsmiles.com.');
+  return full;
+}
+const methodValue = (kind: (typeof METHOD_KINDS)[number], value: string) =>
+  kind === 'url' || kind === 'booking' ? webAddress(value) : value;
 
 const COUNTRIES: Record<string, string> = {
   USA: 'US',
@@ -137,8 +156,16 @@ const contactFields = {
   memberId: id.nullable().describe('The family member this contact is, for the few who are both.'),
   visibility: z.enum(['everyone', 'only_me']),
 };
+/** The first choice of each, set with the contact itself. A contact's other ways to be reached have actions of their own. */
+const REACH = { phone: 'phone', email: 'email', website: 'url', booking: 'booking' } as const;
+const reachFields = {
+  phone: optionalText(500).describe('Their main phone.'),
+  email: optionalText(500).describe('Their main email.'),
+  website: optionalText(500).describe('Their website.'),
+  booking: optionalText(500).describe('The page where an appointment with them is booked.'),
+};
 const methodFields = {
-  kind: z.enum(METHOD_KINDS),
+  kind: z.enum(METHOD_KINDS).describe('url is a website. booking is a page to book an appointment on.'),
   label: text(40).describe('Free text: Mobile, Work, Home, LinkedIn.'),
   value: z.string().trim().min(1).max(500),
   isPrimary: z.boolean(),
@@ -426,6 +453,7 @@ export const contacts = {
       kind: z.enum(['person', 'organization']).optional(),
       tag: slug(40).optional(),
       favorites: z.boolean().default(false),
+      doctors: z.boolean().default(false).describe('Only the doctors, clinics, labs and programs in Health.'),
       search: text(200)
         .optional()
         .describe('Matches names, nicknames, employers, notes and any phone, email or handle.'),
@@ -444,11 +472,25 @@ export const contacts = {
       if (i.kind) rows = rows.where('c.kind', '=', i.kind);
       if (i.tag) rows = rows.where(sql<boolean>`${i.tag} = any(c.tags)`);
       if (i.favorites) rows = rows.where('c.isFavorite', '=', true);
+      // Providers show only to someone with Health, under their own policy.
+      if (i.doctors)
+        rows = rows.where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('healthProviders as p')
+              .select('p.id')
+              .whereRef('p.contactId', '=', 'c.id')
+              .where('p.deletedAt', 'is', null),
+          ),
+        );
       if (i.search)
         rows = rows.where((eb) =>
           eb.or([
             eb('c.displayName', 'ilike', q),
             eb('c.nickname', 'ilike', q),
+            // "Dr. Lane" finds Jo Lane, whose name shows without the prefix.
+            eb(sql<string>`concat_ws(' ', c.prefix, c.last_name)`, 'ilike', q),
+            eb(sql<string>`concat_ws(' ', c.prefix, c.first_name, c.last_name, c.suffix)`, 'ilike', q),
             eb('c.notes', 'ilike', q),
             eb('v.employer', 'ilike', q),
             eb.exists(
@@ -480,6 +522,18 @@ export const contacts = {
           'v.city',
           'v.household',
           'v.methodCount',
+          'v.website',
+          'v.booking',
+          (eb) =>
+            eb
+              .selectFrom('healthProviders as p')
+              .select('p.kind')
+              .whereRef('p.contactId', '=', 'c.id')
+              .where('p.deletedAt', 'is', null)
+              .orderBy('p.active', 'desc')
+              .orderBy('p.createdAt')
+              .limit(1)
+              .as('providerKind'),
         ])
         .orderBy(sql`lower(c.display_name)`)
         .orderBy('c.id')
@@ -654,8 +708,18 @@ export const contacts = {
         .where('w.claimContactId', '=', c.id)
         .where('p.deletedAt', 'is', null)
         .execute();
+      // What Health keeps about a doctor, clinic or lab, to someone with Health.
+      const provider = await db()
+        .selectFrom('healthProviders')
+        .select(['id', 'kind', 'cliaNumber', 'aliases', 'notes', 'createdBy'])
+        .where('contactId', '=', c.id)
+        .where('deletedAt', 'is', null)
+        .orderBy('active', 'desc')
+        .orderBy('createdAt')
+        .executeTakeFirst();
       return {
         ...c,
+        provider: provider ?? null,
         hasPhoto: !!photoKey,
         methods,
         addresses: addresses.map((a) => ({ ...a, fromHousehold: a.contactId === null })),
@@ -688,13 +752,14 @@ export const contacts = {
     input: z.strictObject({
       ...z.strictObject(contactFields).partial().shape,
       key: slug(80).optional().describe('A stable handle such as ana-ruiz. Made from the name when left out.'),
+      ...z.strictObject(reachFields).partial().shape,
       methods: z
         .array(z.strictObject(methodFields).partial().required({ kind: true, value: true }))
         .max(25)
         .optional(),
     }),
     ownOnly: (_ctx, i) => i.visibility === 'only_me',
-    run: async (ctx, { key, methods, ...i }) => {
+    run: async (ctx, { key, methods, phone, email, website, booking, ...i }) => {
       mayChange(ctx, { visibility: i.visibility ?? 'everyone' });
       await assertTags(i.tags);
       await assertHousehold(i.contactHouseholdId);
@@ -703,36 +768,44 @@ export const contacts = {
       if (!displayName)
         throw invalid(i.kind === 'organization' ? 'Give the organization a name.' : 'Give a first or last name.');
       const row = await insertContact({ ...given(i), displayName }, key);
-      for (const m of methods ?? []) await addMethod(row.id, m);
+      // The main ones first. One of them given among the methods too is the same one, with its label.
+      const main = Object.entries({ phone, email, website, booking }).flatMap(([field, value]) =>
+        value ? [{ kind: REACH[field as keyof typeof REACH], value, isPrimary: true }] : [],
+      );
+      const same = (a: { kind: MethodInput['kind']; value: string }, b: typeof a) =>
+        a.kind === b.kind &&
+        normalizeMethod(a.kind, methodValue(a.kind, a.value)) === normalizeMethod(b.kind, methodValue(b.kind, b.value));
+      for (const m of main) await addMethod(row.id, { ...methods?.find((x) => same(x, m)), ...m });
+      for (const m of methods ?? [])
+        if (!main.some((x) => same(x, m)))
+          await addMethod(row.id, main.some((x) => x.kind === m.kind) ? { ...m, isPrimary: false } : m);
       return row;
     },
   }),
   'contacts.update': action({
-    summary: 'Change a contact. Its key never changes',
+    summary: 'Change a contact, with their main phone, email, website and booking link. Its key never changes',
     area: null,
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(contactFields).partial().shape }),
+    input: z.strictObject({
+      id,
+      ...z.strictObject(contactFields).partial().shape,
+      ...z.strictObject(reachFields).partial().shape,
+    }),
     ownOnly: async (_ctx, i) => (await isPrivate(i.id)) && i.visibility !== 'everyone',
     // Sharing a private item needs the person's yes.
     consent: async (ctx, i) =>
       asksToShare(ctx) && i.visibility === 'everyone' && (await isPrivate(i.id)) ? 'person' : null,
-    run: async (ctx, { id: cid, ...i }) => {
+    run: async (ctx, { id: cid, phone, email, website, booking, ...i }) => {
       const c = await changeable(ctx, cid);
       if (i.visibility && i.visibility !== c.visibility) {
         mayChange(ctx, { visibility: i.visibility });
         if (c.ownerId !== ctx.memberId) throw forbidden('Only the person who added this contact can make it private.');
         // Health's doctors are the household's, named after their contact: a private one would still show by name.
         if (i.visibility === 'only_me') {
-          const doctor = await elevate('system', async () =>
-            db()
-              .selectFrom('healthProviders')
-              .select('id')
-              .where('contactId', '=', cid)
-              .where('deletedAt', 'is', null)
-              .executeTakeFirst(),
-          );
-          if (doctor) throw conflict('This contact is a doctor in Health, so it stays shared.', 'CONTACT_IS_DOCTOR');
+          await holdContacts([cid], 'change');
+          if ((await providersOf(cid)).length)
+            throw conflict('This contact is a doctor in Health, so it stays shared.', 'CONTACT_IS_DOCTOR');
         }
       }
       if (c.status === 'merged' && i.status) throw conflict('This contact was merged into another.');
@@ -747,19 +820,23 @@ export const contacts = {
       await assertHousehold(i.contactHouseholdId);
       await assertMembers([i.memberId]);
       const set = given(i);
-      // A person's name follows the parts it is made from, unless a name to show is given.
+      // A person's name follows the parts it is made from when one changes, unless a name to show is given.
       const parts = ['firstName', 'lastName', 'nickname'] as const;
-      if ((i.kind ?? c.kind) === 'person' && !i.displayName && parts.some((k) => i[k] !== undefined)) {
+      if ((i.kind ?? c.kind) === 'person' && !i.displayName && parts.some((k) => i[k] !== undefined && i[k] !== c[k])) {
         const made = personName({ ...c, ...set });
         if (!made) throw invalid('Give a first or last name.');
         if (made !== c.displayName) set.displayName = made;
       }
       if (Object.keys(set).length) await db().updateTable('contacts').set(set).where('id', '=', cid).execute();
-      if (set.displayName) await renameFolder({ type: 'contact', id: cid });
+      if (set.displayName) {
+        await renameFolder({ type: 'contact', id: cid });
+        await renameProviders(cid, set.displayName);
+      }
+      await setReach(ctx, cid, { phone, email, website, booking });
     },
   }),
   'contacts.delete': action({
-    summary: 'Delete a contact. Their tasks stay',
+    summary: 'Delete a contact. Their tasks stay. A doctor on anyone’s health records can’t be deleted',
     area: null,
     effect: 'delete',
     mcp: 'open',
@@ -767,6 +844,14 @@ export const contacts = {
     ownOnly: async (_ctx, i) => isPrivate(i.id),
     run: async (ctx, i) => {
       await changeable(ctx, i.id);
+      await holdContacts([i.id], 'change');
+      // The answer says no more than that Health needs them: whose doctor they are may be hidden from the caller.
+      if (await providersInUse(await providersOf(i.id)))
+        throw conflict(
+          'This doctor is on someone’s doctors or health records, so they can’t be deleted. Take them off there first, or archive the contact.',
+          'DOCTOR_IN_USE',
+        );
+      await retireProviders(i.id);
       await settleFiles({ type: 'contact', id: i.id }, i.files);
       for (const t of ['taskContacts', 'projectContacts', 'tripContacts'] as const)
         await db().deleteFrom(t).where('contactId', '=', i.id).execute();
@@ -787,6 +872,8 @@ export const contacts = {
       asksToShare(ctx) && (await isPrivate(i.mergeId)) && !(await isPrivate(i.keepId)) ? 'person' : null,
     run: async (ctx, i) => {
       if (i.keepId === i.mergeId) throw invalid('Choose two different contacts.');
+      await Promise.all([changeable(ctx, i.keepId), changeable(ctx, i.mergeId)]);
+      await holdContacts([i.keepId, i.mergeId], 'change');
       const keep = await changeable(ctx, i.keepId),
         loser = await changeable(ctx, i.mergeId);
       if (keep.status === 'merged' || loser.status === 'merged') throw conflict('One of these was already merged.');
@@ -852,7 +939,12 @@ export const contacts = {
       const kind = i.kind ?? (was.kind as (typeof METHOD_KINDS)[number]);
       if (i.isPrimary) await clearPrimary(c.id, kind, mid);
       const set = given(i);
-      if (i.kind || i.value) Object.assign(set, { valueNormalized: normalizeMethod(kind, i.value ?? was.value) });
+      if (i.kind || i.value) {
+        // An older website that isn't a whole address stays as it is until it is changed.
+        const sent = i.value ?? was.value;
+        const value = kind === was.kind && sent === was.value ? sent : methodValue(kind, sent);
+        Object.assign(set, { value, valueNormalized: normalizeMethod(kind, value) });
+      }
       if (Object.keys(set).length) await db().updateTable('contactMethods').set(set).where('id', '=', mid).execute();
     },
   }),
@@ -1531,8 +1623,49 @@ async function clearPrimary(contactId: string, kind: string, except?: string) {
     .$if(!!except, (q) => q.where('id', '!=', except!))
     .execute();
 }
-async function addMethod(contactId: string, m: MethodInput) {
-  const valueNormalized = normalizeMethod(m.kind, m.value);
+/**
+ * The main phone, email, website and booking link, as the contact form sends them. A new value takes the place of the
+ * first choice there was, unless they already have it as another; none takes the first choice away.
+ */
+async function setReach(ctx: Ctx, contactId: string, reach: Loose<Record<keyof typeof REACH, string | null>>) {
+  for (const [field, kind] of Object.entries(REACH) as [keyof typeof REACH, (typeof METHOD_KINDS)[number]][]) {
+    if (reach[field] === undefined) continue;
+    const had = await db()
+      .selectFrom('contactMethods')
+      .select(['id', 'value', 'valueNormalized'])
+      .where('contactId', '=', contactId)
+      .where('kind', '=', kind)
+      .orderBy('isPrimary', 'desc')
+      .orderBy(sql`sort_order nulls last`)
+      .orderBy('createdAt')
+      .execute();
+    const first = had[0];
+    if (!reach[field]) {
+      if (!first) continue;
+      // An agent's deletes wait for its person, and this one would not.
+      if (ctx.agent) throw forbidden('An agent takes this off a contact with contacts.remove_method.');
+      await db().deleteFrom('contactMethods').where('id', '=', first.id).execute();
+      continue;
+    }
+    if (reach[field] === first?.value) continue;
+    const value = methodValue(kind, reach[field]),
+      valueNormalized = normalizeMethod(kind, value);
+    const same = had.find((m) => m.valueNormalized === valueNormalized) ?? first;
+    if (!same) {
+      await addMethod(contactId, { kind, value, isPrimary: true });
+      continue;
+    }
+    await clearPrimary(contactId, kind, same.id);
+    await db()
+      .updateTable('contactMethods')
+      .set({ value, valueNormalized, isPrimary: true })
+      .where('id', '=', same.id)
+      .execute();
+  }
+}
+async function addMethod(contactId: string, { value: given_, ...m }: MethodInput) {
+  const value = methodValue(m.kind, given_);
+  const valueNormalized = normalizeMethod(m.kind, value);
   if (
     await db()
       .selectFrom('contactMethods')
@@ -1542,11 +1675,11 @@ async function addMethod(contactId: string, m: MethodInput) {
       .where('valueNormalized', '=', valueNormalized)
       .executeTakeFirst()
   )
-    throw conflict(`This contact already has ${m.value}.`);
+    throw conflict(`This contact already has ${value}.`);
   if (m.isPrimary) await clearPrimary(contactId, m.kind);
   return db()
     .insertInto('contactMethods')
-    .values({ ...given(m), contactId, kind: m.kind, value: m.value, valueNormalized })
+    .values({ ...given(m), contactId, kind: m.kind, value, valueNormalized })
     .returning('id')
     .executeTakeFirstOrThrow();
 }
@@ -1695,6 +1828,7 @@ async function mergeContacts(keep: Contact, loser: Contact) {
     // Contacts merged into the duplicate before now point straight at the one kept: no chains.
     await q.updateTable('contacts').set({ mergedIntoId: to }).where('mergedIntoId', '=', from).execute();
   });
+  await mergeProviders(from, keep);
   // The duplicate gives up its family member, and the kept contact takes what it lacked.
   await db()
     .updateTable('contacts')

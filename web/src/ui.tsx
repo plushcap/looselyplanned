@@ -24,7 +24,16 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { Link } from 'react-router';
 import { call, errorText, useDo, useMe } from './lib/api.ts';
 import { dueText, fromCents, initials, toCents } from './lib/format.ts';
@@ -489,6 +498,8 @@ export function Modal({
 export interface FieldSpec {
   name: string;
   label: string;
+  /** A heading above this field, where a long form starts a new part. Put it on a field that always shows. */
+  section?: string | undefined;
   half?: boolean;
   required?: boolean;
   help?: ReactNode;
@@ -675,7 +686,10 @@ export function Form({
     >
       <div className="fields">
         {shown.map((f) => (
-          <FieldInput key={f.name} f={f} value={raw[f.name]} set={(v) => setRaw((r) => ({ ...r, [f.name]: v }))} />
+          <Fragment key={f.name}>
+            {f.section && <h3 className="overline section">{f.section}</h3>}
+            <FieldInput f={f} value={raw[f.name]} set={(v) => setRaw((r) => ({ ...r, [f.name]: v }))} />
+          </Fragment>
         ))}
       </div>
       {error !== null && <Problem error={error} />}
