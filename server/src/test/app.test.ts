@@ -881,6 +881,8 @@ describe('the MCP blocklist', () => {
       ['search.all', { search: '6789' }],
     ];
     for (const [a, i] of reads) answers += JSON.stringify(await run(agent, a, i));
+    // Ids are random, and four digits in a row turn up in one now and then.
+    answers = answers.replace(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/g, 'id');
   });
   for (const [what, value] of Object.entries({
     'passport number': 'PASSNUM',
