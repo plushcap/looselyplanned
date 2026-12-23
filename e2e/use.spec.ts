@@ -619,8 +619,8 @@ test('a phone is shown how to install the app', async ({ browser }) => {
     await page.getByRole('button', { name: 'More' }).click();
     await page.getByRole('link', { name: 'Install the app' }).click();
     await expect(page.getByRole('listitem').filter({ hasText: step })).toBeVisible();
-    // An iPhone has none until the app is on its Home Screen, so there is nothing to switch.
-    await expect(page.getByRole('switch', { name: 'Notifications' })).toHaveCount(step === 'Tap Share' ? 0 : 1);
+    // An iPhone has none until the app is on its Home Screen, and is told so.
+    await expect(page.getByText('add the app to your Home Screen first')).toHaveCount(step === 'Tap Share' ? 1 : 0);
     await context.close();
   }
 });
@@ -642,20 +642,32 @@ test('a browser that offers to install the app gets a button for it', async ({ p
   await expect(page.getByRole('button', { name: 'Install' })).toHaveCount(0);
 });
 test('a push shows as a notification, and opening one marks it read', async ({ page, context }) => {
-  await context.grantPermissions(['notifications']);
   await page.goto('/');
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
-  const cdp = await context.newCDPSession(page),
-    registration = new Promise<string>((done) => {
-      cdp.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
-        if (registrations[0]) done(registrations[0].registrationId);
-      });
-    });
-  await cdp.send('ServiceWorker.enable');
-  await cdp.send('ServiceWorker.deliverPushMessage', {
-    origin: 'http://localhost:8090',
-    registrationId: await registration,
-    data: JSON.stringify({
+  // The browser that runs the tests has no notifications, nor an icon with a count, so what is asked for is kept.
+  const worker = context.serviceWorkers()[0]!;
+  const shown = await worker.evaluate(
+    async (message) => {
+      const w = self as any,
+        kept: unknown[] = [];
+      w.registration.showNotification = (title: string, { body, data }: { body: string; data: { link: string } }) => {
+        kept.push({ title, body, link: data.link });
+        return Promise.resolve();
+      };
+      w.navigator.setAppBadge = (unread: number) => {
+        kept.push(unread);
+        return Promise.resolve();
+      };
+      let done: unknown;
+      const push = new w.PushEvent('push', { data: JSON.stringify(message) });
+      push.waitUntil = (work: unknown) => {
+        done = work;
+      };
+      w.dispatchEvent(push);
+      await done;
+      return kept;
+    },
+    {
       web_push: 8030,
       app_badge: '3',
       notification: {
@@ -664,19 +676,15 @@ test('a push shows as a notification, and opening one marks it read', async ({ p
         navigate: 'http://localhost:8090/tasks',
         tag: 'x',
       },
-    }),
-  });
-  const shown = () =>
-    page.evaluate(async () => {
-      const all = await (await navigator.serviceWorker.ready).getNotifications();
-      return all.map((n) => ({ title: n.title, body: n.body, link: (n.data as { link: string }).link }));
-    });
-  await expect
-    .poll(shown)
-    .toEqual([{ title: 'Gran’s birthday', body: 'It is in 7 days', link: 'http://localhost:8090/tasks' }]);
+    },
+  );
+  expect(shown).toEqual([
+    { title: 'Gran’s birthday', body: 'It is in 7 days', link: 'http://localhost:8090/tasks' },
+    3,
+  ]);
   // Tapping it goes there in the open window, but never from under a form. A test can't tap, so focus is stood in for.
   const tap = (link: string) =>
-    context.serviceWorkers()[0]!.evaluate(async (to) => {
+    worker.evaluate(async (to) => {
       Object.assign(Object.getPrototypeOf((await (self as any).clients.matchAll())[0]), { focus: async () => null });
       await (self as any).open(to);
     }, link);
