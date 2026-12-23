@@ -31,12 +31,23 @@ self.addEventListener('fetch', (event) => {
     })));
   }
 });
+// The message is a declarative one (server/src/services/push.ts): Safari shows it without asking here.
 self.addEventListener('push', (event) => {
-  const { title, link } = event.data.json();
-  event.waitUntil(self.registration.showNotification(title, { icon: '/icon-192.png', data: { link } }));
+  const { app_badge: unread, notification: n } = event.data.json();
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(n.title, { body: n.body, tag: n.tag, icon: '/icon-192.png', badge: '/badge-96.png', data: { link: n.navigate } }),
+    self.navigator.setAppBadge?.(Number(unread)).catch(() => undefined),
+  ]));
 });
+// A window that is already open goes there itself (web/src/app.tsx): loading it anew would lose what is half typed.
+async function open(link) {
+  const app = (await self.clients.matchAll({ type: 'window' })).find((c) => !/^\/(api|oauth|mcp)\b/.test(new URL(c.url).pathname));
+  if (!app) return self.clients.openWindow(link);
+  app.postMessage({ open: link });
+  return app.focus();
+}
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const link = new URL(event.notification.data?.link || '/', location.origin);
-  if (link.origin === location.origin) event.waitUntil(self.clients.openWindow(link.href));
+  if (link.origin === location.origin) event.waitUntil(open(link.href));
 });

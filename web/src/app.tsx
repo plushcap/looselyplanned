@@ -2,6 +2,7 @@ import { ago } from './lib/format.ts';
 import {
   Bell,
   Calendar,
+  Download,
   EllipsisVertical,
   FileText,
   HeartPulse,
@@ -17,11 +18,13 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { Area } from '@lp/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { useAction, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
+import { call, useAction, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
+import { badge, keepPush, useInstall } from './lib/device.ts';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
-import { Avatar, Empty, Loading, Modal, Problem, Toasts } from './ui.tsx';
+import { Avatar, Empty, Loading, Modal, Problem, Toasts, toast } from './ui.tsx';
 import { Home } from './pages/home.tsx';
 import { Tasks } from './pages/tasks.tsx';
 
@@ -145,6 +148,44 @@ function SearchForm() {
     </form>
   );
 }
+/** Opened from a phone's notification: that notice has been read, and the address goes back to the page's own. */
+function useOpenedNotice(): void {
+  const [params, setParams] = useSearchParams(),
+    client = useQueryClient(),
+    notice = params.get('notice');
+  useEffect(() => {
+    if (!notice) return;
+    setParams(
+      (now) => {
+        now.delete('notice');
+        return now;
+      },
+      { replace: true },
+    );
+    void call('notifications.mark_read', { ids: [notice] })
+      .then(() => client.invalidateQueries({ queryKey: ['notifications.list'] }))
+      .catch(() => undefined);
+  }, [notice, setParams, client]);
+}
+/** A notification tapped while the app is open: the service worker says where it leads. */
+function useNotificationTaps(): void {
+  const go = useNavigate();
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const opened = ({ data }: MessageEvent<{ open?: string }>): void => {
+      if (!data.open) return;
+      // A form is open: what is typed in it matters more, and the notice stays unread.
+      if (document.querySelector('dialog[open]')) {
+        toast('Finish here first. What you tapped is in Notifications.');
+        return;
+      }
+      const { pathname, search } = new URL(data.open);
+      void go(pathname + search);
+    };
+    navigator.serviceWorker.addEventListener('message', opened);
+    return () => navigator.serviceWorker.removeEventListener('message', opened);
+  }, [go]);
+}
 function Shell({ me }: { me: SignedIn }) {
   const { pathname } = useLocation(),
     main = useRef<HTMLElement>(null),
@@ -153,9 +194,19 @@ function Shell({ me }: { me: SignedIn }) {
   const items = navFor(me),
     tabs = items.filter((n) => ['/', '/tasks', '/projects', '/trips'].includes(n.to)),
     rest = items.filter((n) => !tabs.includes(n));
-  const unread = useAction('notifications.list', { limit: 1 }).data?.unread ?? 0,
+  const notices = useAction('notifications.list', { limit: 1 }).data,
+    unread = notices?.unread ?? 0,
     waiting = useAction('approvals.list', {}).data?.length ?? 0,
-    dot = unread + waiting;
+    dot = unread + waiting,
+    installable = !['installed', 'none'].includes(useInstall());
+  useOpenedNotice();
+  useNotificationTaps();
+  useEffect(() => {
+    if (notices) badge(notices.unread);
+  }, [notices]);
+  useEffect(() => {
+    if (!me.savedAt) void keepPush().catch(() => undefined);
+  }, [me.member.id, me.savedAt]);
   const section = pathname.split('/')[1];
   // A new page starts at its top, with the keyboard there too.
   useEffect(() => {
@@ -281,6 +332,12 @@ function Shell({ me }: { me: SignedIn }) {
                 <span className="title grow">{name}</span>
               </Link>
             ))}
+            {installable && (
+              <Link to="/notifications" className="item" onClick={() => setMore(false)}>
+                <Download aria-hidden />
+                <span className="title grow">Install the app</span>
+              </Link>
+            )}
           </nav>
         </Modal>
       )}

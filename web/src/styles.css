@@ -546,6 +546,13 @@ main {
 .card.clip {
   overflow: hidden;
 }
+.steps {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+  padding-left: 20px;
+  list-style: decimal;
+}
 a.card:hover {
   border-color: var(--control);
 }

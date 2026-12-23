@@ -8,8 +8,10 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { App } from './app.tsx';
 import { queryClient } from './lib/api.ts';
+import { listenForInstall } from './lib/device.ts';
 import { keepForOffline } from './lib/offline.ts';
 
+listenForInstall();
 keepForOffline();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

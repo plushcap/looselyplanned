@@ -39,11 +39,18 @@ test('a backup is made by the worker and checked with a key the server never see
   await page.getByLabel('Name this key').fill('In the safe');
   await page.getByRole('button', { name: 'Add this key' }).click();
   await expect(page.getByText('Post-quantum')).toBeVisible();
-  await page.getByRole('button', { name: 'Back up now' }).click();
-  await page.getByRole('button', { name: 'Check', exact: true }).click({ timeout: 60_000 });
+  // The worker makes the day's own backup a minute after it starts, which can be now. Only one runs at a time, so ours
+  // is refused meanwhile, and asked for again.
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Back up now' }).click({ timeout: 5000 });
+    await expect(page.getByText('Backup made').last()).toBeVisible({ timeout: 12_000 });
+  }).toPass();
+  await page.getByRole('button', { name: 'Check', exact: true }).first().click();
   await page.getByLabel('Private key file').setInputFiles(keyFile);
-  await page.getByRole('button', { name: 'Check it' }).click();
-  await expect(page.getByText(/This backup is good/)).toBeVisible({ timeout: 60_000 });
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Check it' }).click({ timeout: 5000 });
+    await expect(page.getByText(/This backup is good/)).toBeVisible({ timeout: 12_000 });
+  }).toPass();
   // Restoring is a command on the server, never a button: the app doesn't hold the owner's password.
   await expect(page.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0);
   expect(sent.some((b) => b.includes(key))).toBe(false);

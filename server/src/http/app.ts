@@ -29,7 +29,7 @@ import { bearer, mcpHandler, metadataRouter } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
 import * as mail from '../services/email.ts';
 import { loadPhoto } from '../services/files.ts';
-import { pushPublicKey } from '../services/jobs.ts';
+import { pushPublicKey, sendTestPush } from '../services/push.ts';
 
 declare module 'express-serve-static-core' {
   interface Request {
@@ -508,6 +508,13 @@ export function createApp(): express.Express {
   api.get(
     '/push-key',
     ok(async (r) => ({ key: await pushPublicKey(ctxOf(r).householdId) })),
+  );
+  // A route, not an action: it waits on the browser's push service, which no transaction may.
+  api.post(
+    '/push-test',
+    limiter(20, 60, (req) => `member:${ctxOf(req).memberId}`),
+    small,
+    ok((r) => sendTestPush(ctxOf(r), parse(z.strictObject({ endpoint: z.string().max(2000) }), r.body).endpoint)),
   );
   api.post(
     '/actions/:name',

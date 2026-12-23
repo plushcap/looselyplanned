@@ -602,3 +602,147 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
     await expect(page.getByLabel('Category', { exact: true })).toHaveValue('');
   }
 });
+test('a phone is shown how to install the app', async ({ browser }) => {
+  const agents = {
+    'Tap Share':
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Version/26.0 Safari/604.1',
+    'Tap the ⋮ menu': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/150.0.0.0 Mobile Safari/537.36',
+  };
+  for (const [step, userAgent] of Object.entries(agents)) {
+    const context = await browser.newContext({
+        userAgent,
+        storageState: 'e2e/results/state.json',
+        viewport: { width: 390, height: 844 },
+      }),
+      page = await context.newPage();
+    await page.goto('/');
+    await page.getByRole('button', { name: 'More' }).click();
+    await page.getByRole('link', { name: 'Install the app' }).click();
+    await expect(page.getByRole('listitem').filter({ hasText: step })).toBeVisible();
+    // An iPhone has none until the app is on its Home Screen, and is told so.
+    await expect(page.getByText('add the app to your Home Screen first')).toHaveCount(step === 'Tap Share' ? 1 : 0);
+    await context.close();
+  }
+});
+test('a browser that offers to install the app gets a button for it', async ({ page }) => {
+  await page.goto('/settings/notifications');
+  await expect(page.getByRole('heading', { name: 'This device' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Install' })).toHaveCount(0);
+  await page.evaluate(() => {
+    const offer = Object.assign(new Event('beforeinstallprompt'), {
+      prompt: () => {
+        document.title = 'asked';
+        return Promise.resolve({ outcome: 'accepted' });
+      },
+    });
+    dispatchEvent(offer);
+  });
+  await page.getByRole('button', { name: 'Install' }).click();
+  await expect(page).toHaveTitle('asked');
+  await expect(page.getByRole('button', { name: 'Install' })).toHaveCount(0);
+});
+test('a push shows as a notification, and opening one marks it read', async ({ page, context }) => {
+  await page.goto('/');
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  // The browser that runs the tests has no notifications, nor an icon with a count, so what is asked for is kept.
+  const worker = context.serviceWorkers()[0]!;
+  const shown = await worker.evaluate(
+    async (message) => {
+      const w = self as any,
+        kept: unknown[] = [];
+      w.registration.showNotification = (title: string, { body, data }: { body: string; data: { link: string } }) => {
+        kept.push({ title, body, link: data.link });
+        return Promise.resolve();
+      };
+      w.navigator.setAppBadge = (unread: number) => {
+        kept.push(unread);
+        return Promise.resolve();
+      };
+      let done: unknown;
+      const push = new w.PushEvent('push', { data: JSON.stringify(message) });
+      push.waitUntil = (work: unknown) => {
+        done = work;
+      };
+      w.dispatchEvent(push);
+      await done;
+      return kept;
+    },
+    {
+      web_push: 8030,
+      app_badge: '3',
+      notification: {
+        title: 'Gran’s birthday',
+        body: 'It is in 7 days',
+        navigate: 'http://localhost:8090/tasks',
+        tag: 'x',
+      },
+    },
+  );
+  expect(shown).toEqual([
+    { title: 'Gran’s birthday', body: 'It is in 7 days', link: 'http://localhost:8090/tasks' },
+    3,
+  ]);
+  // Tapping it goes there in the open window, but never from under a form. A test can't tap, so focus is stood in for.
+  const tap = (link: string) =>
+    worker.evaluate(async (to) => {
+      Object.assign(Object.getPrototypeOf((await (self as any).clients.matchAll())[0]), { focus: async () => null });
+      await (self as any).open(to);
+    }, link);
+  const id = '0190f5a0-0000-7000-8000-000000000001',
+    link = `http://localhost:8090/tasks?category=x&notice=${id}`;
+  await page.goto('/tasks');
+  await page.getByRole('button', { name: 'Add task' }).click();
+  await page.getByRole('dialog').getByLabel('Task', { exact: true }).fill('Half typed');
+  await tap(link);
+  await expect(page.getByText(/Finish here first/)).toBeVisible();
+  await expect(page.getByRole('dialog').getByLabel('Task', { exact: true })).toHaveValue('Half typed');
+  await page.goto('/calendar');
+  await expect(page.getByRole('heading', { name: 'Calendar', level: 1 })).toBeVisible();
+  const read = page.waitForRequest(/notifications\.mark_read/);
+  await tap(link);
+  expect((await read).postDataJSON()).toEqual({ ids: [id] });
+  await expect(page).toHaveURL(/\/tasks\?category=x$/);
+});
+test('a device the push service gave up on gets a new address, once', async ({ page }) => {
+  // No push service answers a test, so the browser's side is stood in for.
+  await page.addInitScript(() => {
+    let made = Number(localStorage.getItem('made') ?? 0);
+    const device = () => ({
+      endpoint: `https://fcm.googleapis.com/fcm/send/e2e-${made}`,
+      toJSON: () => ({
+        endpoint: `https://fcm.googleapis.com/fcm/send/e2e-${made}`,
+        keys: { p256dh: 'x', auth: 'y' },
+      }),
+      unsubscribe: () => Promise.resolve(true),
+    });
+    Object.defineProperty(Notification, 'permission', { get: () => 'granted' });
+    Object.assign(PushManager.prototype, {
+      getSubscription: () => Promise.resolve(device()),
+      subscribe: () => {
+        localStorage.setItem('made', String(++made));
+        return Promise.resolve(device());
+      },
+    });
+  });
+  const sent: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().endsWith('/notifications.subscribe')) sent.push(r.postData() ?? '');
+  });
+  const on = page.getByRole('switch', { name: 'Notifications' });
+  await page.goto('/settings/notifications');
+  // The first load may be too early for a service worker, and is left at any point. The next one has it.
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  await page.reload();
+  await expect(on).toBeChecked();
+  const made = () => page.evaluate(() => localStorage.getItem('made')),
+    last = await made();
+  expect(sent.at(-1)).toContain(`e2e-${last}"`);
+  // Known now, so opening the app again changes nothing.
+  sent.length = 0;
+  await page.reload();
+  await expect(on).toBeChecked();
+  expect(await made()).toBe(last);
+  expect(sent).toEqual([]);
+  await on.click();
+  await expect(on).not.toBeChecked();
+});

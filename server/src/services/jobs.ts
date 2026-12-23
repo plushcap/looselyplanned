@@ -1,7 +1,6 @@
 import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type IdType } from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
-import { generateVAPIDKeys, sendNotification, type PushSubscription } from 'web-push';
 import { openSealed, seal } from '../core/crypto.ts';
 import { config } from '../core/config.ts';
 import { AppError } from '../core/errors.ts';
@@ -12,6 +11,7 @@ import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
 import { discard } from './files.ts';
 import { notify } from './notify.ts';
+import { sendPushes } from './push.ts';
 import { halt as haltWhoop, syncDue as whoopDue } from './whoop.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
@@ -358,74 +358,6 @@ export async function retention(householdId: string): Promise<void> {
     return [...merged, ...purged].map((c) => c.photoKey);
   });
   await sweepAuth();
-}
-
-// ── Push ─────────────────────────────────────────────────────────────────────────────
-async function vapid(): Promise<{ publicKey: string; privateKey: string }> {
-  const read = async () =>
-    (await db().selectFrom('systemSettings').select('value').where('key', '=', 'vapid').executeTakeFirst())?.value as
-      { sealed: string } | undefined;
-  let row = await read();
-  if (!row) {
-    await db()
-      .insertInto('systemSettings')
-      .values({
-        key: 'vapid',
-        value: JSON.stringify({ sealed: seal(JSON.stringify(generateVAPIDKeys()), 'system_settings:vapid') }),
-      })
-      .onConflict((oc) => oc.doNothing())
-      .execute();
-    row = (await read())!;
-  }
-  return JSON.parse(openSealed(row.sealed, 'system_settings:vapid').toString()) as {
-    publicKey: string;
-    privateKey: string;
-  };
-}
-export const pushPublicKey = (householdId: string): Promise<string> =>
-  inSystem(householdId, async () => (await vapid()).publicKey);
-export async function sendPushes(householdId: string): Promise<void> {
-  const { keys, waiting } = await inSystem(householdId, async () => ({
-    // Marked first, so two rounds never tell a phone twice.
-    waiting: await db()
-      .updateTable('notifications')
-      .set({ pushedAt: new Date() })
-      .where('pushedAt', 'is', null)
-      .where('createdAt', '>', new Date(Date.now() - 3_600_000))
-      .returning(['memberId', 'title', 'link'])
-      .execute(),
-    keys: await vapid(),
-  }));
-  if (!waiting.length) return;
-  const subs = await inSystem(householdId, () =>
-    db()
-      .selectFrom('pushSubscriptions')
-      .select(['id', 'memberId', 'subscriptionSealed'])
-      .where(
-        'memberId',
-        'in',
-        waiting.map((w) => w.memberId),
-      )
-      .execute(),
-  );
-  for (const n of waiting)
-    for (const s of subs.filter((x) => x.memberId === n.memberId)) {
-      const subscription = JSON.parse(
-        openSealed(s.subscriptionSealed, `push_subscriptions:${s.id}`).toString(),
-      ) as PushSubscription;
-      await sendNotification(subscription, JSON.stringify({ title: n.title, link: n.link }), {
-        vapidDetails: {
-          subject: config().APP_URL.startsWith('https') ? config().APP_URL : 'https://localhost',
-          ...keys,
-        },
-        TTL: 86_400,
-        timeout: 10_000,
-      }).catch(async (error: { statusCode?: number }) => {
-        if (error.statusCode === 404 || error.statusCode === 410)
-          await inSystem(householdId, () => db().deleteFrom('pushSubscriptions').where('id', '=', s.id).execute());
-        else logger.warn({ status: error.statusCode }, 'A push was not delivered');
-      });
-    }
 }
 
 // ── The clock ────────────────────────────────────────────────────────────────────────
