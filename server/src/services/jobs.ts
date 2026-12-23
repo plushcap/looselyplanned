@@ -1,4 +1,4 @@
-import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type IdType } from '@lp/shared';
+import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type Area, type IdType } from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { openSealed, seal } from '../core/crypto.ts';
@@ -86,13 +86,23 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, adults, dates, ids, warranties } = await inSystem(householdId, async () => {
+  const { now, here, adults, readers, dates, ids, warranties } = await inSystem(householdId, async () => {
     const now = on ?? (await today());
     const here = await db().selectFrom('members').select(['id', 'role']).where('deletedAt', 'is', null).execute();
+    const levels = await db()
+      .selectFrom('roleAccess')
+      .select(['role', 'area'])
+      .where('area', 'in', ['shared_contacts', 'private_contacts'])
+      .where('level', '!=', 'none')
+      .execute();
+    /** Who can open these contacts, so may be told of their dates. */
+    const readers = (area: Area) =>
+      here.filter((m) => levels.some((l) => l.role === m.role && l.area === area)).map((m) => m.id);
     return {
       now,
       here: new Set(here.map((m) => m.id)),
       adults: here.filter((m) => m.role === 'owner' || m.role === 'adult').map((m) => m.id),
+      readers,
       dates: await db()
         .selectFrom('contactDates as d')
         .innerJoin('contacts as c', 'c.id', 'd.contactId')
@@ -131,12 +141,13 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
     };
   });
   for (const d of dates) {
-    // A private contact's dates are its owner's business alone, and nobody's once its owner has gone.
+    // A private contact's dates are its owner's business alone, and nobody's once its owner has gone. A shared one's are
+    // everyone's who can open it, or only theirs who were chosen.
     const only = d.visibility === 'only_me',
       area = only ? 'private_contacts' : 'shared_contacts';
     if (only && !here.has(d.ownerId)) continue;
-    const asked = (only || !d.remindMemberIds.length ? [d.ownerId] : d.remindMemberIds).filter((m) => here.has(m)),
-      audience = asked.length ? asked : adults;
+    const chosen = readers(area).filter((m) => d.remindMemberIds.includes(m)),
+      audience = only ? readers(area).filter((m) => m === d.ownerId) : chosen.length ? chosen : readers(area);
     await alone(householdId, `date ${d.id}`, async () => {
       const next = nextOccurrence(d.month, d.day, now),
         year = next.slice(0, 4);

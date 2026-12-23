@@ -730,7 +730,7 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
     { name: 'notify', label: 'Remind people, and show it on Home and the calendar', type: 'check' },
     {
       name: 'dayOfNudge',
-      label: 'Remind me on the day, with a message ready to send',
+      label: 'Remind on the day, with a message ready to send',
       type: 'check',
       when: (v) => !!v['notify'],
     },
@@ -747,7 +747,7 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
             name: 'remindMemberIds',
             label: 'Who to remind',
             type: 'people',
-            help: 'Choose nobody to remind whoever added this contact.',
+            help: 'Choose nobody to remind everyone who can see shared contacts. Someone who can’t see them isn’t reminded.',
             when: (v: Values) => !!v['notify'],
           } satisfies FieldSpec,
         ]

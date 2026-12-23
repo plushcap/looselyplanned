@@ -332,6 +332,54 @@ describe('deleting an item with its files', () => {
 });
 
 describe('the daily round', () => {
+  it('tells everyone who can see a shared contact of its dates, and only the owner of a private one', async () => {
+    const add = async (displayName: string, visibility: string, more: object = {}) => {
+      const c = await run(adult, 'contacts.create', { displayName, visibility });
+      await run(adult, 'contacts.add_date', {
+        contactId: c.id,
+        kind: 'birthday',
+        month: 9,
+        day: 9,
+        dayOfNudge: true,
+        notifyDaysBefore: 7,
+        ...more,
+      });
+    };
+    await add('Shared Sue', 'everyone');
+    await add('Private Pat', 'only_me');
+    await add('Private Pam', 'only_me', { remindMemberIds: [owner.memberId] });
+    await add('Chosen Cho', 'everyone', { remindMemberIds: [teen.memberId, kid.memberId] });
+    await add('Kids Kim', 'everyone', { remindMemberIds: [kid.memberId] });
+    const told = async (title: string) => {
+      const rows = await system(() =>
+        db().selectFrom('notifications').select('memberId').where('title', '=', title).execute(),
+      );
+      return rows.map((r) => r.memberId).sort();
+    };
+    const all = [owner.memberId, adult.memberId, teen.memberId].sort();
+    await dailyRound(owner.householdId, '2027-09-02');
+    await dailyRound(owner.householdId, '2027-09-09');
+    for (const title of [(n: string) => `${n}’s birthday is in 7 days`, (n: string) => `Today is ${n}’s birthday`]) {
+      // A Kid can't open shared contacts, so is told of none.
+      expect(await told(title('Shared Sue'))).toEqual(all);
+      expect(await told(title('Private Pat'))).toEqual([adult.memberId]);
+      expect(await told(title('Private Pam'))).toEqual([adult.memberId]);
+      expect(await told(title('Chosen Cho'))).toEqual([teen.memberId]);
+      expect(await told(title('Kids Kim'))).toEqual(all);
+    }
+  });
+  it('tells nobody of a private contact’s dates once its owner’s role can’t open it', async () => {
+    const was = await addMember(owner, 'Was a teen', 'teen'),
+      c = await run(was, 'contacts.create', { displayName: 'Hidden Hal', visibility: 'only_me' });
+    await run(was, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 9, day: 20, dayOfNudge: true });
+    await setRole(was, 'kid');
+    await dailyRound(owner.householdId, '2027-09-20');
+    const told = await system(() =>
+      db().selectFrom('notifications').select('id').where('title', 'like', '%Hidden Hal%').execute(),
+    );
+    expect(told).toEqual([]);
+    await run(owner, 'members.remove', { id: was.memberId });
+  });
   it('refuses reminders for strangers, survives a bad row, and leaves removed people alone', async () => {
     const c = await run(owner, 'contacts.create', { displayName: 'Uncle Bo' }),
       nobody = '019b0000-0000-7000-8000-000000000000';
