@@ -99,7 +99,7 @@ export function VaccineForm({
 }: {
   memberId: string;
   edit?: Dose | undefined;
-  visit?: { id: string; on: string; place: string | null };
+  visit?: { id: string; on: string; place: string | null; visibility: string };
   onClose: () => void;
 }) {
   const act = useAct(),
@@ -116,7 +116,7 @@ export function VaccineForm({
       title={edit ? `Edit ${edit.vaccine}` : 'Add a vaccine'}
       submit={edit ? 'Save' : 'Add vaccine'}
       onClose={onClose}
-      initial={edit ?? { givenOn: visit?.on ?? me.today, organization: visit?.place }}
+      initial={edit ?? { givenOn: visit?.on ?? me.today, organization: visit?.place, visibility: visit?.visibility }}
       fields={[
         f('vaccine', 'What', {
           required: true,
@@ -131,7 +131,11 @@ export function VaccineForm({
           suggestions: [...new Set(places)].toSorted((a, b) => a.localeCompare(b)),
         }),
         half('givenOn', 'Date', { type: 'date', required: true }),
-        half('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
+        half('visibility', 'Who sees it', {
+          type: 'select',
+          options: VISIBILITY,
+          help: 'One kept private uses only vaccines and places already known, since those lists are shared.',
+        }),
         f('notes', 'Notes', { type: 'textarea', max: 10_000, placeholder: 'Dose, lot number or a reaction' }),
       ]}
       onSubmit={(v) =>

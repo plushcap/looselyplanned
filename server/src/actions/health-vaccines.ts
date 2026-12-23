@@ -11,11 +11,13 @@ import {
   ownRecord,
   person,
   personOf,
+  privateWith,
   providerForContact,
   providerName,
   saveRecord,
   shares,
   visibility,
+  type Visibility,
 } from './health.ts';
 import { insertContact } from './contacts.ts';
 
@@ -28,8 +30,17 @@ export async function dosesOf(memberId: string) {
   return courses.map((c) => ({ ...c, given: c.status !== 'planned' && c.startedOn <= now }));
 }
 
+/** The lists of vaccines and places are the household's: a private dose never puts a name of its own on them. */
+function refuseNewName(hidden: boolean, called: string): void {
+  if (hidden)
+    throw invalid(
+      `“${called}” isn’t on the household’s lists yet, and adding it would show its name to others. Use a name already there, or let more people see this vaccine.`,
+    );
+}
+const sameButCase = (a: string, b: string | null | undefined) => a !== b && a.toLowerCase() === b?.toLowerCase();
+
 /** The catalogue's vaccine of this name, added when it isn't there and the caller keeps the catalogue. */
-async function vaccineNamed(ctx: Ctx, vaccine: string): Promise<string> {
+async function vaccineNamed(ctx: Ctx, vaccine: string, hidden: boolean): Promise<string> {
   const had = await db()
     .selectFrom('healthMedications')
     .select('id')
@@ -45,6 +56,7 @@ async function vaccineNamed(ctx: Ctx, vaccine: string): Promise<string> {
   if (had) return had.id;
   if (ctx.access.health !== 'all')
     throw forbidden('That vaccine isn’t on the household’s list yet. Choose one that is, or ask an adult to add it.');
+  refuseNewName(hidden, vaccine);
   const made = await db()
     .insertInto('healthMedications')
     .values({ key: await freeKey('healthMedications', vaccine), name: vaccine, kind: 'vaccine' })
@@ -64,7 +76,7 @@ const addsContacts = (ctx: Ctx) =>
  * The place of this name: one Health has, else the shared contact, else a new shared contact, for those who may
  * add one.
  */
-async function placeNamed(ctx: Ctx, organization: string): Promise<string> {
+async function placeNamed(ctx: Ctx, organization: string, hidden: boolean): Promise<string> {
   const had = await db()
     .selectFrom('healthProviders')
     .select('id')
@@ -79,15 +91,17 @@ async function placeNamed(ctx: Ctx, organization: string): Promise<string> {
     .selectFrom('contacts')
     .select('id')
     .where('deletedAt', 'is', null)
-    .where('visibility', '=', 'everyone')
     .where('status', '=', 'active')
     .where(sql<boolean>`lower(display_name) = lower(${organization})`)
+    .orderBy(sql`visibility = 'everyone'`, 'desc')
     .orderBy(sql`kind = 'organization'`, 'desc')
     .orderBy('createdAt')
     .executeTakeFirst();
+  // The caller's own private contact is refused there: a shared copy would give its name away.
   if (contact) return providerForContact(contact.id);
   if (!addsContacts(ctx))
     throw forbidden('That place isn’t in shared Contacts yet. Choose one that is, or ask someone who can add it.');
+  refuseNewName(hidden, organization);
   const medical = await db().selectFrom('contactTags').select('key').where('key', '=', 'medical').execute();
   const added = await insertContact({
     kind: 'organization',
@@ -136,12 +150,20 @@ export const healthVaccines = {
     consent: shares('healthMedicationCourses'),
     run: async (ctx, { id: vid, memberId, vaccine, organization, givenOn, ...v }) => {
       // A name sent back unchanged stays the very same vaccine and place, even where two share a name.
-      let same: { vaccine: string; organization: string | null } | undefined;
+      let same:
+        | {
+            medicationId: string;
+            vaccine: string;
+            organization: string | null;
+            givenOn: string;
+            visibility: Visibility;
+          }
+        | undefined;
       if (vid) {
         same = await db()
           .selectFrom('healthMedicationCourses as c')
           .innerJoin('healthMedications as m', 'm.id', 'c.medicationId')
-          .select('m.name as vaccine')
+          .select(['c.medicationId', 'm.name as vaccine', 'c.startedOn as givenOn', 'c.visibility'])
           .select(providerName('c.prescriberId').as('organization'))
           .where('c.id', '=', vid)
           .where('c.deletedAt', 'is', null)
@@ -150,19 +172,37 @@ export const healthVaccines = {
         if (!same) throw notFound('vaccine');
       } else if (!vaccine || !organization || !givenOn)
         throw invalid('Give the vaccine, the organization that gave it, and the day.');
-      if (givenOn && givenOn > (await today()))
+      // One planned for a day to come can be changed and stay planned.
+      const given = !!givenOn && givenOn <= (await today());
+      if (givenOn && !given && givenOn !== same?.givenOn)
         throw invalid('Record a vaccine once it has been given. For one to come, plan a visit.');
+      const vis = (await privateWith({ visitId: v.visitId }, v.visibility)) ?? same?.visibility,
+        hidden = vis === 'only_me' || vis === 'adults';
+      if (organization && sameButCase(organization, same?.organization))
+        throw invalid('Change how a place’s name is written on its contact.');
+      let medicationId: string | undefined;
+      if (same && vaccine && sameButCase(vaccine, same.vaccine)) {
+        // The same vaccine, written better: its name on the list changes, for whoever keeps the list.
+        if (ctx.access.health !== 'all') throw forbidden('An adult can change how a vaccine’s name is written.');
+        await db()
+          .updateTable('healthMedications')
+          .set({ name: vaccine })
+          .where('id', '=', same.medicationId)
+          .execute();
+      } else if (vaccine && vaccine !== same?.vaccine) medicationId = await vaccineNamed(ctx, vaccine, hidden);
       return saveRecord(
         ctx,
         'healthMedicationCourses',
         { id: vid, memberId, visibility: v.visibility },
         {
           ...v,
-          medicationId: vaccine && vaccine !== same?.vaccine ? await vaccineNamed(ctx, vaccine) : undefined,
+          medicationId,
           prescriberId:
-            organization && organization !== same?.organization ? await placeNamed(ctx, organization) : undefined,
+            organization && organization !== same?.organization
+              ? await placeNamed(ctx, organization, hidden)
+              : undefined,
           // Given and done with in a day, so it never counts as something being taken.
-          ...(givenOn ? { startedOn: givenOn, endedOn: givenOn, status: 'completed' } : {}),
+          ...(given ? { startedOn: givenOn, endedOn: givenOn, status: 'completed' } : {}),
         },
       );
     },

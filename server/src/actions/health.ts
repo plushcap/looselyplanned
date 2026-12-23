@@ -1330,6 +1330,7 @@ export const health = {
         ])
         .where('c.memberId', '=', memberId)
         .where('c.deletedAt', 'is', null)
+        .where('med.kind', '!=', 'vaccine')
         .where((eb) =>
           eb.or([
             eb(eb.val(m.key), '=', eb.fn.any('med.affectsBiomarkers')),
