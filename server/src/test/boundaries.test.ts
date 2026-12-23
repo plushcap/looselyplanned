@@ -350,22 +350,22 @@ describe('the daily round', () => {
     await add('Private Pam', 'only_me', { remindMemberIds: [owner.memberId] });
     await add('Chosen Cho', 'everyone', { remindMemberIds: [teen.memberId, kid.memberId] });
     await add('Kids Kim', 'everyone', { remindMemberIds: [kid.memberId] });
-    const told = async (name: string, title: string) => {
+    const told = async (title: string) => {
       const rows = await system(() =>
-        db().selectFrom('notifications').select('memberId').where('title', '=', title.replace('*', name)).execute(),
+        db().selectFrom('notifications').select('memberId').where('title', '=', title).execute(),
       );
       return rows.map((r) => r.memberId).sort();
     };
     const all = [owner.memberId, adult.memberId, teen.memberId].sort();
     await dailyRound(owner.householdId, '2027-09-02');
     await dailyRound(owner.householdId, '2027-09-09');
-    for (const title of ['*’s birthday is in 7 days', 'Today is *’s birthday']) {
+    for (const title of [(n: string) => `${n}’s birthday is in 7 days`, (n: string) => `Today is ${n}’s birthday`]) {
       // A Kid can't open shared contacts, so is told of none.
-      expect(await told('Shared Sue', title)).toEqual(all);
-      expect(await told('Private Pat', title)).toEqual([adult.memberId]);
-      expect(await told('Private Pam', title)).toEqual([adult.memberId]);
-      expect(await told('Chosen Cho', title)).toEqual([teen.memberId]);
-      expect(await told('Kids Kim', title)).toEqual(all);
+      expect(await told(title('Shared Sue'))).toEqual(all);
+      expect(await told(title('Private Pat'))).toEqual([adult.memberId]);
+      expect(await told(title('Private Pam'))).toEqual([adult.memberId]);
+      expect(await told(title('Chosen Cho'))).toEqual([teen.memberId]);
+      expect(await told(title('Kids Kim'))).toEqual(all);
     }
   });
   it('tells nobody of a private contact’s dates once its owner’s role can’t open it', async () => {
