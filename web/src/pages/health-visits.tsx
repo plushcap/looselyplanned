@@ -655,7 +655,7 @@ export function Visit({ id, can }: { id: string; can: boolean }) {
       {open === 'vaccine' && (
         <VaccineForm
           memberId={v.memberId}
-          visit={{ id, on: v.visitOn, place: v.provider }}
+          visit={{ id, on: v.visitOn, place: v.provider, visibility: v.visibility }}
           onClose={() => setOpen(null)}
         />
       )}
