@@ -747,7 +747,7 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
             name: 'remindMemberIds',
             label: 'Who to remind',
             type: 'people',
-            help: 'Choose nobody to remind everyone who can see this contact.',
+            help: 'Choose nobody to remind everyone who can see shared contacts. Someone who can’t see them isn’t reminded.',
             when: (v: Values) => !!v['notify'],
           } satisfies FieldSpec,
         ]

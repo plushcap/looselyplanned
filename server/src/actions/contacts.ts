@@ -238,7 +238,7 @@ const dateFields = {
     .array(id)
     .max(20)
     .describe(
-      'For a shared contact, who to remind. Empty for everyone. A private contact’s reminders go to its owner.',
+      'For a shared contact, who to remind. Everyone who can see it when that is nobody. A private contact’s reminders go to its owner.',
     ),
   taskTitle: text(200).nullable().describe('A task to make each year, such as "Send Grandma a card". null for none.'),
   taskLeadDays: z.number().int().min(0).max(365).nullable(),

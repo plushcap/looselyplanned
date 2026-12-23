@@ -368,6 +368,18 @@ describe('the daily round', () => {
       expect(await told('Kids Kim', title)).toEqual(all);
     }
   });
+  it('tells nobody of a private contact’s dates once its owner’s role can’t open it', async () => {
+    const was = await addMember(owner, 'Was a teen', 'teen'),
+      c = await run(was, 'contacts.create', { displayName: 'Hidden Hal', visibility: 'only_me' });
+    await run(was, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 9, day: 20, dayOfNudge: true });
+    await setRole(was, 'kid');
+    await dailyRound(owner.householdId, '2027-09-20');
+    const told = await system(() =>
+      db().selectFrom('notifications').select('id').where('title', 'like', '%Hidden Hal%').execute(),
+    );
+    expect(told).toEqual([]);
+    await run(owner, 'members.remove', { id: was.memberId });
+  });
   it('refuses reminders for strangers, survives a bad row, and leaves removed people alone', async () => {
     const c = await run(owner, 'contacts.create', { displayName: 'Uncle Bo' }),
       nobody = '019b0000-0000-7000-8000-000000000000';

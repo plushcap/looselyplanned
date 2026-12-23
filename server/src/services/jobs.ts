@@ -1,4 +1,4 @@
-import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type IdType } from '@lp/shared';
+import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type Area, type IdType } from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { openSealed, seal } from '../core/crypto.ts';
@@ -91,15 +91,18 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
     const here = await db().selectFrom('members').select(['id', 'role']).where('deletedAt', 'is', null).execute();
     const levels = await db()
       .selectFrom('roleAccess')
-      .select(['role', 'level'])
-      .where('area', '=', 'shared_contacts')
+      .select(['role', 'area'])
+      .where('area', 'in', ['shared_contacts', 'private_contacts'])
+      .where('level', '!=', 'none')
       .execute();
+    /** Who can open these contacts, so may be told of their dates. */
+    const readers = (area: Area) =>
+      here.filter((m) => levels.some((l) => l.role === m.role && l.area === area)).map((m) => m.id);
     return {
       now,
       here: new Set(here.map((m) => m.id)),
       adults: here.filter((m) => m.role === 'owner' || m.role === 'adult').map((m) => m.id),
-      /** Who can open a shared contact, so may be told of its dates. */
-      readers: here.filter((m) => levels.some((l) => l.role === m.role && l.level !== 'none')).map((m) => m.id),
+      readers,
       dates: await db()
         .selectFrom('contactDates as d')
         .innerJoin('contacts as c', 'c.id', 'd.contactId')
@@ -143,8 +146,8 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
     const only = d.visibility === 'only_me',
       area = only ? 'private_contacts' : 'shared_contacts';
     if (only && !here.has(d.ownerId)) continue;
-    const chosen = readers.filter((m) => d.remindMemberIds.includes(m)),
-      audience = only ? [d.ownerId] : chosen.length ? chosen : readers;
+    const chosen = readers(area).filter((m) => d.remindMemberIds.includes(m)),
+      audience = only ? readers(area).filter((m) => m === d.ownerId) : chosen.length ? chosen : readers(area);
     await alone(householdId, `date ${d.id}`, async () => {
       const next = nextOccurrence(d.month, d.day, now),
         year = next.slice(0, 4);
