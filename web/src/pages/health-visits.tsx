@@ -51,11 +51,13 @@ import {
   half,
   healthPath,
   label,
+  notVaccine,
   numbers,
   opts,
   testFields,
   valueText,
 } from './health.tsx';
+import { VaccineForm } from './health-vaccines.tsx';
 
 type VisitRow = ActionOutput<'health.list_visits'>[number];
 type VisitFull = ActionOutput<'health.get_visit'>;
@@ -465,7 +467,7 @@ export function Visits({ memberId, can, link }: { memberId: string; can: boolean
   );
 }
 
-type Open = 'edit' | 'done' | 'cancel' | 'delete' | 'draw' | 'course' | 'upload' | 'note' | null;
+type Open = 'edit' | 'done' | 'cancel' | 'delete' | 'draw' | 'course' | 'vaccine' | 'upload' | 'note' | null;
 export function Visit({ id, can }: { id: string; can: boolean }) {
   const { data: v, error } = useAction('health.get_visit', { id }),
     me = useMe(),
@@ -556,6 +558,10 @@ export function Visit({ id, can }: { id: string; can: boolean }) {
                   <Pill aria-hidden />
                   Add prescription
                 </button>
+                <button type="button" className="btn" onClick={() => setOpen('vaccine')}>
+                  <Syringe aria-hidden />
+                  Add vaccine
+                </button>
                 <button type="button" className="btn" onClick={() => setOpen('upload')}>
                   <Upload aria-hidden />
                   Add summary or report
@@ -577,12 +583,18 @@ export function Visit({ id, can }: { id: string; can: boolean }) {
                 </Link>
               ))}
               {v.courses.map((c) => (
-                <Link key={c.id} className="item" to={healthPath('medications', v.memberId)}>
-                  <Tile icon={Pill} tint="plum" />
+                <Link
+                  key={c.id}
+                  className="item"
+                  to={healthPath(notVaccine(c) ? 'medications' : 'vaccines', v.memberId)}
+                >
+                  <Tile icon={notVaccine(c) ? Pill : Syringe} tint="plum" />
                   <span className="grow">
                     <span className="title">{c.medication}</span>
                     <span className="meta">
-                      {[doseText(c), `From ${fullDate(c.startedOn)}`].filter(Boolean).join(' · ')}
+                      {[doseText(c), `${notVaccine(c) ? 'From ' : ''}${fullDate(c.startedOn)}`]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </span>
                   </span>
                 </Link>
@@ -670,6 +682,13 @@ export function Visit({ id, can }: { id: string; can: boolean }) {
           }}
         />
       )}
+      {open === 'vaccine' && (
+        <VaccineForm
+          memberId={v.memberId}
+          visit={{ id, on: v.visitOn, place: v.provider }}
+          onClose={() => setOpen(null)}
+        />
+      )}
       {open === 'course' && <PrescriptionForm v={v} onClose={() => setOpen(null)} />}
       {open === 'upload' && <UploadForm memberId={v.memberId} visitId={id} onClose={() => setOpen(null)} />}
       {open === 'note' && <NoteForm memberId={v.memberId} target={{ visitId: id }} onClose={() => setOpen(null)} />}
@@ -724,7 +743,7 @@ function PrescriptionForm({ v, onClose }: { v: VisitFull; onClose: () => void })
         f('medicationId', 'What', {
           type: 'select',
           required: true,
-          options: (meds.data?.medications ?? []).map((m) => [m.id, m.name] as [string, string]),
+          options: (meds.data?.medications ?? []).filter(notVaccine).map((m) => [m.id, m.name] as [string, string]),
           help: 'A medication not in the list is added on Medications first.',
         }),
         half('startedOn', 'Starts', { type: 'date', required: true }),
@@ -1051,7 +1070,7 @@ function Vaccines({ memberId }: { memberId: string }) {
         </div>
       ) : (
         <Empty icon={ClipboardList} title="No vaccines recorded">
-          Add each as a medication of kind Vaccine, then record the day it was given on Medications.
+          Add each on the Vaccines tab.
         </Empty>
       )}
       <p className="meta">{plural(r.doses.length, 'dose')} on file.</p>

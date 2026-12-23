@@ -22,6 +22,7 @@ import {
   person,
   narrower,
   personOf,
+  providerForContact,
   providerName,
   recordOf,
   resultsQuery,
@@ -33,7 +34,7 @@ import {
   visibility,
   type Visibility,
 } from './health.ts';
-import { slugify } from './contacts.ts';
+import { dosesOf } from './health-vaccines.ts';
 import { insertTask } from './tasks.ts';
 
 // Visits, the care team, and the reports a family hands to a doctor, a school or a sitter.
@@ -226,53 +227,6 @@ const careTeamOf = (memberId: string, now: string, which: 'current' | 'past' | '
     .orderBy('p.name')
     .execute();
 
-/** The provider row for a contact, made the first time the contact becomes someone's doctor. A private contact can't
- * be one: Health's providers are the household's, so its name would show to everyone with Health. */
-async function providerForContact(contactId: string): Promise<string> {
-  const c = await db()
-    .selectFrom('contacts')
-    .select(['id', 'displayName', 'kind', 'visibility'])
-    .where('id', '=', contactId)
-    .where('deletedAt', 'is', null)
-    .executeTakeFirst();
-  if (!c) throw notFound('contact');
-  if (c.visibility !== 'everyone')
-    throw invalid('This contact is private. Share it in Contacts first, since everyone with Health sees the doctors.');
-  const had = await db()
-    .selectFrom('healthProviders')
-    .select('id')
-    .where('contactId', '=', contactId)
-    .where('deletedAt', 'is', null)
-    .orderBy('active', 'desc')
-    .orderBy('createdAt')
-    .executeTakeFirst();
-  if (had) return had.id;
-  // Keys are unique among the living providers: a second "Dr. Lane" gets dr-lane-2.
-  const base = slugify(c.displayName, 76) || 'provider';
-  const taken = new Set(
-    (
-      await db()
-        .selectFrom('healthProviders')
-        .select('key')
-        .where('deletedAt', 'is', null)
-        .where((eb) => eb.or([eb('key', '=', base), eb('key', 'like', `${base.replace(/[\\%_]/g, '\\$&')}-%`)]))
-        .execute()
-    ).map((r) => r.key),
-  );
-  let key = base;
-  for (let n = 2; taken.has(key); n++) key = `${base}-${n}`;
-  const made = await db()
-    .insertInto('healthProviders')
-    .values({
-      key,
-      name: c.displayName.slice(0, 200),
-      kind: c.kind === 'organization' ? 'clinic' : 'physician',
-      contactId,
-    })
-    .returning('id')
-    .executeTakeFirstOrThrow();
-  return made.id;
-}
 /** What the person takes on a day, in the few fields a doctor or a sitter reads. */
 const takingOn = async (memberId: string, on: string) =>
   (await activeCourses(memberId, on)).map((c) => ({
@@ -749,10 +703,10 @@ export const healthVisits = {
     input: z.strictObject({ ...person }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
-      const [profile, courses] = await Promise.all([profileOf(memberId), coursesOf(memberId, { kind: 'vaccine' })]);
+      const [profile, courses] = await Promise.all([profileOf(memberId), dosesOf(memberId)]);
       // What was given: a planned dose isn't on the record yet.
       const doses = courses
-        .filter((c) => c.status !== 'planned')
+        .filter((c) => c.given)
         .map((c) => ({
           id: c.id,
           startedOn: c.startedOn,
