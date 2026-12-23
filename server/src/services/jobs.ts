@@ -338,7 +338,23 @@ export async function retention(householdId: string): Promise<void> {
       .where('mergedIntoId', 'in', (eb) => eb.selectFrom('contacts').select('id').where('deletedAt', '<', old))
       .returning('photoKey')
       .execute();
-    const purged = await db().deleteFrom('contacts').where('deletedAt', '<', old).returning('photoKey').execute();
+    const purged = await db()
+      .deleteFrom('contacts as c')
+      .where('c.deletedAt', '<', old)
+      // A doctor in Health keeps its contact. None should be left with a deleted one, and one that was stops no other.
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('healthProviders as p')
+              .select('p.id')
+              .whereRef('p.contactId', '=', 'c.id')
+              .where('p.deletedAt', 'is', null),
+          ),
+        ),
+      )
+      .returning('c.photoKey')
+      .execute();
     return [...merged, ...purged].map((c) => c.photoKey);
   });
   await sweepAuth();

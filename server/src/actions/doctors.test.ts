@@ -197,4 +197,79 @@ describe('a doctor someone has', () => {
     expect(to.visits.map((x: any) => x.visitOn)).toEqual(['2026-06-06']);
     expect((await run(owner, 'health.list_providers')).filter((p: any) => p.name === 'Noor Haddad')).toHaveLength(1);
   });
+  it('keeps what both said when someone had both, seen by no more people than before', async () => {
+    const [keep, dup] = [await doctorNamed('Pia', 'Lund'), await doctorNamed('P', 'Lund')];
+    await run(owner, 'health.save_provider', { id: (await providerOf(keep)).id, active: false });
+    await run(adult, 'health.save_care_team', { contactId: keep });
+    await run(adult, 'health.save_care_team', {
+      contactId: dup,
+      role: 'dentist',
+      isPrimary: true,
+      startedOn: '2020-02-02',
+      endedOn: '2099-12-31',
+      notes: 'Allergic to latex',
+      visibility: 'only_me',
+    });
+    await run(teen, 'contacts.merge', { keepId: keep, mergeId: dup });
+    const [mine, ...more] = (await run(adult, 'health.list_care_team')).filter((t: any) => t.contactId === keep);
+    expect(more).toEqual([]);
+    expect(mine).toMatchObject({
+      role: 'dentist',
+      isPrimary: true,
+      startedOn: '2020-02-02',
+      endedOn: null,
+      notes: 'Allergic to latex',
+      visibility: 'only_me',
+    });
+    expect((await providerOf(keep)).active).toBe(true);
+    // One hidden from the Teen and one only the Teen sees have no one place that keeps both hidden.
+    const [a, b] = [await doctorNamed('Ola', 'Berg'), await doctorNamed('O', 'Berg')];
+    await run(owner, 'health.save_care_team', { memberId: teen.memberId, contactId: a, visibility: 'adults' });
+    await run(teen, 'health.save_care_team', { contactId: b, visibility: 'only_me' });
+    await refused(run(owner, 'contacts.merge', { keepId: a, mergeId: b }), 409);
+  });
+  it('is never left without its contact by a delete at the same moment', async () => {
+    for (let n = 0; n < 8; n++) {
+      const c = (await run(owner, 'contacts.create', { displayName: `Raced ${n}` })).id;
+      await Promise.allSettled([
+        run(owner, 'contacts.delete', { id: c }),
+        run(adult, 'health.save_care_team', { contactId: c }),
+      ]);
+      const gone = !(await run(owner, 'contacts.list', { search: `Raced ${n}` })).total;
+      const has = (await run(adult, 'health.list_care_team')).some((t: any) => t.provider === `Raced ${n}`);
+      expect(has).toBe(!gone);
+    }
+  });
+  it('doesn’t stay for someone who was removed', async () => {
+    const c = await doctorNamed('Eva', 'Moss');
+    const gone = await addMember(owner, 'Gil', 'teen');
+    await run(gone, 'health.save_care_team', { contactId: c });
+    await inUse(run(owner, 'contacts.delete', { id: c }));
+    await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db().updateTable('members').set({ deletedAt: new Date() }).where('id', '=', gone.memberId).execute(),
+    );
+    await run(owner, 'contacts.delete', { id: c });
+    expect(await providerOf(c)).toBeUndefined();
+  });
+  it('named again is the same one', async () => {
+    const c = (await run(owner, 'contacts.create', { firstName: 'Lou', lastName: 'Vega' })).id;
+    const first = (await run(owner, 'health.save_provider', { name: 'Dr. Lou Vega', kind: 'physician' })).id;
+    expect((await run(owner, 'health.save_provider', { name: 'Lou Vega', kind: 'physician' })).id).toBe(first);
+    expect((await providerOf(c)).id).toBe(first);
+  });
+  it('keeps every number it is added with', async () => {
+    const { id } = await run(owner, 'contacts.create', {
+      displayName: 'Two Lines',
+      phone: '843-555-0199',
+      methods: [
+        { kind: 'phone', label: 'Office fax', value: '843-555-0111', isPrimary: true },
+        { kind: 'phone', label: 'Front desk', value: '(843) 555-0199' },
+      ],
+    });
+    const { methods } = await run(owner, 'contacts.get', { id });
+    expect(methods.map((m: any) => [m.label, m.value, m.isPrimary])).toEqual([
+      ['Front desk', '843-555-0199', true],
+      ['Office fax', '843-555-0111', false],
+    ]);
+  });
 });

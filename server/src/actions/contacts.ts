@@ -9,6 +9,7 @@ import { discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import {
+  holdContacts,
   mergeProviders,
   providersInUse,
   providersOf,
@@ -767,8 +768,17 @@ export const contacts = {
       if (!displayName)
         throw invalid(i.kind === 'organization' ? 'Give the organization a name.' : 'Give a first or last name.');
       const row = await insertContact({ ...given(i), displayName }, key);
-      for (const m of methods ?? []) await addMethod(row.id, m);
-      await setReach(ctx, row.id, { phone, email, website, booking });
+      // The main ones first. One of them given among the methods too is the same one, with its label.
+      const main = Object.entries({ phone, email, website, booking }).flatMap(([field, value]) =>
+        value ? [{ kind: REACH[field as keyof typeof REACH], value, isPrimary: true }] : [],
+      );
+      const same = (a: { kind: MethodInput['kind']; value: string }, b: typeof a) =>
+        a.kind === b.kind &&
+        normalizeMethod(a.kind, methodValue(a.kind, a.value)) === normalizeMethod(b.kind, methodValue(b.kind, b.value));
+      for (const m of main) await addMethod(row.id, { ...methods?.find((x) => same(x, m)), ...m });
+      for (const m of methods ?? [])
+        if (!main.some((x) => same(x, m)))
+          await addMethod(row.id, main.some((x) => x.kind === m.kind) ? { ...m, isPrimary: false } : m);
       return row;
     },
   }),
@@ -793,6 +803,7 @@ export const contacts = {
         if (c.ownerId !== ctx.memberId) throw forbidden('Only the person who added this contact can make it private.');
         // Health's doctors are the household's, named after their contact: a private one would still show by name.
         if (i.visibility === 'only_me') {
+          await holdContacts([cid], 'change');
           if ((await providersOf(cid)).length)
             throw conflict('This contact is a doctor in Health, so it stays shared.', 'CONTACT_IS_DOCTOR');
         }
@@ -833,6 +844,7 @@ export const contacts = {
     ownOnly: async (_ctx, i) => isPrivate(i.id),
     run: async (ctx, i) => {
       await changeable(ctx, i.id);
+      await holdContacts([i.id], 'change');
       // The answer says no more than that Health needs them: whose doctor they are may be hidden from the caller.
       if (await providersInUse(await providersOf(i.id)))
         throw conflict(
@@ -860,6 +872,8 @@ export const contacts = {
       asksToShare(ctx) && (await isPrivate(i.mergeId)) && !(await isPrivate(i.keepId)) ? 'person' : null,
     run: async (ctx, i) => {
       if (i.keepId === i.mergeId) throw invalid('Choose two different contacts.');
+      await Promise.all([changeable(ctx, i.keepId), changeable(ctx, i.mergeId)]);
+      await holdContacts([i.keepId, i.mergeId], 'change');
       const keep = await changeable(ctx, i.keepId),
         loser = await changeable(ctx, i.mergeId);
       if (keep.status === 'merged' || loser.status === 'merged') throw conflict('One of these was already merged.');

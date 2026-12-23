@@ -503,13 +503,27 @@ test('a new doctor is a shared contact, with its links, changed from both pages 
   await expect(part).toContainText('Specialist');
   await main.getByRole('button', { name: 'Edit', exact: true }).click();
   await dialog.getByLabel('Health notes').fill('Takes our insurance');
+  await dialog.getByLabel('Also known as').fill('Tess Bloom, DDS\nBloom Dental');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(main.getByText('Takes our insurance')).toBeVisible();
+  // Another change leaves the other names whole, and what someone else changed since the form opened.
+  await main.getByRole('button', { name: 'Edit', exact: true }).click();
+  const id = page.url().split('/').pop()!;
+  await act(page, 'contacts.update', { id, phone: '843-555-0456' });
+  await dialog.getByLabel('Goes by').fill('Tessa');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(main.getByText('Goes by Tessa')).toBeVisible();
+  const kept = (await act(page, 'contacts.get', { id })) as unknown as {
+    provider: { aliases: string[] };
+    methods: { value: string }[];
+  };
+  expect(kept.provider.aliases).toEqual(['Tess Bloom, DDS', 'Bloom Dental', 'Tess Bloom']);
+  expect(kept.methods.map((m) => m.value)).toContain('843-555-0456');
   await main.getByRole('button', { name: 'Delete contact' }).click();
   await dialog.getByRole('button', { name: 'Delete' }).click();
   await expect(dialog.getByRole('alert')).toContainText('can’t be deleted');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await expect(main.getByRole('heading', { name: 'Tess Bloom' })).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'Tessa Bloom' })).toBeVisible();
 });
 test('a vaccine is recorded with what, where and when, then corrected and deleted', async ({ page }) => {
   await page.goto('/wellness/vaccines');

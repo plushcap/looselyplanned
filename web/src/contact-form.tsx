@@ -1,6 +1,6 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { CARE_ROLES, PROVIDER_KINDS } from '@lp/shared';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { useAct, useAction, useMe } from './lib/api.ts';
 import { VISIBILITY, opts } from './lib/health.ts';
 import { FormDialog, type FieldSpec, type Values } from './ui.tsx';
@@ -103,7 +103,7 @@ export function CareForm({
  * chosen from the contacts already there.
  */
 export function ContactForm({
-  contact,
+  contact: live,
   care,
   onClose,
 }: {
@@ -112,6 +112,8 @@ export function ContactForm({
   onClose: (id?: string) => void;
 }) {
   const act = useAct(),
+    // As it was when the form opened: what was typed is set against that, not against what others changed since.
+    [contact] = useState(live),
     { access, member } = useMe(),
     households = useAction('contacts.list_households', {}).data ?? [],
     // Adding a doctor picks from whoever is there: shared contacts not among the person's doctors yet, archived ones too.
@@ -247,7 +249,8 @@ export function ContactForm({
               {
                 name: 'health.aliases',
                 label: 'Also known as',
-                type: 'lines',
+                // Not `lines`, which splits at commas: "Jo Okafor, MD" is one name.
+                type: 'textarea',
                 help: 'Other names it goes by on lab reports and imports, one on each line.',
                 when: typed,
               },
@@ -286,7 +289,10 @@ export function ContactForm({
     email: first('email'),
     website: first('url'),
     booking: first('booking'),
-    ...named(HEALTH, provider ?? { kind: care ? 'physician' : '' }),
+    ...named(
+      HEALTH,
+      provider ? { ...provider, aliases: provider.aliases.join('\n') } : { kind: care ? 'physician' : '' },
+    ),
     ...(care && named(CARE, care.entry ?? NEW_CARE)),
   };
 
@@ -331,8 +337,12 @@ export function ContactForm({
   const saveHealth = async (contactId: string, v: Values) => {
     if (!canHealth) return;
     if (typed(v)) {
-      const now = part(HEALTH, v),
-        set = provider ? changed(provider, now) : now;
+      const now = part(HEALTH, v);
+      now['aliases'] = String(now['aliases'] ?? '')
+        .split('\n')
+        .map((a) => a.trim())
+        .filter(Boolean);
+      const set = provider ? changed(provider, now) : now;
       if (Object.keys(set).length)
         await act('health.save_provider', {
           ...(provider ? { id: provider.id } : { contactId }),

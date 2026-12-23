@@ -29,7 +29,7 @@ import type { DB } from '../db/schema.generated.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
 import { ensureFolder, healthPersonOf } from '../services/folders.ts';
 import { insertContact, slugify } from './contacts.ts';
-import { providersInUse } from '../services/providers.ts';
+import { holdContacts, providersInUse } from '../services/providers.ts';
 
 // ── Inputs ────────────────────────────────────────────────────────────────────────────
 
@@ -187,6 +187,7 @@ export async function freeKey(table: 'healthProviders' | 'healthMedications', ca
 /** A contact that can be a provider. A private one can't: Health's providers are the household's, so its name would show to
  * everyone with Health. */
 async function sharedContact(contactId: string) {
+  await holdContacts([contactId], 'use');
   const c = await db()
     .selectFrom('contacts')
     .select(['id', 'displayName', 'kind', 'visibility', 'status'])
@@ -245,8 +246,20 @@ function personParts(called: string) {
     suffix: after.join(',').trim().slice(0, 20) || null,
   };
 }
-/** A new shared contact for a doctor, clinic or lab known only by name, for those who may add one. */
+/** The shared contact of a doctor, clinic or lab known only by name, or a new one, for those who may add one. */
 export async function medicalContact(ctx: Ctx, called: string, kind: 'person' | 'organization'): Promise<string> {
+  const bare = kind === 'person' ? called.replace(/^dr\.?\s+/i, '') : called;
+  const had = await db()
+    .selectFrom('contacts')
+    .select('id')
+    .where('deletedAt', 'is', null)
+    .where('visibility', '=', 'everyone')
+    .where('status', '=', 'active')
+    .where('kind', '=', kind)
+    .where(sql<boolean>`lower(display_name) in (lower(${called}), lower(${bare}))`)
+    .orderBy('createdAt')
+    .executeTakeFirst();
+  if (had) return had.id;
   if (!addsContacts(ctx))
     throw forbidden(`${called} isn’t in shared Contacts yet. Choose one that is, or ask someone who can add it.`);
   if (called.length > 120) throw invalid('Give a name of 120 characters or fewer.');

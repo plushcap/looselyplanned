@@ -1,4 +1,5 @@
 import { sql } from 'kysely';
+import { conflict } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 
 // A doctor, clinic, lab or program in Health is a shared contact with a health_providers row for what only Health needs
@@ -18,15 +19,19 @@ export const PROVIDER_COLUMNS = [
   ['health_notes', 'provider_id'],
 ] as const;
 
-/** Whether anyone's care team, archived or not, or a kept record of anyone's names one of these providers. */
+/**
+ * Whether the care team, archived or not, or a kept record of anyone still in the household names one of these
+ * providers. What someone who was removed left behind can no longer be reached to take the doctor off.
+ */
 export async function providersInUse(providerIds: string[]): Promise<boolean> {
   if (!providerIds.length) return false;
   const ids = sql.join(providerIds);
   const uses = PROVIDER_COLUMNS.map(
     ([table, column]) =>
-      sql`exists (select 1 from ${sql.table(table)} x where x.${sql.ref(column)} in (${ids})${
-        table === 'health_care_team' ? sql`` : sql` and x.deleted_at is null`
-      })`,
+      sql`exists (select 1 from ${sql.table(table)} x join members m on m.id = x.member_id
+        where m.deleted_at is null and x.${sql.ref(column)} in (${ids})${
+          table === 'health_care_team' ? sql`` : sql` and x.deleted_at is null`
+        })`,
   );
   const { rows } = await elevate('system', () =>
     sql<{ used: boolean }>`select ${sql.join(uses, sql` or `)} as used`.execute(db()),
@@ -86,29 +91,25 @@ export async function mergeProviders(fromContactId: string, to: { id: string; di
           .execute();
         continue;
       }
-      // Someone who has both keeps the one place on their care team, current if either was.
-      await sql`update health_care_team k set ended_on = null from health_care_team l where k.provider_id = ${keep.id}
-        and l.provider_id = ${loser.id} and l.member_id = k.member_id and l.ended_on is null`.execute(db());
-      await sql`delete from health_care_team l using health_care_team k where l.provider_id = ${loser.id}
-        and k.provider_id = ${keep.id} and k.member_id = l.member_id`.execute(db());
-      for (const [table, column] of PROVIDER_COLUMNS)
-        await sql`update ${sql.table(table)} set ${sql.ref(column)} = ${keep.id}
-          where ${sql.ref(column)} = ${loser.id}`.execute(db());
-      await db()
-        .updateTable('healthProviders')
-        .set({
-          cliaNumber: keep.cliaNumber ?? loser.cliaNumber,
-          aliases: [...new Set([...keep.aliases, ...loser.aliases, loser.name])]
-            .filter((a) => a !== keep.name)
-            .slice(0, 50),
-          notes: [keep.notes, loser.notes]
-            .filter((n) => n.trim())
-            .join('\n\n')
-            .slice(0, 10_000),
-        })
-        .where('id', '=', keep.id)
-        .execute();
-      await db().updateTable('healthProviders').set({ deletedAt: new Date() }).where('id', '=', loser.id).execute();
+      const { rows } = await sql<{
+        done: boolean;
+      }>`select merge_health_providers(${keep.id}, ${loser.id}) as done`.execute(db());
+      if (!rows[0]?.done)
+        throw conflict('Someone has both as their doctors, each seen by different people. Take one of them off first.');
     }
+  });
+}
+
+/**
+ * Hold a contact until this transaction ends, so it can't be deleted, merged or made private while someone makes it their
+ * doctor, nor the other way around. Whoever comes second sees what the first did. Both kinds of caller go through here.
+ */
+export async function holdContacts(contactIds: string[], to: 'use' | 'change'): Promise<void> {
+  await elevate('system', async () => {
+    const held = db().selectFrom('contacts').select('id').where('id', 'in', contactIds).orderBy('id');
+    await (to === 'use' ? held.forShare() : held.forUpdate()).execute();
+    // A record names the provider, not the contact: its foreign key waits for this, and this for it.
+    if (to === 'change')
+      await db().selectFrom('healthProviders').select('id').where('contactId', 'in', contactIds).forUpdate().execute();
   });
 }
