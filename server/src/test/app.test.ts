@@ -1034,4 +1034,13 @@ describe('the daily round', () => {
         .map((i: { on: string }) => i.on),
     ).toEqual(['2027-02-28', '2028-02-29']);
   });
+  it('says whose each dated thing is, so the calendar can give each person a row', async () => {
+    await run(owner, 'tasks.create', { title: 'Whose is it', dueOn: '2029-05-01', assigneeId: adult.memberId });
+    await run(owner, 'trips.create', { name: 'Whose trip', startDate: '2029-05-01', endDate: '2029-05-02' });
+    const { items } = await run(owner, 'calendar.list', { from: '2029-05-01', to: '2029-05-02' });
+    expect(items.map((i: { title: string; memberId: string | null }) => [i.title, i.memberId])).toEqual([
+      ['Whose is it', adult.memberId],
+      ['Whose trip', null],
+    ]);
+  });
 });

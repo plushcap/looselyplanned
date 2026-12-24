@@ -16,6 +16,8 @@ export interface ChartColors {
   accent: string;
   good: string;
   warning: string;
+  /** A size as the rest of the page would draw it. A chart is outside the page's zoom (styles.css). */
+  px: (n: number) => number;
   nivo: Theme;
 }
 const ROLES = {
@@ -40,21 +42,25 @@ function read(): ChartColors {
     }),
   ) as Record<keyof typeof ROLES, string>;
   probe.remove();
+  const zoom = Number(getComputedStyle(document.documentElement).getPropertyValue('--zoom')) || 1,
+    px = (n: number) => n * zoom,
+    fontSize = px(12);
   return {
     ...c,
+    px,
     nivo: {
       background: 'transparent',
-      text: { fontSize: 12, fill: c.text, fontFamily: 'inherit' },
+      text: { fontSize, fill: c.text, fontFamily: 'inherit' },
       axis: {
         domain: { line: { stroke: c.axis, strokeWidth: 1 } },
-        ticks: { line: { stroke: c.axis, strokeWidth: 1 }, text: { fontSize: 12, fill: c.text } },
-        legend: { text: { fontSize: 12, fill: c.ink } },
+        ticks: { line: { stroke: c.axis, strokeWidth: 1 }, text: { fontSize, fill: c.text } },
+        legend: { text: { fontSize, fill: c.ink } },
       },
       grid: { line: { stroke: c.grid, strokeWidth: 1 } },
       markers: {
         lineColor: c.axis,
         text: {
-          fontSize: 12,
+          fontSize,
           fill: c.text,
           fontFamily: 'inherit',
           outlineWidth: 0,
@@ -82,12 +88,14 @@ function subscribe(listener: () => void): () => void {
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     media = matchMedia('(prefers-color-scheme: dark)');
     media.addEventListener('change', changed);
+    window.addEventListener('resize', changed);
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size) return;
     observer?.disconnect();
     media?.removeEventListener('change', changed);
+    window.removeEventListener('resize', changed);
     observer = media = null;
   };
 }

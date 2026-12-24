@@ -7,24 +7,28 @@ const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url
 ) as typeof import('otpauth');
 
 test.use({ storageState: 'e2e/results/state.json', viewport: { width: 1440, height: 900 } });
-const order = (page: Page) => page.locator('main .task .title').allInnerTexts();
+const order = (page: Page) => page.locator('main .pane-list .task-line .title').allInnerTexts();
 
 test('a task: add it, rank it by keyboard and by dragging, finish it and take that back', async ({ page }) => {
   await page.goto('/tasks');
+  // The list is in due order until it's asked for by rank, which is the only one that can be dragged.
+  await expect(page.locator('main .handle')).toHaveCount(0);
+  await page.getByLabel('Sort').selectOption('rank');
+  const rows = page.locator('main .pane-list .task-line');
   await page.getByRole('button', { name: 'Add task' }).click();
   await page.getByRole('dialog').getByLabel('Task', { exact: true }).fill('Order firewood');
   await page.getByRole('dialog').getByRole('button', { name: 'Add task' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
-  await expect(page.locator('.task', { hasText: 'Order firewood' })).toBeVisible();
+  await expect(rows.filter({ hasText: 'Order firewood' })).toBeVisible();
   const before = await order(page),
     at = before.findIndex((t) => t.includes('Order firewood')),
-    handles = page.locator('.task .handle');
+    handles = rows.locator('.handle');
   const up = at > 0 ? -1 : 1;
   await handles.nth(at).press(up < 0 ? 'ArrowUp' : 'ArrowDown');
   await expect.poll(async () => (await order(page)).findIndex((t) => t.includes('Order firewood'))).toBe(at + up);
   const now = await order(page),
     from = (await handles.nth(0).boundingBox())!,
-    to = (await page.locator('.task').nth(2).boundingBox())!;
+    to = (await rows.nth(2).boundingBox())!;
   await page.mouse.move(from.x + 8, from.y + 8);
   await page.mouse.down();
   await page.mouse.move(to.x + 60, to.y + to.height / 2, { steps: 6 });
@@ -33,10 +37,10 @@ test('a task: add it, rank it by keyboard and by dragging, finish it and take th
   await expect.poll(async () => (await order(page))[2]).toBe(now[0]);
   await page.reload();
   await expect.poll(async () => (await order(page))[2]).toBe(now[0]);
-  await page.locator('.task', { hasText: 'Order firewood' }).locator('button.check').click();
-  await expect(page.locator('main .task', { hasText: 'Order firewood' })).toBeHidden();
+  await rows.filter({ hasText: 'Order firewood' }).locator('button.check').click();
+  await expect(rows.filter({ hasText: 'Order firewood' })).toBeHidden();
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect(page.locator('main .task', { hasText: 'Order firewood' })).toBeVisible();
+  await expect(rows.filter({ hasText: 'Order firewood' })).toBeVisible();
 });
 test('a file goes into its project’s folder and opens again', async ({ page }) => {
   await page.goto('/projects');
@@ -205,6 +209,8 @@ test('a kid signs in with a PIN on an approved device, and sees only their pages
   await expect(page.getByText(/You’re still signed in/)).toBeVisible();
   await context.setOffline(false);
   await page.getByRole('button', { name: 'Sign out' }).last().click();
+  // The sign-in page. While signed in, the header has a button named for her account.
+  await expect(page.getByRole('button', { name: 'Ellie, your account' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Ellie' })).toBeVisible();
   await context.setOffline(true);
   await page.reload();
@@ -493,7 +499,10 @@ test('a new doctor is a shared contact, with its links, changed from both pages 
   await page.goto('/contacts');
   await main.getByLabel('Doctors', { exact: true }).check();
   await main.getByLabel('Search contacts').fill('Bloom');
-  await main.getByRole('link', { name: /Tess Bloom/ }).click();
+  await main
+    .getByRole('region', { name: 'Contacts' })
+    .getByRole('link', { name: /Tess Bloom/ })
+    .click();
   await expect(main.getByRole('link', { name: 'Call' })).toHaveAttribute('href', 'tel:+18435550123');
   await expect(main.getByRole('link', { name: 'Book a visit' })).toBeVisible();
   const part = page.getByRole('region', { name: 'Doctor to' });
@@ -626,8 +635,10 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
   });
   await expect(page.getByText(/Closing papers · PDF/)).toBeVisible();
   await page.goto('/purchases');
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
   await expect(page.getByRole('row', { name: /Cabin on the ridge/ })).toContainText('$250,000');
   await expect(page.getByRole('row', { name: /Cabin on the ridge/ })).toContainText('On file');
+  await page.getByRole('button', { name: 'List', exact: true }).click();
   // An address with a category that is mistyped or gone shows everything.
   for (const bad of ['foo', '01a00000-0000-7000-8000-000000000001']) {
     await page.goto(`/purchases?category=${bad}`);
@@ -778,4 +789,94 @@ test('a device the push service gave up on gets a new address, once', async ({ p
   expect(sent).toEqual([]);
   await on.click();
   await expect(on).not.toBeChecked();
+});
+test('a wide screen keeps the list beside what is open, and the choice of table', async ({ page }) => {
+  await page.goto('/tasks');
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { name: 'Where things stand' })).toBeVisible();
+  await main.getByRole('link', { name: 'Call about the framing quote' }).first().click();
+  await expect(main.getByRole('complementary', { name: 'Related' })).toContainText('Finish the basement');
+  await expect(main.getByRole('region', { name: 'Tasks' })).toBeVisible();
+  await main.getByRole('link', { name: 'Close' }).click();
+  await expect(page).toHaveURL(/\/tasks$/);
+  await expect(main.getByRole('heading', { name: 'Where things stand' })).toBeVisible();
+  await main.getByRole('button', { name: 'Table', exact: true }).click();
+  await main.getByRole('button', { name: 'Task', exact: true }).click();
+  await expect(main.getByRole('columnheader', { name: 'Task' })).toHaveAttribute('aria-sort', 'ascending');
+  const names = await main.locator('tbody tr a').evaluateAll((all) => all.map((a) => a.textContent));
+  expect(names.length).toBeGreaterThan(1);
+  await page.reload();
+  await expect(main.getByRole('table')).toBeVisible();
+  // A phone has one column and no table, whatever was chosen on a wide screen.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(main.getByRole('table')).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'Table', exact: true })).toHaveCount(0);
+});
+test('the calendar gives each person a row, and Home lists trips and expirations', async ({ page }) => {
+  await page.goto('/tasks');
+  const { today } = (await (await page.request.get('/api/session')).json()) as { today: string };
+  await act(page, 'trips.create', { name: 'Weekend away', startDate: today, endDate: today });
+  await page.goto('/calendar');
+  const grid = page.getByRole('main').getByRole('table').first();
+  await expect(grid.getByRole('row', { name: /^Everyone/ })).toContainText('Weekend away');
+  await expect(grid.getByRole('row', { name: /^Alex/ })).toBeVisible();
+  await page.goto('/');
+  await expect(page.getByRole('region', { name: 'Next two weeks' })).toContainText('Weekend away');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('main')).toContainText('Next two weeks');
+  await expect(page.getByRole('main')).toContainText('Weekend away');
+});
+test('what is half typed outlives turning a tablet, and the list keeps its filter', async ({ page }) => {
+  const main = page.getByRole('main'),
+    wide = { width: 1180, height: 820 },
+    tall = { width: 820, height: 1180 };
+  await page.setViewportSize(wide);
+  await page.goto('/purchases');
+  await main.getByLabel('Category', { exact: true }).selectOption({ label: 'Appliances' });
+  await expect(page).toHaveURL(/category=/);
+  const line = main.getByRole('region', { name: 'Purchases' }).getByRole('link', { name: /Dishwasher/ });
+  await line.click();
+  await expect(main.getByRole('heading', { name: 'Dishwasher', level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(/category=/);
+  await main.getByRole('link', { name: 'Close' }).click();
+  await expect(page).toHaveURL(/\/purchases\?category=/);
+  // Each form is open while the window changes from one layout to the other and back.
+  for (const [path, open, field] of [
+    ['/', 'Add task', 'Task'],
+    ['/purchases', 'Add purchase', 'Item'],
+    ['/tasks', 'Add task', 'Task'],
+  ] as const) {
+    await page.goto(path);
+    if (path === '/tasks') await main.getByRole('button', { name: 'Table', exact: true }).click();
+    await main.getByRole('button', { name: open }).click();
+    const typed = page.getByRole('dialog').getByLabel(field, { exact: true });
+    await typed.fill('Half typed');
+    await page.setViewportSize(tall);
+    await expect(typed).toHaveValue('Half typed');
+    await page.setViewportSize(wide);
+    await expect(typed).toHaveValue('Half typed');
+  }
+  await page.goto('/projects');
+  await main.getByRole('link', { name: 'Finish the basement' }).click();
+  const notes = main.getByLabel('Notes');
+  await notes.fill('Half typed');
+  await page.setViewportSize(tall);
+  await expect(main.getByRole('region', { name: 'Projects' })).toHaveCount(0);
+  await expect(notes).toHaveValue('Half typed');
+});
+test('what is done comes with the last one finished first', async ({ page }) => {
+  await page.goto('/tasks');
+  for (const [title, dueOn] of [
+    ['Finished first', '2020-01-02'],
+    ['Finished last', null],
+  ] as const) {
+    const { id } = (await act(page, 'tasks.create', { title, ...(dueOn ? { dueOn } : {}) })) as { id: string };
+    await act(page, 'tasks.complete', { id });
+  }
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  const titles = page.locator('main .pane-list .task-line .title');
+  await expect(titles.filter({ hasText: 'Finished last' })).toBeVisible();
+  const all = await titles.allInnerTexts(),
+    at = (t: string) => all.findIndex((x) => x.includes(t));
+  expect(at('Finished last')).toBeLessThan(at('Finished first'));
 });

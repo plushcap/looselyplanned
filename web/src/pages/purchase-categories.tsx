@@ -53,8 +53,9 @@ const ICONS: Record<PurchaseIcon, readonly [LucideIcon, string]> = {
   baby: [Baby, 'Baby'],
   'paw-print': [PawPrint, 'Paw print'],
 };
+export const categoryIcon = (icon: string): LucideIcon => ICONS[icon as PurchaseIcon]?.[0] ?? Package;
 export const CategoryTile = ({ icon, tint, big }: { icon: string; tint?: Tint; big?: boolean }) => (
-  <Tile icon={ICONS[icon as PurchaseIcon]?.[0] ?? Package} {...(tint ? { tint } : {})} {...(big ? { big } : {})} />
+  <Tile icon={categoryIcon(icon)} {...(tint ? { tint } : {})} {...(big ? { big } : {})} />
 );
 
 const FIELDS: FieldSpec[] = [

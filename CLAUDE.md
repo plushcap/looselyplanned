@@ -123,6 +123,9 @@ number or a token. Errors go in as `{ err }`.
 - Call actions with `useAction` (reads), `useAct` (writes that throw) and `useDo` (writes that show a toast),
   from `lib/api.ts`. They add `/api`, the CSRF token and the step-up dialog. Names and types come from the
   server: run `npm run build -w server` after changing an action, or the web checks against the old one.
+- **From 1024px wide, a list and what it opens are side by side** (`Panes`, `panes.tsx`): the list, the item, and what
+  goes with it. `useWide` (`lib/layout.ts`) decides, and `styles.css` has the same width. Below it: one column, no extra requests.
+- From 2200px the whole page is zoomed (`--zoom`). A height is `var(--screen)`, never `100vh`, and a chart's sizes are `colors.px()`.
 - Lists that can grow use `useActionPages` and `ShowMore`. Text edited in place uses `useDraft`, so a refresh never wipes it.
 - `lib/offline.ts` keeps a short list of actions for reading offline. Never add IDs, files, settings or people's details.
 - Use what `ui.tsx` has (`PageHead`, `Form`, `FormDialog`, `Confirm`, `Modal`, `ItemRow`, `Badge`, `Chip`)
@@ -131,7 +134,7 @@ number or a token. Errors go in as `{ err }`.
   No literal colors in components. One sunset gradient on a screen at most.
 - Keep labels on fields and icon buttons, touch targets a finger can hit, and a keyboard way to reorder. Accessibility
   isn't a gate here: there is no automated check for it.
-- Every page has one `<h1>`, and works at 390px and 1440px without scrolling sideways.
+- Every page has one `<h1>`, and works at 390px, 1440px and 3840px without scrolling sideways.
 - Words: sentence case, plain, no exclamation marks, no emoji.
 
 ## Working here

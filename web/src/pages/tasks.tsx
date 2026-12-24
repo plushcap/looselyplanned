@@ -1,12 +1,19 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { PRIORITIES, describeRepeat, type RepeatRule } from '@lp/shared';
 import { ArrowDown, ArrowUp, Check, Link2, Plus, Repeat, SquareCheck, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams } from 'react-router';
 import { useAct, useAction, useActionPages, useDo, useMe, type OwnerRef } from '../lib/api.ts';
-import { moment, shortDate } from '../lib/format.ts';
+import { byDue } from '../lib/days.ts';
+import { dueText, moment, shortDate } from '../lib/format.ts';
+import { useKept, useWide } from '../lib/layout.ts';
+import { CloseLink, LAYOUTS, LayoutSwitch, Panes, SortTable, type Column } from '../panes.tsx';
 import {
+  Avatar,
   Back,
+  Badge,
+  CheckCircle,
+  Chip,
   Confirm,
   Empty,
   FormDialog,
@@ -20,6 +27,7 @@ import {
   SearchBox,
   Segmented,
   ShowMore,
+  TaskOnLine,
   TYPE_NAME,
   TaskRow,
   useComplete,
@@ -27,7 +35,9 @@ import {
   usePeople,
   useSettled,
   type FieldSpec,
+  type TaskLine,
 } from '../ui.tsx';
+import { TaskSide, TasksOverview } from './tasks-overview.tsx';
 
 type LinkType = OwnerRef['type'];
 /** Pick something to link: searched by name, people listed. */
@@ -343,10 +353,8 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
     void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
   return (
     <div className="stack">
-      <div className="row between">
-        <Back to="/tasks">Tasks</Back>
-      </div>
-      <section className="card clip" aria-label={t.title}>
+      <Back to="/tasks">Tasks</Back>
+      <section className="card clip task-open" aria-label={t.title}>
         <div className="stack" style={{ padding: 20 }}>
           <div className="row between">
             <span className="meta">
@@ -390,6 +398,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                   </>
                 )}
               </button>
+              <CloseLink to="/tasks" />
             </div>
           </div>
           <input
@@ -489,58 +498,62 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
             )}
           </div>
           <hr className="hr" />
-          <div className="stack" style={{ padding: 20 }}>
+          <div className="task-more">
             <RepeatEditor t={t} save={save} />
             <hr className="hr" />
-            <h3 className="overline">Linked to</h3>
-            {t.links.length > 0 && (
-              <div className="list flush" style={{ margin: '0 -16px' }}>
-                {t.links.map((l) => (
-                  <div key={l.type + l.id} style={{ padding: 0 }}>
-                    <div className="grow list">
-                      <ItemRow type={l.type} id={l.id} title={l.name} meta={TYPE_NAME[l.type]} end={<span />} />
+            <div className="stack">
+              <h3 className="overline">Linked to</h3>
+              {t.links.length > 0 && (
+                <div className="list flush" style={{ margin: '0 -16px' }}>
+                  {t.links.map((l) => (
+                    <div key={l.type + l.id} style={{ padding: 0 }}>
+                      <div className="grow list">
+                        <ItemRow type={l.type} id={l.id} title={l.name} meta={TYPE_NAME[l.type]} end={<span />} />
+                      </div>
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Unlink ${l.name}`}
+                          onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } })}
+                        >
+                          <X aria-hidden />
+                        </button>
+                      )}
                     </div>
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`Unlink ${l.name}`}
-                        onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } })}
-                      >
-                        <X aria-hidden />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-            {!readOnly && (
-              <button type="button" className="btn soft full" onClick={() => setOpen('link')}>
-                <Link2 aria-hidden />
-                Link something
-              </button>
-            )}
-            <hr className="hr" />
-            <div className="field">
-              <label htmlFor="t-notes">Notes</label>
-              <textarea
-                id="t-notes"
-                className="input"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                onBlur={() => notes !== t.notes && save({ notes })}
-              />
+                  ))}
+                </div>
+              )}
+              {!readOnly && (
+                <button type="button" className="btn soft full" onClick={() => setOpen('link')}>
+                  <Link2 aria-hidden />
+                  Link something
+                </button>
+              )}
             </div>
-            <p className="meta">
-              Added by {t.createdByName ?? 'someone who has left'}
-              {rule(t.repeatRule)}
-            </p>
-            {!readOnly && (
-              <button type="button" className="link danger" onClick={() => setOpen('delete')}>
-                <Trash2 aria-hidden />
-                Delete task
-              </button>
-            )}
+            <hr className="hr" />
+            <div className="stack">
+              <div className="field">
+                <label htmlFor="t-notes">Notes</label>
+                <textarea
+                  id="t-notes"
+                  className="input"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  onBlur={() => notes !== t.notes && save({ notes })}
+                />
+              </div>
+              <p className="meta">
+                Added by {t.createdByName ?? 'someone who has left'}
+                {rule(t.repeatRule)}
+              </p>
+              {!readOnly && (
+                <button type="button" className="link danger" onClick={() => setOpen('delete')}>
+                  <Trash2 aria-hidden />
+                  Delete task
+                </button>
+              )}
+            </div>
           </div>
         </fieldset>
       </section>
@@ -569,131 +582,305 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
 }
 const rule = (r: RepeatRule | null): string => (r ? ` · ${describeRepeat(r)}` : '');
 
+/** Every column of the table, with what it sorts by. */
+function taskColumns(today: string, readOnly: boolean, complete: (t: TaskLine) => Promise<void>): Column<TaskLine>[] {
+  const order = { high: 0, medium: 1, low: 2 } as Record<string, number>;
+  return [
+    {
+      name: 'Task',
+      by: (t) => t.title,
+      cell: (t) => (
+        <span className="row">
+          <CheckCircle title={t.title} done={!!t.completedAt} disabled={readOnly} onClick={() => void complete(t)} />
+          <Link className="title" to={`/tasks/${t.id}`}>
+            {t.title}
+          </Link>
+        </span>
+      ),
+    },
+    {
+      name: 'Person',
+      by: (t) => t.assigneeName,
+      cell: (t) =>
+        t.assigneeName && (
+          <span className="row">
+            <Avatar name={t.assigneeName} tint={t.assigneeTint} />
+            <span aria-hidden>{t.assigneeName}</span>
+          </span>
+        ),
+    },
+    {
+      name: 'Due',
+      by: (t) => t.dueOn,
+      cell: (t) =>
+        t.dueOn && t.dueOn < today && !t.completedAt ? (
+          <span className="danger strong">Overdue, {dueText(t.dueOn, today)}</span>
+        ) : (
+          t.dueOn && <span className={t.dueOn === today ? 'strong' : ''}>{dueText(t.dueOn, today)}</span>
+        ),
+    },
+    {
+      name: 'Priority',
+      by: (t) => order[t.priority] ?? null,
+      cell: (t) => (
+        <Badge tint={PRIORITY[t.priority]!.tint} icon={PRIORITY[t.priority]!.icon}>
+          {PRIORITY[t.priority]!.name}
+        </Badge>
+      ),
+    },
+    { name: 'Category', by: (t) => t.categoryName, cell: (t) => t.categoryName },
+    {
+      name: 'Linked to',
+      by: (t) => t.links[0]?.name ?? null,
+      cell: (t) =>
+        t.links.length > 0 && (
+          <span className="chips">
+            {t.links.map((l) => (
+              <Chip key={l.type + l.id} link={l} />
+            ))}
+          </span>
+        ),
+    },
+    {
+      name: 'Repeats',
+      by: (t) => (t.repeatRule ? describeRepeat(t.repeatRule) : null),
+      cell: (t) => t.repeatRule && describeRepeat(t.repeatRule),
+    },
+  ];
+}
+const SORTS = ['rank', 'priority', 'due'] as const;
 export function Tasks() {
   const { id } = useParams(),
     me = useMe(),
     go = useDo(),
+    wide = useWide(),
+    complete = useComplete(),
     [adding, setAdding] = useState(false),
-    kid = me.access.tasks === 'own';
+    kid = me.access.tasks === 'own',
+    readOnly = me.access.tasks === 'view';
   const [view, setView] = useState<'mine' | 'everyone' | 'done'>('mine'),
+    [layout, setLayout] = useKept('tasks', LAYOUTS, 'list'),
     [categoryId, setCategory] = useState(''),
-    [sort, setSort] = useState<'rank' | 'priority' | 'due'>('rank'),
+    // A long list on a big screen reads best by date. A phone starts with what matters most.
+    [kept, keep] = useKept('tasks-sort', SORTS, 'due'),
+    [chosen, choose] = useState<(typeof SORTS)[number]>('rank'),
+    [picked, setSort] = wide ? [kept, keep] : [chosen, choose],
     [q, setQ] = useState(''),
-    search = useSettled(q.trim());
+    search = useSettled(q.trim()),
+    table = wide && layout === 'table' && !id,
+    // By rank, done tasks come with the last one finished first.
+    sort = wide && view === 'done' ? 'rank' : table ? 'due' : picked;
   const { pages, error, more } = useActionPages(
       'tasks.list',
       { view, sort, ...(categoryId ? { categoryId } : {}), ...(search ? { search } : {}) },
       (p) => p.tasks.length,
+      { all: table },
     ),
     data = pages?.[0],
     categories = useAction('categories.list', {}).data ?? [];
   const tasks = pages?.flatMap((p) => p.tasks) ?? [],
-    ranked = sort === 'rank' && view !== 'done' && me.access.tasks !== 'view';
-  return (
-    <>
-      <PageHead
-        title="Tasks"
-        sub={
-          data ? `${data.total} ${view === 'done' ? 'done' : 'open'}${ranked ? ' · ranked, drag to reorder' : ''}` : ' '
-        }
-      >
-        {me.access.tasks !== 'view' && (
-          <button type="button" className="btn primary" onClick={() => setAdding(true)}>
-            <Plus aria-hidden />
-            Add task
-          </button>
-        )}
-      </PageHead>
-      <div className={`split panel ${id ? 'open' : ''}`}>
-        <div className="stack">
-          <div className="row wrap between">
-            <Segmented
-              label="Whose tasks"
-              value={view}
-              onChange={setView}
-              options={
-                kid
-                  ? [
-                      ['mine', 'Mine'],
-                      ['done', 'Done'],
-                    ]
-                  : [
-                      ['mine', 'Mine'],
-                      ['everyone', 'Everyone'],
-                      ['done', 'Done'],
-                    ]
-              }
-            />
-            <label className="row">
-              <span className="muted">Sort</span>
-              <select className="input slim" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
-                <option value="rank">Rank</option>
-                <option value="priority">Priority</option>
-                <option value="due">Due date</option>
-              </select>
-            </label>
-          </div>
-          <div className="scroll-x" role="group" aria-label="Category">
-            <button type="button" className="filter" aria-pressed={!categoryId} onClick={() => setCategory('')}>
-              All
-            </button>
-            {categories.map((c) => (
-              <button
-                type="button"
-                className="filter"
-                key={c.id}
-                aria-pressed={categoryId === c.id}
-                onClick={() => setCategory(c.id)}
-              >
-                {c.name}
-              </button>
-            ))}
-          </div>
+    ranked = sort === 'rank' && view !== 'done' && !readOnly,
+    Row = wide ? TaskOnLine : TaskRow;
+  const head = (
+    <PageHead
+      title="Tasks"
+      sub={
+        data
+          ? `${data.total} ${view === 'done' ? 'done' : 'open'}${ranked && !table ? ' · ranked, drag to reorder' : ''}`
+          : ' '
+      }
+    >
+      {!readOnly && (
+        <button type="button" className="btn primary" onClick={() => setAdding(true)}>
+          <Plus aria-hidden />
+          Add task
+        </button>
+      )}
+    </PageHead>
+  );
+  const whose = (
+    <Segmented
+      label="Whose tasks"
+      value={view}
+      onChange={setView}
+      options={
+        kid
+          ? [
+              ['mine', 'Mine'],
+              ['done', 'Done'],
+            ]
+          : [
+              ['mine', 'Mine'],
+              ['everyone', 'Everyone'],
+              ['done', 'Done'],
+            ]
+      }
+    />
+  );
+  const sorting = (
+    <label className="row">
+      <span className={wide ? 'sr' : 'muted'}>Sort</span>
+      <select className="input slim" value={sort} onChange={(e) => setSort(e.target.value as typeof picked)}>
+        <option value="rank">{wide ? 'By rank' : 'Rank'}</option>
+        <option value="priority">{wide ? 'By priority' : 'Priority'}</option>
+        <option value="due">{wide ? 'By due date' : 'Due date'}</option>
+      </select>
+    </label>
+  );
+  const oneCategory = (
+    <select
+      className="input slim"
+      aria-label="Category"
+      value={categoryId}
+      onChange={(e) => setCategory(e.target.value)}
+    >
+      <option value="">All categories</option>
+      {categories.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.name}
+        </option>
+      ))}
+    </select>
+  );
+  const none = (
+    <Empty
+      icon={SquareCheck}
+      title={search || categoryId ? 'No tasks match' : view === 'done' ? 'Nothing done yet' : 'Nothing to do'}
+    >
+      {view === 'mine' && !search && !categoryId && 'Tasks for you show here.'}
+    </Empty>
+  );
+  const add = adding && <AddTask onClose={() => setAdding(false)} />;
+  let page: ReactNode;
+  if (table)
+    page = (
+      <>
+        {head}
+        <div className="row wrap tools">
+          <LayoutSwitch value={layout} onChange={setLayout} />
+          {whose}
+          {oneCategory}
           <SearchBox label="Search tasks" value={q} onChange={setQ} />
-          {error && <Problem error={error} />}
-          {!data && !error && <Loading />}
-          {data && (
-            <div className="card">
-              {!tasks.length ? (
-                <Empty
-                  icon={SquareCheck}
-                  title={
-                    search || categoryId ? 'No tasks match' : view === 'done' ? 'Nothing done yet' : 'Nothing to do'
-                  }
-                >
-                  {view === 'mine' && !search && !categoryId && 'Tasks for you show here.'}
-                </Empty>
-              ) : ranked ? (
-                <Ranked
-                  items={tasks}
-                  name={(t) => t.title}
-                  move={(tid, to) =>
-                    void go('tasks.rank', { id: tid, list: view === 'everyone' ? 'everyone' : 'mine', ...to })
-                  }
-                >
-                  {(t, handle, cls) => <TaskRow key={t.id} task={t} on={t.id === id} handle={handle} className={cls} />}
-                </Ranked>
-              ) : (
-                <div className="list">
-                  {tasks.map((t) => (
-                    <TaskRow key={t.id} task={t} on={t.id === id} />
-                  ))}
-                </div>
-              )}
+        </div>
+        {error && <Problem error={error} />}
+        {!data && !error && <Loading />}
+        {data &&
+          (tasks.length ? (
+            <>
+              <SortTable
+                key={view}
+                label={view === 'done' ? 'Done tasks' : 'Tasks'}
+                columns={taskColumns(me.today, readOnly, complete)}
+                rows={tasks}
+                {...(view === 'done' ? {} : { start: 'Due' })}
+              />
+              {error && <ShowMore more={more} />}
+            </>
+          ) : (
+            <div className="card">{none}</div>
+          ))}
+      </>
+    );
+  const rows = ranked ? (
+    <Ranked
+      items={tasks}
+      name={(t) => t.title}
+      move={(tid, to) => void go('tasks.rank', { id: tid, list: view === 'everyone' ? 'everyone' : 'mine', ...to })}
+    >
+      {(t, handle, cls) => <Row key={t.id} task={t} on={t.id === id} handle={handle} className={cls} />}
+    </Ranked>
+  ) : wide && sort === 'due' && view !== 'done' ? (
+    byDue(tasks, me.today).map(([group, of]) => (
+      <section key={group}>
+        <div className="line-head">
+          <h2>{group}</h2>
+          <span>{of.length}</span>
+        </div>
+        {of.map((t) => (
+          <TaskOnLine key={t.id} task={t} on={t.id === id} />
+        ))}
+      </section>
+    ))
+  ) : (
+    <div className={wide ? '' : 'list'}>
+      {tasks.map((t) => (
+        <Row key={t.id} task={t} on={t.id === id} />
+      ))}
+    </div>
+  );
+  page ??= (
+    <Panes
+      label="Tasks"
+      open={id}
+      head={
+        <>
+          {head}
+          {wide ? (
+            <>
+              <div className="row wrap">
+                {whose}
+                <LayoutSwitch value={layout} onChange={setLayout} />
+              </div>
+              <div className="row pair">
+                {oneCategory}
+                {view !== 'done' && sorting}
+              </div>
+              <SearchBox label="Search tasks" value={q} onChange={setQ} />
+            </>
+          ) : (
+            <div className="stack">
+              <div className="row wrap between">
+                {whose}
+                {sorting}
+              </div>
+              <div className="scroll-x" role="group" aria-label="Category">
+                <button type="button" className="filter" aria-pressed={!categoryId} onClick={() => setCategory('')}>
+                  All
+                </button>
+                {categories.map((c) => (
+                  <button
+                    type="button"
+                    className="filter"
+                    key={c.id}
+                    aria-pressed={categoryId === c.id}
+                    onClick={() => setCategory(c.id)}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+              <SearchBox label="Search tasks" value={q} onChange={setQ} />
             </div>
           )}
+        </>
+      }
+      list={
+        <>
+          {error && <Problem error={error} />}
+          {!data && !error && <Loading />}
+          {data && <div className={wide ? '' : 'card'}>{tasks.length ? rows : none}</div>}
           <ShowMore more={more} />
-        </div>
-        {id && (
-          <TaskPanel
-            key={id}
-            id={id}
-            list={view === 'everyone' ? 'everyone' : 'mine'}
-            order={ranked ? tasks.map((t) => t.id) : []}
-          />
-        )}
-      </div>
-      {adding && <AddTask onClose={() => setAdding(false)} />}
+        </>
+      }
+      side={id && <TaskSide key={id} id={id} />}
+    >
+      {id ? (
+        <TaskPanel
+          key={id}
+          id={id}
+          list={view === 'everyone' ? 'everyone' : 'mine'}
+          order={ranked ? tasks.map((t) => t.id) : []}
+        />
+      ) : (
+        <TasksOverview />
+      )}
+    </Panes>
+  );
+  // The form keeps its place whatever is behind it, so it isn't emptied when the window changes size.
+  return (
+    <>
+      {page}
+      {add}
     </>
   );
 }

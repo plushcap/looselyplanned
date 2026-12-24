@@ -2,6 +2,13 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 test.use({ storageState: 'e2e/results/state.json' });
+const wide = [
+  ['tasks', 'Table'],
+  ['purchases', 'Table'],
+  ['contacts', 'Table'],
+  ['calendar', 'Month'],
+  ['calendar', 'Agenda'],
+] as const;
 const list = (ids: Record<string, string>): [string, string][] => [
   ['home', '/'],
   ['calendar', '/calendar'],
@@ -50,10 +57,12 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['search', '/search?q=lake'],
 ];
 for (const [size, width, height] of [
+  ['large', 3840, 2160],
   ['desktop', 1440, 900],
   ['phone', 390, 844],
 ] as const)
-  for (const colorScheme of ['light', 'dark'] as const)
+  // Dark is the same layout, and a person may ask for only so many things in five minutes: once is enough on a large screen.
+  for (const colorScheme of size === 'large' ? (['light'] as const) : (['light', 'dark'] as const))
     for (const part of [0, 1, 2]) {
       test(`every page loads and fits: ${size}, ${colorScheme}, part ${part + 1}`, async ({ page }) => {
         const problems: string[] = [];
@@ -72,6 +81,15 @@ for (const [size, width, height] of [
           if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
             problems.push(`${name} scrolls sideways`);
         }
+        if (part === 0 && width >= 1024)
+          for (const [name, view] of wide) {
+            await page.goto(`/${name}`, { waitUntil: 'networkidle' });
+            await page.getByRole('button', { name: view, exact: true }).click();
+            await page.waitForLoadState('networkidle');
+            await page.screenshot({ path: `e2e/shots/${name}-${view.toLowerCase()}-${size}-${colorScheme}.png` });
+            if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
+              problems.push(`${name} as ${view} scrolls sideways`);
+          }
         expect(problems).toEqual([]);
       });
     }

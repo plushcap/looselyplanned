@@ -615,13 +615,13 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
               data={[{ id: b.name, data: points.map(({ x, y }) => ({ x, y })) }]}
               theme={colors.nivo}
               colors={[colors.accent]}
-              margin={{ top: 16, right: 24, bottom: 40, left: 56 }}
+              margin={{ top: colors.px(16), right: colors.px(24), bottom: colors.px(40), left: colors.px(56) }}
               xScale={{ type: 'time', format: '%Y-%m-%d', precision: 'day', useUTC: true }}
               xFormat="time:%b %d, %Y"
               yScale={{ type: 'linear', min: lo - pad, max: hi + pad }}
               axisBottom={{ format: '%b %Y', tickValues: 5 }}
-              axisLeft={{ tickValues: 5, legend: unit, legendOffset: -44, legendPosition: 'middle' }}
-              pointSize={9}
+              axisLeft={{ tickValues: 5, legend: unit, legendOffset: colors.px(-44), legendPosition: 'middle' }}
+              pointSize={colors.px(9)}
               pointBorderWidth={2}
               pointBorderColor={colors.panel}
               useMesh
@@ -632,7 +632,7 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
                 legend: m.label,
                 legendPosition: 'top-left' as const,
                 lineStyle: { stroke: m.color, strokeWidth: 1, strokeDasharray: '4 4' },
-                textStyle: { fill: colors.text, fontSize: 11 },
+                textStyle: { fill: colors.text, fontSize: colors.px(11) },
               }))}
               tooltip={({ point }) => (
                 <div className="chart-tip">

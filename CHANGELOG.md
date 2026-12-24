@@ -5,6 +5,19 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- A new layout for computers, which uses the whole width of the screen. The menu is a dark strip of icons on the left,
+  and the top bar keeps search, notifications and your account. Tasks, Purchases, Contacts, Projects and Trips keep
+  their list on the left, with what is open beside it and what goes with it on the right. With nothing open, Tasks,
+  Purchases and Contacts show an overview there. On a very large screen everything is drawn larger, to be read from
+  where you sit. Phones keep the layout they had.
+- Tasks, Purchases and Contacts can be shown as a table on a computer, sorted by any column. Each browser remembers the
+  choice.
+- The Calendar opens on two weeks on a computer, with a row for each person, one for everyone, and trips across their
+  days. Projects and trips further out are drawn on a line below. Month and Agenda are still there.
+- Home on a computer lists the next two weeks with everyone's tasks, trips, important dates and expirations. On a phone
+  it has the trips, dates and expirations under Next two weeks.
+- On a computer, Tasks starts in the order things are due. Choose By rank to drag them. Phones still start with rank.
+- The app's text is set in Atkinson Hyperlegible, made to be easy to read.
 - Insurance cards. Each person's page in Family has an Insurance section: add a card with what is printed on it (the
   insurer, plan, member and group numbers, pharmacy numbers, copays, yearly limits, and who to call) and a photo of
   each side. The same cards show at the top of the Documents tab in Health. A card shows to the same people as a health

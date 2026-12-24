@@ -24,7 +24,7 @@ export default function SearchPage() {
       {settled && data && (
         <div className="card">
           {data.length ? (
-            <div className="list">
+            <div className="list many">
               {data.map((r) => (
                 <ItemRow
                   key={r.type + r.id}

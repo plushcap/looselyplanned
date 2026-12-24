@@ -2,12 +2,14 @@ import { ago } from './lib/format.ts';
 import {
   Bell,
   Calendar,
+  ChevronDown,
   Download,
   EllipsisVertical,
   FileText,
   HeartPulse,
   House,
   Layers,
+  LogOut,
   Map as MapIcon,
   Receipt,
   Search,
@@ -19,10 +21,12 @@ import {
 } from 'lucide-react';
 import type { Area } from '@lp/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { call, useAction, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
+import { call, errorText, useAction, useDo, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
 import { badge, keepPush, useInstall } from './lib/device.ts';
+import { signOut } from './lib/offline.ts';
+import { Menu } from './panes.tsx';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
 import { Avatar, Empty, Loading, Modal, Problem, Toasts, toast } from './ui.tsx';
 import { Home } from './pages/home.tsx';
@@ -41,10 +45,11 @@ const SearchPage = lazy(() => import('./pages/search.tsx')),
   Authorize = lazy(() => import('./pages/authorize.tsx'));
 
 export function Mark() {
+  const id = useId();
   return (
     <svg viewBox="10 0 50 64" aria-hidden>
       <defs>
-        <linearGradient id="lp" gradientUnits="userSpaceOnUse" x1="36" y1="58" x2="54" y2="22">
+        <linearGradient id={id} gradientUnits="userSpaceOnUse" x1="36" y1="58" x2="54" y2="22">
           <stop className="mark-a" offset="0" />
           <stop className="mark-b" offset="0.45" />
           <stop className="mark-c" offset="1" />
@@ -52,8 +57,8 @@ export function Mark() {
       </defs>
       <g fill="none" strokeWidth="7" strokeLinecap="round">
         <path className="mark-l" d="M16 6 V40 a10 10 0 0 0 10 10" />
-        <path d="M36 58 V31" stroke="url(#lp)" />
-        <circle cx="45" cy="31" r="9" stroke="url(#lp)" />
+        <path d="M36 58 V31" stroke={`url(#${id})`} />
+        <circle cx="45" cy="31" r="9" stroke={`url(#${id})`} />
       </g>
     </svg>
   );
@@ -128,7 +133,6 @@ function SearchForm() {
     <form
       role="search"
       className="only-wide"
-      style={{ maxWidth: 560, width: '100%', justifySelf: 'center' }}
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
         if (q.trim()) void go(`/search?q=${encodeURIComponent(q.trim())}`);
@@ -186,6 +190,105 @@ function useNotificationTaps(): void {
     return () => navigator.serviceWorker.removeEventListener('message', opened);
   }, [go]);
 }
+/** The newest notices, asked for when the menu opens. */
+function Notices({ close, waiting }: { close: () => void; waiting: number }) {
+  const { data, error } = useAction('notifications.list', { limit: 6 }),
+    go = useDo(),
+    nav = useNavigate();
+  if (!data) return error ? <Problem error={error} /> : <Loading />;
+  return (
+    <>
+      {data.notifications.map((n) => (
+        <button
+          type="button"
+          className="menu-item"
+          key={n.id}
+          onClick={() => {
+            close();
+            if (!n.readAt) void go('notifications.mark_read', { ids: [n.id] });
+            void nav(n.link || '/notifications');
+          }}
+        >
+          <span className="grow">
+            <span className={n.readAt ? '' : 'strong'}>{n.title}</span>
+            <span className="meta">{[n.body, ago(n.createdAt)].filter(Boolean).join(' · ')}</span>
+          </span>
+          {!n.readAt && <span className="sr">New</span>}
+        </button>
+      ))}
+      {!data.notifications.length && !waiting && <p className="menu-item muted">Nothing yet.</p>}
+    </>
+  );
+}
+const BellMenu = ({ dot, waiting }: { dot: number; waiting: number }) => (
+  <Menu
+    label={dot ? `Notifications, ${dot} new` : 'Notifications'}
+    className="icon-btn"
+    button={
+      <>
+        <Bell aria-hidden />
+        {dot > 0 && (
+          <span className="dot" aria-hidden>
+            {dot > 99 ? '99+' : dot}
+          </span>
+        )}
+      </>
+    }
+  >
+    {(close) => (
+      <>
+        <h2>Notifications</h2>
+        {waiting > 0 && (
+          <Link className="menu-item strong" to="/notifications" onClick={close}>
+            {waiting === 1 ? 'An agent is waiting on you' : `Agents are waiting on you for ${waiting} things`}
+          </Link>
+        )}
+        <Notices close={close} waiting={waiting} />
+        <Link className="menu-item link" to="/notifications" onClick={close}>
+          See all notifications
+        </Link>
+      </>
+    )}
+  </Menu>
+);
+const ProfileMenu = ({ me }: { me: SignedIn }) => (
+  <Menu
+    label={`${me.member.name}, your account`}
+    className="profile"
+    button={
+      <>
+        <Avatar name={me.member.name} tint={me.member.tint} size="md" />
+        <span className="strong">{me.member.name}</span>
+        <ChevronDown aria-hidden />
+      </>
+    }
+  >
+    {(close) => (
+      <>
+        <Link className="menu-item" to="/settings/account" onClick={close}>
+          <User aria-hidden />
+          Your account
+        </Link>
+        {me.member.role !== 'kid' && (
+          <Link className="menu-item" to="/settings" onClick={close}>
+            <Settings aria-hidden />
+            Settings
+          </Link>
+        )}
+        <button
+          type="button"
+          className="menu-item"
+          onClick={() =>
+            void signOut().catch((e: unknown) => toast(`You’re still signed in. ${errorText(e)}`, { bad: true }))
+          }
+        >
+          <LogOut aria-hidden />
+          Sign out
+        </button>
+      </>
+    )}
+  </Menu>
+);
 function Shell({ me }: { me: SignedIn }) {
   const { pathname } = useLocation(),
     main = useRef<HTMLElement>(null),
@@ -219,7 +322,11 @@ function Shell({ me }: { me: SignedIn }) {
     setMore(false);
   }, [section]);
   const bell = (
-    <Link to="/notifications" className="icon-btn" aria-label={dot ? `Notifications, ${dot} new` : 'Notifications'}>
+    <Link
+      to="/notifications"
+      className="icon-btn only-phone"
+      aria-label={dot ? `Notifications, ${dot} new` : 'Notifications'}
+    >
       <Bell aria-hidden />
       {dot > 0 && (
         <span className="dot" aria-hidden>
@@ -229,31 +336,35 @@ function Shell({ me }: { me: SignedIn }) {
     </Link>
   );
   return (
-    <>
+    <div className="shell">
       <a className="skip" href="#main">
         Skip to the page
       </a>
       <header className="header">
-        <Link to="/" aria-label="Loosely Planned, home">
+        <Link to="/" className="only-phone" aria-label="Loosely Planned, home">
           <Brand />
         </Link>
         <SearchForm />
-        <div className="row" style={{ marginLeft: 'auto' }}>
+        <div className="row header-end">
           <Link to="/search" className="icon-btn only-phone" aria-label="Search">
             <Search aria-hidden />
           </Link>
           {bell}
-          <Link to="/settings/account" className="row" style={{ minHeight: 44 }}>
+          <Link to="/settings/account" className="row only-phone" style={{ minHeight: 44 }}>
             <Avatar name={me.member.name} tint={me.member.tint} size="md" />
-            <span className="only-wide strong" aria-hidden>
-              {me.member.name}
-            </span>
             <span className="sr">, your account</span>
           </Link>
+          <div className="row only-wide">
+            <BellMenu dot={dot} waiting={waiting} />
+            <ProfileMenu me={me} />
+          </div>
         </div>
       </header>
       <div className="frame">
         <nav className="sidebar" aria-label="Main">
+          <Link to="/" className="home" aria-label="Loosely Planned, home">
+            <Mark />
+          </Link>
           {items.map(({ to, name, icon: I }) => (
             <NavLink key={to} to={to} end={to === '/'}>
               <I aria-hidden />
@@ -341,7 +452,7 @@ function Shell({ me }: { me: SignedIn }) {
           </nav>
         </Modal>
       )}
-    </>
+    </div>
   );
 }
 export function App() {
