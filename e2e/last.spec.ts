@@ -17,10 +17,15 @@ test('a long list goes on past the first hundred', async ({ page }) => {
     );
   });
   await page.reload();
-  await expect(page.locator('tbody tr')).toHaveCount(100);
+  const rows = page.locator('main .pane-list a.line');
+  await expect(rows).toHaveCount(100);
   await page.getByRole('button', { name: 'Show more' }).click();
-  await expect.poll(() => page.locator('tbody tr').count()).toBeGreaterThan(104);
+  await expect.poll(() => rows.count()).toBeGreaterThan(104);
   await expect(page.getByRole('button', { name: 'Show more' })).toHaveCount(0);
+  // A table is sorted here, so it has all of them.
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await page.reload();
+  await expect.poll(() => page.locator('tbody tr').count()).toBeGreaterThan(104);
 });
 test('a backup is made by the worker and checked with a key the server never sees', async ({ page }) => {
   const sent: string[] = [];

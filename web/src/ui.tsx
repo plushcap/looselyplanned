@@ -36,7 +36,7 @@ import {
 } from 'react';
 import { Link } from 'react-router';
 import { call, errorText, useDo, useMe } from './lib/api.ts';
-import { dueText, fromCents, initials, toCents } from './lib/format.ts';
+import { dueText, fromCents, initials, shortDate, toCents } from './lib/format.ts';
 
 // ── Notices ──────────────────────────────────────────────────────────────────────────
 interface Notice {
@@ -92,6 +92,8 @@ export function Toasts() {
 export const TINTS = ['plum', 'rose', 'amber', 'green', 'coral'] as const;
 export type Tint = (typeof TINTS)[number] | 'quiet';
 export const tintOf = (name: string): number => [...name].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 5;
+/** The color that goes with a person wherever they show. */
+export const tintName = (name: string, tint?: number | null): Tint => TINTS[tint ?? tintOf(name)] ?? 'plum';
 export function Avatar({
   name,
   tint,
@@ -104,7 +106,7 @@ export function Avatar({
   size?: '' | 'md' | 'lg';
 }) {
   return (
-    <span className={`avatar ${size} t-${TINTS[tint ?? tintOf(name)] ?? 'plum'}`} title={name}>
+    <span className={`avatar ${size} t-${tintName(name, tint)}`} title={name}>
       {photo ? (
         <img src={`/api/contacts/${photo}/photo${size === 'lg' ? '' : '?size=small'}`} alt="" />
       ) : (
@@ -168,20 +170,23 @@ export function PageHead({
   title,
   sub,
   big,
+  second,
   children,
 }: {
   title: string;
   sub?: ReactNode;
   big?: boolean;
+  /** What is open beside it has the page's heading. */
+  second?: boolean;
   children?: ReactNode;
 }) {
   useEffect(() => {
-    document.title = `${title} · Loosely Planned`;
-  }, [title]);
+    if (!second) document.title = `${title} · Loosely Planned`;
+  }, [title, second]);
   return (
     <div className="page-head">
       <div>
-        <h1 className={big ? 'big' : ''}>{title}</h1>
+        {second ? <h2>{title}</h2> : <h1 className={big ? 'big' : ''}>{title}</h1>}
         {sub && <p className="meta">{sub}</p>}
       </div>
       {children && <div className="row wrap">{children}</div>}
@@ -886,6 +891,44 @@ export function TaskRow({
           </div>
         )}
       </div>
+      {t.assigneeName && <Avatar name={t.assigneeName} tint={t.assigneeTint} />}
+    </div>
+  );
+}
+/** A task on one line, for a list with something open beside it. */
+export function TaskOnLine({
+  task: t,
+  on,
+  handle,
+  className = '',
+}: {
+  task: TaskLine;
+  on?: boolean;
+  handle?: ReactNode;
+  className?: string;
+}) {
+  const { today, access } = useMe(),
+    complete = useComplete(),
+    late = !t.completedAt && t.dueOn && t.dueOn < today;
+  return (
+    <div className={`line task-line ${on ? 'on' : ''} ${t.completedAt ? 'done' : ''} ${className}`} data-rank={t.id}>
+      {handle}
+      <CheckCircle
+        title={t.title}
+        done={!!t.completedAt}
+        onClick={() => void complete(t)}
+        disabled={access.tasks === 'view'}
+      />
+      <Link className="title grow" to={`/tasks/${t.id}`} aria-current={on ? 'true' : undefined}>
+        {t.title}
+      </Link>
+      {t.priority === 'high' && <ChevronsUp className="high" aria-label="High priority" />}
+      {t.dueOn && (
+        <span className={`meta ${late ? 'danger' : ''}`}>
+          {late && <span className="sr">Overdue, </span>}
+          {shortDate(t.dueOn, today)}
+        </span>
+      )}
       {t.assigneeName && <Avatar name={t.assigneeName} tint={t.assigneeTint} />}
     </div>
   );

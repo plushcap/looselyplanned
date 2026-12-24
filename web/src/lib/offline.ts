@@ -27,7 +27,7 @@ export const mayKeep = (key: readonly unknown[]): boolean => KEPT.has(String(key
 /** How long what was kept can be read with no connection. */
 export const OFFLINE_FOR_MS = 3 * 86_400_000;
 /** Moves on when an answer that is kept changes shape, so a new page never reads an old one. */
-const SHAPE = 2;
+const SHAPE = 3;
 interface Plain {
   shape: number;
   at: number;

@@ -22,6 +22,8 @@ import {
   type FieldSpec,
 } from '../ui.tsx';
 import { Budget } from './projects.tsx';
+import { useWide } from '../lib/layout.ts';
+import { CloseLink, Panes } from '../panes.tsx';
 import { LinkPicker, LinkedTasks } from './tasks.tsx';
 
 const KIND = {
@@ -265,6 +267,7 @@ function TripPage({ id }: { id: string }) {
             </button>
           </>
         )}
+        <CloseLink to="/trips" />
       </PageHead>
       <div
         className="tabset"
@@ -405,13 +408,59 @@ export default function Trips() {
   const { id } = useParams(),
     me = useMe(),
     nav = useNavigate(),
-    { data, error } = useAction('trips.list', {}, !id),
+    wide = useWide(),
+    { data, error } = useAction('trips.list', {}, !id || wide),
     [adding, setAdding] = useState(false);
+  const of = (s: string) => (data ?? []).filter((t) => t.status === s),
+    next = of('upcoming')[0],
+    groups = [
+      ['Upcoming', of('upcoming')],
+      ['Being planned', of('planning')],
+      ['Past', of('past').reverse()],
+    ] as const,
+    waiting = error ? <Problem error={error} /> : <Loading />;
+  if (id && wide)
+    return (
+      <Panes
+        label="Trips"
+        open={id}
+        head={<PageHead title="Trips" second />}
+        list={
+          data
+            ? groups.map(
+                ([title, list]) =>
+                  list.length > 0 && (
+                    <section key={title}>
+                      <div className="line-head">
+                        <h2>{title}</h2>
+                        <span>{list.length}</span>
+                      </div>
+                      {list.map((t) => (
+                        <Link
+                          key={t.id}
+                          className="line tall"
+                          to={`/trips/${t.id}`}
+                          aria-current={t.id === id ? 'true' : undefined}
+                        >
+                          <span className="grow">
+                            <span className="title">{t.name}</span>
+                            <span className="meta">{t.destination}</span>
+                          </span>
+                          <span className="meta">{dateRange(t.startDate, t.endDate, me.today)}</span>
+                        </Link>
+                      ))}
+                    </section>
+                  ),
+              )
+            : waiting
+        }
+      >
+        <TripPage key={id} id={id} />
+      </Panes>
+    );
   if (id) return <TripPage key={id} id={id} />;
-  if (!data) return error ? <Problem error={error} /> : <Loading />;
-  const of = (s: string) => data.filter((t) => t.status === s),
-    next = of('upcoming')[0];
-  const card = (t: (typeof data)[number]) => (
+  if (!data) return waiting;
+  const card = (t: NonNullable<typeof data>[number]) => (
     <Link key={t.id} className="card" to={`/trips/${t.id}`}>
       <div
         className={`hero ${t === next ? 'sunset' : 't-coral'}`}
@@ -452,13 +501,7 @@ export default function Trips() {
           </Empty>
         </div>
       )}
-      {(
-        [
-          ['Upcoming', of('upcoming')],
-          ['Being planned', of('planning')],
-          ['Past', of('past').reverse()],
-        ] as const
-      ).map(
+      {groups.map(
         ([title, list]) =>
           list.length > 0 && (
             <section key={title} className="stack">

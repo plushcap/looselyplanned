@@ -61,10 +61,14 @@ import {
   type FieldSpec,
   type Values,
 } from '../ui.tsx';
-import { DATE_ICON, DATE_KIND_NAME, dateTitle } from './home.tsx';
+import { useKept, useWide } from '../lib/layout.ts';
+import { CloseLink, LAYOUTS, LayoutSwitch, Panes, SortTable, type Column } from '../panes.tsx';
+import { ContactSide, ContactsOverview } from './contacts-overview.tsx';
+import { DATE_ICON, DATE_KIND_NAME, dateTitle } from '../dates.tsx';
 import { LinkedTasks } from './tasks.tsx';
 
 type Contact = ActionOutput<'contacts.get'>;
+type Listed = ActionOutput<'contacts.list'>['contacts'][number];
 type ContactDate = Contact['dates'][number];
 type Method = Contact['methods'][number];
 type Address = Contact['addresses'][number];
@@ -1221,6 +1225,7 @@ function ContactPanel({ id }: { id: string }) {
                 <Star aria-hidden fill={c.isFavorite ? 'currentColor' : 'none'} />
               </button>
             )}
+            <CloseLink to="/contacts" />
           </div>
           <div className="row wrap">
             {c.tags.map((t) => (
@@ -1354,231 +1359,236 @@ function ContactPanel({ id }: { id: string }) {
           </>
         )}
       </section>
-      <section className="card clip" aria-label="Important dates">
-        <div style={{ padding: '20px 0 0' }}>
-          <h3 className="overline" style={{ padding: '0 20px' }}>
-            Important dates
-          </h3>
-          {c.dates.length > 0 && (
-            <div className="list">
-              {c.dates.map((d) => (
-                <DateCard key={d.id} d={d} edit={edit({ date: d })} />
-              ))}
-            </div>
-          )}
-          <div style={{ padding: 20 }}>
-            {can ? (
-              <button type="button" className="btn soft full" onClick={() => setOpen('date')}>
-                <Plus aria-hidden />
-                Add a date
-              </button>
-            ) : (
-              !c.dates.length && <p className="muted">None yet.</p>
+      <div className="tiles">
+        <section className="card clip" aria-label="Important dates">
+          <div style={{ padding: '20px 0 0' }}>
+            <h3 className="overline" style={{ padding: '0 20px' }}>
+              Important dates
+            </h3>
+            {c.dates.length > 0 && (
+              <div className="list">
+                {c.dates.map((d) => (
+                  <DateCard key={d.id} d={d} edit={edit({ date: d })} />
+                ))}
+              </div>
             )}
-          </div>
-        </div>
-      </section>
-      <Part title="Ways to reach" icon={Phone} onAdd={edit('method')} add="Add" empty={!c.methods.length}>
-        {c.methods.map((m) => {
-          const href = hrefOf(m);
-          return (
-            <Line
-              key={m.id}
-              icon={METHOD_ICON[m.kind] ?? Link2}
-              label={m.value}
-              title={
-                href ? (
-                  <a href={href} {...(href.startsWith('http') ? { target: '_blank', rel: 'noreferrer noopener' } : {})}>
-                    {m.value}
-                  </a>
-                ) : (
-                  m.value
-                )
-              }
-              meta={[m.label || nameOf(METHOD_KINDS, m.kind), m.isPrimary ? 'First choice' : '', m.notes]
-                .filter(Boolean)
-                .join(' · ')}
-              edit={edit({ method: m })}
-            />
-          );
-        })}
-      </Part>
-      <Part title="Addresses" icon={MapPin} onAdd={edit('address')} add="Add" empty={!c.addresses.length}>
-        {c.addresses.map((a) => (
-          <Line
-            key={a.id}
-            icon={a.fromHousehold ? Home : MapPin}
-            label="address"
-            title={<span style={{ whiteSpace: 'pre-line' }}>{a.formatted || 'No address yet'}</span>}
-            meta={[
-              a.fromHousehold ? `${c.household?.name ?? 'Household'}` : a.label,
-              a.isPrimary ? 'Main' : '',
-              a.isMailing ? 'Mail goes here' : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-            edit={a.fromHousehold ? (keepsLists ? () => setOpen({ address: a }) : undefined) : edit({ address: a })}
-          />
-        ))}
-      </Part>
-      <Part
-        title={c.kind === 'organization' ? 'People who work here' : 'Work'}
-        icon={c.kind === 'organization' ? Building2 : Briefcase}
-        onAdd={c.kind === 'person' ? edit('job') : undefined}
-        add="Add a job"
-        empty={!c.jobs.length && !c.employees.length}
-      >
-        {c.jobs.map((j) => (
-          <Line
-            key={j.id}
-            icon={Briefcase}
-            label={`job at ${j.organizationName}`}
-            title={
-              <>
-                {j.jobTitle ? `${j.jobTitle} at ` : ''}
-                <Link to={`/contacts/${j.organizationId}`}>{j.organizationName}</Link>
-              </>
-            }
-            meta={[
-              j.isCurrent ? 'Now' : 'Before',
-              yearsOf(j.startedOn, j.endedOn),
-              j.department,
-              nameOf(EMPLOYMENT_TYPES, j.employmentType),
-              j.source === 'google-contacts' ? 'Unconfirmed, from an import' : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-            edit={edit({ job: j })}
-          >
-            {j.description && <span className="small">{j.description}</span>}
-          </Line>
-        ))}
-        {c.employees.map((e) => (
-          <ItemRow
-            key={e.id}
-            type="contact"
-            id={e.contactId}
-            title={e.contactName}
-            meta={[e.jobTitle, e.isCurrent ? '' : 'Before'].filter(Boolean).join(' · ')}
-          />
-        ))}
-      </Part>
-      <Part
-        title="Household"
-        icon={Home}
-        onAdd={can && keepsLists ? () => setOpen('household') : undefined}
-        add={c.household ? 'Edit' : 'Set'}
-        empty={!c.household}
-      >
-        {c.household && (
-          <Line
-            icon={Home}
-            label="household"
-            title={c.household.name}
-            meta={[
-              c.household.members.length
-                ? `With ${c.household.members.map((m) => m.displayName).join(', ')}`
-                : 'Just them',
-              c.household.cardList ? 'Gets a holiday card' : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          >
-            {keepsLists && !c.addresses.some((a) => a.fromHousehold) && (
-              <button type="button" className="link" onClick={() => setOpen('householdAddress')}>
-                <Plus aria-hidden />
-                Add the household’s mailing address
-              </button>
-            )}
-          </Line>
-        )}
-      </Part>
-      <Part title="Relationships" icon={Users} onAdd={edit('relationship')} add="Add" empty={!c.relationships.length}>
-        {c.relationships.map((r) => (
-          <Line
-            key={`${r.id}:${r.derived}`}
-            icon={Users}
-            label={`relationship with ${r.contactName}`}
-            title={
-              <>
-                {r.label} <Link to={`/contacts/${r.contactId}`}>{r.contactName}</Link>
-              </>
-            }
-            meta={[yearsOf(r.startedOn, r.endedOn), r.notes].filter(Boolean).join(' · ')}
-            // A relationship is changed from the contact it was recorded on.
-            edit={r.derived ? undefined : edit({ relationship: r })}
-          />
-        ))}
-      </Part>
-      {me.access.health !== 'none' && <DoctorTo contactId={c.id} name={c.displayName} isDoctor={!!c.provider} />}
-      <Part title="Notes" icon={StickyNote} onAdd={edit('note')} add="Add a note" empty={!c.notesLog.length}>
-        {c.notesLog.map((n) => (
-          <Line
-            key={n.id}
-            label="note"
-            title={<span style={{ whiteSpace: 'pre-wrap', fontWeight: 'normal' }}>{n.body}</span>}
-            meta={[
-              shortDate(n.notedOn, me.today),
-              nameOf(NOTE_TYPES, n.noteType),
-              n.noteType === 'follow-up'
-                ? n.status === 'closed'
-                  ? 'Done'
-                  : n.followUpOn
-                    ? `Follow up ${dueIn(n.followUpOn, 0, me.today)}`
-                    : 'To follow up'
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-            edit={edit({ note: n })}
-          />
-        ))}
-      </Part>
-      <Part title="Documents" icon={FileText} onAdd={edit('document')} add="Attach" empty={!c.documents.length}>
-        {c.documents.map((d) => (
-          <Line
-            key={d.id}
-            icon={FileText}
-            label={d.title || d.documentName || 'document'}
-            title={
-              d.documentId ? (
-                <a href={fileHref(d.documentId)} target="_blank" rel="noreferrer noopener">
-                  {d.title || d.documentName}
-                </a>
-              ) : d.sourceUrl ? (
-                <a href={d.sourceUrl} target="_blank" rel="noreferrer noopener">
-                  {d.title || d.sourceUrl}
-                </a>
+            <div style={{ padding: 20 }}>
+              {can ? (
+                <button type="button" className="btn soft full" onClick={() => setOpen('date')}>
+                  <Plus aria-hidden />
+                  Add a date
+                </button>
               ) : (
-                d.title
-              )
-            }
-            meta={[nameOf(DOCUMENT_KINDS, d.kind), d.capturedOn && shortDate(d.capturedOn, me.today), d.notes]
-              .filter(Boolean)
-              .join(' · ')}
-            edit={edit({ document: d })}
-          />
-        ))}
-      </Part>
-      <LinkedTasks tasks={c.tasks} link={{ type: 'contact', id }} name={c.displayName} />
-      {links.length > 0 && (
-        <section className="card">
-          <h2 style={{ padding: '14px 20px' }}>Linked to</h2>
-          <hr className="hr" />
-          <div className="list">
-            {links.map((l) => (
-              <ItemRow key={l.id} type={l.type} id={l.id} title={l.name} meta={TYPE_NAME[l.type]} />
-            ))}
+                !c.dates.length && <p className="muted">None yet.</p>
+              )}
+            </div>
           </div>
         </section>
-      )}
-      <ItemFiles
-        of={{ type: 'contact', id }}
-        folder={c.folder}
-        root="Contacts"
-        hint="Drop files about this contact"
-        showLinked={false}
-      />
+        <Part title="Ways to reach" icon={Phone} onAdd={edit('method')} add="Add" empty={!c.methods.length}>
+          {c.methods.map((m) => {
+            const href = hrefOf(m);
+            return (
+              <Line
+                key={m.id}
+                icon={METHOD_ICON[m.kind] ?? Link2}
+                label={m.value}
+                title={
+                  href ? (
+                    <a
+                      href={href}
+                      {...(href.startsWith('http') ? { target: '_blank', rel: 'noreferrer noopener' } : {})}
+                    >
+                      {m.value}
+                    </a>
+                  ) : (
+                    m.value
+                  )
+                }
+                meta={[m.label || nameOf(METHOD_KINDS, m.kind), m.isPrimary ? 'First choice' : '', m.notes]
+                  .filter(Boolean)
+                  .join(' · ')}
+                edit={edit({ method: m })}
+              />
+            );
+          })}
+        </Part>
+        <Part title="Addresses" icon={MapPin} onAdd={edit('address')} add="Add" empty={!c.addresses.length}>
+          {c.addresses.map((a) => (
+            <Line
+              key={a.id}
+              icon={a.fromHousehold ? Home : MapPin}
+              label="address"
+              title={<span style={{ whiteSpace: 'pre-line' }}>{a.formatted || 'No address yet'}</span>}
+              meta={[
+                a.fromHousehold ? `${c.household?.name ?? 'Household'}` : a.label,
+                a.isPrimary ? 'Main' : '',
+                a.isMailing ? 'Mail goes here' : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              edit={a.fromHousehold ? (keepsLists ? () => setOpen({ address: a }) : undefined) : edit({ address: a })}
+            />
+          ))}
+        </Part>
+        <Part
+          title={c.kind === 'organization' ? 'People who work here' : 'Work'}
+          icon={c.kind === 'organization' ? Building2 : Briefcase}
+          onAdd={c.kind === 'person' ? edit('job') : undefined}
+          add="Add a job"
+          empty={!c.jobs.length && !c.employees.length}
+        >
+          {c.jobs.map((j) => (
+            <Line
+              key={j.id}
+              icon={Briefcase}
+              label={`job at ${j.organizationName}`}
+              title={
+                <>
+                  {j.jobTitle ? `${j.jobTitle} at ` : ''}
+                  <Link to={`/contacts/${j.organizationId}`}>{j.organizationName}</Link>
+                </>
+              }
+              meta={[
+                j.isCurrent ? 'Now' : 'Before',
+                yearsOf(j.startedOn, j.endedOn),
+                j.department,
+                nameOf(EMPLOYMENT_TYPES, j.employmentType),
+                j.source === 'google-contacts' ? 'Unconfirmed, from an import' : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              edit={edit({ job: j })}
+            >
+              {j.description && <span className="small">{j.description}</span>}
+            </Line>
+          ))}
+          {c.employees.map((e) => (
+            <ItemRow
+              key={e.id}
+              type="contact"
+              id={e.contactId}
+              title={e.contactName}
+              meta={[e.jobTitle, e.isCurrent ? '' : 'Before'].filter(Boolean).join(' · ')}
+            />
+          ))}
+        </Part>
+        <Part
+          title="Household"
+          icon={Home}
+          onAdd={can && keepsLists ? () => setOpen('household') : undefined}
+          add={c.household ? 'Edit' : 'Set'}
+          empty={!c.household}
+        >
+          {c.household && (
+            <Line
+              icon={Home}
+              label="household"
+              title={c.household.name}
+              meta={[
+                c.household.members.length
+                  ? `With ${c.household.members.map((m) => m.displayName).join(', ')}`
+                  : 'Just them',
+                c.household.cardList ? 'Gets a holiday card' : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            >
+              {keepsLists && !c.addresses.some((a) => a.fromHousehold) && (
+                <button type="button" className="link" onClick={() => setOpen('householdAddress')}>
+                  <Plus aria-hidden />
+                  Add the household’s mailing address
+                </button>
+              )}
+            </Line>
+          )}
+        </Part>
+        <Part title="Relationships" icon={Users} onAdd={edit('relationship')} add="Add" empty={!c.relationships.length}>
+          {c.relationships.map((r) => (
+            <Line
+              key={`${r.id}:${r.derived}`}
+              icon={Users}
+              label={`relationship with ${r.contactName}`}
+              title={
+                <>
+                  {r.label} <Link to={`/contacts/${r.contactId}`}>{r.contactName}</Link>
+                </>
+              }
+              meta={[yearsOf(r.startedOn, r.endedOn), r.notes].filter(Boolean).join(' · ')}
+              // A relationship is changed from the contact it was recorded on.
+              edit={r.derived ? undefined : edit({ relationship: r })}
+            />
+          ))}
+        </Part>
+        {me.access.health !== 'none' && <DoctorTo contactId={c.id} name={c.displayName} isDoctor={!!c.provider} />}
+        <Part title="Notes" icon={StickyNote} onAdd={edit('note')} add="Add a note" empty={!c.notesLog.length}>
+          {c.notesLog.map((n) => (
+            <Line
+              key={n.id}
+              label="note"
+              title={<span style={{ whiteSpace: 'pre-wrap', fontWeight: 'normal' }}>{n.body}</span>}
+              meta={[
+                shortDate(n.notedOn, me.today),
+                nameOf(NOTE_TYPES, n.noteType),
+                n.noteType === 'follow-up'
+                  ? n.status === 'closed'
+                    ? 'Done'
+                    : n.followUpOn
+                      ? `Follow up ${dueIn(n.followUpOn, 0, me.today)}`
+                      : 'To follow up'
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              edit={edit({ note: n })}
+            />
+          ))}
+        </Part>
+        <Part title="Documents" icon={FileText} onAdd={edit('document')} add="Attach" empty={!c.documents.length}>
+          {c.documents.map((d) => (
+            <Line
+              key={d.id}
+              icon={FileText}
+              label={d.title || d.documentName || 'document'}
+              title={
+                d.documentId ? (
+                  <a href={fileHref(d.documentId)} target="_blank" rel="noreferrer noopener">
+                    {d.title || d.documentName}
+                  </a>
+                ) : d.sourceUrl ? (
+                  <a href={d.sourceUrl} target="_blank" rel="noreferrer noopener">
+                    {d.title || d.sourceUrl}
+                  </a>
+                ) : (
+                  d.title
+                )
+              }
+              meta={[nameOf(DOCUMENT_KINDS, d.kind), d.capturedOn && shortDate(d.capturedOn, me.today), d.notes]
+                .filter(Boolean)
+                .join(' · ')}
+              edit={edit({ document: d })}
+            />
+          ))}
+        </Part>
+        <LinkedTasks tasks={c.tasks} link={{ type: 'contact', id }} name={c.displayName} />
+        {links.length > 0 && (
+          <section className="card">
+            <h2 style={{ padding: '14px 20px' }}>Linked to</h2>
+            <hr className="hr" />
+            <div className="list">
+              {links.map((l) => (
+                <ItemRow key={l.id} type={l.type} id={l.id} title={l.name} meta={TYPE_NAME[l.type]} />
+              ))}
+            </div>
+          </section>
+        )}
+        <ItemFiles
+          of={{ type: 'contact', id }}
+          folder={c.folder}
+          root="Contacts"
+          hint="Drop files about this contact"
+          showLinked={false}
+        />
+      </div>
       {can && (
         <div className="row wrap between">
           <button type="button" className="link" onClick={() => setOpen('merge')}>
@@ -1652,6 +1662,41 @@ function ContactPanel({ id }: { id: string }) {
     </div>
   );
 }
+const kindOf = (c: Listed) =>
+  c.providerKind ? (TYPES[c.providerKind] ?? '') : c.kind === 'organization' ? 'Organization' : 'Person';
+const workOf = (c: Listed) => (c.jobTitle && c.employer ? `${c.jobTitle} at ${c.employer}` : (c.employer ?? ''));
+const nextOf = (c: Listed, today: string) =>
+  c.nextDate &&
+  `${c.nextDate.kind === 'other' ? c.nextDate.label : (DATE_KIND_NAME[c.nextDate.kind] ?? c.nextDate.kind)} ${shortDate(c.nextDate.on, today)}`;
+const OnlyYou = () => (
+  <span className="row">
+    <Lock aria-hidden style={{ width: 14 }} />
+    Only you
+  </span>
+);
+const contactColumns = (today: string): Column<Listed>[] => [
+  {
+    name: 'Name',
+    by: (c) => c.displayName,
+    cell: (c) => (
+      <span className="row">
+        <Avatar name={c.displayName} photo={c.hasPhoto && c.id} />
+        <Link className="title" to={`/contacts/${c.id}`}>
+          {c.displayName}
+        </Link>
+        {c.isFavorite && <Star aria-label="Favorite" style={{ width: 14 }} fill="currentColor" />}
+        {c.visibility === 'only_me' && <Lock aria-label="Only you" style={{ width: 14 }} />}
+      </span>
+    ),
+  },
+  { name: 'Kind', by: kindOf, cell: kindOf },
+  { name: 'Phone', by: (c) => c.phone, cell: (c) => c.phone && <a href={`tel:${c.phone}`}>{c.phone}</a> },
+  { name: 'Email', by: (c) => c.email, cell: (c) => c.email && <a href={`mailto:${c.email}`}>{c.email}</a> },
+  { name: 'City', by: (c) => c.city, cell: (c) => c.city },
+  { name: 'Works at', by: workOf, cell: workOf },
+  { name: 'Household', by: (c) => c.household, cell: (c) => c.household },
+  { name: 'Next date', by: (c) => c.nextDate?.on ?? null, cell: (c) => nextOf(c, today) },
+];
 export default function Contacts() {
   const { id } = useParams(),
     me = useMe(),
@@ -1664,6 +1709,9 @@ export default function Contacts() {
     [archived, setArchived] = useState(false),
     [q, setQ] = useState(''),
     search = useSettled(q.trim()),
+    wide = useWide(),
+    [layout, setLayout] = useKept('contacts', LAYOUTS, 'list'),
+    table = wide && layout === 'table' && !id,
     [adding, setAdding] = useState(false);
   const { pages, error, more } = useActionPages(
       'contacts.list',
@@ -1680,163 +1728,238 @@ export default function Contacts() {
     ),
     data = pages?.[0],
     contacts = pages?.flatMap((p) => p.contacts) ?? [],
-    soon = useAction('dates.upcoming', { days: 60 }).data?.slice(0, 3) ?? [];
+    soon = useAction('dates.upcoming', { days: 60 }, !wide).data?.slice(0, 3) ?? [];
+  // A table is sorted here, so it needs every row.
+  useEffect(() => {
+    if (table && !error) more?.();
+  }, [table, error, more]);
   const canAdd = me.access.shared_contacts === 'all' || me.access.private_contacts === 'own';
   const filtered = !!(search || tag || kind || favorites || doctors || archived || view !== 'all');
+  const head = (
+    <PageHead title="Contacts" sub={data ? plural(data.total, 'contact') : ' '}>
+      {canAdd && (
+        <button type="button" className="btn primary" onClick={() => setAdding(true)}>
+          <Plus aria-hidden />
+          Add contact
+        </button>
+      )}
+    </PageHead>
+  );
+  const which = (
+    <Segmented
+      label="Which contacts"
+      value={view}
+      onChange={setView}
+      options={[
+        ['all', 'All'],
+        ['shared', 'Shared'],
+        ['private', 'Private'],
+      ]}
+    />
+  );
+  const kinds = (
+    <select
+      className="input slim"
+      aria-label="People or organizations"
+      value={kind}
+      onChange={(e) => setKind(e.target.value as typeof kind)}
+    >
+      <option value="">People and organizations</option>
+      <option value="person">People</option>
+      <option value="organization">Organizations</option>
+    </select>
+  );
+  const tags = (data?.tags.length ?? 0) > 0 && (
+    <select className="input slim" aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value)}>
+      <option value="">Any tag</option>
+      {data!.tags.map((t) => (
+        <option key={t.key} value={t.key}>
+          {t.label}
+        </option>
+      ))}
+    </select>
+  );
+  const checks = (
+    <>
+      <label className="row small">
+        <input type="checkbox" checked={favorites} onChange={(e) => setFavorites(e.target.checked)} />
+        Favorites
+      </label>
+      {me.access.health !== 'none' && (
+        <label className="row small">
+          <input type="checkbox" checked={doctors} onChange={(e) => setDoctors(e.target.checked)} />
+          Doctors
+        </label>
+      )}
+      <label className="row small">
+        <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
+        Archived
+      </label>
+    </>
+  );
+  const none = (
+    <Empty icon={Users} title={filtered ? 'No contacts match' : 'No contacts yet'}>
+      Family, friends, the dentist, the plumber, and the places they work.
+    </Empty>
+  );
+  const add = adding && (
+    <ContactForm
+      onClose={(made) => {
+        setAdding(false);
+        if (made) void nav(`/contacts/${made}`);
+      }}
+    />
+  );
+  if (table)
+    return (
+      <>
+        {head}
+        <div className="row wrap tools">
+          <LayoutSwitch value={layout} onChange={setLayout} />
+          {which}
+          {kinds}
+          {tags}
+          {checks}
+          <SearchBox label="Search contacts" value={q} onChange={setQ} />
+        </div>
+        {error && <Problem error={error} />}
+        {!data && !error && <Loading />}
+        {data &&
+          (contacts.length ? (
+            <SortTable label="Contacts" columns={contactColumns(me.today)} rows={contacts} start="Name" />
+          ) : (
+            <div className="card">{none}</div>
+          ))}
+        {add}
+      </>
+    );
+  const lines = contacts.map((c) => (
+    <Link key={c.id} className="line tall" to={`/contacts/${c.id}`} aria-current={c.id === id ? 'true' : undefined}>
+      <Avatar name={c.displayName} photo={c.hasPhoto && c.id} />
+      <span className="grow">
+        <span className="title">{c.displayName}</span>
+        <span className="meta">
+          {[c.kind === 'person' && !c.providerKind ? '' : kindOf(c), workOf(c) || (c.phone ?? c.email ?? '')]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+      </span>
+      {c.isFavorite && <Star aria-label="Favorite" fill="currentColor" />}
+      {c.visibility === 'only_me' && <Lock aria-label="Only you" />}
+      {c.nextDate && c.nextDate.daysUntil <= 60 && <span className="meta">{nextOf(c, me.today)}</span>}
+    </Link>
+  ));
+  const cards = (
+    <div className="list">
+      {contacts.map((c) => (
+        <Link
+          key={c.id}
+          className="item"
+          to={`/contacts/${c.id}`}
+          aria-current={c.id === id ? 'true' : undefined}
+          style={c.id === id ? { background: 'var(--sunken)' } : {}}
+        >
+          <Avatar name={c.displayName} photo={c.hasPhoto && c.id} size="md" />
+          <span className="grow" style={{ minWidth: 0 }}>
+            <span className="title row">
+              {c.displayName}
+              {c.isFavorite && <Star aria-label="Favorite" style={{ width: 14 }} fill="currentColor" />}
+            </span>
+            <span className="meta">
+              {[
+                c.providerKind ? TYPES[c.providerKind] : c.kind === 'organization' ? 'Organization' : '',
+                c.jobTitle && c.employer ? `${c.jobTitle} at ${c.employer}` : (c.employer ?? ''),
+                c.phone ?? c.email ?? '',
+                c.city ?? '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </span>
+          <span style={{ textAlign: 'right' }} className="meta">
+            {c.nextDate && <span style={{ display: 'block' }}>{nextOf(c, me.today)}</span>}
+            {c.visibility === 'only_me' && <OnlyYou />}
+          </span>
+        </Link>
+      ))}
+    </div>
+  );
   return (
     <>
-      <PageHead title="Contacts" sub={data ? plural(data.total, 'contact') : ' '}>
-        {canAdd && (
-          <button type="button" className="btn primary" onClick={() => setAdding(true)}>
-            <Plus aria-hidden />
-            Add contact
-          </button>
-        )}
-      </PageHead>
-      <div className={`split panel ${id ? 'open' : ''}`}>
-        <div className="stack lg">
-          {soon.length > 0 && (
-            <section className="stack">
-              <SectionHead title="Coming up">
-                <Link className="link" to="/calendar">
-                  All dates
-                </Link>
-              </SectionHead>
-              <div className="cards" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))' }}>
-                {soon.map((d) => (
-                  <Link key={d.id} className="card row" style={{ padding: 14 }} to={`/contacts/${d.contactId}`}>
-                    <Avatar name={d.contactName} photo={d.hasPhoto && d.contactId} size="md" />
-                    <span>
-                      <span className="title">{dateTitle(d)}</span>
-                      <span className="meta">{dueIn(d.on, d.daysUntil, me.today)}</span>
-                    </span>
-                  </Link>
-                ))}
-              </div>
-            </section>
-          )}
-          <div className="stack">
-            <div className="row wrap">
-              <Segmented
-                label="Which contacts"
-                value={view}
-                onChange={setView}
-                options={[
-                  ['all', 'All'],
-                  ['shared', 'Shared'],
-                  ['private', 'Private'],
-                ]}
-              />
-              <select
-                className="input slim"
-                aria-label="People or organizations"
-                value={kind}
-                onChange={(e) => setKind(e.target.value as typeof kind)}
-              >
-                <option value="">People and organizations</option>
-                <option value="person">People</option>
-                <option value="organization">Organizations</option>
-              </select>
-              {(data?.tags.length ?? 0) > 0 && (
-                <select className="input slim" aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value)}>
-                  <option value="">Any tag</option>
-                  {data!.tags.map((t) => (
-                    <option key={t.key} value={t.key}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <label className="row small">
-                <input type="checkbox" checked={favorites} onChange={(e) => setFavorites(e.target.checked)} />
-                Favorites
-              </label>
-              {me.access.health !== 'none' && (
-                <label className="row small">
-                  <input type="checkbox" checked={doctors} onChange={(e) => setDoctors(e.target.checked)} />
-                  Doctors
-                </label>
-              )}
-              <label className="row small">
-                <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
-                Archived
-              </label>
-            </div>
-            <SearchBox label="Search contacts" value={q} onChange={setQ} />
-            <p className="row meta">
-              <Lock aria-hidden />
-              Private contacts are visible only to the person who added them.
-            </p>
-            {error && <Problem error={error} />}
-            {!data && !error && <Loading />}
-            {data && (
-              <div className="card">
-                {contacts.length ? (
-                  <div className="list">
-                    {contacts.map((c) => (
-                      <Link
-                        key={c.id}
-                        className="item"
-                        to={`/contacts/${c.id}`}
-                        aria-current={c.id === id ? 'true' : undefined}
-                        style={c.id === id ? { background: 'var(--sunken)' } : {}}
-                      >
-                        <Avatar name={c.displayName} photo={c.hasPhoto && c.id} size="md" />
-                        <span className="grow" style={{ minWidth: 0 }}>
-                          <span className="title row">
-                            {c.displayName}
-                            {c.isFavorite && <Star aria-label="Favorite" style={{ width: 14 }} fill="currentColor" />}
-                          </span>
-                          <span className="meta">
-                            {[
-                              c.providerKind ? TYPES[c.providerKind] : c.kind === 'organization' ? 'Organization' : '',
-                              c.jobTitle && c.employer ? `${c.jobTitle} at ${c.employer}` : (c.employer ?? ''),
-                              c.phone ?? c.email ?? '',
-                              c.city ?? '',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                        </span>
-                        <span style={{ textAlign: 'right' }} className="meta">
-                          {c.nextDate && (
-                            <span style={{ display: 'block' }}>
-                              {c.nextDate.kind === 'other'
-                                ? c.nextDate.label
-                                : (DATE_KIND_NAME[c.nextDate.kind] ?? c.nextDate.kind)}{' '}
-                              {shortDate(c.nextDate.on, me.today)}
-                            </span>
-                          )}
-                          {c.visibility === 'only_me' && (
-                            <span className="row" style={{ justifyContent: 'flex-end' }}>
-                              <Lock aria-hidden style={{ width: 14 }} />
-                              Only you
-                            </span>
-                          )}
-                        </span>
+      <Panes
+        label="Contacts"
+        open={id}
+        head={
+          <>
+            {head}
+            {wide ? (
+              <>
+                <div className="row wrap">
+                  {which}
+                  <LayoutSwitch value={layout} onChange={setLayout} />
+                </div>
+                <div className="row pair">
+                  {kinds}
+                  {tags}
+                </div>
+                <SearchBox label="Search contacts" value={q} onChange={setQ} />
+                <div className="row wrap">{checks}</div>
+              </>
+            ) : (
+              <div className="stack lg">
+                {soon.length > 0 && (
+                  <section className="stack">
+                    <SectionHead title="Coming up">
+                      <Link className="link" to="/calendar">
+                        All dates
                       </Link>
-                    ))}
-                  </div>
-                ) : (
-                  <Empty icon={Users} title={filtered ? 'No contacts match' : 'No contacts yet'}>
-                    Family, friends, the dentist, the plumber, and the places they work.
-                  </Empty>
+                    </SectionHead>
+                    <div
+                      className="cards"
+                      style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))' }}
+                    >
+                      {soon.map((d) => (
+                        <Link key={d.id} className="card row" style={{ padding: 14 }} to={`/contacts/${d.contactId}`}>
+                          <Avatar name={d.contactName} photo={d.hasPhoto && d.contactId} size="md" />
+                          <span>
+                            <span className="title">{dateTitle(d)}</span>
+                            <span className="meta">{dueIn(d.on, d.daysUntil, me.today)}</span>
+                          </span>
+                        </Link>
+                      ))}
+                    </div>
+                  </section>
                 )}
+                <div className="stack">
+                  <div className="row wrap">
+                    {which}
+                    {kinds}
+                    {tags}
+                    {checks}
+                  </div>
+                  <SearchBox label="Search contacts" value={q} onChange={setQ} />
+                  <p className="row meta">
+                    <Lock aria-hidden />
+                    Private contacts are visible only to the person who added them.
+                  </p>
+                </div>
               </div>
             )}
+          </>
+        }
+        list={
+          <>
+            {error && <Problem error={error} />}
+            {!data && !error && <Loading />}
+            {data && <div className={wide ? '' : 'card'}>{contacts.length ? (wide ? lines : cards) : none}</div>}
             <ShowMore more={more} />
-          </div>
-        </div>
-        {id && <ContactPanel key={id} id={id} />}
-      </div>
-      {adding && (
-        <ContactForm
-          onClose={(made) => {
-            setAdding(false);
-            if (made) void nav(`/contacts/${made}`);
-          }}
-        />
-      )}
+          </>
+        }
+        side={id && <ContactSide key={id} id={id} />}
+      >
+        {id ? <ContactPanel key={id} id={id} /> : <ContactsOverview />}
+      </Panes>
+      {add}
     </>
   );
 }

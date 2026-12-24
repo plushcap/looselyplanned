@@ -19,6 +19,8 @@ import {
   Segmented,
   type FieldSpec,
 } from '../ui.tsx';
+import { useWide } from '../lib/layout.ts';
+import { Bar, CloseLink, Panes } from '../panes.tsx';
 import { LinkPicker, LinkedTasks } from './tasks.tsx';
 
 /** Planned against spent, with its lines. Trips use it too. */
@@ -213,6 +215,7 @@ function Project({ id }: { id: string }) {
             </button>
           </>
         )}
+        <CloseLink to="/projects" />
       </PageHead>
       <Progress value={done} of={p.tasks.length} label={`${done} of ${plural(p.tasks.length, 'task')}`} />
       <div className="split">
@@ -297,7 +300,8 @@ export default function Projects() {
   const { id } = useParams(),
     me = useMe(),
     nav = useNavigate(),
-    { pages, error, more } = useActionPages('projects.list', { status: 'all' }, (p) => p.length, !id),
+    wide = useWide(),
+    { pages, error, more } = useActionPages('projects.list', { status: 'all' }, (p) => p.length, !id || wide),
     data = pages?.flat(),
     [status, setStatus] = useState<'active' | 'done'>('active'),
     [category, setCategory] = useState(''),
@@ -306,6 +310,56 @@ export default function Projects() {
   useEffect(() => {
     more?.();
   }, [more]);
+  if (id && wide)
+    return (
+      <Panes
+        label="Projects"
+        open={id}
+        head={<PageHead title="Projects" second />}
+        list={
+          data ? (
+            (['active', 'done'] as const).map((s) => {
+              const of = data.filter((p) => p.status === s);
+              return (
+                of.length > 0 && (
+                  <section key={s}>
+                    <div className="line-head">
+                      <h2>{s === 'active' ? 'Active' : 'Done'}</h2>
+                      <span>{of.length}</span>
+                    </div>
+                    {of.map((p) => (
+                      <Link
+                        key={p.id}
+                        className="line tall"
+                        to={`/projects/${p.id}`}
+                        aria-current={p.id === id ? 'true' : undefined}
+                      >
+                        <span className="grow">
+                          <span className="title">{p.name}</span>
+                          <Bar value={p.progress.done} of={p.progress.total} />
+                        </span>
+                        <span className="meta">
+                          {p.targetDate && shortDate(p.targetDate, me.today)}
+                          <span className="meta">
+                            {p.progress.done} of {p.progress.total}
+                          </span>
+                        </span>
+                      </Link>
+                    ))}
+                  </section>
+                )
+              );
+            })
+          ) : error ? (
+            <Problem error={error} />
+          ) : (
+            <Loading />
+          )
+        }
+      >
+        <Project key={id} id={id} />
+      </Panes>
+    );
   if (id) return <Project key={id} id={id} />;
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   const count = (s: string) => data.filter((p) => p.status === s).length,

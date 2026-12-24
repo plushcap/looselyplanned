@@ -519,6 +519,7 @@ export const contacts = {
           'c.isFavorite',
           'c.visibility',
           'c.status',
+          'c.createdAt',
           (eb) => eb('c.photoKey', 'is not', null).as('hasPhoto'),
           'v.employer',
           'v.jobTitle',

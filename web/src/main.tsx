@@ -1,5 +1,5 @@
-import '@fontsource-variable/inter/index.css';
-import '@fontsource-variable/space-grotesk/index.css';
+import '@fontsource/atkinson-hyperlegible/400.css';
+import '@fontsource/atkinson-hyperlegible/700.css';
 import '@fontsource-variable/jetbrains-mono/index.css';
 import './styles.css';
 import { QueryClientProvider } from '@tanstack/react-query';

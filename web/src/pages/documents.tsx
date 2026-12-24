@@ -133,7 +133,7 @@ export default function Documents() {
       {search ? (
         <div className="card">
           {found && found.files.length + found.folders.length ? (
-            <div className="list">
+            <div className="list many">
               {found.folders.map((x) => (
                 <ItemRow key={x.id} type="folder" id={x.id} title={x.name} meta="Folder" />
               ))}
@@ -155,7 +155,7 @@ export default function Documents() {
         <div className={can && !built ? 'split' : 'stack'}>
           <div className="stack">
             {data.folders.length > 0 && (
-              <div className="card list">
+              <div className="card list many">
                 {data.folders.map((x) => (
                   <ItemRow
                     key={x.id}
@@ -183,7 +183,7 @@ export default function Documents() {
               </div>
             )}
             {data.files.length > 0 && (
-              <div className="card list">
+              <div className="card list many">
                 {data.files.map((x) => (
                   <FileRow key={x.id} f={x} canEdit={can} />
                 ))}

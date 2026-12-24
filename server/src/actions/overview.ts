@@ -20,6 +20,8 @@ export interface CalendarItem {
   id: string;
   time: string | null;
   until: string | null;
+  /** Whose it is: a task's assignee, or the person an ID or a visit belongs to. */
+  memberId: string | null;
 }
 /** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
 export async function calendarItems(
@@ -30,18 +32,18 @@ export async function calendarItems(
   const { rows } = await sql<CalendarItem>`
     with range as (select ${from}::date as a, ${to}::date as b)
     select * from (
-      select t.due_on as "on", 'task' as kind, t.title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until from tasks t, range where t.deleted_at is null and t.due_on between a and b
-      union all select greatest(t.start_date, a), 'trip', t.name, false, 'trip', t.id, null, coalesce(t.end_date, t.start_date) from trips t, range where t.deleted_at is null and t.start_date <= b and coalesce(t.end_date, t.start_date) >= a
-      union all select i.day, 'trip', i.title, false, 'trip', i.trip_id, i.starts_at, null from itinerary_items i join trips t on t.id = i.trip_id, range where t.deleted_at is null and i.day between a and b
-      union all select d.on_day, 'date', d.title, false, 'contact', d.contact_id, null, null from (
+      select t.due_on as "on", 'task' as kind, t.title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until, t.assignee_id as member_id from tasks t, range where t.deleted_at is null and t.due_on between a and b
+      union all select greatest(t.start_date, a), 'trip', t.name, false, 'trip', t.id, null, coalesce(t.end_date, t.start_date), null from trips t, range where t.deleted_at is null and t.start_date <= b and coalesce(t.end_date, t.start_date) >= a
+      union all select i.day, 'trip', i.title, false, 'trip', i.trip_id, i.starts_at, null, null from itinerary_items i join trips t on t.id = i.trip_id, range where t.deleted_at is null and i.day between a and b
+      union all select d.on_day, 'date', d.title, false, 'contact', d.contact_id, null, null, null from (
           select make_date(y::int, d.month, least(d.day, extract(day from (make_date(y::int, d.month, 1) + interval '1 month - 1 day'))::int)) as on_day, d.contact_id,
             c.display_name || ' · ' || coalesce(nullif(d.label, ''), replace(d.kind, '-', ' ')) as title
           from contact_dates d join contacts c on c.id = d.contact_id, range, generate_series(extract(year from a), extract(year from b)) y where c.deleted_at is null and c.status = 'active' and d.notify) d, range where d.on_day between a and b
-      union all select i.expires_on, 'expiry', m.name || ' · ' || replace(i.type, '_', ' ') || ' expires', false, 'person', i.member_id, null, null from identity_documents i join members m on m.id = i.member_id, range where i.deleted_at is null and i.expires_on between a and b
-      union all select w.covered_until, 'expiry', p.item || ' · ' || w.name || ' ends', false, 'purchase', p.id, null, null from warranties w join purchases p on p.id = w.purchase_id, range where p.deleted_at is null and w.covered_until between a and b
-      union all select d.expires_on, 'expiry', d.name || ' expires', false, 'document', d.id, null, null from documents d, range where d.deleted_at is null and d.identity_document_id is null and d.expires_on between a and b
-      union all select v.visit_on, 'health', m.name || ' · ' || replace(v.kind, '_', ' ') || coalesce(' with ' || p.name, ''), v.status = 'done', 'visit', v.id, v.visit_time, null from health_visits v join members m on m.id = v.member_id left join health_providers p on p.id = v.provider_id, range where v.deleted_at is null and v.status in ('planned', 'done') and v.visit_on between a and b
-      union all select p.target_date, 'project', p.name || ' · target', p.status = 'done', 'project', p.id, null, null from projects p, range where p.deleted_at is null and p.target_date between a and b
+      union all select i.expires_on, 'expiry', m.name || ' · ' || replace(i.type, '_', ' ') || ' expires', false, 'person', i.member_id, null, null, i.member_id from identity_documents i join members m on m.id = i.member_id, range where i.deleted_at is null and i.expires_on between a and b
+      union all select w.covered_until, 'expiry', p.item || ' · ' || w.name || ' ends', false, 'purchase', p.id, null, null, null from warranties w join purchases p on p.id = w.purchase_id, range where p.deleted_at is null and w.covered_until between a and b
+      union all select d.expires_on, 'expiry', d.name || ' expires', false, 'document', d.id, null, null, null from documents d, range where d.deleted_at is null and d.identity_document_id is null and d.expires_on between a and b
+      union all select v.visit_on, 'health', m.name || ' · ' || replace(v.kind, '_', ' ') || coalesce(' with ' || p.name, ''), v.status = 'done', 'visit', v.id, v.visit_time, null, v.member_id from health_visits v join members m on m.id = v.member_id left join health_providers p on p.id = v.provider_id, range where v.deleted_at is null and v.status in ('planned', 'done') and v.visit_on between a and b
+      union all select p.target_date, 'project', p.name || ' · target', p.status = 'done', 'project', p.id, null, null, null from projects p, range where p.deleted_at is null and p.target_date between a and b
     ) items where kind = any(${kinds}::text[]) order by 1, 7 nulls first, 3`.execute(db());
   return rows;
 }
