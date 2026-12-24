@@ -13,8 +13,8 @@ import {
   TriangleAlert,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link, useNavigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
 import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { fullDate, money, plural } from '../lib/format.ts';
@@ -162,7 +162,8 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
   );
 }
 function Purchase({ id }: { id: string }) {
-  const { data: p, error } = useAction('purchases.get', { id }),
+  const { search } = useLocation(),
+    { data: p, error } = useAction('purchases.get', { id }),
     me = useMe(),
     go = useDo(),
     nav = useNavigate(),
@@ -222,7 +223,7 @@ function Purchase({ id }: { id: string }) {
                 Start a claim
               </Link>
             )}
-            <CloseLink to="/purchases" />
+            <CloseLink to={{ pathname: '/purchases', search }} />
           </PageHead>
         </div>
       </div>
@@ -433,8 +434,13 @@ function Category({ c, purchases }: { c: Listed['categories'][number]; purchases
     </section>
   );
 }
-const PurchaseLine = ({ p, on }: { p: Listed['purchases'][number]; on: boolean }) => (
-  <Link className="line" to={`/purchases/${p.id}`} aria-current={on ? 'true' : undefined}>
+/** `within` is the category chosen in the address, which opening one keeps. */
+const PurchaseLine = ({ p, on, within }: { p: Listed['purchases'][number]; on: boolean; within: URLSearchParams }) => (
+  <Link
+    className="line"
+    to={{ pathname: `/purchases/${p.id}`, search: String(within) }}
+    aria-current={on ? 'true' : undefined}
+  >
     {p.coverage === 'covered' ? (
       <ShieldCheck className="success" aria-label="Covered" />
     ) : p.coverage === 'ends_soon' ? (
@@ -449,7 +455,10 @@ const PurchaseLine = ({ p, on }: { p: Listed['purchases'][number]; on: boolean }
     <span className="meta num">{p.priceCents === null ? '' : money(p.priceCents)}</span>
   </Link>
 );
-function purchaseColumns(categories: Listed['categories']): Column<Listed['purchases'][number]>[] {
+function purchaseColumns(
+  categories: Listed['categories'],
+  within: URLSearchParams,
+): Column<Listed['purchases'][number]>[] {
   const of = (p: Listed['purchases'][number]) => categories.find((c) => c.id === p.categoryId),
     property = (p: Listed['purchases'][number]) => of(p)?.kind === 'property';
   return [
@@ -457,7 +466,7 @@ function purchaseColumns(categories: Listed['categories']): Column<Listed['purch
       name: 'Item',
       by: (p) => p.item,
       cell: (p) => (
-        <Link className="title" to={`/purchases/${p.id}`}>
+        <Link className="title" to={{ pathname: `/purchases/${p.id}`, search: String(within) }}>
           {p.item}
         </Link>
       ),
@@ -511,7 +520,7 @@ export default function Purchases() {
         ...(search ? { search } : {}),
       },
       (p) => p.purchases.length,
-      !id || wide,
+      { enabled: !id || wide, all: table },
     ),
     data = pages?.[0],
     purchases = pages?.flatMap((p) => p.purchases) ?? [],
@@ -520,11 +529,6 @@ export default function Purchases() {
   useEffect(() => {
     if (gone) setParams({}, { replace: true });
   }, [gone]); // oxlint-disable-line react-hooks/exhaustive-deps -- only once a category turns out to be deleted
-  // A table is sorted here, so it needs every row.
-  useEffect(() => {
-    if (table && !error) more?.();
-  }, [table, error, more]);
-  if (!wide && id) return <Purchase key={id} id={id} />;
   const chosen = data?.categories.find((c) => (c.id ?? 'none') === category),
     groups = (data?.categories ?? [])
       .map((c) => ({ ...c, rows: purchases.filter((p) => p.categoryId === c.id) }))
@@ -599,12 +603,13 @@ export default function Purchases() {
       {...(chosen?.id ? { initial: { categoryId: chosen.id } } : {})}
       onClose={(made) => {
         setAdding(false);
-        if (made) void nav(`/purchases/${made}`);
+        if (made) void nav({ pathname: `/purchases/${made}`, search: String(params) });
       }}
     />
   );
+  let page: ReactNode;
   if (table)
-    return (
+    page = (
       <>
         {head}
         <div className="row wrap tools">
@@ -616,97 +621,111 @@ export default function Purchases() {
         {!data ? (
           waiting
         ) : purchases.length ? (
-          <SortTable label="Purchases" columns={purchaseColumns(data.categories)} rows={purchases} />
+          <>
+            {error && <Problem error={error} />}
+            <SortTable label="Purchases" columns={purchaseColumns(data.categories, params)} rows={purchases} />
+            {error && <ShowMore more={more} />}
+          </>
         ) : (
           <div className="card">{none}</div>
         )}
-        {add}
       </>
     );
-  if (wide)
-    return (
-      <>
-        <Panes
-          label="Purchases"
-          open={id}
-          head={
-            <>
-              {head}
-              <div className="row pair">
-                {inCategory}
-                {inStatus}
-              </div>
-              <div className="row wrap between">
-                <LayoutSwitch value={layout} onChange={setLayout} />
-                {edit}
-              </div>
-              {find}
-            </>
-          }
-          list={
-            <>
-              {!data && waiting}
-              {groups.map((c) => (
-                <section key={c.id ?? 'none'}>
-                  <div className="line-head">
-                    <h2>{c.name}</h2>
-                    <span>{money(c.valueCents)}</span>
-                  </div>
-                  {c.rows.map((p) => (
-                    <PurchaseLine key={p.id} p={p} on={p.id === id} />
-                  ))}
-                </section>
-              ))}
-              {data && !groups.length && none}
-              <ShowMore more={more} />
-            </>
-          }
-          side={id && <PurchaseSide key={id} id={id} />}
-        >
-          {id ? <Purchase key={id} id={id} /> : <PurchasesOverview />}
-        </Panes>
-        {add}
-      </>
-    );
-  if (!data) return waiting;
-  return (
-    <>
-      {head}
-      <div className="card pad">
-        <dl className="facts-grid two">
-          {(
-            [
-              ['Under warranty', data.totals.underWarranty],
-              ['Ending soon', data.totals.endsSoon],
-              ['Missing a receipt', data.totals.noReceipt],
-              ['Tracked value', money(data.totals.valueCents)],
-            ] as const
-          ).map(([k, v]) => (
-            <div key={k}>
-              <dt>{k}</dt>
-              <dd className="figure">{v}</dd>
+  else if (id || wide)
+    page = (
+      <Panes
+        label="Purchases"
+        open={id}
+        alone
+        head={
+          <>
+            {head}
+            <div className="row pair">
+              {inCategory}
+              {inStatus}
             </div>
-          ))}
-        </dl>
-      </div>
-      <div className="stack sm">
-        {find}
-        <div className="row wrap" style={{ minWidth: 0 }}>
-          {inCategory}
-          <div className="scroll-x" role="group" aria-label="Status">
-            {STATUSES.map(([v, t]) => (
-              <button type="button" key={v} className="filter" aria-pressed={status === v} onClick={() => setStatus(v)}>
-                {t}
-              </button>
+            <div className="row wrap between">
+              <LayoutSwitch value={layout} onChange={setLayout} />
+              {edit}
+            </div>
+            {find}
+          </>
+        }
+        list={
+          <>
+            {data ? error && <Problem error={error} /> : waiting}
+            {groups.map((c) => (
+              <section key={c.id ?? 'none'}>
+                <div className="line-head">
+                  <h2>{c.name}</h2>
+                  <span>{money(c.valueCents)}</span>
+                </div>
+                {c.rows.map((p) => (
+                  <PurchaseLine key={p.id} p={p} on={p.id === id} within={params} />
+                ))}
+              </section>
             ))}
+            {data && !groups.length && none}
+            <ShowMore more={more} />
+          </>
+        }
+        side={id && <PurchaseSide key={id} id={id} />}
+      >
+        {id ? <Purchase key={id} id={id} /> : <PurchasesOverview />}
+      </Panes>
+    );
+  else if (!data) page = waiting;
+  else
+    page = (
+      <>
+        {head}
+        <div className="card pad">
+          <dl className="facts-grid two">
+            {(
+              [
+                ['Under warranty', data.totals.underWarranty],
+                ['Ending soon', data.totals.endsSoon],
+                ['Missing a receipt', data.totals.noReceipt],
+                ['Tracked value', money(data.totals.valueCents)],
+              ] as const
+            ).map(([k, v]) => (
+              <div key={k}>
+                <dt>{k}</dt>
+                <dd className="figure">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <div className="stack sm">
+          {find}
+          <div className="row wrap" style={{ minWidth: 0 }}>
+            {inCategory}
+            <div className="scroll-x" role="group" aria-label="Status">
+              {STATUSES.map(([v, t]) => (
+                <button
+                  type="button"
+                  key={v}
+                  className="filter"
+                  aria-pressed={status === v}
+                  onClick={() => setStatus(v)}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-      </div>
-      {groups.map((c) => (
-        <Category key={c.id ?? 'none'} c={c} purchases={c.rows} />
-      ))}
-      {!groups.length && <div className="card">{none}</div>}
-      <ShowMore more={more} />
+        {groups.map((c) => (
+          <Category key={c.id ?? 'none'} c={c} purchases={c.rows} />
+        ))}
+        {!groups.length && <div className="card">{none}</div>}
+        <ShowMore more={more} />
+      </>
+    );
+  // The form keeps its place whatever is behind it, so it isn't emptied when the window changes size.
+  return (
+    <>
+      {page}
       {add}
     </>
   );

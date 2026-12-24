@@ -40,7 +40,7 @@ export function Weeks({
 }) {
   const { today } = useMe(),
     people = usePeople(),
-    open = useOpenTasks(),
+    open = useOpenTasks().data,
     here = days.includes(today),
     late = here && (!kind || kind === 'task') ? (open?.tasks ?? []).filter((t) => t.dueOn && t.dueOn < today) : [],
     trips = ahead(

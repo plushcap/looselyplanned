@@ -1,7 +1,7 @@
 import type { ActionInput, ActionName, ActionOutput } from '@lp/server/api';
 import type { AccessLevel, Area, Role } from '@lp/shared';
 import { QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { toast } from '../ui.tsx';
 import { forget, openSaved } from './offline.ts';
 
@@ -92,12 +92,15 @@ export function useAction<K extends ActionName>(name: K, input: ActionInput<K>, 
   });
 }
 const PAGE = 100;
-/** A long list, a hundred at a time: `more` gets the next ones, and is there while there are any. */
+/**
+ * A long list, a hundred at a time: `more` gets the next ones, and is there while there are any. With `all` it gets them
+ * itself, for a page that sorts or counts them, until one fails: then `more` is how to try again.
+ */
 export function useActionPages<K extends 'tasks.list' | 'purchases.list' | 'contacts.list' | 'projects.list'>(
   name: K,
   input: Omit<ActionInput<K>, 'limit' | 'offset'>,
   count: (page: ActionOutput<K>) => number,
-  enabled = true,
+  { enabled = true, all = false }: { enabled?: boolean; all?: boolean } = {},
 ) {
   const q = useInfiniteQuery({
     queryKey: [name, input, 'pages'],
@@ -107,6 +110,11 @@ export function useActionPages<K extends 'tasks.list' | 'purchases.list' | 'cont
     enabled,
     placeholderData: (old) => old,
   });
+  const next = all && enabled && q.hasNextPage && !q.isFetching && !q.error,
+    { fetchNextPage } = q;
+  useEffect(() => {
+    if (next) void fetchNextPage();
+  }, [next, fetchNextPage]);
   return {
     pages: q.data?.pages,
     error: q.error,

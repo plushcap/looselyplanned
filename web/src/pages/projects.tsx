@@ -1,6 +1,6 @@
 import type { ActionInput } from '@lp/server/api';
 import { Layers, Pencil, Plus, Trash2, X } from 'lucide-react';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
 import { useAct, useAction, useDo, useMe, useActionPages } from '../lib/api.ts';
@@ -301,20 +301,21 @@ export default function Projects() {
     me = useMe(),
     nav = useNavigate(),
     wide = useWide(),
-    { pages, error, more } = useActionPages('projects.list', { status: 'all' }, (p) => p.length, !id || wide),
+    { pages, error } = useActionPages('projects.list', { status: 'all' }, (p) => p.length, {
+      enabled: !id || wide,
+      // The counts and categories here are of all of them.
+      all: true,
+    }),
     data = pages?.flat(),
     [status, setStatus] = useState<'active' | 'done'>('active'),
     [category, setCategory] = useState(''),
     [adding, setAdding] = useState(false);
-  // The counts and categories here are of all of them.
-  useEffect(() => {
-    more?.();
-  }, [more]);
-  if (id && wide)
+  if (id)
     return (
       <Panes
         label="Projects"
         open={id}
+        alone
         head={<PageHead title="Projects" second />}
         list={
           data ? (
@@ -360,7 +361,6 @@ export default function Projects() {
         <Project key={id} id={id} />
       </Panes>
     );
-  if (id) return <Project key={id} id={id} />;
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   const count = (s: string) => data.filter((p) => p.status === s).length,
     categories = [...new Map(data.filter((p) => p.categoryId).map((p) => [p.categoryId!, p.categoryName!]))],

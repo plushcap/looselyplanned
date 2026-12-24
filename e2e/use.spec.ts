@@ -826,3 +826,57 @@ test('the calendar gives each person a row, and Home lists trips and expirations
   await expect(page.getByRole('main')).toContainText('Next two weeks');
   await expect(page.getByRole('main')).toContainText('Weekend away');
 });
+test('what is half typed outlives turning a tablet, and the list keeps its filter', async ({ page }) => {
+  const main = page.getByRole('main'),
+    wide = { width: 1180, height: 820 },
+    tall = { width: 820, height: 1180 };
+  await page.setViewportSize(wide);
+  await page.goto('/purchases');
+  await main.getByLabel('Category', { exact: true }).selectOption({ label: 'Appliances' });
+  await expect(page).toHaveURL(/category=/);
+  const line = main.getByRole('region', { name: 'Purchases' }).getByRole('link', { name: /Dishwasher/ });
+  await line.click();
+  await expect(main.getByRole('heading', { name: 'Dishwasher', level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(/category=/);
+  await main.getByRole('link', { name: 'Close' }).click();
+  await expect(page).toHaveURL(/\/purchases\?category=/);
+  // Each form is open while the window changes from one layout to the other and back.
+  for (const [path, open, field] of [
+    ['/', 'Add task', 'Task'],
+    ['/purchases', 'Add purchase', 'Item'],
+    ['/tasks', 'Add task', 'Task'],
+  ] as const) {
+    await page.goto(path);
+    if (path === '/tasks') await main.getByRole('button', { name: 'Table', exact: true }).click();
+    await main.getByRole('button', { name: open }).click();
+    const typed = page.getByRole('dialog').getByLabel(field, { exact: true });
+    await typed.fill('Half typed');
+    await page.setViewportSize(tall);
+    await expect(typed).toHaveValue('Half typed');
+    await page.setViewportSize(wide);
+    await expect(typed).toHaveValue('Half typed');
+  }
+  await page.goto('/projects');
+  await main.getByRole('link', { name: 'Finish the basement' }).click();
+  const notes = main.getByLabel('Notes');
+  await notes.fill('Half typed');
+  await page.setViewportSize(tall);
+  await expect(main.getByRole('region', { name: 'Projects' })).toHaveCount(0);
+  await expect(notes).toHaveValue('Half typed');
+});
+test('what is done comes with the last one finished first', async ({ page }) => {
+  await page.goto('/tasks');
+  for (const [title, dueOn] of [
+    ['Finished first', '2020-01-02'],
+    ['Finished last', null],
+  ] as const) {
+    const { id } = (await act(page, 'tasks.create', { title, ...(dueOn ? { dueOn } : {}) })) as { id: string };
+    await act(page, 'tasks.complete', { id });
+  }
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  const titles = page.locator('main .pane-list .task-line .title');
+  await expect(titles.filter({ hasText: 'Finished last' })).toBeVisible();
+  const all = await titles.allInnerTexts(),
+    at = (t: string) => all.findIndex((x) => x.includes(t));
+  expect(at('Finished last')).toBeLessThan(at('Finished first'));
+});

@@ -5,7 +5,17 @@ import { useAction, useMe } from '../lib/api.ts';
 import { dueGroup, endOfWeek } from '../lib/days.ts';
 import { dueText, longDay, money, plural, shortDate } from '../lib/format.ts';
 import { Bar, Block, Fact, Related } from '../panes.tsx';
-import { Avatar, CheckCircle, Empty, ItemLink, Loading, usePeople, useComplete, type TaskLine } from '../ui.tsx';
+import {
+  Avatar,
+  CheckCircle,
+  Empty,
+  ItemLink,
+  Loading,
+  Problem,
+  usePeople,
+  useComplete,
+  type TaskLine,
+} from '../ui.tsx';
 
 const MOST = 200;
 /** The household's open tasks by date, or a Kid's own. */
@@ -15,7 +25,7 @@ export function useOpenTasks() {
     'tasks.list',
     { view: access.tasks === 'own' ? 'mine' : 'everyone', sort: 'due', limit: MOST },
     access.tasks !== 'none',
-  ).data;
+  );
 }
 function TaskFact({ t, check }: { t: TaskLine; check?: boolean }) {
   const { today, access } = useMe(),
@@ -51,10 +61,10 @@ function TaskFact({ t, check }: { t: TaskLine; check?: boolean }) {
 /** What the Tasks page shows beside the list until a task is opened. */
 export function TasksOverview() {
   const { today, access } = useMe(),
-    open = useOpenTasks(),
+    { data: open, error } = useOpenTasks(),
     people = usePeople(),
     projects = useAction('projects.list', {}, access.projects !== 'none').data ?? [];
-  if (!open) return <Loading />;
+  if (!open) return error ? <Problem error={error} /> : <Loading />;
   const { tasks } = open,
     now = tasks.filter((t) => t.dueOn && t.dueOn <= today),
     high = tasks.filter((t) => t.priority === 'high' && t.dueOn && t.dueOn > today).slice(0, 8),
@@ -250,11 +260,13 @@ export function ContactBrief({ id, title }: { id: string; title?: string }) {
 /** What goes with an open task: the project and people it is linked to, and what else is due then. */
 export function TaskSide({ id }: { id: string }) {
   const { today } = useMe(),
-    { data } = useAction('tasks.get', { id }),
-    open = useOpenTasks();
+    { data, error } = useAction('tasks.get', { id }),
+    { data: open, error: failed } = useOpenTasks();
   const t: ActionOutput<'tasks.get'> | undefined = data?.id === id ? data : undefined;
-  if (!t || !open) return <Loading />;
-  const others = open.tasks.filter((o) => o.id !== id),
+  // Beside it, the task itself says what is wrong.
+  if (!t) return error ? null : <Loading />;
+  if (!open && !failed) return <Loading />;
+  const others = (open?.tasks ?? []).filter((o) => o.id !== id),
     same = t.dueOn ? others.filter((o) => o.dueOn === t.dueOn).slice(0, 8) : [],
     next = others.filter((o) => o.dueOn && o.dueOn >= today && o.dueOn !== t.dueOn).slice(0, 6);
   return (
@@ -283,7 +295,7 @@ export function TaskSide({ id }: { id: string }) {
           ))}
         </Related>
       )}
-      {!same.length && !next.length && !t.links.length && <p className="muted">Nothing else is due.</p>}
+      {open && !same.length && !next.length && !t.links.length && <p className="muted">Nothing else is due.</p>}
     </>
   );
 }

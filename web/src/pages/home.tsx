@@ -84,7 +84,15 @@ function Projects() {
   );
 }
 export function Home() {
-  return useWide() ? <WideHome /> : <PhoneHome />;
+  const wide = useWide(),
+    [adding, setAdding] = useState(false),
+    add = () => setAdding(true);
+  return (
+    <>
+      {wide ? <WideHome add={add} /> : <PhoneHome add={add} />}
+      {adding && <AddTask onClose={() => setAdding(false)} />}
+    </>
+  );
 }
 /** The greeting, and a line about the days ahead. */
 function useGreeting() {
@@ -108,11 +116,10 @@ function useGreeting() {
 type Attention = NonNullable<ReturnType<typeof useGreeting>['data']>['needsAttention'][number];
 const attention = (n: Attention): string =>
   `${n.title} ${n.daysLeft < 0 ? 'has expired' : n.type === 'purchase' ? `ends ${inDays(n.daysLeft)}` : `expires ${inDays(n.daysLeft)}`}`;
-function WideHome() {
+function WideHome({ add }: { add: () => void }) {
   const { access, today } = useMe(),
     { data, error, title, sub } = useGreeting(),
-    weeks = useWeeks(),
-    [adding, setAdding] = useState(false);
+    weeks = useWeeks();
   return (
     <>
       <Panes
@@ -124,7 +131,7 @@ function WideHome() {
               <h2>Next two weeks</h2>
             </div>
             {access.tasks !== 'none' && access.tasks !== 'view' && (
-              <button type="button" className="btn primary" onClick={() => setAdding(true)}>
+              <button type="button" className="btn primary" onClick={add}>
                 <Plus aria-hidden />
                 Add task
               </button>
@@ -178,21 +185,19 @@ function WideHome() {
           </>
         )}
       </Panes>
-      {adding && <AddTask onClose={() => setAdding(false)} />}
     </>
   );
 }
-function PhoneHome() {
+function PhoneHome({ add }: { add: () => void }) {
   const { access: may } = useMe(),
-    { data, error, title, sub } = useGreeting(),
-    [adding, setAdding] = useState(false);
+    { data, error, title, sub } = useGreeting();
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   const trip = data.nextTrip;
   return (
     <>
       <PageHead big title={title} sub={sub}>
         {may.tasks !== 'none' && may.tasks !== 'view' && (
-          <button type="button" className="btn primary" onClick={() => setAdding(true)}>
+          <button type="button" className="btn primary" onClick={add}>
             <Plus aria-hidden />
             Add task
           </button>
@@ -279,7 +284,6 @@ function PhoneHome() {
           )}
         </div>
       </div>
-      {adding && <AddTask onClose={() => setAdding(false)} />}
     </>
   );
 }

@@ -190,61 +190,67 @@ function useNotificationTaps(): void {
     return () => navigator.serviceWorker.removeEventListener('message', opened);
   }, [go]);
 }
-/** The newest notices, without leaving the page. */
-function BellMenu({ dot, waiting }: { dot: number; waiting: number }) {
-  const { data } = useAction('notifications.list', { limit: 6 }),
+/** The newest notices, asked for when the menu opens. */
+function Notices({ close, waiting }: { close: () => void; waiting: number }) {
+  const { data, error } = useAction('notifications.list', { limit: 6 }),
     go = useDo(),
     nav = useNavigate();
+  if (!data) return error ? <Problem error={error} /> : <Loading />;
   return (
-    <Menu
-      label={dot ? `Notifications, ${dot} new` : 'Notifications'}
-      className="icon-btn"
-      button={
-        <>
-          <Bell aria-hidden />
-          {dot > 0 && (
-            <span className="dot" aria-hidden>
-              {dot > 99 ? '99+' : dot}
-            </span>
-          )}
-        </>
-      }
-    >
-      {(close) => (
-        <>
-          <h2>Notifications</h2>
-          {waiting > 0 && (
-            <Link className="menu-item strong" to="/notifications" onClick={close}>
-              {waiting === 1 ? 'An agent is waiting on you' : `Agents are waiting on you for ${waiting} things`}
-            </Link>
-          )}
-          {data?.notifications.map((n) => (
-            <button
-              type="button"
-              className="menu-item"
-              key={n.id}
-              onClick={() => {
-                close();
-                if (!n.readAt) void go('notifications.mark_read', { ids: [n.id] });
-                void nav(n.link || '/notifications');
-              }}
-            >
-              <span className="grow">
-                <span className={n.readAt ? '' : 'strong'}>{n.title}</span>
-                <span className="meta">{[n.body, ago(n.createdAt)].filter(Boolean).join(' · ')}</span>
-              </span>
-              {!n.readAt && <span className="sr">New</span>}
-            </button>
-          ))}
-          {data && !data.notifications.length && !waiting && <p className="menu-item muted">Nothing yet.</p>}
-          <Link className="menu-item link" to="/notifications" onClick={close}>
-            See all notifications
-          </Link>
-        </>
-      )}
-    </Menu>
+    <>
+      {data.notifications.map((n) => (
+        <button
+          type="button"
+          className="menu-item"
+          key={n.id}
+          onClick={() => {
+            close();
+            if (!n.readAt) void go('notifications.mark_read', { ids: [n.id] });
+            void nav(n.link || '/notifications');
+          }}
+        >
+          <span className="grow">
+            <span className={n.readAt ? '' : 'strong'}>{n.title}</span>
+            <span className="meta">{[n.body, ago(n.createdAt)].filter(Boolean).join(' · ')}</span>
+          </span>
+          {!n.readAt && <span className="sr">New</span>}
+        </button>
+      ))}
+      {!data.notifications.length && !waiting && <p className="menu-item muted">Nothing yet.</p>}
+    </>
   );
 }
+const BellMenu = ({ dot, waiting }: { dot: number; waiting: number }) => (
+  <Menu
+    label={dot ? `Notifications, ${dot} new` : 'Notifications'}
+    className="icon-btn"
+    button={
+      <>
+        <Bell aria-hidden />
+        {dot > 0 && (
+          <span className="dot" aria-hidden>
+            {dot > 99 ? '99+' : dot}
+          </span>
+        )}
+      </>
+    }
+  >
+    {(close) => (
+      <>
+        <h2>Notifications</h2>
+        {waiting > 0 && (
+          <Link className="menu-item strong" to="/notifications" onClick={close}>
+            {waiting === 1 ? 'An agent is waiting on you' : `Agents are waiting on you for ${waiting} things`}
+          </Link>
+        )}
+        <Notices close={close} waiting={waiting} />
+        <Link className="menu-item link" to="/notifications" onClick={close}>
+          See all notifications
+        </Link>
+      </>
+    )}
+  </Menu>
+);
 const ProfileMenu = ({ me }: { me: SignedIn }) => (
   <Menu
     label={`${me.member.name}, your account`}

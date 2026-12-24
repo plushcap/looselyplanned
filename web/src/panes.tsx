@@ -1,13 +1,14 @@
 import { ArrowDown, ArrowUp, List, Table2, X, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, type To } from 'react-router';
 import { compare } from './lib/days.ts';
 import { useWide } from './lib/layout.ts';
 import { Segmented } from './ui.tsx';
 
 /**
  * A page of a list with what is open beside it, and what relates to that beside both. A phone shows the list, or what
- * is open: `alone` says what is open has a heading of its own, so the list's goes too.
+ * is open: `alone` says what is open has a heading of its own, so the list's goes too. What is open stays in the same
+ * place in the tree at any width, so turning a tablet doesn't lose what is half typed in it.
  */
 export function Panes({
   label,
@@ -36,10 +37,12 @@ export function Panes({
   }, [open, wide]);
   return (
     <div className={`panes ${open ? 'open' : ''} ${alone ? 'alone' : ''}`}>
-      <section className="pane-list" aria-label={label}>
-        <div className="pane-head">{head}</div>
-        <div className="pane-items">{list}</div>
-      </section>
+      {(wide || !open || !alone) && (
+        <section className="pane-list" aria-label={label}>
+          <div className="pane-head">{head}</div>
+          <div className="pane-items">{list}</div>
+        </section>
+      )}
       {(open || wide) && <div className="pane-main">{children}</div>}
       {wide && side && (
         <aside className="pane-side" aria-label="Related">
@@ -50,7 +53,7 @@ export function Panes({
   );
 }
 /** Puts away what is open. A phone has the link back above it instead. */
-export const CloseLink = ({ to }: { to: string }) => (
+export const CloseLink = ({ to }: { to: To }) => (
   <Link className="btn only-wide" to={to}>
     <X aria-hidden />
     Close
@@ -192,6 +195,9 @@ export interface Column<T> {
   num?: boolean;
 }
 /** Every row at once, sorted by the heading pressed. */
+type Sorted = { name: string; down: boolean };
+/** How each table was last sorted, for coming back from what was opened in it. */
+const sorted = new Map<string, Sorted>();
 export function SortTable<T extends { id: string }>({
   label,
   columns,
@@ -204,7 +210,13 @@ export function SortTable<T extends { id: string }>({
   /** The column it starts sorted by. Without one, rows come as they are. */
   start?: string;
 }) {
-  const [sort, setSort] = useState<{ name: string; down: boolean } | null>(start ? { name: start, down: false } : null),
+  const [sort, choose] = useState<Sorted | null>(
+      () => sorted.get(label) ?? (start ? { name: start, down: false } : null),
+    ),
+    setSort = (s: Sorted): void => {
+      sorted.set(label, s);
+      choose(s);
+    },
     by = columns.find((c) => c.name === sort?.name)?.by;
   const shown = by ? rows.toSorted((a, b) => compare(by(a), by(b), sort!.down)) : rows;
   return (

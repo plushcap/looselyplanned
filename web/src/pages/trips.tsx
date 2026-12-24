@@ -419,11 +419,12 @@ export default function Trips() {
       ['Past', of('past').reverse()],
     ] as const,
     waiting = error ? <Problem error={error} /> : <Loading />;
-  if (id && wide)
+  if (id)
     return (
       <Panes
         label="Trips"
         open={id}
+        alone
         head={<PageHead title="Trips" second />}
         list={
           data
@@ -458,7 +459,6 @@ export default function Trips() {
         <TripPage key={id} id={id} />
       </Panes>
     );
-  if (id) return <TripPage key={id} id={id} />;
   if (!data) return waiting;
   const card = (t: NonNullable<typeof data>[number]) => (
     <Link key={t.id} className="card" to={`/trips/${t.id}`}>

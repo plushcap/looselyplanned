@@ -3,18 +3,19 @@ import { Link } from 'react-router';
 import { useAction, useMe } from '../lib/api.ts';
 import { ago, dueIn } from '../lib/format.ts';
 import { Block, Fact, Related } from '../panes.tsx';
-import { Avatar, ItemLink, Loading } from '../ui.tsx';
+import { Avatar, ItemLink, Loading, Problem } from '../ui.tsx';
 import { BirthdayCard, dateTitle } from '../dates.tsx';
 
 const MOST = 200;
 /** What the Contacts page shows beside the list until someone is opened. */
 export function ContactsOverview() {
   const { today } = useMe(),
-    all = useAction('contacts.list', { limit: MOST }).data,
-    soon = useAction('dates.upcoming', { days: 60 }).data,
-    households = useAction('contacts.list_households', {}).data,
+    { data: all, error } = useAction('contacts.list', { limit: MOST }),
+    { data: soon, error: noDates } = useAction('dates.upcoming', { days: 60 }),
+    // Not kept for reading offline, so the rest shows without them.
+    households = useAction('contacts.list_households', {}).data ?? [],
     todays = useAction('home.get', {}).data?.birthdays ?? [];
-  if (!all || !soon || !households) return <Loading />;
+  if (!all) return error ? <Problem error={error} /> : <Loading />;
   const { contacts } = all,
     // Counting only makes sense with everyone here.
     whole = all.total <= contacts.length,
@@ -43,7 +44,7 @@ export function ContactsOverview() {
             </Link>
           }
         >
-          {soon.slice(0, 10).map((d) => (
+          {soon?.slice(0, 10).map((d) => (
             <Fact
               key={d.id}
               pre={<Avatar name={d.contactName} photo={d.hasPhoto && d.contactId} />}
@@ -54,7 +55,8 @@ export function ContactsOverview() {
               </ItemLink>
             </Fact>
           ))}
-          {!soon.length && <p className="muted">No dates in the next 60 days.</p>}
+          {!soon && (noDates ? <Problem error={noDates} /> : <Loading />)}
+          {soon && !soon.length && <p className="muted">No dates in the next 60 days.</p>}
         </Block>
         {whole && contacts.length > 0 && (
           <Block title="By kind">
@@ -116,10 +118,12 @@ export function ContactsOverview() {
 /** What goes with an open contact: who shares their household, and whose dates come next. */
 export function ContactSide({ id }: { id: string }) {
   const { today } = useMe(),
-    { data: c } = useAction('contacts.get', { id }),
-    soon = useAction('dates.upcoming', { days: 60 }).data;
-  if (!c || c.id !== id || !soon) return <Loading />;
-  const next = soon.filter((d) => d.contactId !== id).slice(0, 8),
+    { data: c, error } = useAction('contacts.get', { id }),
+    { data: soon, error: noDates } = useAction('dates.upcoming', { days: 60 });
+  // Beside it, the contact itself says what is wrong.
+  if (!c || c.id !== id) return error ? null : <Loading />;
+  if (!soon && !noDates) return <Loading />;
+  const next = (soon ?? []).filter((d) => d.contactId !== id).slice(0, 8),
     mail = c.addresses.find((a) => a.isMailing) ?? c.addresses[0];
   return (
     <>
@@ -154,7 +158,7 @@ export function ContactSide({ id }: { id: string }) {
           ))}
         </Related>
       )}
-      {!c.household && !next.length && <p className="muted">No dates for anyone else in the next 60 days.</p>}
+      {soon && !c.household && !next.length && <p className="muted">No dates for anyone else in the next 60 days.</p>}
     </>
   );
 }

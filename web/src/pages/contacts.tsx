@@ -1725,14 +1725,11 @@ export default function Contacts() {
         ...(search ? { search } : {}),
       },
       (p) => p.contacts.length,
+      { all: table },
     ),
     data = pages?.[0],
     contacts = pages?.flatMap((p) => p.contacts) ?? [],
     soon = useAction('dates.upcoming', { days: 60 }, !wide).data?.slice(0, 3) ?? [];
-  // A table is sorted here, so it needs every row.
-  useEffect(() => {
-    if (table && !error) more?.();
-  }, [table, error, more]);
   const canAdd = me.access.shared_contacts === 'all' || me.access.private_contacts === 'own';
   const filtered = !!(search || tag || kind || favorites || doctors || archived || view !== 'all');
   const head = (
@@ -1810,8 +1807,9 @@ export default function Contacts() {
       }}
     />
   );
+  let page: ReactNode;
   if (table)
-    return (
+    page = (
       <>
         {head}
         <div className="row wrap tools">
@@ -1826,11 +1824,13 @@ export default function Contacts() {
         {!data && !error && <Loading />}
         {data &&
           (contacts.length ? (
-            <SortTable label="Contacts" columns={contactColumns(me.today)} rows={contacts} start="Name" />
+            <>
+              <SortTable label="Contacts" columns={contactColumns(me.today)} rows={contacts} start="Name" />
+              {error && <ShowMore more={more} />}
+            </>
           ) : (
             <div className="card">{none}</div>
           ))}
-        {add}
       </>
     );
   const lines = contacts.map((c) => (
@@ -1884,81 +1884,85 @@ export default function Contacts() {
       ))}
     </div>
   );
-  return (
-    <>
-      <Panes
-        label="Contacts"
-        open={id}
-        head={
-          <>
-            {head}
-            {wide ? (
-              <>
+  page ??= (
+    <Panes
+      label="Contacts"
+      open={id}
+      head={
+        <>
+          {head}
+          {wide ? (
+            <>
+              <div className="row wrap">
+                {which}
+                <LayoutSwitch value={layout} onChange={setLayout} />
+              </div>
+              <div className="row pair">
+                {kinds}
+                {tags}
+              </div>
+              <SearchBox label="Search contacts" value={q} onChange={setQ} />
+              <div className="row wrap">{checks}</div>
+            </>
+          ) : (
+            <div className="stack lg">
+              {soon.length > 0 && (
+                <section className="stack">
+                  <SectionHead title="Coming up">
+                    <Link className="link" to="/calendar">
+                      All dates
+                    </Link>
+                  </SectionHead>
+                  <div
+                    className="cards"
+                    style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))' }}
+                  >
+                    {soon.map((d) => (
+                      <Link key={d.id} className="card row" style={{ padding: 14 }} to={`/contacts/${d.contactId}`}>
+                        <Avatar name={d.contactName} photo={d.hasPhoto && d.contactId} size="md" />
+                        <span>
+                          <span className="title">{dateTitle(d)}</span>
+                          <span className="meta">{dueIn(d.on, d.daysUntil, me.today)}</span>
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                </section>
+              )}
+              <div className="stack">
                 <div className="row wrap">
                   {which}
-                  <LayoutSwitch value={layout} onChange={setLayout} />
-                </div>
-                <div className="row pair">
                   {kinds}
                   {tags}
+                  {checks}
                 </div>
                 <SearchBox label="Search contacts" value={q} onChange={setQ} />
-                <div className="row wrap">{checks}</div>
-              </>
-            ) : (
-              <div className="stack lg">
-                {soon.length > 0 && (
-                  <section className="stack">
-                    <SectionHead title="Coming up">
-                      <Link className="link" to="/calendar">
-                        All dates
-                      </Link>
-                    </SectionHead>
-                    <div
-                      className="cards"
-                      style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))' }}
-                    >
-                      {soon.map((d) => (
-                        <Link key={d.id} className="card row" style={{ padding: 14 }} to={`/contacts/${d.contactId}`}>
-                          <Avatar name={d.contactName} photo={d.hasPhoto && d.contactId} size="md" />
-                          <span>
-                            <span className="title">{dateTitle(d)}</span>
-                            <span className="meta">{dueIn(d.on, d.daysUntil, me.today)}</span>
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  </section>
-                )}
-                <div className="stack">
-                  <div className="row wrap">
-                    {which}
-                    {kinds}
-                    {tags}
-                    {checks}
-                  </div>
-                  <SearchBox label="Search contacts" value={q} onChange={setQ} />
-                  <p className="row meta">
-                    <Lock aria-hidden />
-                    Private contacts are visible only to the person who added them.
-                  </p>
-                </div>
+                <p className="row meta">
+                  <Lock aria-hidden />
+                  Private contacts are visible only to the person who added them.
+                </p>
               </div>
-            )}
-          </>
-        }
-        list={
-          <>
-            {error && <Problem error={error} />}
-            {!data && !error && <Loading />}
-            {data && <div className={wide ? '' : 'card'}>{contacts.length ? (wide ? lines : cards) : none}</div>}
-            <ShowMore more={more} />
-          </>
-        }
-        side={id && <ContactSide key={id} id={id} />}
-      >
-        {id ? <ContactPanel key={id} id={id} /> : <ContactsOverview />}
-      </Panes>
+            </div>
+          )}
+        </>
+      }
+      list={
+        <>
+          {error && <Problem error={error} />}
+          {!data && !error && <Loading />}
+          {data && <div className={wide ? '' : 'card'}>{contacts.length ? (wide ? lines : cards) : none}</div>}
+          <ShowMore more={more} />
+        </>
+      }
+      side={id && <ContactSide key={id} id={id} />}
+    >
+      {id ? <ContactPanel key={id} id={id} /> : <ContactsOverview />}
+    </Panes>
+  );
+  // The form keeps its place whatever is behind it, so it isn't emptied when the window changes size.
+  return (
+    <>
+      {page}
       {add}
     </>
   );

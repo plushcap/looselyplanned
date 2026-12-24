@@ -1,7 +1,7 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { PRIORITIES, describeRepeat, type RepeatRule } from '@lp/shared';
 import { ArrowDown, ArrowUp, Check, Link2, Plus, Repeat, SquareCheck, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useAct, useAction, useActionPages, useDo, useMe, type OwnerRef } from '../lib/api.ts';
 import { byDue } from '../lib/days.ts';
@@ -662,22 +662,22 @@ export function Tasks() {
     [layout, setLayout] = useKept('tasks', LAYOUTS, 'list'),
     [categoryId, setCategory] = useState(''),
     // A long list on a big screen reads best by date. A phone starts with what matters most.
-    [picked, setSort] = useKept('tasks-sort', SORTS, wide ? 'due' : 'rank'),
+    [kept, keep] = useKept('tasks-sort', SORTS, 'due'),
+    [chosen, choose] = useState<(typeof SORTS)[number]>('rank'),
+    [picked, setSort] = wide ? [kept, keep] : [chosen, choose],
     [q, setQ] = useState(''),
     search = useSettled(q.trim()),
     table = wide && layout === 'table' && !id,
-    sort = table ? (view === 'done' ? 'rank' : 'due') : picked;
+    // By rank, done tasks come with the last one finished first.
+    sort = wide && view === 'done' ? 'rank' : table ? 'due' : picked;
   const { pages, error, more } = useActionPages(
       'tasks.list',
       { view, sort, ...(categoryId ? { categoryId } : {}), ...(search ? { search } : {}) },
       (p) => p.tasks.length,
+      { all: table },
     ),
     data = pages?.[0],
     categories = useAction('categories.list', {}).data ?? [];
-  // A table is sorted here, so it needs every row.
-  useEffect(() => {
-    if (table && !error) more?.();
-  }, [table, error, more]);
   const tasks = pages?.flatMap((p) => p.tasks) ?? [],
     ranked = sort === 'rank' && view !== 'done' && !readOnly,
     Row = wide ? TaskOnLine : TaskRow;
@@ -751,8 +751,9 @@ export function Tasks() {
     </Empty>
   );
   const add = adding && <AddTask onClose={() => setAdding(false)} />;
+  let page: ReactNode;
   if (table)
-    return (
+    page = (
       <>
         {head}
         <div className="row wrap tools">
@@ -765,17 +766,19 @@ export function Tasks() {
         {!data && !error && <Loading />}
         {data &&
           (tasks.length ? (
-            <SortTable
-              key={view}
-              label="Tasks"
-              columns={taskColumns(me.today, readOnly, complete)}
-              rows={tasks}
-              {...(view === 'done' ? {} : { start: 'Due' })}
-            />
+            <>
+              <SortTable
+                key={view}
+                label={view === 'done' ? 'Done tasks' : 'Tasks'}
+                columns={taskColumns(me.today, readOnly, complete)}
+                rows={tasks}
+                {...(view === 'done' ? {} : { start: 'Due' })}
+              />
+              {error && <ShowMore more={more} />}
+            </>
           ) : (
             <div className="card">{none}</div>
           ))}
-        {add}
       </>
     );
   const rows = ranked ? (
@@ -805,74 +808,78 @@ export function Tasks() {
       ))}
     </div>
   );
+  page ??= (
+    <Panes
+      label="Tasks"
+      open={id}
+      head={
+        <>
+          {head}
+          {wide ? (
+            <>
+              <div className="row wrap">
+                {whose}
+                <LayoutSwitch value={layout} onChange={setLayout} />
+              </div>
+              <div className="row pair">
+                {oneCategory}
+                {view !== 'done' && sorting}
+              </div>
+              <SearchBox label="Search tasks" value={q} onChange={setQ} />
+            </>
+          ) : (
+            <div className="stack">
+              <div className="row wrap between">
+                {whose}
+                {sorting}
+              </div>
+              <div className="scroll-x" role="group" aria-label="Category">
+                <button type="button" className="filter" aria-pressed={!categoryId} onClick={() => setCategory('')}>
+                  All
+                </button>
+                {categories.map((c) => (
+                  <button
+                    type="button"
+                    className="filter"
+                    key={c.id}
+                    aria-pressed={categoryId === c.id}
+                    onClick={() => setCategory(c.id)}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+              <SearchBox label="Search tasks" value={q} onChange={setQ} />
+            </div>
+          )}
+        </>
+      }
+      list={
+        <>
+          {error && <Problem error={error} />}
+          {!data && !error && <Loading />}
+          {data && <div className={wide ? '' : 'card'}>{tasks.length ? rows : none}</div>}
+          <ShowMore more={more} />
+        </>
+      }
+      side={id && <TaskSide key={id} id={id} />}
+    >
+      {id ? (
+        <TaskPanel
+          key={id}
+          id={id}
+          list={view === 'everyone' ? 'everyone' : 'mine'}
+          order={ranked ? tasks.map((t) => t.id) : []}
+        />
+      ) : (
+        <TasksOverview />
+      )}
+    </Panes>
+  );
+  // The form keeps its place whatever is behind it, so it isn't emptied when the window changes size.
   return (
     <>
-      <Panes
-        label="Tasks"
-        open={id}
-        head={
-          <>
-            {head}
-            {wide ? (
-              <>
-                <div className="row wrap">
-                  {whose}
-                  <LayoutSwitch value={layout} onChange={setLayout} />
-                </div>
-                <div className="row pair">
-                  {oneCategory}
-                  {sorting}
-                </div>
-                <SearchBox label="Search tasks" value={q} onChange={setQ} />
-              </>
-            ) : (
-              <div className="stack">
-                <div className="row wrap between">
-                  {whose}
-                  {sorting}
-                </div>
-                <div className="scroll-x" role="group" aria-label="Category">
-                  <button type="button" className="filter" aria-pressed={!categoryId} onClick={() => setCategory('')}>
-                    All
-                  </button>
-                  {categories.map((c) => (
-                    <button
-                      type="button"
-                      className="filter"
-                      key={c.id}
-                      aria-pressed={categoryId === c.id}
-                      onClick={() => setCategory(c.id)}
-                    >
-                      {c.name}
-                    </button>
-                  ))}
-                </div>
-                <SearchBox label="Search tasks" value={q} onChange={setQ} />
-              </div>
-            )}
-          </>
-        }
-        list={
-          <>
-            {error && <Problem error={error} />}
-            {!data && !error && <Loading />}
-            {data && <div className={wide ? '' : 'card'}>{tasks.length ? rows : none}</div>}
-            <ShowMore more={more} />
-          </>
-        }
-        side={id && <TaskSide key={id} id={id} />}
-      >
-        {id ? (
-          <TaskPanel
-            key={id}
-            id={id}
-            list={view === 'everyone' ? 'everyone' : 'mine'}
-            order={ranked ? tasks.map((t) => t.id) : []}
-          />
-        ) : (
-          <TasksOverview />
-        )}
-      </Panes>
+      {page}
       {add}
     </>
   );

@@ -528,11 +528,13 @@ main {
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
+.panes.alone .pane-main {
+  gap: 24px;
+}
 .pane-head {
   gap: 24px;
 }
 @media (width < 1024px) {
-  .panes.alone.open > .pane-list,
   .panes.open .pane-items,
   .panes.open .pane-head > :not(.page-head) {
     display: none;

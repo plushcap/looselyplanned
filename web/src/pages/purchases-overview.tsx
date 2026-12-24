@@ -1,14 +1,20 @@
 import type { ActionOutput } from '@lp/server/api';
 import { Check, ReceiptText } from 'lucide-react';
-import { useAction, useMe } from '../lib/api.ts';
+import { useAction, useActionPages, useMe } from '../lib/api.ts';
 import { money, plural, shortDate } from '../lib/format.ts';
 import { Bar, Block, Fact, Related } from '../panes.tsx';
-import { ItemLink, Loading } from '../ui.tsx';
+import { ItemLink, Loading, Problem } from '../ui.tsx';
 import { categoryIcon } from './purchase-categories.tsx';
 import { ContactBrief } from './tasks-overview.tsx';
 
 type Listed = ActionOutput<'purchases.list'>['purchases'][number];
-const useAll = () => useAction('purchases.list', { limit: 200 }).data;
+/** Every purchase: the lists come by category, so the first of them say nothing about what ends next. */
+function useAll() {
+  const { pages, error, more } = useActionPages('purchases.list', {}, (p) => p.purchases.length, { all: true });
+  // Until the last ones are here, or can't be had.
+  if (!pages || (more && !error)) return { error };
+  return { all: { ...pages[0]!, purchases: pages.flatMap((p) => p.purchases) }, error };
+}
 const Item = ({ p }: { p: Listed }) => (
   <ItemLink type="purchase" id={p.id}>
     {p.item}
@@ -31,9 +37,9 @@ function Ending({ p }: { p: Listed }) {
 }
 /** What the Purchases page shows beside the list until one is opened. */
 export function PurchasesOverview() {
-  const all = useAll(),
+  const { all, error } = useAll(),
     { today } = useMe();
-  if (!all) return <Loading />;
+  if (!all) return error ? <Problem error={error} /> : <Loading />;
   const { purchases, categories, totals } = all,
     property = new Set(categories.filter((c) => c.kind === 'property').map((c) => c.id)),
     still = covered(purchases),
@@ -115,17 +121,20 @@ export function PurchasesOverview() {
           </Block>
         )}
       </div>
+      {error && <Problem error={error} />}
     </>
   );
 }
 /** What goes with an open purchase: who to call, what else is kept there, and what needs looking after. */
 export function PurchaseSide({ id }: { id: string }) {
   const { access } = useMe(),
-    { data: p } = useAction('purchases.get', { id }),
-    all = useAll();
-  if (!p || p.id !== id || !all) return <Loading />;
+    { data: p, error } = useAction('purchases.get', { id }),
+    { all, error: failed } = useAll();
+  // Beside it, the purchase itself says what is wrong.
+  if (!p || p.id !== id) return error ? null : <Loading />;
+  if (!all && !failed) return <Loading />;
   const call = p.warranties.find((w) => w.coverage !== 'ended' && w.claimContactId)?.claimContactId,
-    others = all.purchases.filter((o) => o.id !== id),
+    others = (all?.purchases ?? []).filter((o) => o.id !== id),
     here = p.location ? others.filter((o) => o.location === p.location).slice(0, 8) : [],
     ending = covered(others).slice(0, 6);
   return (
@@ -149,7 +158,7 @@ export function PurchaseSide({ id }: { id: string }) {
           ))}
         </Related>
       )}
-      {!call && !here.length && !ending.length && <p className="muted">Nothing else goes with this.</p>}
+      {all && !call && !here.length && !ending.length && <p className="muted">Nothing else goes with this.</p>}
     </>
   );
 }
