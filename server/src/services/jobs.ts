@@ -296,6 +296,7 @@ export async function retention(householdId: string): Promise<void> {
   );
   for (const t of [
     'identityDocuments',
+    'healthInsurance',
     'healthDocuments',
     'tasks',
     'projects',

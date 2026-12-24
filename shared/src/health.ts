@@ -121,6 +121,13 @@ export const HEALTH_DOCUMENT_TYPES = {
   insurance: 'Insurance',
   other: 'Other',
 } as const;
+export const INSURANCE_KINDS = {
+  medical: 'Medical',
+  dental: 'Dental',
+  vision: 'Vision',
+  prescription: 'Prescription',
+  other: 'Other',
+} as const;
 export const RX_TYPES = {
   spectacles: 'Glasses',
   contact_lens: 'Contact lenses',

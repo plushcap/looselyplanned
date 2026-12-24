@@ -37,6 +37,8 @@ export const MCP_BLOCKED_KEYS = new Set([
   'number',
   'numberLast4',
   'numberSealed',
+  'memberNumber',
+  'memberNumberSealed',
   'fields',
   'fieldsSealed',
   'birthPlace',

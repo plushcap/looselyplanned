@@ -5,6 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Insurance cards. Each person's page in Family has an Insurance section: add a card with what is printed on it (the
+  insurer, plan, member and group numbers, pharmacy numbers, copays, yearly limits, and who to call) and a photo of
+  each side. The same cards show at the top of the Documents tab in Health. A card shows to the same people as a health
+  record, and its photos with it. The member number is encrypted. Agents get `health_list_insurance`,
+  `health_save_insurance` and `health_delete_insurance`, but never the member number or the photos.
 - Loosely Planned is easier to put on a phone. Notifications has a new This device section: an Install button where the
   browser has one (Chrome on Android, and on computers), and the steps on an iPhone, iPad or other Android browser. More
   has Install the app until it is. The icon fills its shape on Android, and holding it offers Tasks, Calendar and Trips.

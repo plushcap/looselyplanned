@@ -21,7 +21,7 @@ import {
 } from '../services/folders.ts';
 import { assertVisible, linkTask, type Chip, type LinkType } from '../services/links.ts';
 import { changeable as changeableContact } from './contacts.ts';
-import { addHealthDocument, refileHealthFile, requireHealthChange, softDelete } from './health.ts';
+import { addHealthDocument, refileHealthFile, refuseCardPhoto, requireHealthChange, softDelete } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
 
@@ -190,6 +190,7 @@ export async function readDocument(
     if (!recentlyReauthenticated(ctx)) throw reauthRequired();
     await audit('id.scan_opened', ctx, { documentId });
   }
+  if (d.healthDocumentId) await refuseCardPhoto(ctx, d.healthDocumentId);
   return {
     name: d.name,
     mime: d.mime,

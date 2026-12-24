@@ -3,6 +3,7 @@ import { documents, family } from './library.ts';
 import { health } from './health.ts';
 import { healthDaily } from './health-daily.ts';
 import { healthImport } from './health-import.ts';
+import { healthInsurance } from './health-insurance.ts';
 import { healthVaccines } from './health-vaccines.ts';
 import { healthVisits } from './health-visits.ts';
 import { overview } from './overview.ts';
@@ -25,6 +26,7 @@ export const actions = {
   ...health,
   ...healthVisits,
   ...healthVaccines,
+  ...healthInsurance,
   ...healthDaily,
   ...healthImport,
   ...settings,

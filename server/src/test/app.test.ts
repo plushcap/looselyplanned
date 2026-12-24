@@ -949,7 +949,7 @@ describe('the MCP blocklist', () => {
     const c = ownerClient();
     await c.connect();
     const { rows } = await c.query<{ column_name: string }>(
-      `select column_name from information_schema.columns where table_schema = 'public' and table_name in ('identity_documents','documents','contacts','push_subscriptions','health_device_connections') and (column_name like '%sealed' or column_name like '%last4' or column_name like '%\\_key')`,
+      `select column_name from information_schema.columns where table_schema = 'public' and table_name in ('identity_documents','documents','contacts','push_subscriptions','health_device_connections','health_insurance') and (column_name like '%sealed' or column_name like '%last4' or column_name like '%\\_key')`,
     );
     await c.end();
     const camel = (s: string) => s.replace(/_(\w)/g, (_, x: string) => x.toUpperCase());

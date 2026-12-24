@@ -915,10 +915,33 @@ a.card:hover {
 .drop-after::after {
   bottom: -2px;
 }
+/* An insurance card's two sides, at a card's shape however the photo was framed. */
+.card-photos {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 480px));
+}
+.card-photos a {
+  display: grid;
+  gap: 4px;
+  color: inherit;
+  text-decoration: none;
+}
+.card-photos img {
+  width: 100%;
+  aspect-ratio: 1.586;
+  object-fit: contain;
+  border-radius: 12px;
+  background: var(--sunken);
+  border: 1px solid var(--hairline);
+}
 .facts-grid {
   display: grid;
   gap: 20px 24px;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+}
+.facts-grid.tight {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr));
 }
 .facts-grid dt,
 .kv dt {

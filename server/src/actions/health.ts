@@ -96,7 +96,8 @@ export type Record_ =
   | 'healthNotes'
   | 'healthDocuments'
   | 'healthVisits'
-  | 'healthCareTeam';
+  | 'healthCareTeam'
+  | 'healthInsurance';
 const TABLE: Record<Record_, string> = {
   healthTests: 'health_tests',
   healthBiomarkerTargets: 'health_biomarker_targets',
@@ -107,6 +108,7 @@ const TABLE: Record<Record_, string> = {
   healthDocuments: 'health_documents',
   healthVisits: 'health_visits',
   healthCareTeam: 'health_care_team',
+  healthInsurance: 'health_insurance',
 };
 const SOFT = new Set<Record_>([
   'healthTests',
@@ -116,6 +118,7 @@ const SOFT = new Set<Record_>([
   'healthNotes',
   'healthDocuments',
   'healthVisits',
+  'healthInsurance',
 ]);
 /** One of a person's records, as far as the caller sees it. */
 export async function recordOf(t: Record_, rid: string): Promise<{ memberId: string; visibility: Visibility }> {
@@ -150,17 +153,45 @@ export function checkPrivate(ctx: Ctx, memberId: string, vis: Visibility | undef
 }
 export async function softDelete(t: Record_, rid: string): Promise<void> {
   await recordOf(t, rid);
+  // An insurance card is held before its photo, in the order adding one takes them, so the two never wait on each other.
+  if (t === 'healthDocuments')
+    await db()
+      .selectFrom('healthInsurance')
+      .select('id')
+      .where((eb) => eb.or([eb('frontDocumentId', '=', rid), eb('backDocumentId', '=', rid)]))
+      .forUpdate()
+      .execute();
   // The policies leave out, without a word, a record the caller sees but may not change.
   const done = await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
   if (!done.numAffectedRows) throw notFound('record');
   // A health file goes from Documents with its record.
-  if (t === 'healthDocuments')
+  if (t === 'healthDocuments') {
     await db()
       .updateTable('documents')
       .set({ deletedAt: new Date() })
       .where('healthDocumentId', '=', rid)
       .where('deletedAt', 'is', null)
       .execute();
+    // An insurance card lets go of a photo that is gone.
+    for (const side of ['frontDocumentId', 'backDocumentId'] as const)
+      await db()
+        .updateTable('healthInsurance')
+        .set({ [side]: null })
+        .where(side, '=', rid)
+        .execute();
+  }
+}
+/** Whether a health file is the photo of an insurance card. Whoever sees one sees the other. */
+const isCardPhoto = async (did: string): Promise<boolean> =>
+  !!(await db()
+    .selectFrom('healthInsurance')
+    .select('id')
+    .where((eb) => eb.or([eb('frontDocumentId', '=', did), eb('backDocumentId', '=', did)]))
+    .executeTakeFirst());
+/** The photo shows the member number, so an agent never opens or changes it, whichever way it asks. */
+export async function refuseCardPhoto(ctx: Ctx, did: string): Promise<void> {
+  if (ctx.agent && (await isCardPhoto(did)))
+    throw forbidden('Agents can never open or change the photos of an insurance card.');
 }
 
 /** A provider's name beside a record, as far as the caller sees providers. */
@@ -591,6 +622,7 @@ export async function readHealthDocument(
   maxBytes = Infinity,
 ): Promise<{ name: string; mime: string; bytes: Buffer }> {
   requireAccess(ctx, 'health', 'some');
+  await refuseCardPhoto(ctx, documentId);
   const d = await db()
     .selectFrom('healthDocuments as h')
     .innerJoin('documents as f', 'f.healthDocumentId', 'h.id')
@@ -2073,14 +2105,29 @@ export const health = {
     input: z.strictObject({ ...person, ...page }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
-      return healthFiles()
-        .where('h.memberId', '=', memberId)
-        .orderBy(sql`h.dated_on desc nulls last`)
-        .orderBy('h.createdAt', 'desc')
-        .limit(i.limit)
-        .offset(i.offset)
-        .execute()
-        .then(withFileRecords);
+      return (
+        healthFiles()
+          .where('h.memberId', '=', memberId)
+          // An insurance card shows its own photos.
+          .where((eb) =>
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom('healthInsurance as c')
+                  .select('c.id')
+                  .where((w) =>
+                    w.or([w('c.frontDocumentId', '=', w.ref('h.id')), w('c.backDocumentId', '=', w.ref('h.id'))]),
+                  ),
+              ),
+            ),
+          )
+          .orderBy(sql`h.dated_on desc nulls last`)
+          .orderBy('h.createdAt', 'desc')
+          .limit(i.limit)
+          .offset(i.offset)
+          .execute()
+          .then(withFileRecords)
+      );
     },
   }),
   'health.list_file_records': action({
@@ -2137,6 +2184,9 @@ export const health = {
     consent: shares('healthDocuments'),
     run: async (ctx, { id: did, name: fileName, folderId, records, ...v }) => {
       const { memberId } = await recordOf('healthDocuments', did);
+      await refuseCardPhoto(ctx, did);
+      if ((v.visibility || v.documentType || records) && (await isCardPhoto(did)))
+        throw invalid('This is the photo of an insurance card. Who sees it, and what it is, follow the card.');
       const chosen = records && (await checkFileRecords(memberId, records));
       if (fileName || folderId) await refileHealthFile(did, { name: fileName, folderId });
       const set = given(v);
@@ -2165,7 +2215,10 @@ export const health = {
     mcp: 'open',
     input: byId,
     ownOnly: ownRecord('healthDocuments'),
-    run: (_ctx, i) => softDelete('healthDocuments', i.id),
+    run: async (ctx, i) => {
+      await refuseCardPhoto(ctx, i.id);
+      await softDelete('healthDocuments', i.id);
+    },
   }),
 };
 

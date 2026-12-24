@@ -579,6 +579,51 @@ export interface HealthDocuments {
   visibility: Generated<ItemVisibility>;
 }
 
+export interface HealthInsurance {
+  backDocumentId: string | null;
+  claimsAddress: string | null;
+  contactLines: Generated<string>;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deductibleFamilyInCents: Int8 | null;
+  deductibleFamilyOutCents: Int8 | null;
+  deductibleIndividualInCents: Int8 | null;
+  deductibleIndividualOutCents: Int8 | null;
+  deletedAt: Timestamp | null;
+  emergencyCents: Int8 | null;
+  frontDocumentId: string | null;
+  groupName: string | null;
+  groupNumber: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  insurer: string;
+  kind: Generated<string>;
+  memberId: string;
+  memberName: string | null;
+  memberNumberSealed: string | null;
+  memberPrefix: string | null;
+  memberSuffix: string | null;
+  mentalHealthCents: Int8 | null;
+  network: string | null;
+  notes: Generated<string>;
+  outOfPocketFamilyInCents: Int8 | null;
+  outOfPocketFamilyOutCents: Int8 | null;
+  outOfPocketIndividualInCents: Int8 | null;
+  outOfPocketIndividualOutCents: Int8 | null;
+  planCode: string | null;
+  planName: string | null;
+  preventiveCents: Int8 | null;
+  primaryCareCents: Int8 | null;
+  printedOn: string | null;
+  rxBin: string | null;
+  rxGroup: string | null;
+  rxPcn: string | null;
+  specialistCents: Int8 | null;
+  updatedAt: Generated<Timestamp>;
+  urgentCareCents: Int8 | null;
+  visibility: Generated<ItemVisibility>;
+}
+
 export interface HealthLoinc {
   code: string;
   component: string;
@@ -1346,6 +1391,7 @@ export interface DB {
   healthDeviceConnections: HealthDeviceConnections;
   healthDocumentLinks: HealthDocumentLinks;
   healthDocuments: HealthDocuments;
+  healthInsurance: HealthInsurance;
   healthLoinc: HealthLoinc;
   healthMedicationCourses: HealthMedicationCourses;
   healthMedicationIngredients: HealthMedicationIngredients;
