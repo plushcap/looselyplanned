@@ -2,6 +2,7 @@ import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { CARE_ROLES, PROVIDER_KINDS } from '@lp/shared';
 import { useRef, useState } from 'react';
 import { useAct, useAction, useMe } from './lib/api.ts';
+import { contactChoice, findContacts } from './lib/choices.ts';
 import { VISIBILITY, opts } from './lib/health.ts';
 import { FormDialog, type FieldSpec, type Values } from './ui.tsx';
 
@@ -116,9 +117,11 @@ export function ContactForm({
     [contact] = useState(live),
     { access, member } = useMe(),
     households = useAction('contacts.list_households', {}).data ?? [],
-    // Adding a doctor picks from whoever is there: shared contacts not among the person's doctors yet, archived ones too.
+    // Adding a doctor picks from whoever is there: shared contacts not among the person's doctors yet, archived ones
+    // too. Those in Health come first, then the medical ones.
     adding = !!care && !contact,
-    shared = useAction('contacts.list', { view: 'shared', limit: 200 }, adding).data?.contacts ?? [],
+    inHealth = useAction('contacts.list', { view: 'shared', doctors: true, limit: 200 }, adding).data?.contacts ?? [],
+    medical = useAction('contacts.list', { view: 'shared', tag: 'medical', limit: 200 }, adding).data?.contacts ?? [],
     team = useAction('health.list_care_team', { memberId: care?.memberId ?? '' }, adding).data ?? [],
     // What an earlier try already made, so sending the form again after a problem never makes a second one.
     made = useRef<string>(undefined);
@@ -136,12 +139,9 @@ export function ContactForm({
     canShare &&
     (access.health === 'all' || (access.health === 'own' && (!provider || provider.createdBy === member.id)));
   const taken = new Set(team.map((t) => t.contactId));
-  // Those in Health come first, then the medical ones.
-  const rank = (c: (typeof shared)[number]) => (c.providerKind ? 2 : c.tags.includes('medical') ? 1 : 0);
-  const known = shared
+  const likely = [...inHealth, ...medical.filter((c) => !c.providerKind)]
     .filter((c) => !taken.has(c.id))
-    .sort((a, b) => rank(b) - rank(a))
-    .map((c) => [c.id, [c.displayName, c.jobTitle ?? c.employer].filter(Boolean).join(' · ')] as const);
+    .map((c) => ({ ...contactChoice(c), group: 'Doctors and medical contacts' }));
 
   const typed = (v: Values) => canHealth && !!v['health.kind'];
   // A new doctor is a person, and a new clinic, lab or program an organization.
@@ -270,9 +270,15 @@ export function ContactForm({
           {
             name: 'contactId',
             label: 'Who',
-            type: 'select',
+            type: 'pick',
             required: !canContact,
-            options: [['', canContact ? 'Someone new' : 'Choose a contact'], ...known],
+            pick: {
+              none: canContact ? 'Someone new' : undefined,
+              options: likely,
+              find: findContacts({ view: 'shared' }, (c) =>
+                taken.has(c.id) ? null : { ...c, group: 'Shared contacts' },
+              ),
+            },
             help: 'Someone new is added to shared Contacts.',
           },
         ] satisfies FieldSpec[])

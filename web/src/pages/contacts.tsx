@@ -34,6 +34,7 @@ import { CARE_ROLES, VISIT_KINDS } from '@lp/shared';
 import { CareForm, ContactForm, TYPES } from '../contact-form.tsx';
 import { ItemFiles } from '../files.tsx';
 import { errorText, useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
+import { findContacts, findFiles, type Choice } from '../lib/choices.ts';
 import { dueIn, inDays, ordinal, plural, shortDate } from '../lib/format.ts';
 import {
   Avatar,
@@ -62,6 +63,7 @@ import {
   type Values,
 } from '../ui.tsx';
 import { useKept, useWide } from '../lib/layout.ts';
+import { Choose } from '../picker.tsx';
 import { CloseLink, LAYOUTS, LayoutSwitch, Panes, SortTable, type Column } from '../panes.tsx';
 import { ContactSide, ContactsOverview } from './contacts-overview.tsx';
 import { DATE_ICON, DATE_KIND_NAME, dateTitle } from '../dates.tsx';
@@ -408,12 +410,17 @@ function AddressForm({
     />
   );
 }
+/** Leaves this one out of what is found. */
+const except =
+  (id: string) =>
+  (c: Choice): Choice | null =>
+    c.id === id ? null : c;
 function JobForm({ contact, job, onClose }: { contact: Contact; job?: Job; onClose: () => void }) {
   const act = useAct(),
     go = useDo(),
-    orgs = useAction('contacts.list', { kind: 'organization', limit: 200 }).data?.contacts;
-  if (!orgs) return null;
-  if (!orgs.length && !job)
+    orgs = useAction('contacts.list', { kind: 'organization', limit: 1 }).data?.total;
+  if (orgs === undefined) return null;
+  if (!orgs && !job)
     return (
       <Modal title="Add a job" onClose={onClose} narrow>
         <p>First add the employer as a contact, as an organization. Then come back to add the job.</p>
@@ -428,9 +435,9 @@ function JobForm({ contact, job, onClose }: { contact: Contact; job?: Job; onClo
         {
           name: 'organizationId',
           label: 'Organization',
-          type: 'select',
+          type: 'pick',
           required: true,
-          options: orgs.filter((o) => o.id !== contact.id).map((o) => [o.id, o.displayName] as const),
+          pick: { find: findContacts({ kind: 'organization' }, except(contact.id)), current: job?.organizationName },
         },
         { name: 'jobTitle', label: 'Title', max: 120, half: true },
         { name: 'department', label: 'Department', max: 120, half: true },
@@ -448,7 +455,7 @@ function JobForm({ contact, job, onClose }: { contact: Contact; job?: Job; onClo
         { name: 'sourceUrl', label: 'Where this came from', max: 2000, placeholder: 'https://' },
         { name: 'description', label: 'What they do', type: 'textarea' },
       ]}
-      initial={job ?? { isCurrent: true, organizationId: orgs[0]?.id }}
+      initial={job ?? { isCurrent: true }}
       intro={
         job && (
           <Remove
@@ -519,8 +526,7 @@ function NoteForm({ contact, note, onClose }: { contact: Contact; note?: Note; o
 function DocumentForm({ contact, doc, onClose }: { contact: Contact; doc?: Doc; onClose: () => void }) {
   const act = useAct(),
     go = useDo(),
-    me = useMe(),
-    files = useAction('documents.search', { search: '', limit: 200 }, me.access.documents !== 'none').data?.files ?? [];
+    me = useMe();
   return (
     <FormDialog
       title={doc ? 'Edit document' : `Attach a document to ${contact.displayName}`}
@@ -532,8 +538,12 @@ function DocumentForm({ contact, doc, onClose }: { contact: Contact; doc?: Doc; 
         {
           name: 'documentId',
           label: 'File from Documents',
-          type: 'select',
-          options: [['', 'None'], ...files.map((f) => [f.id, f.name] as const)],
+          type: 'pick',
+          pick: {
+            find: me.access.documents === 'none' ? undefined : findFiles,
+            none: 'None',
+            current: doc?.documentName,
+          },
           help: 'Upload it under Files below, then choose it here.',
         },
         { name: 'sourceUrl', label: 'Or where it is online', max: 2000, placeholder: 'https://' },
@@ -570,9 +580,8 @@ function RelationshipForm({
 }) {
   const act = useAct(),
     go = useDo(),
-    types = useAction('contacts.list_relationship_types', {}).data,
-    others = useAction('contacts.list', { limit: 200 }).data?.contacts;
-  if (!types || !others) return null;
+    types = useAction('contacts.list_relationship_types', {}).data;
+  if (!types) return null;
   return (
     <FormDialog
       title={relationship ? 'Edit relationship' : `How ${contact.displayName} is related`}
@@ -592,10 +601,10 @@ function RelationshipForm({
               {
                 name: 'toContactId',
                 label: 'Of',
-                type: 'select',
+                type: 'pick',
                 half: true,
                 required: true,
-                options: others.filter((o) => o.id !== contact.id).map((o) => [o.id, o.displayName] as const),
+                pick: { find: findContacts({}, except(contact.id)) },
               },
             ] satisfies FieldSpec[])),
         { name: 'startedOn', label: 'Since', type: 'date', half: true },
@@ -682,9 +691,7 @@ function HouseholdForm({ contact, onClose }: { contact: Contact; onClose: () => 
   );
 }
 function MergeForm({ contact, onClose }: { contact: Contact; onClose: () => void }) {
-  const act = useAct(),
-    others = useAction('contacts.list', { kind: contact.kind as 'person' | 'organization', limit: 200 }).data?.contacts;
-  if (!others) return null;
+  const act = useAct();
   return (
     <FormDialog
       title={`Merge a duplicate into ${contact.displayName}`}
@@ -695,9 +702,9 @@ function MergeForm({ contact, onClose }: { contact: Contact; onClose: () => void
         {
           name: 'mergeId',
           label: 'The duplicate',
-          type: 'select',
+          type: 'pick',
           required: true,
-          options: others.filter((o) => o.id !== contact.id).map((o) => [o.id, o.displayName] as const),
+          pick: { find: findContacts({ kind: contact.kind as 'person' | 'organization' }, except(contact.id)) },
         },
       ]}
       initial={{}}
@@ -1767,14 +1774,13 @@ export default function Contacts() {
     </select>
   );
   const tags = (data?.tags.length ?? 0) > 0 && (
-    <select className="input slim" aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value)}>
-      <option value="">Any tag</option>
-      {data!.tags.map((t) => (
-        <option key={t.key} value={t.key}>
-          {t.label}
-        </option>
-      ))}
-    </select>
+    <Choose
+      className="slim"
+      label="Tag"
+      value={tag}
+      onChange={setTag}
+      options={[['', 'Any tag'], ...data!.tags.map((t) => [t.key, t.label] as const)]}
+    />
   );
   const checks = (
     <>

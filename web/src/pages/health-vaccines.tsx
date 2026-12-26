@@ -3,6 +3,7 @@ import { Pencil, Plus, Printer, Syringe, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useAct, useAction, useMe } from '../lib/api.ts';
+import { findContacts } from '../lib/choices.ts';
 import { fullDate } from '../lib/format.ts';
 import { Badge, Confirm, Empty, FormDialog, Loading, Problem, SectionHead, Tile } from '../ui.tsx';
 import { VISIBILITY, f, half, notVaccine } from './health.tsx';
@@ -105,12 +106,10 @@ export function VaccineForm({
   const act = useAct(),
     me = useMe(),
     known = useAction('health.list_medications', { memberId }).data?.medications ?? [],
-    providers = useAction('health.list_providers', {}).data ?? [],
-    contacts = useAction('contacts.list', { view: 'shared', limit: 200 }).data?.contacts ?? [];
-  const places = [
-    ...providers.filter((p) => p.kind !== 'self' && p.kind !== 'device').map((p) => p.name),
-    ...contacts.filter((c) => c.kind === 'organization').map((c) => c.displayName),
-  ];
+    providers = useAction('health.list_providers', {}).data ?? [];
+  // Both are kept by name, so what is chosen is the name.
+  const byName = (names: string[]) =>
+    [...new Set(names)].toSorted((a, b) => a.localeCompare(b)).map((name) => ({ id: name, name }));
   return (
     <FormDialog
       title={edit ? `Edit ${edit.vaccine}` : 'Add a vaccine'}
@@ -119,16 +118,24 @@ export function VaccineForm({
       initial={edit ?? { givenOn: visit?.on ?? me.today, organization: visit?.place, visibility: visit?.visibility }}
       fields={[
         f('vaccine', 'What', {
+          type: 'pick',
           required: true,
-          placeholder: 'Influenza',
-          suggestions: known.filter((m) => !notVaccine(m)).map((m) => m.name),
+          pick: { free: true, options: byName(known.filter((m) => !notVaccine(m)).map((m) => m.name)) },
         }),
         f('organization', 'Where', {
           // One recorded before without a place can still be changed.
+          type: 'pick',
           required: !edit || !!edit.organization,
-          placeholder: 'Pharmacy, clinic or practice',
-          help: 'A new place is added to shared Contacts.',
-          suggestions: [...new Set(places)].toSorted((a, b) => a.localeCompare(b)),
+          help: 'A pharmacy, clinic or practice. A new place is added to shared Contacts.',
+          pick: {
+            free: true,
+            none: edit && !edit.organization ? 'Not known' : undefined,
+            options: byName(providers.filter((p) => p.kind !== 'self' && p.kind !== 'device').map((p) => p.name)),
+            find:
+              me.access.shared_contacts === 'none'
+                ? undefined
+                : findContacts({ view: 'shared', kind: 'organization' }, (c) => ({ ...c, id: c.name })),
+          },
         }),
         half('givenOn', 'Date', { type: 'date', required: true }),
         half('visibility', 'Who sees it', {

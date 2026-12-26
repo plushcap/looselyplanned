@@ -9,6 +9,7 @@ import {
   MEDICATION_KINDS,
   NOTE_STATUSES,
   NOTE_TYPES,
+  PROVIDER_KINDS,
   RX_TYPES,
   SOURCE_TYPES,
   VISIT_KINDS,
@@ -38,6 +39,7 @@ import { Vaccines } from './health-vaccines.tsx';
 import { Insurance } from './insurance.tsx';
 import { CareTeam, Doctors, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { type Choice } from '../lib/choices.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
 import { VISIBILITY, label, opts } from '../lib/health.ts';
 import {
@@ -485,10 +487,13 @@ export const StatusBadge = ({ status }: { status: ResultStatus }) => (
   <Badge tint={STATUS[status].tint}>{STATUS[status].name}</Badge>
 );
 
-export function useProviders(): [string, string][] {
+export function useProviders(): Choice[] {
   const p = useAction('health.list_providers', {}).data ?? [];
-  return [['', 'None'], ...p.map((x) => [x.id, x.name] as [string, string])];
+  return p.map((x) => ({ id: x.id, name: x.name, meta: label(PROVIDER_KINDS, x.kind) }));
 }
+/** What a prescription can be for. Vaccines are on their own page. */
+export const medicationChoices = (all: { id: string; name: string; kind: string }[]): Choice[] =>
+  all.filter(notVaccine).map((m) => ({ id: m.id, name: m.name, meta: label(MEDICATION_KINDS, m.kind) }));
 export function testFields(): FieldSpec[] {
   return [
     half('collectedOn', 'Collected', { type: 'date', required: true }),
@@ -912,8 +917,16 @@ function ResultForm({
       initial={edit ?? {}}
       fields={[
         f('biomarkerId', 'Marker', {
-          type: 'select',
-          options: markers.map((m) => [m.id, m.name] as [string, string]),
+          type: 'pick',
+          pick: {
+            options: markers.map((m) => ({
+              id: m.id,
+              name: m.name,
+              meta: m.shortCode ?? undefined,
+              group: label(BIOMARKER_CATEGORIES, m.category),
+            })),
+            current: edit?.biomarkerName,
+          },
           required: true,
         }),
         decimal('value', 'Value'),
@@ -1046,9 +1059,9 @@ function Medications({ memberId, can }: { memberId: string; can: boolean }) {
           initial={{ startedOn: data.today }}
           fields={[
             f('medicationId', 'What', {
-              type: 'select',
+              type: 'pick',
               required: true,
-              options: data.medications.filter(notVaccine).map((m) => [m.id, m.name] as [string, string]),
+              pick: { options: medicationChoices(data.medications) },
             }),
             half('startedOn', 'Started', { type: 'date', required: true }),
             decimal('dailyDose', 'Amount a day'),
@@ -1198,7 +1211,7 @@ function Eyes({ memberId, can }: { memberId: string; can: boolean }) {
             decimal('axis', 'Axis'),
             decimal('addPower', 'Add'),
             decimal('pdDistance', 'Pupil distance (mm)'),
-            half('providerId', 'Practice', { type: 'select', options: providers }),
+            half('providerId', 'Practice', { type: 'pick', pick: { options: providers, none: 'None' } }),
             f('prescriberName', 'Prescriber'),
           ]}
           onSubmit={(v) => {

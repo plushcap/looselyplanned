@@ -5,6 +5,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Long lists are searched instead of scrolled. Choosing a contact, a file, a doctor, a marker or a medication opens a
+  search with what it finds under it, by name, phone number, email or employer, and reaches every one: before, only the
+  first 200 contacts or files were offered. Any other list with more than a dozen choices, such as time zones or many
+  categories, does the same. Linking something lists what there is before anything is typed.
 - A new layout for computers, which uses the whole width of the screen. The menu is a dark strip of icons on the left,
   and the top bar keeps search, notifications and your account. Tasks, Purchases, Contacts, Projects and Trips keep
   their list on the left, with what is open beside it and what goes with it on the right. With nothing open, Tasks,

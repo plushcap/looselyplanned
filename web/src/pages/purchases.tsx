@@ -17,9 +17,11 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
 import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
+import { findContacts } from '../lib/choices.ts';
 import { fullDate, money, plural } from '../lib/format.ts';
 import { useKept, useWide } from '../lib/layout.ts';
 import { CloseLink, LAYOUTS, LayoutSwitch, Panes, SortTable, type Column } from '../panes.tsx';
+import { Choose } from '../picker.tsx';
 import {
   Back,
   Badge,
@@ -112,8 +114,7 @@ function PurchaseForm({
 type Warranty = ActionOutput<'purchases.get'>['warranties'][number];
 function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warranty; onClose: () => void }) {
   const act = useAct(),
-    go = useDo(),
-    contacts = useAction('contacts.list', { limit: 200 }).data?.contacts ?? [];
+    go = useDo();
   return (
     <FormDialog
       title={w ? 'Edit warranty' : 'Add a warranty'}
@@ -148,8 +149,8 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
         {
           name: 'claimContactId',
           label: 'Who to call for a claim',
-          type: 'select',
-          options: [['', 'Nobody yet'], ...contacts.map((c) => [c.id, c.displayName] as const)],
+          type: 'pick',
+          pick: { find: findContacts(), none: 'Nobody yet', current: w?.claimContactName },
         },
       ]}
       onSubmit={({ coveredUntil, ...v }) => {
@@ -553,19 +554,13 @@ export default function Purchases() {
     </PageHead>
   );
   const inCategory = (
-    <select
-      className="input slim"
-      aria-label="Category"
+    <Choose
+      className="slim"
+      label="Category"
       value={category}
-      onChange={(e) => setParams(e.target.value ? { category: e.target.value } : {}, { replace: true })}
-    >
-      <option value="">All categories</option>
-      {(data?.categories ?? []).map((c) => (
-        <option key={c.id ?? 'none'} value={c.id ?? 'none'}>
-          {c.name}
-        </option>
-      ))}
-    </select>
+      onChange={(v) => setParams(v ? { category: v } : {}, { replace: true })}
+      options={[['', 'All categories'], ...(data?.categories ?? []).map((c) => [c.id ?? 'none', c.name] as const)]}
+    />
   );
   const inStatus = (
     <select

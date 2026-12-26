@@ -6,6 +6,7 @@ import { Link, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
 import { errorText, send, useAct, useAction, useMe } from '../lib/api.ts';
 import { fullDate, plural } from '../lib/format.ts';
+import { Choose } from '../picker.tsx';
 import { Confirm, Empty, Loading, Problem, SectionHead, Segmented, Tile, toast } from '../ui.tsx';
 import { VISIBILITY } from './health.tsx';
 
@@ -134,16 +135,16 @@ function Trend({
   return (
     <section className="card pad stack">
       <div className="row between wrap">
-        <label className="row wrap">
+        <div className="row wrap">
           <span className="title">Marker</span>
-          <select className="input" value={m.key ?? m.id} onChange={(e) => setChosen(e.target.value)}>
-            {ordered.map((x) => (
-              <option key={x.id} value={x.key ?? x.id}>
-                {x.name}
-              </option>
-            ))}
-          </select>
-        </label>
+          <Choose
+            className="slim"
+            label="Marker"
+            value={m.key ?? m.id}
+            onChange={setChosen}
+            options={ordered.map((x) => [x.key ?? x.id, x.name] as const)}
+          />
+        </div>
         <Segmented label="How far back" value={range} options={RANGES} onChange={setRange} />
       </div>
       <ChartFigure

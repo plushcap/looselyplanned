@@ -1,5 +1,5 @@
 import { addDays } from '@lp/shared';
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 /** Run an action as the signed-in person, the way the app does. */
 export async function act(page: Page, name: string, input: unknown = {}): Promise<any> {
@@ -17,6 +17,14 @@ export async function act(page: Page, name: string, input: unknown = {}): Promis
     },
     [name, input] as const,
   );
+}
+/** Choose in a picker: open the search, type, and take what it finds (or, for `own`, what was typed). */
+export async function pick(page: Page, label: string, typed: string, own = false): Promise<void> {
+  await page.getByRole('button', { name: `${label}: ` }).click();
+  const window = page.getByRole('dialog', { name: label, exact: true });
+  await window.getByRole('combobox').fill(typed);
+  await window.getByRole('option', { name: own ? `Use “${typed}”` : typed }).click();
+  await expect(window).toBeHidden();
 }
 /** A household to look at: one of everything, dated around today. */
 export async function seed(page: Page, today: string) {

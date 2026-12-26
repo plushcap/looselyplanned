@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { expect, test, type Page } from '@playwright/test';
-import { act } from './seed.ts';
+import { act, pick } from './seed.ts';
 const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))(
   'otpauth',
 ) as typeof import('otpauth');
@@ -74,7 +74,7 @@ test('a file shows on another item too, and stops when unlinked there', async ({
   await page.getByRole('button', { name: 'Edit tile-receipt.txt' }).click();
   await page.getByRole('button', { name: 'Show on another item' }).click();
   await page.getByRole('dialog', { name: 'Link to' }).getByLabel('Search by name').fill('Grandparents');
-  await page.getByRole('button', { name: /Grandparents in spring/ }).click();
+  await page.getByRole('option', { name: /Grandparents in spring/ }).click();
   await expect(page.getByLabel('tile-receipt.txt also shows on').getByText('Grandparents in spring')).toBeVisible();
   await page.goto('/trips');
   await page.getByRole('link', { name: 'Grandparents in spring' }).click();
@@ -437,7 +437,7 @@ test('a doctor comes from Contacts, is archived and brought back, and shows on t
   const main = page.getByRole('main');
   await main.getByRole('button', { name: 'Add a doctor' }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Who', { exact: true }).selectOption({ label: 'Priya Nair' });
+  await pick(page, 'Who', 'Priya Nair');
   await dialog.getByLabel('Role').selectOption({ label: 'Eye care' });
   await dialog.getByRole('button', { name: 'Add doctor' }).click();
   await expect(dialog).toBeHidden();
@@ -452,7 +452,7 @@ test('a doctor comes from Contacts, is archived and brought back, and shows on t
   // A visit with them is picked from the person's doctors, and the contact shows whom they look after.
   await page.goto('/wellness/visits');
   await main.getByRole('button', { name: 'Plan a visit' }).click();
-  await dialog.getByLabel('With').selectOption({ label: 'Priya Nair (eye care)' });
+  await pick(page, 'With', 'Priya Nair (eye care)');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByRole('link', { name: 'Priya Nair’s contact' })).toBeVisible();
   await page.getByRole('link', { name: 'Priya Nair’s contact' }).click();
@@ -467,7 +467,7 @@ test('a new doctor is a shared contact, with its links, changed from both pages 
     dialog = page.getByRole('dialog'),
     row = main.locator('.list > div', { hasText: 'Bloom' });
   await main.getByRole('button', { name: 'Add a doctor' }).click();
-  await expect(dialog.getByLabel('Who', { exact: true })).toHaveValue('');
+  await expect(dialog.getByRole('button', { name: 'Who: Someone new' })).toBeVisible();
   await expect(dialog.getByLabel('Type')).toHaveValue('physician');
   await dialog.getByLabel('First name').fill('Tess');
   await dialog.getByLabel('Last name').fill('Bloom');
@@ -540,9 +540,11 @@ test('a vaccine is recorded with what, where and when, then corrected and delete
     dialog = page.getByRole('dialog'),
     row = main.locator('.list > div', { hasText: 'Hepatitis A' });
   await main.getByRole('button', { name: 'Add vaccine' }).click();
-  await dialog.getByLabel('What').fill('Hepatitis A');
-  await dialog.getByLabel('Where').fill('Travel Clinic');
   await dialog.getByLabel('Date').fill('2026-03-14');
+  await dialog.getByRole('button', { name: 'Add vaccine' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('What: choose one first');
+  await pick(page, 'What', 'Hepatitis A', true);
+  await pick(page, 'Where', 'Travel Clinic', true);
   await dialog.getByRole('button', { name: 'Add vaccine' }).click();
   await expect(dialog).toBeHidden();
   await expect(row).toContainText('Mar 14, 2026');
@@ -601,7 +603,7 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
   await page.getByRole('link', { name: 'Edit categories' }).click();
   await page.getByRole('button', { name: 'Add category' }).click();
   await page.getByLabel('Name').fill('Cabins');
-  await page.getByLabel('Icon').selectOption('House');
+  await pick(page, 'Icon', 'House');
   await page.getByLabel('What goes in it').selectOption('property');
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByRole('button', { name: 'Move Cabins up' }).click();
