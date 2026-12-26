@@ -430,6 +430,19 @@ test('a contact’s photo is cropped to the square chosen, by keyboard', async (
   expect(channels[0]!.mean).toBeGreaterThan(200);
   expect(channels[2]!.mean).toBeLessThan(50);
 });
+test('linking offers only what can be linked there', async ({ page }) => {
+  const window = page.getByRole('dialog', { name: 'Link to' }),
+    headings = () => window.getByRole('group').evaluateAll((g) => g.map((x) => x.getAttribute('aria-label')));
+  // The trips page has loaded every trip, and a trip isn't linked to another.
+  await page.goto('/trips');
+  await page.getByRole('link', { name: 'Grandparents in spring' }).click();
+  await page.getByRole('button', { name: 'Link a contact' }).click();
+  await expect.poll(headings).toEqual(['Contacts']);
+  await page.goto('/projects');
+  await page.getByRole('link', { name: 'Finish the basement' }).click();
+  await page.getByRole('main').getByRole('button', { name: 'Link something' }).click();
+  await expect.poll(headings).toEqual(['Trips', 'Purchases', 'Contacts']);
+});
 test('a doctor comes from Contacts, is archived and brought back, and shows on their contact', async ({ page }) => {
   await page.goto('/wellness/doctors');
   await act(page, 'contacts.create', { firstName: 'Priya', lastName: 'Nair', tags: ['medical'] });

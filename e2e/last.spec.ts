@@ -87,8 +87,13 @@ test('a contact is chosen by searching, however many there are', async ({ page }
   await form.getByRole('button', { name: 'Add warranty' }).click();
   await expect(form).toBeHidden();
   await expect(page.getByText('Claims: Repair shop 221')).toBeVisible();
-  // It is named when the form opens again, and can be cleared.
+  // It is named when the form opens again. It isn't on the first page of results, so Enter there changes nothing.
   await page.getByRole('button', { name: 'Edit Parts' }).click();
+  await page.getByRole('button', { name: 'Who to call for a claim: Repair shop 221' }).click();
+  await search.press('Enter');
+  await expect.poll(() => found.count()).toBeGreaterThan(40);
+  await search.press('Enter');
+  await search.press('Escape');
   await page.getByRole('button', { name: 'Who to call for a claim: Repair shop 221' }).click();
   await window.getByRole('option', { name: 'Nobody yet' }).click();
   await expect(page.getByRole('button', { name: 'Who to call for a claim: Nobody yet' })).toBeVisible();

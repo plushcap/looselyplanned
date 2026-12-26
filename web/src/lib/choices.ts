@@ -25,7 +25,7 @@ export const LONG = 13;
 export const toChoices = (options: readonly (readonly [string, string])[]): Choice[] =>
   options.map(([id, name]) => ({ id, name }));
 
-// Accents don't matter: "jose" finds José.
+// Accents don't matter among the choices already here. The server's searches do mind them.
 const plain = (s: string): string =>
   s
     .normalize('NFD')

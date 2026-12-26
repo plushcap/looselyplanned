@@ -114,7 +114,8 @@ function PurchaseForm({
 type Warranty = ActionOutput<'purchases.get'>['warranties'][number];
 function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warranty; onClose: () => void }) {
   const act = useAct(),
-    go = useDo();
+    go = useDo(),
+    { access } = useMe();
   return (
     <FormDialog
       title={w ? 'Edit warranty' : 'Add a warranty'}
@@ -150,7 +151,11 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
           name: 'claimContactId',
           label: 'Who to call for a claim',
           type: 'pick',
-          pick: { find: findContacts(), none: 'Nobody yet', current: w?.claimContactName },
+          pick: {
+            find: access.shared_contacts === 'none' && access.private_contacts === 'none' ? undefined : findContacts(),
+            none: 'Nobody yet',
+            current: w?.claimContactName,
+          },
         },
       ]}
       onSubmit={({ coveredUntil, ...v }) => {

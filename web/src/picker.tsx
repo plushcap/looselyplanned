@@ -74,7 +74,8 @@ export function FindWindow({
   const listed = rows.flatMap(([, g]) => g),
     own = free && text && !listed.some((c) => same(c.name, text)) ? { id: FREE, name: text } : null,
     all = own ? [own, ...listed] : listed,
-    active = all.find((c) => c.id === on) ?? listed.find((c) => c.id !== '') ?? all[0];
+    // Before anything is typed, only what is chosen now or was moved to: Enter then never changes a field by itself.
+    active = all.find((c) => c.id === on) ?? (text ? (listed.find((c) => c.id !== '') ?? all[0]) : undefined);
   // The dialog puts the focus on its first button as it opens. This runs after that.
   useEffect(() => input.current?.focus(), []);
   const activeId = active?.id;
@@ -85,7 +86,8 @@ export function FindWindow({
     if (e.key === 'Enter') {
       // Never the form this is in.
       e.preventDefault();
-      if (active && !e.nativeEvent.isComposing) onPick(active);
+      // A key still held from opening this isn't a choice.
+      if (active && !e.repeat && !e.nativeEvent.isComposing) onPick(active);
       return;
     }
     const step = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 }[e.key];

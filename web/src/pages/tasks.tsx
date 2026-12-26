@@ -62,13 +62,14 @@ export function LinkPicker({
     people = usePeople();
   const options = [
     ...(types.includes('person') ? people : []).map((p) => ({ id: `person:${p.id}`, name: p.name, group: 'Family' })),
-    ...(projects.pages?.flat() ?? []).map((p) => ({
+    // A query that is off still answers with what another page loaded.
+    ...(can('project', access.projects !== 'none') ? (projects.pages?.flat() ?? []) : []).map((p) => ({
       id: `project:${p.id}`,
       name: p.name,
       meta: p.categoryName ?? undefined,
       group: 'Projects',
     })),
-    ...trips.map((t) => ({
+    ...(can('trip', access.trips !== 'none') ? trips : []).map((t) => ({
       id: `trip:${t.id}`,
       name: t.name,
       meta: [t.destination, t.startDate && fullDate(t.startDate)].filter(Boolean).join(' · '),

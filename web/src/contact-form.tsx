@@ -120,8 +120,9 @@ export function ContactForm({
     // Adding a doctor picks from whoever is there: shared contacts not among the person's doctors yet, archived ones
     // too. Those in Health come first, then the medical ones.
     adding = !!care && !contact,
-    inHealth = useAction('contacts.list', { view: 'shared', doctors: true, limit: 200 }, adding).data?.contacts ?? [],
-    medical = useAction('contacts.list', { view: 'shared', tag: 'medical', limit: 200 }, adding).data?.contacts ?? [],
+    listing = adding && access.shared_contacts !== 'none',
+    inHealth = useAction('contacts.list', { view: 'shared', doctors: true, limit: 200 }, listing).data?.contacts ?? [],
+    medical = useAction('contacts.list', { view: 'shared', tag: 'medical', limit: 200 }, listing).data?.contacts ?? [],
     team = useAction('health.list_care_team', { memberId: care?.memberId ?? '' }, adding).data ?? [],
     // What an earlier try already made, so sending the form again after a problem never makes a second one.
     made = useRef<string>(undefined);
@@ -275,9 +276,12 @@ export function ContactForm({
             pick: {
               none: canContact ? 'Someone new' : undefined,
               options: likely,
-              find: findContacts({ view: 'shared' }, (c) =>
-                taken.has(c.id) ? null : { ...c, group: 'Shared contacts' },
-              ),
+              find:
+                access.shared_contacts === 'none'
+                  ? undefined
+                  : findContacts({ view: 'shared' }, (c) =>
+                      taken.has(c.id) ? null : { ...c, group: 'Shared contacts' },
+                    ),
             },
             help: 'Someone new is added to shared Contacts.',
           },
