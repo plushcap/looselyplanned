@@ -36,6 +36,7 @@ import {
 } from 'react';
 import { Link } from 'react-router';
 import { call, errorText, useDo, useMe } from './lib/api.ts';
+import { Choose, Picker, type PickFrom } from './picker.tsx';
 import { dueText, fromCents, initials, shortDate, toCents } from './lib/format.ts';
 
 // ── Notices ──────────────────────────────────────────────────────────────────────────
@@ -463,11 +464,14 @@ export function Modal({
   title,
   onClose,
   narrow,
+  finder,
   children,
 }: {
   title: string;
   onClose: () => void;
   narrow?: boolean;
+  /** A search and what it finds: the whole of a phone's screen, so its keyboard doesn't cover them. */
+  finder?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null),
@@ -481,7 +485,7 @@ export function Modal({
   return (
     <dialog
       ref={ref}
-      className={narrow ? 'narrow' : ''}
+      className={`${narrow ? 'narrow' : ''} ${finder ? 'finder' : ''}`}
       aria-labelledby={id}
       onCancel={(e) => {
         if (e.target === ref.current) {
@@ -519,6 +523,7 @@ export interface FieldSpec {
     | 'money'
     | 'number'
     | 'select'
+    | 'pick'
     | 'people'
     | 'check'
     | 'password'
@@ -527,9 +532,13 @@ export interface FieldSpec {
     | 'lines'
     | 'file'
     | 'code';
+  /** A select's choices. A long list of them is searched instead. */
   options?: readonly (readonly [string, string])[];
-  /** What the browser offers while typing in a text field. Anything else can be typed too. */
-  suggestions?: readonly string[];
+  /**
+   * What a `pick` searches: whatever the household has many of, such as contacts. Unlike a select, nothing is chosen
+   * until someone chooses it.
+   */
+  pick?: PickFrom;
   accept?: string;
   /** Show it only when the form's current values say so. */
   when?: (v: Values) => boolean;
@@ -589,13 +598,26 @@ function FieldInput({ f, value, set }: { f: FieldSpec; value: unknown; set: (v: 
       {f.type === 'textarea' || f.type === 'lines' ? (
         <textarea {...common} rows={f.type === 'lines' ? 2 : 3} maxLength={f.max} />
       ) : f.type === 'select' ? (
-        <select {...common}>
-          {f.options!.map(([v, text]) => (
-            <option key={v} value={v}>
-              {text}
-            </option>
-          ))}
-        </select>
+        <Choose
+          id={id}
+          label={f.label}
+          describedBy={help}
+          required={f.required}
+          options={f.options!}
+          value={common.value}
+          onChange={set}
+        />
+      ) : f.type === 'pick' ? (
+        <Picker
+          {...f.pick}
+          id={id}
+          label={f.label}
+          describedBy={help}
+          required={f.required}
+          max={f.max}
+          value={common.value}
+          onChange={set}
+        />
       ) : f.type === 'file' ? (
         <input
           id={id}
@@ -609,7 +631,6 @@ function FieldInput({ f, value, set }: { f: FieldSpec; value: unknown; set: (v: 
       ) : (
         <input
           {...common}
-          list={f.suggestions && `${id}-l`}
           type={type}
           inputMode={f.type === 'money' ? 'decimal' : f.type === 'code' ? 'numeric' : undefined}
           autoComplete={f.autoComplete ?? (f.type === 'code' ? 'one-time-code' : 'off')}
@@ -617,13 +638,6 @@ function FieldInput({ f, value, set }: { f: FieldSpec; value: unknown; set: (v: 
           maxLength={type === 'number' ? undefined : f.max}
           min={type === 'number' ? 0 : undefined}
         />
-      )}
-      {f.suggestions && (
-        <datalist id={`${id}-l`}>
-          {f.suggestions.map((v) => (
-            <option key={v}>{v}</option>
-          ))}
-        </datalist>
       )}
       {f.help && (
         <p className="help" id={help}>
@@ -652,7 +666,7 @@ function fromForm(f: FieldSpec, v: unknown): unknown {
       .split(/[\n,]/)
       .map((x) => x.trim())
       .filter(Boolean);
-  if (f.type === 'select') return v === '' ? null : v;
+  if (f.type === 'select' || f.type === 'pick') return v === '' ? null : v;
   return v;
 }
 export function Form({
@@ -681,6 +695,12 @@ export function Form({
       onSubmit={(e) => {
         e.preventDefault();
         setError(null);
+        // The browser checks every other field.
+        const empty = shown.find((f) => f.type === 'pick' && f.required && !raw[f.name]);
+        if (empty) {
+          setError(new Error(`${empty.label}: choose one first.`));
+          return;
+        }
         setBusy(true);
         void (async () => {
           await onSubmit(Object.fromEntries(shown.map((f) => [f.name, fromForm(f, raw[f.name])])));

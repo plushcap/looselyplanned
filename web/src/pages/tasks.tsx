@@ -4,10 +4,12 @@ import { ArrowDown, ArrowUp, Check, Link2, Plus, Repeat, SquareCheck, Trash2, X 
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useAct, useAction, useActionPages, useDo, useMe, type OwnerRef } from '../lib/api.ts';
+import { findContacts, findEach, findPurchases } from '../lib/choices.ts';
 import { byDue } from '../lib/days.ts';
-import { dueText, moment, shortDate } from '../lib/format.ts';
+import { dueText, fullDate, moment, shortDate } from '../lib/format.ts';
 import { useKept, useWide } from '../lib/layout.ts';
 import { CloseLink, LAYOUTS, LayoutSwitch, Panes, SortTable, type Column } from '../panes.tsx';
+import { Choose, FindWindow } from '../picker.tsx';
 import {
   Avatar,
   Back,
@@ -19,7 +21,6 @@ import {
   FormDialog,
   ItemRow,
   Loading,
-  Modal,
   PRIORITY,
   PageHead,
   Problem,
@@ -50,53 +51,48 @@ export function LinkPicker({
   onPick: (l: { type: LinkType; id: string }) => Promise<unknown>;
   onClose: () => void;
 }) {
-  const [q, setQ] = useState(''),
-    settled = useSettled(q.trim()),
-    people = usePeople(),
-    { data, error } = useAction('search.all', { search: settled || '-' }, settled.length > 0);
-  const found = [
-    ...(types.includes('person')
-      ? people
-          .filter((p) => p.name.toLowerCase().includes(settled.toLowerCase()))
-          .map((p) => ({ type: 'person' as const, id: p.id, title: p.name }))
-      : []),
-    ...(settled ? (data ?? []) : []).filter((r): r is typeof r & { type: LinkType } =>
-      types.includes(r.type as LinkType),
-    ),
+  const { access } = useMe(),
+    // What the person can't open isn't offered.
+    can = (t: LinkType, area: boolean) => types.includes(t) && area,
+    projects = useActionPages('projects.list', { status: 'all' }, (p) => p.length, {
+      enabled: can('project', access.projects !== 'none'),
+      all: true,
+    }),
+    trips = useAction('trips.list', {}, can('trip', access.trips !== 'none')).data ?? [],
+    people = usePeople();
+  const options = [
+    ...(types.includes('person') ? people : []).map((p) => ({ id: `person:${p.id}`, name: p.name, group: 'Family' })),
+    // A query that is off still answers with what another page loaded.
+    ...(can('project', access.projects !== 'none') ? (projects.pages?.flat() ?? []) : []).map((p) => ({
+      id: `project:${p.id}`,
+      name: p.name,
+      meta: p.categoryName ?? undefined,
+      group: 'Projects',
+    })),
+    ...(can('trip', access.trips !== 'none') ? trips : []).map((t) => ({
+      id: `trip:${t.id}`,
+      name: t.name,
+      meta: [t.destination, t.startDate && fullDate(t.startDate)].filter(Boolean).join(' · '),
+      group: 'Trips',
+    })),
   ];
+  const find = findEach({
+    ...(can('purchase', access.purchases !== 'none') && { purchase: ['Purchases', findPurchases] as const }),
+    ...(can('contact', access.shared_contacts !== 'none' || access.private_contacts !== 'none') && {
+      contact: ['Contacts', findContacts()] as const,
+    }),
+  });
   return (
-    <Modal title="Link to" narrow onClose={onClose}>
-      <SearchBox label="Search by name" value={q} onChange={setQ} />
-      {error && <Problem error={error} />}
-      {found.length ? (
-        <div className="list card">
-          {found.map((r) => (
-            <button
-              type="button"
-              className="item"
-              style={{ width: '100%', textAlign: 'left' }}
-              key={r.type + r.id}
-              onClick={() => void onPick({ type: r.type, id: r.id }).then(onClose)}
-            >
-              <span className="grow">
-                <span className="title">{r.title}</span>
-                <span className="meta">{TYPE_NAME[r.type]}</span>
-              </span>
-              <Plus aria-hidden />
-            </button>
-          ))}
-        </div>
-      ) : (
-        <p className="muted">
-          {settled
-            ? 'Nothing by that name.'
-            : `Type the name of a ${types
-                .filter((t) => t !== 'person')
-                .join(', ')
-                .replace(/, (\w+)$/, ' or $1')}.`}
-        </p>
-      )}
-    </Modal>
+    <FindWindow
+      title="Link to"
+      options={options}
+      find={find}
+      onClose={onClose}
+      onPick={(c) => {
+        const [type, id] = c.id.split(':') as [LinkType, string];
+        void onPick({ type, id }).then(onClose);
+      }}
+    />
   );
 }
 export function AddTask({ onClose, link }: { onClose: () => void; link?: OwnerRef }) {
@@ -422,18 +418,14 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
               <label htmlFor="t-cat" className="muted">
                 Category
               </label>
-              <select
+              <Choose
                 id="t-cat"
-                className="input slim"
+                className="slim"
+                label="Category"
                 value={t.categoryId}
-                onChange={(e) => save({ categoryId: e.target.value })}
-              >
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(categoryId) => save({ categoryId })}
+                options={categories.map((c) => [c.id, c.name] as const)}
+              />
             </div>
             <div>
               <span className="muted">Priority</span>
@@ -728,19 +720,13 @@ export function Tasks() {
     </label>
   );
   const oneCategory = (
-    <select
-      className="input slim"
-      aria-label="Category"
+    <Choose
+      className="slim"
+      label="Category"
       value={categoryId}
-      onChange={(e) => setCategory(e.target.value)}
-    >
-      <option value="">All categories</option>
-      {categories.map((c) => (
-        <option key={c.id} value={c.id}>
-          {c.name}
-        </option>
-      ))}
-    </select>
+      onChange={setCategory}
+      options={[['', 'All categories'], ...categories.map((c) => [c.id, c.name] as const)]}
+    />
   );
   const none = (
     <Empty

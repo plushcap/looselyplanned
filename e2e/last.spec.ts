@@ -27,6 +27,77 @@ test('a long list goes on past the first hundred', async ({ page }) => {
   await page.reload();
   await expect.poll(() => page.locator('tbody tr').count()).toBeGreaterThan(104);
 });
+test('a contact is chosen by searching, however many there are', async ({ page }) => {
+  await page.goto('/purchases');
+  await page.evaluate(async () => {
+    const { csrf } = (await (await fetch('/api/session')).json()) as { csrf: string };
+    for (let i = 0; i < 230; i += 10)
+      await Promise.all(
+        Array.from({ length: 10 }, (_, n) =>
+          fetch('/api/actions/contacts.create', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+            body: JSON.stringify({
+              kind: 'organization',
+              displayName: `Repair shop ${String(i + n).padStart(3, '0')}`,
+              phone: `843-555-${String(1000 + i + n)}`,
+            }),
+          }),
+        ),
+      );
+  });
+  await page.goto('/purchases');
+  await page
+    .getByRole('link', { name: /Dishwasher/ })
+    .first()
+    .click();
+  await page.getByRole('button', { name: 'Add warranty' }).click();
+  const form = page.getByRole('dialog', { name: 'Add a warranty' }),
+    field = form.getByRole('button', { name: 'Who to call for a claim: ' }),
+    window = page.getByRole('dialog', { name: 'Who to call for a claim' }),
+    search = window.getByRole('combobox'),
+    found = window.getByRole('option');
+  await form.getByLabel('Coverage').fill('Parts');
+  await form.getByLabel('Length in months').fill('12');
+  // Escape closes only the search.
+  await field.click();
+  await expect(search).toBeFocused();
+  await expect.poll(() => found.count()).toBeGreaterThan(40);
+  await search.press('Escape');
+  await expect(window).toBeHidden();
+  await expect(field).toBeFocused();
+  await expect(form.getByLabel('Coverage')).toHaveValue('Parts');
+  // One far past the first two hundred, by name and then by phone number.
+  await field.click();
+  await search.fill('shop 229');
+  await expect(found).toHaveCount(1);
+  await search.fill('555-1228');
+  await expect(found).toHaveText([/Repair shop 228/]);
+  // The keyboard alone: arrows move, and Enter takes it without sending the form.
+  await search.fill('Repair shop');
+  await expect.poll(() => found.count()).toBe(50);
+  await window.getByRole('button', { name: 'Show more' }).click();
+  await expect.poll(() => found.count()).toBe(100);
+  await search.fill('Repair shop 22');
+  await expect(found).toHaveCount(10);
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await expect(window).toBeHidden();
+  await expect(form.getByRole('button', { name: 'Who to call for a claim: Repair shop 221' })).toBeFocused();
+  await form.getByRole('button', { name: 'Add warranty' }).click();
+  await expect(form).toBeHidden();
+  await expect(page.getByText('Claims: Repair shop 221')).toBeVisible();
+  // It is named when the form opens again. It isn't on the first page of results, so Enter there changes nothing.
+  await page.getByRole('button', { name: 'Edit Parts' }).click();
+  await page.getByRole('button', { name: 'Who to call for a claim: Repair shop 221' }).click();
+  await search.press('Enter');
+  await expect.poll(() => found.count()).toBeGreaterThan(40);
+  await search.press('Enter');
+  await search.press('Escape');
+  await page.getByRole('button', { name: 'Who to call for a claim: Repair shop 221' }).click();
+  await window.getByRole('option', { name: 'Nobody yet' }).click();
+  await expect(page.getByRole('button', { name: 'Who to call for a claim: Nobody yet' })).toBeVisible();
+});
 test('a backup is made by the worker and checked with a key the server never sees', async ({ page }) => {
   const sent: string[] = [];
   page.on('request', (r) => {

@@ -1,5 +1,12 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { CARE_ROLES, CONDITION_STATUSES, VISIT_KINDS, VISIT_STATUSES, type ResultStatus } from '@lp/shared';
+import {
+  CARE_ROLES,
+  CONDITION_STATUSES,
+  PROVIDER_KINDS,
+  VISIT_KINDS,
+  VISIT_STATUSES,
+  type ResultStatus,
+} from '@lp/shared';
 import {
   Archive,
   ArchiveRestore,
@@ -27,7 +34,9 @@ import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ContactForm } from '../contact-form.tsx';
 import { useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { findContacts, type Choice } from '../lib/choices.ts';
 import { clock, fullDate, plural } from '../lib/format.ts';
+import type { PickFrom } from '../picker.tsx';
 import {
   Back,
   Badge,
@@ -55,6 +64,7 @@ import {
   half,
   healthPath,
   label,
+  medicationChoices,
   notVaccine,
   numbers,
   opts,
@@ -77,20 +87,38 @@ const print = () => window.print();
  * Whom a visit can be with: the person's doctors first, then the household's others, then its other shared contacts (as
  * "c:<id>", which makes them one of the person's doctors).
  */
-function useVisitDoctors(memberId: string): [string, string][] {
+function useVisitDoctors(memberId: string): PickFrom {
   const team = useAction('health.list_care_team', { memberId, show: 'current' }).data ?? [],
-    contacts = useAction('contacts.list', { view: 'shared', limit: 200 }).data?.contacts ?? [],
+    { access } = useMe(),
     providers = useAction('health.list_providers', {}).data ?? [];
-  const onTeam = new Set(team.map((t) => t.providerId)),
-    linked = new Set([...team.map((t) => t.contactId), ...providers.map((p) => p.contactId)]);
-  return [
-    ['', 'None'],
-    ...team.map(
-      (t) => [t.providerId, `${t.provider} (${label(CARE_ROLES, t.role).toLowerCase()})`] as [string, string],
-    ),
-    ...providers.filter((p) => p.contactId && !onTeam.has(p.id)).map((p) => [p.id, p.name] as [string, string]),
-    ...contacts.filter((c) => !linked.has(c.id)).map((c) => [`c:${c.id}`, c.displayName] as [string, string]),
+  const doctors: Choice[] = [
+    ...team.map((t) => ({
+      id: t.providerId,
+      name: `${t.provider} (${label(CARE_ROLES, t.role).toLowerCase()})`,
+      group: 'Their doctors',
+    })),
+    ...providers
+      .filter((p) => p.contactId && !team.some((t) => t.providerId === p.id))
+      .map((p) => ({ id: p.id, name: p.name, meta: label(PROVIDER_KINDS, p.kind), group: 'The household’s doctors' })),
   ];
+  // A contact found by a phone number, say, may be one of the doctors.
+  const doctorOf = new Map<string | null, string>([
+    ...providers.map((p) => [p.contactId, p.id] as const),
+    ...team.map((t) => [t.contactId, t.providerId] as const),
+  ]);
+  return {
+    none: 'None',
+    options: doctors,
+    find:
+      access.shared_contacts === 'none'
+        ? undefined
+        : findContacts({ view: 'shared' }, (c) => {
+            const doctor = doctorOf.get(c.id);
+            return doctor
+              ? (doctors.find((d) => d.id === doctor) ?? null)
+              : { ...c, id: `c:${c.id}`, group: 'Other contacts' };
+          }),
+  };
 }
 /** A choice of "c:<id>" goes to the server as the contact. */
 const withDoctor = (v: Values): Values => {
@@ -98,12 +126,12 @@ const withDoctor = (v: Values): Values => {
   return p.startsWith('c:') ? { ...v, providerId: undefined, contactId: p.slice(2) } : v;
 };
 
-function visitFields(providers: [string, string][]) {
+function visitFields(doctors: PickFrom) {
   return [
     half('visitOn', 'Day', { type: 'date', required: true }),
     half('visitTime', 'Time', { type: 'time' }),
     half('kind', 'Kind', { type: 'select', options: opts(VISIT_KINDS) }),
-    half('providerId', 'With', { type: 'select', options: providers }),
+    half('providerId', 'With', { type: 'pick', pick: doctors }),
     f('reason', 'Why', { max: 500, placeholder: 'Yearly physical' }),
     f('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
   ];
@@ -599,7 +627,7 @@ export function Visit({ id, can }: { id: string; can: boolean }) {
           onClose={() => setOpen(null)}
           initial={v}
           fields={[
-            ...visitFields(providers),
+            ...visitFields({ ...providers, current: v.provider }),
             ...(done
               ? [
                   f('summary', 'What the doctor said', { type: 'textarea', max: 20_000 }),
@@ -711,9 +739,9 @@ function PrescriptionForm({ v, onClose }: { v: VisitFull; onClose: () => void })
       initial={{ startedOn: v.visitOn }}
       fields={[
         f('medicationId', 'What', {
-          type: 'select',
+          type: 'pick',
           required: true,
-          options: (meds.data?.medications ?? []).filter(notVaccine).map((m) => [m.id, m.name] as [string, string]),
+          pick: { options: medicationChoices(meds.data?.medications ?? []) },
           help: 'A medication not in the list is added on Medications first.',
         }),
         half('startedOn', 'Starts', { type: 'date', required: true }),

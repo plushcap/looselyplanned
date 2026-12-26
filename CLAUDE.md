@@ -126,6 +126,9 @@ number or a token. Errors go in as `{ err }`.
 - **From 1024px wide, a list and what it opens are side by side** (`Panes`, `panes.tsx`): the list, the item, and what
   goes with it. `useWide` (`lib/layout.ts`) decides, and `styles.css` has the same width. Below it: one column, no extra requests.
 - From 2200px the whole page is zoomed (`--zoom`). A height is `var(--screen)`, never `100vh`, and a chart's sizes are `colors.px()`.
+- Choosing from what a household can have many of (contacts, files, medications) is a `pick` field, `Picker` or
+  `FindWindow` (`picker.tsx`), with a finder from `lib/choices.ts` that searches on the server. Never a menu of the
+  first page. `Choose`, and a form's `select`, turn into the search by themselves past a dozen choices.
 - Lists that can grow use `useActionPages` and `ShowMore`. Text edited in place uses `useDraft`, so a refresh never wipes it.
 - `lib/offline.ts` keeps a short list of actions for reading offline. Never add IDs, files, settings or people's details.
 - Use what `ui.tsx` has (`PageHead`, `Form`, `FormDialog`, `Confirm`, `Modal`, `ItemRow`, `Badge`, `Chip`)
