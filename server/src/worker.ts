@@ -6,7 +6,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdir } from 'node:fs/promises';
 import { z } from 'zod';
-import { isS3Command, runS3 } from './backup/s3.ts';
+import { halt as haltS3, isS3Command, runS3 } from './backup/s3.ts';
 import { createBackup, verifyBackup } from './backup/service.ts';
 import { workerKey } from './backup/worker-client.ts';
 import { config, startupProblems } from './core/config.ts';
@@ -111,6 +111,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const)
     if (stopping) return;
     stopping = true;
     logger.info({ signal }, 'Stopping');
+    // Now, as a request waiting for AWS would hold up the rest.
+    void haltS3();
     server.close(
       () =>
         void stopJobs()

@@ -51,7 +51,7 @@ type S3 = ReturnType<typeof useS3>;
 
 /** Whether one backup is in the bucket. That it couldn't be checked is said once, by S3Unchecked. */
 export function S3Badge({ s3: { status, files }, name, size }: { s3: S3; name: string; size: number }) {
-  if (!status.data?.connection || !files.data || files.error) return null;
+  if (!status.data?.connection || !files.data || files.error || status.error) return null;
   const there = files.data.find((f) => f.fileName === name);
   if (!there) return <Badge icon={CloudOff}>{status.data.copying ? 'Not in S3 yet' : 'Not in S3'}</Badge>;
   return there.size === size ? (
@@ -65,12 +65,12 @@ export function S3Badge({ s3: { status, files }, name, size }: { s3: S3; name: s
   );
 }
 export const S3Unchecked = ({ s3: { status, files } }: { s3: S3 }) =>
-  status.data?.connection && files.error ? (
+  status.data?.connection && (status.error ?? files.error) ? (
     <div className="note t-amber">
       <TriangleAlert aria-hidden />
       <div>
         <p className="strong">Couldn’t check S3</p>
-        <p>The list below doesn’t show which backups are there. {errorText(files.error)}</p>
+        <p>The list below doesn’t show which backups are there. {errorText(status.error ?? files.error)}</p>
       </div>
     </div>
   ) : null;
@@ -207,6 +207,7 @@ export function S3Section({ s3 }: { s3: S3 }) {
   return (
     <section className="stack">
       {head}
+      {status.error && <Problem error={status.error} />}
       {lastCopy?.problem && !copying && (
         <div className="note t-rose">
           <TriangleAlert aria-hidden />
@@ -417,7 +418,8 @@ export const S3GuidePage = () => (
           <li>
             Name the stack, for example looselyplanned-backups. <strong>KeepDays</strong> is how long AWS keeps each
             copy, and 0 keeps them all. Keep it longer than this server keeps its own, or a copy AWS deleted is sent
-            again. Choose <strong>Next</strong>.
+            again. AWS keeps a deleted copy as an old version for 90 more days, and charges for it. Choose{' '}
+            <strong>Next</strong>.
           </li>
           <li>
             Keep the rest as it is. Tick the box that says CloudFormation might create IAM resources, which is the role.

@@ -31,7 +31,8 @@ Parameters:
     MinValue: 0
     MaxValue: 3650
     Description: >-
-      Delete a backup from the bucket after this many days. 0 keeps every backup. The server
+      Delete a backup from the bucket after this many days. 0 keeps every backup. AWS keeps a
+      deleted one as an old version for 90 more days, and charges for it. The server
       keeps its own for ${keptHere} days: give more than that, or it copies the deleted ones again.
 
 Conditions:

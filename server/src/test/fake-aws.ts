@@ -140,7 +140,11 @@ export async function startFakeAws(): Promise<FakeAws> {
       .writeHead(status, { 'content-type': 'application/xml', ...headers })
       .end(`<?xml version="1.0" encoding="UTF-8"?>${body}`);
   const s3Error = (res: http.ServerResponse, status: number, code: string) =>
-    xml(res, status, `<Error><Code>${code}</Code><Message>AWS internal text</Message></Error>`);
+    xml(
+      res,
+      status,
+      `<Error><Code>${code}</Code><Message>AWS internal text</Message><Token-0>made-up-session-token</Token-0></Error>`,
+    );
 
   /** The role's policy (backup/s3-template.ts) and S3 itself: an object only where there is none, asked for so. */
   const refusedObject = (req: http.IncomingMessage, res: http.ServerResponse, key: string): boolean => {

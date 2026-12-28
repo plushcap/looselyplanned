@@ -534,6 +534,9 @@ async function carryOver(live: string, scratch: string): Promise<void> {
     await c.query(
       'delete from sessions; delete from oauth_tokens; delete from oauth_codes; delete from auth_challenges; delete from invitations; delete from approved_devices; update mcp_clients set revoked_at = coalesce(revoked_at, now())',
     );
+    // Whatever runs here now: an older certificate is one AWS may no longer trust, a bucket since disconnected stays so,
+    // and a new server never signs in to AWS as the old one.
+    await c.query(`delete from system_settings where starts_with(key, 's3_')`);
     if (now && (await c.query('select 1 from households where id = $1', [now.household])).rowCount) {
       await c.query(
         'update members m set deleted_at = coalesce(r.deleted_at, m.deleted_at), role = r.role from json_populate_recordset(null::members, $1) r where r.id = m.id',
@@ -553,8 +556,6 @@ async function carryOver(live: string, scratch: string): Promise<void> {
           [JSON.stringify(now.rows[t])],
         );
       }
-      // An older certificate is one AWS may no longer trust, and a bucket since disconnected stays so.
-      await c.query(`delete from system_settings where starts_with(key, 's3_')`);
       await c.query('insert into system_settings select * from json_populate_recordset(null::system_settings, $1)', [
         JSON.stringify(now.s3),
       ]);

@@ -37,6 +37,8 @@ const PARTS_AT_ONCE = 2;
 const CONNECT_TIMEOUT_MS = 15_000;
 /** A connection to S3 with nothing sent or received for this long is given up on. */
 const IDLE_TIMEOUT_MS = 120_000;
+/** A person waits for a list, tries included, this long at most. */
+let listTimeoutMs = 30_000;
 /** How long before the certificate ends people are told. The page has the same (web/src/pages/s3.tsx). */
 const ENDS_SOON_MS = 90 * 86_400_000;
 
@@ -45,9 +47,12 @@ const system = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
 
 let endpoints: { rolesAnywhere: string; s3: string } | undefined;
 /** For tests: a stand-in for AWS. */
-export const setS3Endpoints = (e: typeof endpoints): void => {
+export const setS3Endpoints = (e: typeof endpoints, listTimeout = 30_000): void => {
   endpoints = e;
+  listTimeoutMs = listTimeout;
 };
+/** Ends every list a person waits for, when the process stops. */
+let stopping = new AbortController();
 
 // ── What is stored ───────────────────────────────────────────────────────────────────
 const arn = (what: string, pattern: RegExp) =>
@@ -153,6 +158,16 @@ const s3Answer = (error: unknown): { name: string; status: number | undefined } 
   error instanceof Error && '$metadata' in error
     ? { name: error.name, status: (error.$metadata as { httpStatusCode?: number }).httpStatusCode }
     : null;
+/**
+ * What to log of an error from the SDK, which carries every field of S3's answer: that can include the session token.
+ * RoleSessionError and errors of our own are logged whole.
+ */
+const loggable = (error: unknown): unknown => {
+  if (!(error instanceof Error && '$metadata' in error)) return error;
+  const { httpStatusCode: status, requestId } = error.$metadata as { httpStatusCode?: number; requestId?: string };
+  const { code } = error as NodeJS.ErrnoException;
+  return { name: error.name, status, requestId, code, message: status ? undefined : error.message };
+};
 /** What to tell a person about a failed copy: by its kind, never its text, which is logged. */
 function problemOf(error: unknown): string {
   if (error instanceof AppError) return error.message;
@@ -212,11 +227,15 @@ async function sizesThere(connection: S3Connection, client: S3Client): Promise<M
 }
 /** The same for a person who asked: a failure is a refusal that says why. */
 async function listBucket(connection: S3Connection, who: ClientIdentity): Promise<Map<string, number>> {
-  const client = await openClient(connection, who);
+  const client = await openClient(
+    connection,
+    who,
+    AbortSignal.any([stopping.signal, AbortSignal.timeout(listTimeoutMs)]),
+  );
   try {
     return await sizesThere(connection, client);
   } catch (err) {
-    logger.warn({ err }, 'Could not list the backups in S3');
+    logger.warn({ err: loggable(err) }, 'Could not list the backups in S3');
     throw new AppError(502, 'S3_REFUSED', problemOf(err));
   } finally {
     client.destroy();
@@ -313,12 +332,12 @@ async function copyOnce(householdId: string): Promise<S3LastCopy | null> {
         if (!existsSync(path) || s3Answer(err)?.name === 'PreconditionFailed') continue;
         failed++;
         problem ??= problemOf(err);
-        logger.error({ err, fileName }, 'A backup was not copied to S3');
+        logger.error({ err: loggable(err), fileName }, 'A backup was not copied to S3');
       }
     }
   } catch (err) {
     problem = problemOf(err);
-    if (!stop.signal.aborted) logger.error({ err }, 'Backups were not copied to S3');
+    if (!stop.signal.aborted) logger.error({ err: loggable(err) }, 'Backups were not copied to S3');
   } finally {
     client?.destroy();
   }
@@ -331,31 +350,37 @@ async function copyOnce(householdId: string): Promise<S3LastCopy | null> {
   });
 }
 
+const tellOwners = async (title: string, body: string, sourceKey: string): Promise<void> => {
+  const owners = await db().selectFrom('members').select('id').where('role', '=', 'owner').execute();
+  await notify(
+    owners.map((m) => m.id),
+    { kind: 'backup', title, body, link: '/settings/backups', sourceKey },
+  );
+};
 /**
  * After a backup was made, and when the server starts, since a copy may have been cut short: copy what is missing,
  * unless that is off. The owners are told when it failed, and when the certificate ends soon. Never rejects.
  */
 export async function copyAutomatically(householdId: string): Promise<void> {
   try {
-    if (!(await system(householdId, () => read('s3_connection')))?.autoCopy) return;
-    const result = await copyMissing(householdId);
-    if (!result) return;
-    await system(householdId, async () => {
-      const c = await read('s3_certificate');
-      const owners = (await db().selectFrom('members').select('id').where('role', '=', 'owner').execute()).map(
-        (m) => m.id,
-      );
-      const tell = (title: string, body: string, sourceKey: string) =>
-        notify(owners, { kind: 'backup', title, body, link: '/settings/backups', sourceKey });
-      if (result.problem) await tell('Backups were not copied to S3', result.problem, `s3-copy:${await today()}`);
-      const ends = c && certificateExpiry(c.certificate);
+    const connection = await system(householdId, async () => {
+      const c = await read('s3_connection'),
+        certificate = c && (await read('s3_certificate')),
+        ends = certificate && certificateExpiry(certificate.certificate);
       if (ends && ends.getTime() > Date.now() && ends.getTime() - Date.now() < ENDS_SOON_MS)
-        await tell(
+        await tellOwners(
           'The certificate for AWS ends soon',
           'Make a new one and update the stack with its template, or backups stop being copied to S3.',
           `s3-certificate:${ends.toISOString()}`,
         );
+      return c;
     });
+    if (!connection?.autoCopy) return;
+    const problem = (await copyMissing(householdId))?.problem;
+    if (problem)
+      await system(householdId, async () =>
+        tellOwners('Backups were not copied to S3', problem, `s3-copy:${await today()}`),
+      );
   } catch (err) {
     logger.error({ err }, 'Could not copy backups to S3');
   }
@@ -368,9 +393,11 @@ export async function copyAtStart(): Promise<void> {
     logger.error({ err }, 'Could not look for backups to copy to S3');
   }
 }
-/** End the copy running, when the process stops. The next start copies what is missing. */
+/** End the copy running and any list, when the process stops. The next start copies what is missing. */
 export async function halt(): Promise<void> {
   round++;
+  stopping.abort();
+  stopping = new AbortController();
   stopper?.abort();
   await current;
 }

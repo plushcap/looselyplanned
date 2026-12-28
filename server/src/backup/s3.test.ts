@@ -1,10 +1,11 @@
 import { X509Certificate, createPrivateKey, randomBytes } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { generateHybridIdentity, identityToRecipient } from 'age-encryption';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
+import { logger } from '../core/logger.ts';
 import { db, withScope } from '../db/db.ts';
 import { startFakeAws, type FakeAws } from '../test/fake-aws.ts';
 import { freshHousehold } from '../test/helpers.ts';
@@ -300,8 +301,39 @@ describe('copying to S3', () => {
     await vi.waitFor(() => expect(aws.cutShort).toBe(1), { timeout: 8000 });
     expect(aws.objects.size).toBe(0);
   });
+  it('gives up on a list AWS never answers, and at once when the process stops', async () => {
+    await connected();
+    aws.onList = () => new Promise(() => undefined);
+    setS3Endpoints(aws.endpoints, 300);
+    await expect(s3('files')).rejects.toMatchObject({ code: 'S3_REFUSED' });
+    setS3Endpoints(aws.endpoints);
+    const list = s3('files').then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    const at = Date.now();
+    await halt();
+    expect(await list).toMatchObject({ code: 'S3_REFUSED' });
+    expect(Date.now() - at).toBeLessThan(2000);
+  });
+  it('logs a refusal without what S3 repeats of the request, such as the session token', async () => {
+    await connected();
+    await addBackup('01');
+    const lines = [vi.spyOn(logger, 'warn'), vi.spyOn(logger, 'error')];
+    aws.refusePut = '01';
+    await copy();
+    aws.bucket = 'moved';
+    await copy();
+    await expect(s3('files')).rejects.toMatchObject({ code: 'S3_REFUSED' });
+    const logged = JSON.stringify(lines.flatMap((l) => l.mock.calls));
+    expect(logged).toContain('NoSuchBucket');
+    expect(logged).toContain('AccessDenied');
+    expect(logged).not.toMatch(/made-up|internal text/);
+  });
   it('says so when the certificate has ended, and warns before', async () => {
     await connected();
+    await s3('settings', { autoCopy: false });
     const ends = Date.parse((await s3('status')).certificateEndsAt!);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(ends - 80 * 86_400_000);
     await copyAutomatically(owner.householdId);
@@ -336,5 +368,14 @@ describe('copying to S3', () => {
     await s3('disconnect');
     await restoreBackup(backupPath(on.fileName), { key: { identities: [key] } });
     expect(await settings()).toEqual([]);
+    // Nor on a new server, set up afresh: it would sign in to AWS as the old one.
+    const bytes = await readFile(backupPath(on.fileName)),
+      old = owner;
+    ({ owner } = await freshHousehold());
+    await writeFile(backupPath(on.fileName), bytes);
+    await restoreBackup(backupPath(on.fileName), { key: { identities: [key] } });
+    owner = old;
+    expect(await settings()).toEqual([]);
+    ({ owner } = await freshHousehold());
   });
 });
