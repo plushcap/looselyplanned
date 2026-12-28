@@ -3,6 +3,7 @@ import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
 import { deriveSeed } from '../core/crypto.ts';
 import { AppError } from '../core/errors.ts';
+import { runS3, type S3Answer, type S3Command } from './s3.ts';
 import { createBackup, verifyBackup } from './service.ts';
 
 /**
@@ -86,3 +87,6 @@ export const checkBackup = (ctx: Ctx, fileName: string, fileKey: Buffer): Promis
   config().WORKER_URL
     ? ask(`/backups/${encodeURIComponent(fileName)}/verify`, { ...who(ctx), fileKey: fileKey.toString('base64') })
     : verifyBackup(ctx, fileName, fileKey);
+/** Copies to S3 are made in one process, the worker, so what is copying and what to stop are known there alone. */
+export const askS3 = <K extends S3Command>(ctx: Ctx, name: K, input: object = {}): Promise<S3Answer<K>> =>
+  config().WORKER_URL ? ask(`/s3/${name}`, { ...who(ctx), input }) : runS3(ctx, name, input);

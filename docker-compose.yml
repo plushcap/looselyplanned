@@ -49,7 +49,7 @@ services:
     networks: [data]
     depends_on: { db: { condition: service_healthy } }
 
-  # Makes and checks backups and copies them to OneDrive. Restores are run here by hand: see docs/backups.md.
+  # Makes and checks backups and copies them to OneDrive and S3. Restores are run here by hand: see docs/backups.md.
   worker:
     <<: *hardened
     build: .
@@ -70,7 +70,7 @@ services:
       LOG_LEVEL: "${LOG_LEVEL:-info}"
     secrets: [data_encryption_key, db_owner_password, db_app_password]
     volumes: ["files:/data/files", "backups:/data/backups"]
-    # The web network is for OneDrive. It answers only the app, which holds a key derived from data_encryption_key.
+    # The web network is for OneDrive and AWS. It answers only the app, which holds a key derived from data_encryption_key.
     networks: [data, web]
     healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"], interval: 15s, timeout: 5s, retries: 3, start_period: 60s }
     depends_on: { migrate: { condition: service_completed_successfully } }

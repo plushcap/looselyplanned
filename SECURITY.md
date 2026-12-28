@@ -44,6 +44,10 @@ in their own short-lived container, and backups in a worker that answers only th
 in the app can't replace the database or change the schema by itself: that takes a person at the server. It can still ask
 for a backup, as the Owner can, which is why adding a backup key needs a fresh sign-in.
 
+**Copies in S3.** The server signs in to AWS as a role, with a certificate whose private key is sealed. Only the worker does.
+The role adds new backups and lists them, and nothing else, so someone with the whole server can't read, replace or delete
+the copies in the bucket. The authority that issued the certificate is thrown away, so it can issue no other.
+
 **Agents.** OAuth 2.1 with PKCE, or a token a person makes in Settings for a client that can't use OAuth (a server on a
 home network). Either way it is one connection for each client, limited to the areas a person ticks. A token is shown
 once, kept only as a keyed hash, and ends after 30, 90 or 365 days, or when it is disconnected, its person's password
@@ -78,6 +82,7 @@ origin check plus a token on every change.
 | Browser to server    | X25519MLKEM768 key exchange, with X25519 for clients that lack it         |
 | Backups              | age with a hybrid ML-KEM-768 and X25519 recipient                         |
 | Backup signatures    | ML-DSA-65                                                                 |
+| Sign-in to AWS       | An ML-DSA-65 certificate the server makes; no AWS key is stored           |
 | Passkeys             | ML-DSA offered first; authenticators that lack it use a classic algorithm |
 | Data at rest, tokens | 256-bit symmetric keys and HMAC, which quantum computers don't break      |
 

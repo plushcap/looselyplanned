@@ -1000,6 +1000,10 @@ a.line:hover,
 .link.danger {
   color: var(--danger);
 }
+.inline-link {
+  color: var(--accent);
+  text-decoration: underline;
+}
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -1031,6 +1035,9 @@ a.line:hover,
   margin-top: 10px;
   padding-left: 20px;
   list-style: decimal;
+}
+.steps.bullets {
+  list-style: disc;
 }
 a.card:hover {
   border-color: var(--control);
@@ -1859,6 +1866,9 @@ dialog.finder .dlg-body {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+.card form > .dlg-foot {
+  margin-top: 16px;
 }
 dialog form {
   display: contents;

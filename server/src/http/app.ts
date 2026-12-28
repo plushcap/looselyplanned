@@ -16,7 +16,8 @@ import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
 import * as whoop from '../services/whoop.ts';
 import { readAgeHeader } from '../backup/format.ts';
-import { checkBackup, makeBackup } from '../backup/worker-client.ts';
+import { s3Commands } from '../backup/s3.ts';
+import { askS3, checkBackup, makeBackup } from '../backup/worker-client.ts';
 import { runAction, timeZone } from '../core/action.ts';
 import { config, mcpUrl } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
@@ -731,6 +732,46 @@ export function createApp(): express.Express {
     '/onedrive',
     recent,
     ok((r) => onedrive.disconnect(ctxOf(r))),
+  );
+  // Copies in S3. The worker makes them, so it is asked for all of it.
+  const s3 = s3Commands;
+  b.get(
+    '/s3/status',
+    ok((r) => askS3(ctxOf(r), 'status')),
+  );
+  b.get(
+    '/s3/files',
+    ok((r) => askS3(ctxOf(r), 'files')),
+  );
+  b.post(
+    '/s3/certificate',
+    recent,
+    small,
+    ok((r) => askS3(ctxOf(r), 'certificate', parse(s3.certificate.input, r.body))),
+  );
+  b.get(
+    '/s3/template',
+    ok((r) => askS3(ctxOf(r), 'template')),
+  );
+  b.put(
+    '/s3/config',
+    recent,
+    small,
+    ok((r) => askS3(ctxOf(r), 'connect', parse(s3.connect.input, r.body))),
+  );
+  b.post(
+    '/s3/settings',
+    small,
+    ok((r) => askS3(ctxOf(r), 'settings', parse(s3.settings.input, r.body))),
+  );
+  b.post(
+    '/s3/copy',
+    ok((r) => askS3(ctxOf(r), 'copy')),
+  );
+  b.delete(
+    '/s3/config',
+    recent,
+    ok((r) => askS3(ctxOf(r), 'disconnect')),
   );
   b.get(
     '/:file/header',

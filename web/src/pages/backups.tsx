@@ -18,6 +18,7 @@ import { fileKeyFrom, identitiesIn, makeKeyPair, saveText } from '../lib/age.ts'
 import { errorText, send } from '../lib/api.ts';
 import { ago, fileSize, moment, plural } from '../lib/format.ts';
 import { Badge, Confirm, Empty, FormDialog, Loading, Modal, Problem, SectionHead, toast } from '../ui.tsx';
+import { S3Badge, S3Section, S3Unchecked, useS3 } from './s3.tsx';
 
 interface Backup {
   fileName: string;
@@ -142,6 +143,7 @@ function CheckWithKey({
 export default function Backups() {
   const client = useQueryClient(),
     { data, error } = useQuery({ queryKey: ['backups'], queryFn: () => send<Overview>('GET', '/backups') }),
+    s3 = useS3(),
     [params, setParams] = useSearchParams(),
     [busy, setBusy] = useState('');
   const [open, setOpen] = useState<
@@ -166,6 +168,7 @@ export default function Backups() {
       .finally(() => {
         setBusy('');
         void refresh();
+        void s3.refresh();
       });
   };
   if (!data) return error ? <Problem error={error} /> : <Loading />;
@@ -328,8 +331,10 @@ export default function Backups() {
           )}
         </div>
       </section>
+      <S3Section s3={s3} />
       <section className="stack">
         <h2>Saved backups</h2>
+        <S3Unchecked s3={s3} />
         <div className="note">
           <Terminal aria-hidden />
           <div>
@@ -368,6 +373,7 @@ export default function Backups() {
                           </Badge>
                         )
                       )}
+                      <S3Badge s3={s3} name={b.fileName} size={b.size} />
                     </span>
                     {b.offServerError && <span className="meta">{b.offServerError}</span>}
                   </span>
@@ -488,7 +494,7 @@ export default function Backups() {
               await refresh();
             }}
           >
-            The copy on this server is deleted. A copy on OneDrive stays.
+            The copy on this server is deleted. A copy on OneDrive or in S3 stays.
           </Confirm>
         ) : (
           <CheckWithKey backup={open.backup} onClose={close} done={refresh} />
