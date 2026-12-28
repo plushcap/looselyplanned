@@ -59,7 +59,7 @@ docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .
 1. **Copy `secrets/data_encryption_key` somewhere safe**, such as a password manager. Files and ID numbers can't be
    read without it, not even from a backup.
 2. In **Settings › Backups**, make a backup key and keep its private half. Nightly backups start then, and can be
-   copied to OneDrive. [docs/backups.md](./docs/backups.md) has the details.
+   copied to OneDrive and to Amazon S3. [docs/backups.md](./docs/backups.md) has the details.
 
 ### Or run a published image
 

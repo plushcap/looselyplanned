@@ -9,8 +9,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { actions, registry } from '../actions/registry.ts';
 import { MCP_BLOCKED_KEYS, runAction } from '../core/action.ts';
 import { config } from '../core/config.ts';
+import { hashToken } from '../core/crypto.ts';
 import type { Ctx } from '../core/context.ts';
-import { ctxForSession } from '../auth/service.ts';
+import { csrfToken, ctxForSession, sessionCookie } from '../auth/service.ts';
+import { halt as haltS3, setS3Endpoints } from '../backup/s3.ts';
 import { db, pool, withAuth, withScope } from '../db/db.ts';
 import { assertServingRole, ownerClient } from '../db/migrate.ts';
 import { createApp } from '../http/app.ts';
@@ -20,6 +22,7 @@ import { decideApproval } from '../services/approvals.ts';
 import { setEmailTransport, type SmtpSettings } from '../services/email.ts';
 import { inviteEmail } from '../services/email-templates.ts';
 import { dailyRound, expireApprovals } from '../services/jobs.ts';
+import { startFakeAws, type FakeAws } from './fake-aws.ts';
 import { addMember, agentFor, as, freshHousehold } from './helpers.ts';
 
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, token: string, csrf: string, server: Server, base: string;
@@ -437,6 +440,102 @@ describe('backups through the web API', () => {
           l.event === 'backup.downloaded' && l.detail.fileName === fileName,
       ),
     ).toBe(true);
+  });
+});
+
+describe('copies in S3, through the web API', () => {
+  const confirmed = (at: Date | null) =>
+    withAuth(() =>
+      db().updateTable('sessions').set({ reauthenticatedAt: at }).where('id', '=', owner.session!.id).execute(),
+    );
+  const ask = async (method: string, path: string, body?: unknown, cookie = token, proof = csrf) => {
+    const r = await call(
+      `/api/backups/s3/${path}`,
+      { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) },
+      cookie,
+      proof,
+    );
+    return { status: r.status, body: (await r.json()) as Record<string, any> | null };
+  };
+  const id = '11111111-2222-3333-4444-555555555555';
+  let aws: FakeAws, outputs: Record<string, string>;
+  const all: [string, string, unknown?][] = [
+    ['GET', 'status'],
+    ['GET', 'files'],
+    ['POST', 'certificate', { replace: false }],
+    ['GET', 'template'],
+    ['PUT', 'config', {}],
+    ['POST', 'settings', { autoCopy: true }],
+    ['POST', 'copy', {}],
+    ['DELETE', 'config'],
+  ];
+  beforeAll(async () => {
+    aws = await startFakeAws();
+    setS3Endpoints(aws.endpoints);
+    outputs = {
+      bucket: aws.bucket,
+      trustAnchorArn: `arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/${id}`,
+      profileArn: `arn:aws:rolesanywhere:us-east-1:123456789012:profile/${id}`,
+      roleArn: 'arn:aws:iam::123456789012:role/backups',
+    };
+  });
+  afterAll(async () => {
+    await haltS3();
+    setS3Endpoints(undefined);
+    await aws.close();
+    await confirmed(new Date());
+  });
+  it('are the Owner’s alone', async () => {
+    const theirs = await withAuth(() =>
+      db()
+        .insertInto('sessions')
+        .values({
+          memberId: adult.memberId,
+          tokenHash: hashToken('lps_adult'),
+          method: 'password',
+          reauthenticatedAt: new Date(),
+          expiresAt: new Date(Date.now() + 60_000),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow(),
+    );
+    for (const [method, path, body] of all) {
+      const as = await ask(method, path, body, sessionCookie('lps_adult'), csrfToken(theirs.id));
+      expect([path, as.status]).toEqual([path, 403]);
+      expect([path, (await ask(method, path, body, 'junk')).status]).toEqual([path, 401]);
+    }
+  });
+  it('ask again who you are before making the certificate, connecting or disconnecting', async () => {
+    await confirmed(null);
+    for (const [method, path, body] of all) {
+      const code = (await ask(method, path, body)).body?.['code'] as string | undefined;
+      if (path === 'certificate' || path === 'config') expect([path, code]).toEqual([path, 'REAUTH_REQUIRED']);
+      else expect([path, code]).not.toEqual([path, 'REAUTH_REQUIRED']);
+    }
+    await confirmed(new Date());
+  });
+  it('are set up, used and ended', async () => {
+    expect((await ask('GET', 'files')).body).toMatchObject({ code: 'S3_NOT_CONNECTED' });
+    expect((await ask('POST', 'certificate', { replace: false })).body).toEqual({ made: true });
+    const { template } = (await ask('GET', 'template')).body!;
+    aws.authority = /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/
+      .exec(template as string)![0]
+      .replace(/^ +/gm, '');
+    expect((await ask('PUT', 'config', { ...outputs, roleArn: 'arn:aws:iam::1:user/me' })).status).toBe(400);
+    expect((await ask('PUT', 'config', { ...outputs, bucket: 'not-there' })).body).toMatchObject({
+      code: 'S3_REFUSED',
+      error: 'There is no S3 bucket with that name.',
+    });
+    expect((await ask('GET', 'status')).body).toMatchObject({ connection: null });
+    expect((await ask('PUT', 'config', outputs)).status).toBe(200);
+    expect((await ask('POST', 'settings', { autoCopy: false })).status).toBe(200);
+    expect((await ask('POST', 'copy', {})).status).toBe(200);
+    expect((await ask('GET', 'files')).status).toBe(200);
+    const status = (await ask('GET', 'status')).body!;
+    expect(status).toMatchObject({ connection: { bucket: aws.bucket, autoCopy: false } });
+    expect(JSON.stringify(status)).not.toMatch(/PRIVATE|CERTIFICATE|arn:/);
+    expect((await ask('DELETE', 'config')).status).toBe(200);
+    expect((await ask('GET', 'status')).body).toMatchObject({ connection: null, certificateEndsAt: null });
   });
 });
 

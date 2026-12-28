@@ -46,6 +46,7 @@ import {
   type FieldSpec,
 } from '../ui.tsx';
 import Backups from './backups.tsx';
+import { S3GuidePage } from './s3.tsx';
 import { ThisDevice } from './device.tsx';
 import EmailSettings, { useEmailStatus } from './email.tsx';
 import PurchaseCategories from './purchase-categories.tsx';
@@ -1234,13 +1235,15 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
     owner = me.access.settings === 'all',
     { tab = kid ? 'account' : 'roles' } = useParams(),
     { data: s, error } = useAction('settings.get', {}),
-    at = notices ? 'notifications' : tab,
+    // The guide is a page under Backups, not a tab of its own.
+    guide = tab === 's3-guide',
+    at = notices ? 'notifications' : guide ? 'backups' : tab,
     tabs = TABS.filter((t) => (!t.owner || owner) && (!kid || ['notifications', 'account'].includes(t.id)));
   let page: ReactNode;
   if (!tabs.some((t) => t.id === at)) page = <Problem error={new Error('Your role doesn’t have these settings.')} />;
   else if (at === 'account') page = <Account />;
   else if (at === 'notifications') page = <Notices />;
-  else if (at === 'backups') page = <Backups />;
+  else if (at === 'backups') page = guide ? <S3GuidePage /> : <Backups />;
   else if (at === 'email') page = <EmailSettings />;
   else if (at === 'purchase-categories') page = <PurchaseCategories />;
   else if (at === 'whoop') page = <WhoopSettings />;

@@ -5,6 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Backups can be copied to an Amazon S3 bucket of your own, without making an AWS key. Settings › Backups gives you a
+  template that sets AWS up, takes the four values it answers with, and then copies every backup and each new one. The
+  server signs in with a certificate it makes itself, and may only add backups and list them: it can't read, replace or
+  delete one, so a stolen server can't take the copies away. Each backup shows whether it is in S3. A guide in the app
+  covers every step, restoring, renewing the certificate after five years, and a stolen server.
 - Long lists are searched instead of scrolled. Choosing a contact, a file, a doctor, a marker or a medication opens a
   search with what it finds under it, by name, phone number, email or employer, and reaches every one: before, only the
   first 200 contacts or files were offered. Any other list with more than a dozen choices, such as time zones or many

@@ -41,6 +41,7 @@ import {
   type BundleManifest,
 } from './format.ts';
 import { copyOffServer } from './onedrive.ts';
+import { copyAutomatically } from './s3.ts';
 
 const LOCK = 0x4c50424b; // 'LPBK'
 const RESTORE_ROLE = 'lp_restore';
@@ -221,6 +222,7 @@ export async function createBackup(
       void copyOffServer(householdId, made.fileName).catch((err: unknown) =>
         logger.error({ err }, 'Copying the backup to OneDrive failed'),
       );
+      void copyAutomatically(householdId);
       return made;
     } catch (error) {
       await finish({
@@ -511,7 +513,7 @@ export async function restoreBackup(file: string, options: RestoreOptions): Prom
     }),
   );
 }
-/** Every sign-in ends. Ways in, backup keys and OneDrive come from the running server, so a restore never brings back a password or passkey someone has since replaced. So do removals, roles and the access matrix: it never gives back access someone has since lost. */
+/** Every sign-in ends. Ways in, backup keys, OneDrive and S3 come from the running server, so a restore never brings back a password or passkey someone has since replaced. So do removals, roles and the access matrix: it never gives back access someone has since lost. */
 async function carryOver(live: string, scratch: string): Promise<void> {
   const take = ['credentials', 'passkeys', 'recovery_codes'],
     whole = ['role_access', 'backup_recipients', 'backup_runs', 'onedrive_connection'];
@@ -522,13 +524,19 @@ async function carryOver(live: string, scratch: string): Promise<void> {
     const rows: Record<string, unknown> = {};
     for (const t of ['members', ...take, ...whole])
       rows[t] = (await c.query(`select coalesce(json_agg(x), '[]') as r from ${t} x`)).rows[0].r;
-    return { household: household.id, rows };
+    const s3 = (
+      await c.query(`select coalesce(json_agg(x), '[]') as r from system_settings x where starts_with(key, 's3_')`)
+    ).rows[0].r;
+    return { household: household.id, rows, s3 };
   });
   await withOwner(scratch, async (c) => {
     await c.query('begin');
     await c.query(
       'delete from sessions; delete from oauth_tokens; delete from oauth_codes; delete from auth_challenges; delete from invitations; delete from approved_devices; update mcp_clients set revoked_at = coalesce(revoked_at, now())',
     );
+    // Whatever runs here now: an older certificate is one AWS may no longer trust, a bucket since disconnected stays so,
+    // and a new server never signs in to AWS as the old one.
+    await c.query(`delete from system_settings where starts_with(key, 's3_')`);
     if (now && (await c.query('select 1 from households where id = $1', [now.household])).rowCount) {
       await c.query(
         'update members m set deleted_at = coalesce(r.deleted_at, m.deleted_at), role = r.role from json_populate_recordset(null::members, $1) r where r.id = m.id',
@@ -548,6 +556,9 @@ async function carryOver(live: string, scratch: string): Promise<void> {
           [JSON.stringify(now.rows[t])],
         );
       }
+      await c.query('insert into system_settings select * from json_populate_recordset(null::system_settings, $1)', [
+        JSON.stringify(now.s3),
+      ]);
     }
     if (
       !(

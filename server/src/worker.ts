@@ -1,10 +1,12 @@
 /**
  * The backup worker: the one long-running process with the database owner's password. It makes the nightly backup, and
- * makes or checks one when the web process asks, on the internal network only. Restores are a command run here by hand.
+ * makes or checks one when the web process asks, on the internal network only. It copies them off the server, and does
+ * what Settings asks of S3. Restores are a command run here by hand.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdir } from 'node:fs/promises';
 import { z } from 'zod';
+import { halt as haltS3, isS3Command, runS3 } from './backup/s3.ts';
 import { createBackup, verifyBackup } from './backup/service.ts';
 import { workerKey } from './backup/worker-client.ts';
 import { config, startupProblems } from './core/config.ts';
@@ -30,6 +32,8 @@ if (pending.length) {
 await assertServingRole(pool);
 
 const asker = z.strictObject({ householdId: z.uuid(), memberId: z.uuid(), memberName: z.string().max(200) });
+const ctxOf = (a: z.infer<typeof asker>): Ctx =>
+  ({ householdId: a.householdId, memberId: a.memberId, memberName: a.memberName }) as Ctx;
 const routes: [RegExp, (m: RegExpExecArray, body: unknown) => Promise<unknown>][] = [
   [
     /^\/backups$/,
@@ -42,11 +46,15 @@ const routes: [RegExp, (m: RegExpExecArray, body: unknown) => Promise<unknown>][
     /^\/backups\/([\w.-]+)\/verify$/,
     async (m, body) => {
       const a = asker.extend({ fileKey: z.base64().length(24) }).parse(body);
-      return verifyBackup(
-        { householdId: a.householdId, memberId: a.memberId, memberName: a.memberName } as Ctx,
-        decodeURIComponent(m[1]!),
-        Buffer.from(a.fileKey, 'base64'),
-      );
+      return verifyBackup(ctxOf(a), decodeURIComponent(m[1]!), Buffer.from(a.fileKey, 'base64'));
+    },
+  ],
+  [
+    /^\/s3\/(\w+)$/,
+    async (m, body) => {
+      const { input, ...a } = asker.extend({ input: z.unknown() }).parse(body);
+      if (!isS3Command(m[1]!)) throw new AppError(404, 'NOT_FOUND', 'There is nothing here.');
+      return (await runS3(ctxOf(a), m[1], input)) ?? {};
     },
   ],
 ];
@@ -74,7 +82,7 @@ const server = createServer((req, res) => {
     answer(res, 404, { error: 'There is nothing here.', code: 'NOT_FOUND' });
     return;
   }
-  // It also listens where Caddy and OneDrive's network are: only the web process holds the key.
+  // It also listens on the network it reaches OneDrive and AWS through: only the web process holds the key.
   if (!sameText(req.headers.authorization ?? '', `Bearer ${workerKey()}`)) {
     answer(res, 401, { error: 'Only the app can ask the backup worker.', code: 'UNAUTHORIZED' });
     return;
@@ -103,6 +111,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const)
     if (stopping) return;
     stopping = true;
     logger.info({ signal }, 'Stopping');
+    // Now, as a request waiting for AWS would hold up the rest.
+    void haltS3();
     server.close(
       () =>
         void stopJobs()

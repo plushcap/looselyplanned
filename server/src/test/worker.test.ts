@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { checkBackup, makeBackup, workerKey } from '../backup/worker-client.ts';
+import { askS3, checkBackup, makeBackup, workerKey } from '../backup/worker-client.ts';
 import { config, secretsFor, startupProblems } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
 
@@ -62,6 +62,20 @@ describe('the split between the app and its backup worker', () => {
       memberName: 'Sam',
       fileKey: Buffer.alloc(16, 1).toString('base64'),
     });
+  });
+  it('asks it for everything about S3, so one process copies', async () => {
+    config().WORKER_URL = url;
+    reply = [200, { made: true }];
+    await expect(askS3(ctx, 'certificate', { replace: false })).resolves.toEqual({ made: true });
+    expect(seen[0]!.url).toBe('/s3/certificate');
+    expect(JSON.parse(seen[0]!.body)).toEqual({
+      householdId: ctx.householdId,
+      memberId: ctx.memberId,
+      memberName: 'Sam',
+      input: { replace: false },
+    });
+    reply = [502, { error: 'There is no S3 bucket with that name.', code: 'S3_REFUSED' }];
+    await expect(askS3(ctx, 'files')).rejects.toMatchObject({ status: 502, code: 'S3_REFUSED' });
   });
   it('passes on the worker’s refusals, and never as the person’s sign-in', async () => {
     config().WORKER_URL = url;

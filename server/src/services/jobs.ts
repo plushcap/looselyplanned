@@ -8,6 +8,7 @@ import { logger } from '../core/logger.ts';
 import { sweepAuth } from '../auth/service.ts';
 import { createBackup, pruneBackups } from '../backup/service.ts';
 import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
+import { copyAtStart, halt as haltS3 } from '../backup/s3.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
 import { discard } from './files.ts';
 import { notify } from './notify.ts';
@@ -456,9 +457,11 @@ export function startJobs(kinds: JobKinds = { household: true, backups: true }):
   };
   const timer = setInterval(go, 60_000);
   go();
+  if (kinds.backups) void copyAtStart();
   return async () => {
     clearInterval(timer);
     await running;
+    await haltS3();
     await haltWhoop();
     await whoopRound;
   };
