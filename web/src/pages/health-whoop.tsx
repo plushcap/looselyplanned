@@ -159,7 +159,8 @@ export function WhoopNotice() {
   if (!w?.connected) return null;
   const reconnect = w.status === 'needs_reconnect',
     // A failed read is tried again by itself: worth a word only once that has gone on.
-    stuck = w.lastErrorCode && w.lastSyncedAt && Date.now() - Date.parse(w.lastSyncedAt) > 2 * 86_400_000;
+    since = w.lastSyncedAt ?? w.connectedAt,
+    stuck = w.lastErrorCode && since && Date.now() - Date.parse(since) > 2 * 86_400_000;
   if (!reconnect && !stuck && !(w.syncing && !w.backfilled)) return null;
   return (
     <div className="note row between wrap" style={{ alignItems: 'center' }} role="status">
@@ -167,7 +168,7 @@ export function WhoopNotice() {
         {reconnect
           ? ERRORS['WHOOP_RECONNECT']
           : stuck
-            ? `Whoop hasn’t been read since ${new Date(w.lastSyncedAt!).toLocaleString()}. It is still being tried.`
+            ? `Whoop hasn’t been read since ${new Date(since).toLocaleString()}. It is still being tried.`
             : HISTORY}
       </span>
       {reconnect && <ConnectButton text="Connect again" />}
@@ -194,9 +195,9 @@ export function WhoopGear() {
 }
 /** On a page with nothing to show yet, connecting is what there is to do: the connection has the page. */
 export function WhoopCard() {
-  const { data: w, isPending } = useWhoop();
+  const { data: w } = useWhoop();
   useWhoopEvents(w?.syncing);
-  return isPending ? null : (
+  return (
     <section className="card pad">
       <WhoopConnection />
     </section>

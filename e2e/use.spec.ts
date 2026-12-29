@@ -1058,3 +1058,20 @@ test('when Whoop is read: how often, and at set times', async ({ page }) => {
   await page.reload();
   await expect(page.getByRole('main').getByRole('button', { name: 'Connect again' })).toBeVisible();
 });
+test('Fitness with nothing in it says once that Whoop’s state can’t be read', async ({ page }) => {
+  let asked = 0;
+  await page.route('**/api/whoop', (route) => {
+    asked++;
+    return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: 'Not today.' } } });
+  });
+  await page.route('**/api/actions/health.daily', async (route) => {
+    const response = await route.fetch(),
+      body = (await response.json()) as object;
+    await route.fulfill({ response, json: { ...body, markers: [], notNumeric: [] } });
+  });
+  await page.goto('/wellness/fitness');
+  await expect(page.getByText('No fitness data yet')).toBeVisible();
+  await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(asked).toBeLessThan(4);
+});
