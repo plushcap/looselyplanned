@@ -56,9 +56,9 @@ confirming it is them, and the client follows either change on its next call. A 
 sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.
 The member number and photos of an insurance card are kept from agents the same way. A person who may see the card sees
 both without signing in again, unlike an ID's number, because a card is there to be shown at a front desk.
-A journal is seen by nobody but its person until they share it with the adults, and only they and their agent write in it.
-A tag or number marked Just me stays its person's even then: the database leaves it out for everyone else, their agent
-included, which is not told that there is one.
+A journal is seen by nobody but its person until they share it with the adults and whoever may see their health, and only
+they and their agent write in it. A tag or number marked Just me stays its person's even then: the database leaves it out
+for everyone else, their agent included, which is not told that there is one.
 An agent reaches only its own person's
 health, and that of people who gave its person access on their page in Family, never more of it than its person sees.
 Nobody has that access at first. Each person gives it for themselves, and an adult also for a Teen or a Kid, after

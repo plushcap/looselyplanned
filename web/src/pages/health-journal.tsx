@@ -106,13 +106,14 @@ export function Journal({ memberId, id, link }: { memberId: string; id: string |
 const refresh = () => queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('journal.') });
 /** What is still being saved. One goes after another, so the last tap on a tag is the one that stays. */
 let saving: Promise<unknown> = Promise.resolve(),
-  left = 0;
+  left = 0,
+  failed = false;
 /** Show a tap at once and save it behind. The day is asked for again when the last one is in. */
 function logDay(key: [string, ActionInput<'journal.get_day'>], date: string, input: LogInput): void {
   const on = new Set(input.add),
     off = new Set(input.remove),
     values = new Map(input.values?.map((v) => [v.itemId, v.value]));
-  left++;
+  if (left++ === 0) failed = false;
   void queryClient.cancelQueries({ queryKey: key });
   queryClient.setQueryData<Day>(
     key,
@@ -136,7 +137,10 @@ function logDay(key: [string, ActionInput<'journal.get_day'>], date: string, inp
   );
   saving = saving
     .then(() => call('journal.log', { date, ...input }))
-    .catch((e: unknown) => toast(errorText(e), { bad: true }))
+    .catch((e: unknown) => {
+      failed = true;
+      toast(errorText(e), { bad: true });
+    })
     .finally(() => {
       if (--left === 0) void refresh();
     });
@@ -151,7 +155,9 @@ function DayPage({ memberId }: { memberId: string }) {
     input = { memberId, date: on },
     [adding, setAdding] = useState<{ id: string; name: string } | null>(null),
     [sharing, setSharing] = useState(false),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    // Numbers taken off a day here, which aren't offered on it again.
+    [declined, setDeclined] = useState<ReadonlySet<string>>(new Set());
   const { data: day, error } = useAction('journal.get_day', input);
   if (!day) return error ? <Problem error={error} /> : <Loading />;
   const mine = memberId === me.member.id;
@@ -180,13 +186,16 @@ function DayPage({ memberId }: { memberId: string }) {
       }),
     log = (i: LogInput) => logDay(['journal.get_day', input], on, i),
     items = day.topics.flatMap((t) => t.items),
-    offered = day.reviewed ? [] : items.filter((x) => !x.on && x.suggested !== null),
+    offered = day.reviewed ? [] : items.filter((x) => !x.on && x.suggested !== null && !declined.has(on + x.id)),
     night = day.lastNight,
     // Another day is on its way: what is on screen isn't its.
     stale = day.date !== on;
   const confirm = async () => {
     setBusy(true);
+    // A tap that didn't make it isn't what the person called right. They have been told, and see the day as it is.
+    const waiting = left > 0;
     await saving;
+    if (waiting && failed) return setBusy(false);
     await run('journal.confirm_day', {
       date: on,
       values: offered.map((x) => ({ itemId: x.id, value: x.suggested })),
@@ -258,9 +267,12 @@ function DayPage({ memberId }: { memberId: string }) {
                 <Pick
                   key={`${on}${x.id}`}
                   item={x}
-                  offered={!day.reviewed}
+                  offered={!day.reviewed && !declined.has(on + x.id)}
                   disabled={!mine || stale}
-                  onPick={(value) => log({ values: [{ itemId: x.id, value }] })}
+                  onPick={(value) => {
+                    if (value === null) setDeclined((d) => new Set(d).add(on + x.id));
+                    log({ values: [{ itemId: x.id, value }] });
+                  }}
                 />
               ))}
             <div className="jr-tags">
@@ -502,7 +514,7 @@ const Sharing = ({ now, onClose }: { now: string; onClose: () => void }) => {
       onClose={onClose}
       submit="Save"
       initial={{ visibility: now }}
-      intro="Only you ever write in it, and your assistant if you have one. A tag or number marked Just me is never shown to anyone else, your assistant included."
+      intro="Sharing shows it to the adults, and to anyone you gave access to your health in Family. Only you ever write in it, and your assistant if you have one. A tag or number marked Just me is never shown to anyone else, your assistant included."
       fields={[
         {
           name: 'visibility',
@@ -858,8 +870,12 @@ const change = (m: JournalMeasure, v: number) =>
   `${signed(v)} ${Math.abs(v) === 1 && UNIT[m] === 'points' ? 'point' : UNIT[m]}`;
 const isGood = (m: JournalMeasure, v: number) => v > 0 === JOURNAL_MEASURES[m].up;
 /** What is compared: a tag, or a number from where it divides the days. */
-const compareName = (x: { name: string; kind: string; orMore: number | null }) =>
-  x.kind === 'offset' ? `${x.name} away from home` : x.orMore === null ? x.name : `${x.name}, ${x.orMore} or more`;
+const compareName = (x: { name: string; kind: string; hint: string; orMore: number | null }) =>
+  x.kind === 'offset'
+    ? `${x.name}, 1 or more ${x.hint || 'hours either way'}`
+    : x.orMore === null
+      ? x.name
+      : `${x.name}, ${x.orMore} or more`;
 const DAYS = [
   ['90', '90 days'],
   ['365', 'A year'],

@@ -48,6 +48,8 @@ CREATE TABLE journal_items (
   -- What a day not looked over yet is offered: what the person usually has, or what the day before had.
   suggest text NOT NULL DEFAULT 'none' CHECK (suggest IN ('none', 'usual', 'day_before')),
   just_me boolean NOT NULL DEFAULT false,
+  -- Since when a day offers it: a day looked over before that says nothing about it.
+  offered_at timestamptz NOT NULL DEFAULT now(),
   -- No longer offered. Its days are kept.
   put_away_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
@@ -133,7 +135,8 @@ CREATE POLICY read ON journal_topics FOR SELECT USING (in_household(household_id
 CREATE POLICY write_insert ON journal_topics FOR INSERT WITH CHECK (in_household(household_id) AND keeps_journal(member_id));
 CREATE POLICY write_update ON journal_topics FOR UPDATE USING (in_household(household_id) AND keeps_journal(member_id))
   WITH CHECK (in_household(household_id) AND keeps_journal(member_id));
-CREATE POLICY write_delete ON journal_topics FOR DELETE USING (in_household(household_id) AND keeps_journal(member_id));
+-- With a topic goes what is in it, which an assistant may not know all of.
+CREATE POLICY write_delete ON journal_topics FOR DELETE USING (in_household(household_id) AND is_person() AND keeps_journal(member_id));
 
 CREATE POLICY read ON journal_items FOR SELECT USING (in_household(household_id)
   AND member_id IN (SELECT j.member_id FROM journals j)

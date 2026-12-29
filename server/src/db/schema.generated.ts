@@ -1006,6 +1006,7 @@ export interface JournalItems {
   kind: string;
   memberId: string;
   name: string;
+  offeredAt: Generated<Timestamp>;
   openEnded: Generated<boolean>;
   putAwayAt: Timestamp | null;
   steps: ArrayType<Numeric> | null;

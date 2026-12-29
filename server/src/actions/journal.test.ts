@@ -291,7 +291,130 @@ describe('topics, tags and numbers', () => {
   });
 });
 
+describe('at the same time, and in any order', () => {
+  const day = (back: number) => addDays(now, -back);
+  const made = async (names: string[]) => {
+    const topicId = (await run(owner, 'journal.get_day')).topics[0].id;
+    return Promise.all(
+      names.map(async (name) => (await run(owner, 'journal.save_item', { topicId, kind: 'tag', name })).id as string),
+    );
+  };
+  const onDay = async (date: string) => new Map((await items(owner, { date })).map((x) => [x.id, x]));
+  it('waits for a change under way before looking at the day', async () => {
+    const [coffee, [a, b]] = [await idOf(owner, 'Coffees'), await made(['Race a', 'Race b'])];
+    // An assistant's change is in and not yet saved, while the person does something else.
+    const during = async (input: object, then: () => Promise<unknown>) => {
+      let other: Promise<unknown> = Promise.resolve();
+      await withScope(
+        { kind: 'member', householdId: owner.householdId, memberId: owner.memberId, agentScopes: juno.agent!.scopes },
+        async () => {
+          await registry['journal.log']!.run(juno, input as never);
+          other = then();
+          await new Promise((r) => setTimeout(r, 150));
+        },
+      );
+      await other;
+    };
+    await during({ date: day(20), values: [{ itemId: coffee, value: 0 }] }, () =>
+      run(owner, 'journal.confirm_day', { date: day(20), values: [{ itemId: coffee, value: 4 }] }),
+    );
+    expect((await onDay(day(20))).get(coffee)!.value).toBe(0);
+    await during({ date: day(21), add: [a!] }, () => run(owner, 'journal.merge_items', { id: a, intoId: b }));
+    expect((await onDay(day(21))).get(b!)!.on).toBe(true);
+    // The assistant's change follows the merge, and can still be taken back.
+    const { notes } = await run(owner, 'journal.get_day', { date: day(21) });
+    expect(notes[0].changes).toMatchObject([{ itemId: b, name: 'Race b' }]);
+    await run(owner, 'journal.undo_note', { id: notes[0].id });
+    expect((await onDay(day(21))).get(b!)!.on).toBe(false);
+  });
+  it('takes two of the assistant’s changes back in either order', async () => {
+    const [coffee, nap] = [await idOf(owner, 'Coffees'), await idOf(owner, 'Nap')];
+    for (const [date, order] of [
+      [day(22), [0, 1]],
+      [day(23), [1, 0]],
+    ] as const) {
+      await run(owner, 'journal.log', { date, values: [{ itemId: coffee, value: 1 }] });
+      await run(juno, 'journal.log', { date, add: [nap], values: [{ itemId: coffee, value: 2 }] });
+      await run(juno, 'journal.log', { date, remove: [nap], values: [{ itemId: coffee, value: 3 }] });
+      const { notes } = await run(owner, 'journal.get_day', { date });
+      for (const n of order) await run(owner, 'journal.undo_note', { id: notes[n].id });
+      const after = await onDay(date);
+      expect([after.get(coffee)!.value, after.get(nap)!.on], date).toEqual([1, false]);
+    }
+  });
+  it('keeps the way back: no blank notes, none deleted by the assistant, none stuck', async () => {
+    const [x] = await made(['Locked later']),
+      water = (await items(owner)).find((i) => i.name === 'Water')!.id;
+    await run(juno, 'journal.log', { date: day(24), add: [x] });
+    const { notes } = await run(juno, 'journal.get_day', { date: day(24) });
+    const free = await agentFor(owner);
+    free.settings = { ...free.settings, agentsAskBeforeDelete: false };
+    await expect(run(free, 'journal.delete_note', { id: notes[0].id })).rejects.toMatchObject({ status: 403 });
+    await run(owner, 'journal.save_item', { id: x, justMe: true });
+    expect((await run(juno, 'journal.get_day', { date: day(24) })).notes).toEqual([]);
+    await run(owner, 'journal.log', { date: day(25), values: [{ itemId: water, value: 4 }] });
+    await run(juno, 'journal.log', { date: day(25), remove: [water] });
+    await run(owner, 'journal.save_item', { id: water, steps: [0, 10, 20, 30, 40] });
+    const stuck = (await run(owner, 'journal.get_day', { date: day(25) })).notes[0].id;
+    await run(owner, 'journal.undo_note', { id: stuck });
+    expect((await run(owner, 'journal.get_day', { date: day(25) })).notes).toEqual([]);
+  });
+});
+
 describe('trends', () => {
+  it('take a day for a no only when the tag could have been chosen on it', async () => {
+    const who = await addMember(owner, 'Uma', 'adult');
+    await run(who, 'journal.start');
+    const dates = [1, 2, 3].map((n) => addDays(now, -n)),
+      topicId = (await run(who, 'journal.get_day')).topics[0].id,
+      nap = await idOf(who, 'Nap');
+    const marker = await as(owner, () =>
+      db()
+        .insertInto('healthBiomarkers')
+        .values({
+          key: 'recovery-score',
+          name: 'Recovery',
+          domain: 'fitness',
+          category: 'recovery',
+          canonicalUnit: '%',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow(),
+    );
+    await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db()
+        .insertInto('healthReadings')
+        .values(
+          [0, 1, 2, 3, 4].map((n) => ({
+            memberId: who.memberId,
+            biomarkerId: marker.id,
+            measuredOn: addDays(now, -n),
+            value: 50,
+            unit: '%',
+            source: 'whoop',
+            externalId: `t:${n}`,
+          })),
+        )
+        .execute(),
+    );
+    const of = async (id: string) => {
+      const x = await run(who, 'journal.get_item', { id });
+      return x.chart.map((c: { had: boolean | null }) => c.had).filter((h: boolean | null) => h !== null).length;
+    };
+    for (const date of dates) await run(who, 'journal.confirm_day', { date });
+    const late = (await run(who, 'journal.save_item', { topicId, kind: 'tag', name: 'New one' })).id;
+    await run(who, 'journal.log', { date: addDays(now, -30), add: [late] });
+    expect([await of(nap), await of(late)]).toEqual([3, 0]);
+    // Put away and back by mistake changes nothing. Days looked over without it do.
+    await run(who, 'journal.save_item', { id: nap, putAway: true });
+    await run(who, 'journal.save_item', { id: nap, putAway: false });
+    expect(await of(nap)).toBe(3);
+    await run(who, 'journal.save_item', { id: nap, putAway: true });
+    await run(who, 'journal.confirm_day', { date: addDays(now, -4) });
+    expect(await of(nap)).toBe(3);
+    await run(who, 'journal.save_item', { id: nap, putAway: false });
+    expect(await of(nap)).toBe(0);
+  });
   it('compare a day with the morning after, and count only days called right', async () => {
     const drinks = await idOf(owner, 'Late meal'),
       alcohol = await idOf(owner, 'Alcohol'),

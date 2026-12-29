@@ -1045,4 +1045,26 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(offered).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'Looks right' }).click();
   await expect(zone.getByRole('button', { name: '+4', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  // One tapped and taken off again was turned down: it is neither offered nor saved.
+  await page.goto(`/wellness/journal?on=${addDays(day, 2)}`);
+  await coffees.getByRole('button', { name: '4+, suggested' }).click();
+  await coffees.getByRole('button', { name: '4+', exact: true }).click();
+  await expect(coffees.locator('.offered')).toHaveCount(0);
+  // A tap that isn't saved keeps the day from being called right without it.
+  await page.route(
+    '**/api/actions/journal.log',
+    async (r) => {
+      await new Promise((done) => setTimeout(done, 600));
+      await r.fulfill({ status: 500, json: {} });
+    },
+    { times: 1 },
+  );
+  await nap.click();
+  await page.getByRole('button', { name: 'Looks right' }).click();
+  await expect(page.getByText('Something went wrong')).toBeVisible();
+  await expect(nap).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: 'Looks right' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Looks right' }).click();
+  await expect(page.locator('.jr-bar').getByText('Looked over')).toBeVisible();
+  await expect(coffees.locator('[aria-pressed=true]')).toHaveCount(0);
 });

@@ -9,8 +9,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   topics you make your own, with notes. A new day suggests the numbers you usually have, and nothing suggested counts
   until you press Looks right. Trends compares the days with a tag, or with more of a number, with the days without it:
   sleep that night, and recovery, heart rate variability and resting heart rate the next morning. It says when a
-  difference could be chance. A journal is only yours until you share it with the adults. Your agent can read it and add
-  to it, you can undo what it adds, and it never sees a tag you mark Just me.
+  difference could be chance. A journal is only yours until you share it with the adults and whoever you gave access to
+  your health. Your agent can read it and add to it, you can undo what it adds, and it never sees a tag you mark Just me.
 - Health has a Fitness tab in place of Daily. It shows what a watch, a tracker or a scale measures, whichever one did:
   results imported from an earlier tracker and Whoop's readings are on the same charts, with a line where Whoop starts.
   It has recovery, heart rate, sleep by stage, steps, strain and weight over 30 days, 90 days, a year or everything,

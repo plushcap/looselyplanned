@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { action, byId, date, given, id, name, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
-import { db, today } from '../db/db.ts';
+import { db, elevate, today } from '../db/db.ts';
 import { STARTER_TOPICS } from '../services/journal-topics.ts';
 import { measuredDays } from './health-daily.ts';
 import { keys, num, person, personOf } from './health.ts';
@@ -46,7 +46,7 @@ interface Item {
   suggest: keyof typeof JOURNAL_SUGGEST;
   justMe: boolean;
   putAwayAt: Date | null;
-  createdAt: Date;
+  offeredAt: Date;
 }
 async function itemsOf(memberId: string): Promise<Item[]> {
   const rows = await db()
@@ -62,7 +62,7 @@ async function itemsOf(memberId: string): Promise<Item[]> {
       'suggest',
       'justMe',
       'putAwayAt',
-      'createdAt',
+      'offeredAt',
     ])
     .where('memberId', '=', memberId)
     .orderBy('id')
@@ -71,8 +71,12 @@ async function itemsOf(memberId: string): Promise<Item[]> {
 }
 const journalOf = (memberId: string) =>
   db().selectFrom('journals').select(['visibility']).where('memberId', '=', memberId).executeTakeFirst();
-/** The caller's own journal, started. Everything that writes begins here. */
+/**
+ * The caller's own journal, started. Everything that writes begins here, and one at a time: a person and their assistant
+ * may both be at one day, and each reads it before changing it.
+ */
 async function mine(ctx: Ctx): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`journal:${ctx.memberId}`}, 0))`.execute(db());
   if (await journalOf(ctx.memberId)) return;
   throw conflict(
     ctx.agent ? `${ctx.memberName} has to start the journal in the app first.` : 'Start your journal first.',
@@ -158,6 +162,30 @@ async function changeDay(ctx: Ctx, on: string, i: DayInput): Promise<Change[]> {
       .execute();
   return changes;
 }
+/** What the assistant changed, note by note, oldest first: on one day, or on all. */
+const changesOf = async (ctx: Ctx, on?: string) =>
+  (
+    await db()
+      .selectFrom('journalNotes')
+      .select(['id', 'entryDate', 'changes'])
+      .where('memberId', '=', ctx.memberId)
+      .where('changes', 'is not', null)
+      .$if(on !== undefined, (q) => q.where('entryDate', '=', on!))
+      .orderBy('id')
+      .execute()
+  ).map((n) => ({ ...n, changes: n.changes as unknown as Change[] }));
+/** Its notes are the assistant's to write and nobody else's, so keeping them true to the day is the system's work. */
+const saveChanges = async (notes: { id: string; changes: Change[] }[]): Promise<void> => {
+  if (notes.length)
+    await elevate('system', async () => {
+      for (const n of notes)
+        await db()
+          .updateTable('journalNotes')
+          .set({ changes: JSON.stringify(n.changes) })
+          .where('id', '=', n.id)
+          .execute();
+    });
+};
 const review = (memberId: string, on: string) =>
   db()
     .insertInto('journalReviews')
@@ -214,19 +242,19 @@ async function suggestions(on: string, items: Item[], there: ReadonlySet<string>
 
 /** Each looked-over day an item says something about, and whether it had it. */
 function sides(
-  item: Item & { from: string; until: string | null },
-  reviewed: readonly string[],
+  item: Item,
+  reviews: readonly { on: string; at: Date }[],
   entries: ReadonlyMap<string, number | null>,
 ): { days: { on: string; had: boolean }[]; from: number | null } {
   if (item.kind === 'tag')
-    // A day before there was such a tag, or after it was put away, doesn't say no.
+    // A day says no only to a tag that was there to be chosen when it was looked over.
     return {
-      days: reviewed
-        .filter((d) => entries.has(d) || (d >= item.from && (!item.until || d < item.until)))
-        .map((on) => ({ on, had: entries.has(on) })),
+      days: reviews
+        .filter((r) => entries.has(r.on) || (r.at >= item.offeredAt && (!item.putAwayAt || r.at < item.putAwayAt)))
+        .map(({ on }) => ({ on, had: entries.has(on) })),
       from: null,
     };
-  const known = reviewed.filter((d) => entries.has(d)).map((on) => ({ on, value: entries.get(on)! }));
+  const known = reviews.filter((r) => entries.has(r.on)).map(({ on }) => ({ on, value: entries.get(on)! }));
   if (item.kind === 'offset') return { days: known.map((d) => ({ on: d.on, had: d.value !== 0 })), from: null };
   const from = moreFrom(
     item.steps!,
@@ -238,11 +266,11 @@ function sides(
 async function compared(memberId: string, days: number) {
   const now = await today(),
     start = addDays(now, -days);
-  const [items, reviews, entries, dates] = await Promise.all([
+  const [items, reviews, entries] = await Promise.all([
     itemsOf(memberId),
     db()
       .selectFrom('journalReviews')
-      .select('entryDate')
+      .select(['entryDate as on', 'createdAt as at'])
       .where('memberId', '=', memberId)
       .where('entryDate', '>=', start)
       .orderBy('entryDate')
@@ -254,19 +282,13 @@ async function compared(memberId: string, days: number) {
       .where('entryDate', '>=', start)
       .orderBy('entryDate')
       .execute(),
-    sql<{ id: string; from: string; until: string | null }>`select i.id,
-        least((i.created_at at time zone h.time_zone)::date,
-          (select min(e.entry_date) from journal_entries e where e.item_id = i.id)) as "from",
-        (i.put_away_at at time zone h.time_zone)::date as "until"
-      from journal_items i join households h on h.id = i.household_id where i.member_id = ${memberId}`.execute(db()),
   ]);
-  const when = new Map(dates.rows.map((r) => [r.id, r])),
-    by = Map.groupBy(entries, (e) => e.itemId);
+  const by = Map.groupBy(entries, (e) => e.itemId);
   return {
     now,
     start,
-    reviewed: reviews.map((r) => r.entryDate),
-    items: items.map((x) => ({ ...x, ...when.get(x.id)! })),
+    reviews,
+    items,
     entriesOf: (itemId: string) => new Map((by.get(itemId) ?? []).map((e) => [e.entryDate, num(e.value)])),
   };
 }
@@ -375,7 +397,7 @@ export const journal = {
           ...t,
           items: items
             .filter((x) => x.topicId === t.id && (!x.putAwayAt || has.has(x.id)))
-            .map(({ createdAt: _c, putAwayAt, topicId: _t, ...x }) => ({
+            .map(({ offeredAt: _o, putAwayAt, topicId: _t, ...x }) => ({
               ...x,
               putAway: !!putAwayAt,
               on: has.has(x.id),
@@ -383,16 +405,19 @@ export const journal = {
               suggested: (offered.get(x.id) as number | null | undefined) ?? null,
             })),
         })),
-        notes: notes.map(({ changes, ...n }) => ({
-          ...n,
-          // Named as they are now. One the reader can't see is left out.
-          changes: ((changes ?? []) as unknown as Change[]).flatMap((c) => {
-            const item = names.get(c.itemId);
-            return item
-              ? [{ itemId: c.itemId, name: item.name, value: c.after ?? null, removed: c.after === undefined }]
-              : [];
-          }),
-        })),
+        notes: notes
+          .map(({ changes, ...n }) => ({
+            ...n,
+            // Named as they are now. One the reader can't see is left out.
+            changes: ((changes ?? []) as unknown as Change[]).flatMap((c) => {
+              const item = names.get(c.itemId);
+              return item
+                ? [{ itemId: c.itemId, name: item.name, value: c.after ?? null, removed: c.after === undefined }]
+                : [];
+            }),
+          }))
+          // One with nothing left to show would only tell that there was something.
+          .filter((n) => n.body || n.changes.length),
         week: week.map((d) => ({ date: d, logged: logged.has(d), reviewed: reviewed.has(d) })),
         lastNight: {
           recovery: night.get('recovery-score')?.get(on) ?? null,
@@ -425,7 +450,7 @@ export const journal = {
         ...t,
         items: items
           .filter((x) => x.topicId === t.id)
-          .map(({ createdAt: _c, putAwayAt, ...x }) => ({
+          .map(({ offeredAt: _o, putAwayAt, ...x }) => ({
             ...x,
             putAway: !!putAwayAt,
             days: Number(used.get(x.id)?.days ?? 0),
@@ -591,9 +616,13 @@ export const journal = {
     mcp: 'open',
     input: byId,
     ownOnly: own,
-    run: async (_ctx, i) => {
-      const gone = await db().deleteFrom('journalNotes').where('id', '=', i.id).returning('id').executeTakeFirst();
+    run: async (ctx, i) => {
+      await mine(ctx);
+      const gone = await db().deleteFrom('journalNotes').where('id', '=', i.id).returning('changes').executeTakeFirst();
       if (!gone) throw notFound('note');
+      // It is how the person sees what changed, and takes it back.
+      if (ctx.agent && gone.changes)
+        throw forbidden('That note says what you changed. Only the person can take it away.');
     },
   }),
   'journal.undo_note': action({
@@ -608,9 +637,11 @@ export const journal = {
         .deleteFrom('journalNotes')
         .where('id', '=', i.id)
         .where('agentName', 'is not', null)
-        .returning(['entryDate', 'changes'])
+        .returning(['id', 'entryDate', 'changes'])
         .executeTakeFirst();
       if (!note) throw notFound('note');
+      const later = (await changesOf(ctx, note.entryDate)).filter((n) => n.id > note.id),
+        touched = new Set<string>();
       const [items, entries] = await Promise.all([
         itemsOf(ctx.memberId),
         db()
@@ -621,11 +652,27 @@ export const journal = {
           .execute(),
       ]);
       const now = new Map(entries.map((e) => [e.itemId, num(e.value)])),
-        known = new Set(items.map((x) => x.id));
-      // What the person has changed since is theirs, and stays.
-      const back = ((note.changes ?? []) as unknown as Change[]).filter(
-        (c) => known.has(c.itemId) && now.get(c.itemId) === c.after,
-      );
+        known = new Map(items.map((x) => [x.id, x]));
+      const back = ((note.changes ?? []) as unknown as Change[]).filter((c) => {
+        const item = known.get(c.itemId);
+        // The assistant changed it again since: that change now goes back to where this one started.
+        const next = later.find((n) => n.changes.some((x) => x.itemId === c.itemId));
+        if (next) {
+          const again = next.changes.find((x) => x.itemId === c.itemId)!;
+          if (again.before === c.after) {
+            again.before = c.before;
+            touched.add(next.id);
+          }
+          return false;
+        }
+        // What the person has changed since is theirs, and stays. So does what no longer fits its number's steps.
+        return (
+          item &&
+          now.get(c.itemId) === c.after &&
+          (typeof c.before !== 'number' || !item.steps || item.steps.includes(c.before))
+        );
+      });
+      await saveChanges(later.filter((n) => touched.has(n.id)));
       await changeDay(ctx, note.entryDate, {
         remove: back.filter((c) => c.before === undefined).map((c) => c.itemId),
         add: back.filter((c) => c.before === null).map((c) => c.itemId),
@@ -724,7 +771,7 @@ export const journal = {
       if (v.name || v.justMe !== undefined) await freeName(ctx, v.name ?? old!.name, old?.id);
       const set = given({
         ...v,
-        putAwayAt: putAway === undefined ? undefined : putAway ? (old?.putAwayAt ?? new Date()) : null,
+        putAwayAt: putAway === undefined ? undefined : putAway ? (old?.putAwayAt ?? sql<Date>`now()`) : null,
       });
       if (!old)
         return db()
@@ -732,6 +779,18 @@ export const journal = {
           .values({ ...set, memberId: ctx.memberId, kind: type, name: v.name!, topicId: v.topicId! })
           .returning('id')
           .executeTakeFirstOrThrow();
+      // Back after days were looked over without it: those said nothing about it, so it starts anew.
+      const missed =
+        old.putAwayAt && putAway === false
+          ? await db()
+              .selectFrom('journalReviews')
+              .select('id')
+              .where('memberId', '=', ctx.memberId)
+              .where('createdAt', '>=', old.putAwayAt)
+              .limit(1)
+              .executeTakeFirst()
+          : undefined;
+      if (missed) Object.assign(set, { offeredAt: sql<Date>`now()` });
       if (Object.keys(set).length) await db().updateTable('journalItems').set(set).where('id', '=', old.id).execute();
       return { id: old.id };
     },
@@ -745,19 +804,32 @@ export const journal = {
     ownOnly: own,
     run: async (ctx, i) => {
       if (i.id === i.intoId) throw invalid('Choose another one to merge into.');
+      await mine(ctx);
       const [from, into] = [await ownItem(ctx, i.id), await ownItem(ctx, i.intoId)];
       if (from.kind !== into.kind || JSON.stringify(from.steps) !== JSON.stringify(into.steps))
         throw invalid('Only two tags, or two numbers with the same steps, can be merged.');
       // Its days would show to whoever sees the other.
       if (from.justMe !== into.justMe) throw invalid('One of them is Just me. Lock or unlock one of the two first.');
-      await db()
+      const moved = await db()
         .updateTable('journalEntries')
         .set({ itemId: into.id })
         .where('itemId', '=', from.id)
         .where('entryDate', 'not in', (eb) =>
           eb.selectFrom('journalEntries as e').select('e.entryDate').where('e.itemId', '=', into.id),
         )
+        .returning('entryDate')
         .execute();
+      // The assistant's changes follow, so they can still be taken back. Where the day has the other one of its own, or a
+      // note names both, that one's story is the one to keep.
+      const days = new Set(moved.map((e) => e.entryDate)),
+        notes = (await changesOf(ctx)).filter((n) => n.changes.some((c) => c.itemId === from.id));
+      for (const n of notes) {
+        const follows = days.has(n.entryDate) && !n.changes.some((c) => c.itemId === into.id);
+        n.changes = n.changes.flatMap((c) => (c.itemId !== from.id ? [c] : follows ? [{ ...c, itemId: into.id }] : []));
+      }
+      await saveChanges(notes);
+      if (from.offeredAt < into.offeredAt)
+        await db().updateTable('journalItems').set({ offeredAt: from.offeredAt }).where('id', '=', into.id).execute();
       await db().deleteFrom('journalItems').where('id', '=', from.id).execute();
       return { id: into.id };
     },
@@ -770,6 +842,7 @@ export const journal = {
     input: byId,
     ownOnly: own,
     run: async (ctx, i) => {
+      await mine(ctx);
       const item = await ownItem(ctx, i.id);
       await db().deleteFrom('journalItems').where('id', '=', item.id).execute();
     },
@@ -794,12 +867,12 @@ export const journal = {
         memberId,
         measure: i.measure,
         days: i.days,
-        reviewedDays: c.reviewed.length,
+        reviewedDays: c.reviews.length,
         // Looked over, and measured the morning after.
-        comparedDays: c.reviewed.filter((d) => measured?.has(addDays(d, 1))).length,
+        comparedDays: c.reviews.filter((r) => measured?.has(addDays(r.on, 1))).length,
         items: c.items
           .map((x) => {
-            const s = sides(x, c.reviewed, c.entriesOf(x.id));
+            const s = sides(x, c.reviews, c.entriesOf(x.id));
             return {
               id: x.id,
               name: x.name,
@@ -832,7 +905,7 @@ export const journal = {
         measured = await measures(row.memberId, MEASURES, { from: c.start, to: c.now }),
         item = c.items.find((x) => x.id === i.id)!,
         entries = c.entriesOf(item.id),
-        s = sides(item, c.reviewed, entries),
+        s = sides(item, c.reviews, entries),
         had = new Set(s.days.filter((d) => d.had).map((d) => d.on)),
         recovery = measured.get('recovery-score');
       return {
