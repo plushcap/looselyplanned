@@ -6,6 +6,7 @@ import { healthImport } from './health-import.ts';
 import { healthInsurance } from './health-insurance.ts';
 import { healthVaccines } from './health-vaccines.ts';
 import { healthVisits } from './health-visits.ts';
+import { journal } from './journal.ts';
 import { overview } from './overview.ts';
 import { projects, trips } from './plans.ts';
 import { contacts } from './contacts.ts';
@@ -29,6 +30,7 @@ export const actions = {
   ...healthInsurance,
   ...healthDaily,
   ...healthImport,
+  ...journal,
   ...settings,
 };
 export type Actions = typeof actions;

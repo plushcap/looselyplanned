@@ -1,0 +1,381 @@
+import { addDays } from '@lp/shared';
+import { sql } from 'kysely';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { runAction } from '../core/action.ts';
+import type { Ctx } from '../core/context.ts';
+import { db, today, withScope } from '../db/db.ts';
+import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
+import { registry } from './registry.ts';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
+let owner: Ctx, adult: Ctx, teen: Ctx, juno: Ctx, now: string;
+type Item = { id: string; name: string; on: boolean; value: number | null; suggested: number | null; justMe: boolean };
+const items = async (ctx: Ctx, input: object = {}): Promise<Item[]> =>
+  (await run(ctx, 'journal.get_day', input)).topics.flatMap((t: { items: Item[] }) => t.items);
+const idOf = async (ctx: Ctx, name: string): Promise<string> => {
+  const found = (await run(ctx, 'journal.list_items'))
+    .flatMap((t: { items: Item[] }) => t.items)
+    .find((x: Item) => x.name === name);
+  return found.id;
+};
+
+beforeAll(async () => {
+  ({ owner } = await freshHousehold());
+  adult = await addMember(owner, 'Ada', 'adult');
+  teen = await addMember(owner, 'Theo', 'teen');
+  juno = await agentFor(owner);
+  now = await as(owner, today);
+});
+
+describe('starting', () => {
+  it('is the person’s to do, and gives them topics of their own once', async () => {
+    expect(await run(owner, 'journal.get_day')).toMatchObject({ started: false, topics: [] });
+    await expect(run(juno, 'journal.start')).rejects.toMatchObject({ status: 403 });
+    await expect(run(juno, 'journal.log', { note: 'Slept well' })).rejects.toMatchObject({
+      code: 'JOURNAL_NOT_STARTED',
+    });
+    await run(owner, 'journal.start');
+    await run(owner, 'journal.start');
+    const day = await run(owner, 'journal.get_day');
+    expect(day).toMatchObject({ started: true, visibility: 'only_me', reviewed: false, date: now });
+    expect(day.topics).toHaveLength(8);
+    expect(day.week).toHaveLength(7);
+    expect(day.week.at(-1).date).toBe(now);
+  });
+});
+
+describe('what an assistant sees', () => {
+  it('never has a tag marked Just me, by any way in', async () => {
+    const sex = await idOf(owner, 'Had sex');
+    await run(owner, 'journal.log', { add: [sex] });
+    expect((await items(owner)).find((x) => x.id === sex)).toMatchObject({ on: true, justMe: true });
+    for (const [a, i] of [
+      ['journal.get_day', {}],
+      ['journal.list_items', {}],
+      ['journal.trends', {}],
+      ['journal.get_item', { id: await idOf(owner, 'Happy') }],
+    ] as const)
+      expect(JSON.stringify(await run(juno, a, i)), a).not.toMatch(new RegExp(`Had sex|Fight with|${sex}`));
+    expect((await run(juno, 'journal.get_day')).week.at(-1).logged).toBe(false);
+    for (const [a, i] of [
+      ['journal.get_item', { id: sex }],
+      ['journal.log', { add: [sex] }],
+      ['journal.log', { remove: [sex] }],
+      ['journal.save_item', { id: sex, name: 'Mine' }],
+    ] as const)
+      await expect(run(juno, a, i), a).rejects.toMatchObject({ status: 404 });
+    // Nor does the database answer, whatever the code asks.
+    const rows = await withScope(
+      {
+        kind: 'member',
+        householdId: owner.householdId,
+        memberId: owner.memberId,
+        agentScopes: juno.agent!.scopes,
+      },
+      async () => ({
+        items: await db().selectFrom('journalItems').select('id').where('justMe', '=', true).execute(),
+        entries: await db().selectFrom('journalEntries').select('id').where('itemId', '=', sex).execute(),
+      }),
+    );
+    expect(rows).toEqual({ items: [], entries: [] });
+  });
+  it('isn’t given away by a name being taken', async () => {
+    const topicId = (await run(owner, 'journal.get_day')).topics[4].id;
+    await run(juno, 'journal.save_item', { topicId, kind: 'tag', name: 'Had sex' });
+    const twins = (await items(owner)).filter((x) => x.name === 'Had sex');
+    expect(twins).toHaveLength(2);
+    // The person is told, when they would have two of one name.
+    await expect(
+      run(owner, 'journal.save_item', { id: twins.find((x) => x.justMe)!.id, justMe: false }),
+    ).rejects.toMatchObject({ status: 409 });
+    await run(owner, 'journal.delete_item', { id: twins.find((x) => !x.justMe)!.id });
+    await expect(run(juno, 'journal.delete_topic', { id: topicId })).rejects.toMatchObject({ status: 403 });
+  });
+  it('can’t lock or unlock, say a day is right, or share', async () => {
+    const id = await idOf(owner, 'Happy');
+    for (const [a, i] of [
+      ['journal.save_item', { id, justMe: true }],
+      ['journal.confirm_day', { date: now }],
+      ['journal.set_visibility', { visibility: 'person_and_adults' }],
+    ] as const)
+      await expect(run(juno, a, i), a).rejects.toMatchObject({ status: 403 });
+    await expect(
+      withScope(
+        { kind: 'member', householdId: owner.householdId, memberId: owner.memberId, agentScopes: juno.agent!.scopes },
+        () => db().insertInto('journalReviews').values({ memberId: owner.memberId, entryDate: now }).execute(),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+  it('needs the client to have health, to write in it or read it', async () => {
+    const reader = await agentFor(owner, ['health:read']);
+    expect((await run(reader, 'journal.get_day')).started).toBe(true);
+    await expect(run(reader, 'journal.log', { note: 'x' })).rejects.toMatchObject({ status: 403 });
+    await expect(run(await agentFor(owner, ['tasks:write']), 'journal.get_day')).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('what others see', () => {
+  it('is nothing until it is shared, and never what is Just me', async () => {
+    const memberId = owner.memberId;
+    expect(await run(adult, 'journal.get_day', { memberId })).toMatchObject({ started: false, topics: [], notes: [] });
+    await run(owner, 'journal.set_visibility', { visibility: 'person_and_adults' });
+    const seen = await run(adult, 'journal.get_day', { memberId });
+    expect(seen.started).toBe(true);
+    expect(JSON.stringify(seen)).not.toMatch(/Had sex|Fight with/);
+    const happy = await idOf(owner, 'Happy');
+    // They read it. It is still only its person's to write in.
+    await run(adult, 'journal.start');
+    await expect(run(adult, 'journal.log', { add: [happy] })).rejects.toMatchObject({ status: 404 });
+    await expect(run(adult, 'journal.save_item', { id: happy, name: 'x' })).rejects.toMatchObject({ status: 404 });
+    await expect(
+      as(adult, () => db().insertInto('journalEntries').values({ memberId, itemId: happy, entryDate: now }).execute()),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(run(teen, 'journal.get_day', { memberId })).rejects.toMatchObject({ status: 403 });
+    await run(owner, 'journal.set_visibility', { visibility: 'only_me' });
+    expect((await run(adult, 'journal.get_day', { memberId })).started).toBe(false);
+    await expect(run(adult, 'journal.get_item', { id: happy })).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('a day', () => {
+  it('takes tags, steps and hours either way, and refuses what doesn’t fit', async () => {
+    const on = addDays(now, -3),
+      [coffee, zone, late] = [
+        await idOf(owner, 'Coffees'),
+        await idOf(owner, 'Time zone'),
+        await idOf(owner, 'Late coffee'),
+      ];
+    await run(owner, 'journal.log', {
+      date: on,
+      add: [late],
+      values: [
+        { itemId: coffee, value: 6 },
+        { itemId: zone, value: -3 },
+      ],
+    });
+    const day = await items(owner, { date: on });
+    expect(day.find((x) => x.id === coffee)!.value).toBe(4);
+    expect(day.find((x) => x.id === zone)!.value).toBe(-3);
+    expect(day.find((x) => x.id === late)!.on).toBe(true);
+    for (const bad of [
+      { values: [{ itemId: coffee, value: 1.5 }] },
+      { values: [{ itemId: zone, value: 20 }] },
+      { values: [{ itemId: late, value: 1 }] },
+      { add: [coffee] },
+      { add: [late], remove: [late] },
+      { date: addDays(now, 1), add: [late] },
+    ])
+      await expect(run(owner, 'journal.log', bad), JSON.stringify(bad)).rejects.toMatchObject({ status: 400 });
+    await run(owner, 'journal.log', { date: on, remove: [late], values: [{ itemId: coffee, value: null }] });
+    expect((await items(owner, { date: on })).filter((x) => x.on).map((x) => x.name)).toEqual(['Time zone']);
+  });
+  it('offers what is usual, which counts only once the day is called right', async () => {
+    const coffee = await idOf(owner, 'Coffees'),
+      zone = await idOf(owner, 'Time zone'),
+      mood = await idOf(owner, 'Mood');
+    for (const [back, value] of [
+      [6, 2],
+      [5, 3],
+      [4, 2],
+    ] as const)
+      await run(owner, 'journal.log', { date: addDays(now, -back), values: [{ itemId: coffee, value }] });
+    const on = addDays(now, -2);
+    let day = await items(owner, { date: on });
+    expect(day.find((x) => x.id === coffee)).toMatchObject({ on: false, value: null, suggested: 2 });
+    // The day before was three hours behind.
+    expect(day.find((x) => x.id === zone)).toMatchObject({ value: null, suggested: -3 });
+    expect(day.find((x) => x.id === mood)!.suggested).toBeNull();
+    // One that arrived meanwhile wins over the offer.
+    await run(owner, 'journal.log', { date: on, values: [{ itemId: coffee, value: 1 }] });
+    await run(owner, 'journal.confirm_day', {
+      date: on,
+      values: [
+        { itemId: coffee, value: 2 },
+        { itemId: zone, value: -3 },
+      ],
+    });
+    day = await items(owner, { date: on });
+    expect(day.find((x) => x.id === coffee)).toMatchObject({ value: 1, suggested: null });
+    expect(day.find((x) => x.id === zone)).toMatchObject({ value: -3, suggested: null });
+    expect((await run(owner, 'journal.get_day', { date: on })).reviewed).toBe(true);
+    // Changing it afterwards is the person's own doing, and leaves it right.
+    await run(owner, 'journal.log', { date: on, values: [{ itemId: coffee, value: 3 }] });
+    expect((await run(owner, 'journal.get_day', { date: on })).reviewed).toBe(true);
+  });
+  it('shows what the assistant changed, asks to be looked over again, and takes it back', async () => {
+    const on = addDays(now, -2),
+      coffee = await idOf(owner, 'Coffees'),
+      nap = await idOf(owner, 'Nap'),
+      ate = await idOf(owner, 'Ate out');
+    await run(juno, 'journal.log', { date: on, note: 'Only a note' });
+    expect((await run(owner, 'journal.get_day', { date: on })).reviewed).toBe(true);
+    await run(juno, 'journal.log', {
+      date: on,
+      add: [nap, ate],
+      values: [{ itemId: coffee, value: 0 }],
+      note: 'A nap after lunch out',
+    });
+    const day = await run(owner, 'journal.get_day', { date: on }),
+      note = day.notes.at(-1);
+    expect(day.reviewed).toBe(false);
+    expect(note).toMatchObject({ agentName: 'Agent Olive', body: 'A nap after lunch out' });
+    expect(note.changes.map((c: { name: string }) => c.name).sort()).toEqual(['Ate out', 'Coffees', 'Nap']);
+    await expect(run(juno, 'journal.undo_note', { id: note.id })).rejects.toMatchObject({ status: 403 });
+    // The person put something right in between: that stays.
+    await run(owner, 'journal.log', { date: on, remove: [ate] });
+    await run(owner, 'journal.undo_note', { id: note.id });
+    const after = await run(owner, 'journal.get_day', { date: on }),
+      all = after.topics.flatMap((t: { items: Item[] }) => t.items);
+    expect(all.find((x: Item) => x.id === coffee).value).toBe(3);
+    expect(all.filter((x: Item) => x.id === nap || x.id === ate).some((x: Item) => x.on)).toBe(false);
+    expect(after.notes.map((n: { body: string }) => n.body)).toEqual(['Only a note']);
+  });
+  it('keeps the person’s words from the assistant’s hands', async () => {
+    const { id } = await run(owner, 'journal.save_note', { body: 'Long day' });
+    await expect(run(juno, 'journal.save_note', { id, body: 'Changed' })).rejects.toMatchObject({ status: 404 });
+    const theirs = await run(juno, 'journal.save_note', { body: 'From Juno' });
+    await expect(run(owner, 'journal.save_note', { id: theirs.id, body: 'x' })).rejects.toMatchObject({ status: 404 });
+    await run(juno, 'journal.save_note', { id: theirs.id, body: 'From Juno, again' });
+    await run(owner, 'journal.delete_note', { id: theirs.id });
+    expect((await run(owner, 'journal.get_day')).notes.map((n: { body: string }) => n.body)).toEqual(['Long day']);
+  });
+});
+
+describe('topics, tags and numbers', () => {
+  it('are renamed, put away, merged and deleted with their days', async () => {
+    const topicId = (await run(owner, 'journal.save_topic', { name: 'Garden' })).id;
+    await expect(run(owner, 'journal.save_topic', { name: 'garden' })).rejects.toMatchObject({ status: 409 });
+    const make = async (name: string, more = {}) =>
+      (await run(owner, 'journal.save_item', { topicId, kind: 'tag', name, ...more })).id;
+    const [weeded, weeding, locked] = [
+      await make('Weeded'),
+      await make('Weeding'),
+      await make('Secret tag', { justMe: true }),
+    ];
+    await expect(make('weeded')).rejects.toMatchObject({ status: 409 });
+    const [a, b] = [addDays(now, -10), addDays(now, -11)];
+    await run(owner, 'journal.log', { date: a, add: [weeded, weeding] });
+    await run(owner, 'journal.log', { date: b, add: [weeding] });
+    await expect(run(owner, 'journal.merge_items', { id: locked, intoId: weeded })).rejects.toMatchObject({
+      status: 400,
+    });
+    await run(owner, 'journal.merge_items', { id: weeding, intoId: weeded });
+    const listed = async () =>
+      (await run(owner, 'journal.list_items')).find((t: { id: string }) => t.id === topicId).items;
+    expect((await listed()).find((x: Item) => x.id === weeded)).toMatchObject({ days: 2, lastOn: a });
+    await run(owner, 'journal.save_item', { id: weeded, name: 'Weeds', putAway: true });
+    expect((await items(owner)).some((x) => x.id === weeded)).toBe(false);
+    expect((await items(owner, { date: a })).find((x) => x.id === weeded)).toMatchObject({ name: 'Weeds', on: true });
+    await expect(run(owner, 'journal.delete_topic', { id: topicId })).rejects.toMatchObject({ status: 409 });
+    for (const id of [weeded, locked]) await run(owner, 'journal.delete_item', { id });
+    await run(owner, 'journal.delete_topic', { id: topicId });
+  });
+  it('keeps a number’s steps once days have it, and refuses steps out of order', async () => {
+    const id = await idOf(owner, 'Coffees'),
+      topicId = (await run(owner, 'journal.get_day')).topics[0].id;
+    await expect(run(owner, 'journal.save_item', { id, steps: [0, 2, 4, 6, 8] })).rejects.toMatchObject({
+      status: 409,
+    });
+    for (const more of [{ steps: [1, 3, 2, 4, 5] }, {}])
+      await expect(
+        run(owner, 'journal.save_item', { topicId, kind: 'number', name: 'Water', ...more }),
+      ).rejects.toMatchObject({ status: 400 });
+    await run(owner, 'journal.save_item', { topicId, kind: 'number', name: 'Water', steps: [0, 2, 4, 6, 8] });
+  });
+  it('lets a Teen’s agent work in their own, with no adult asked', async () => {
+    await run(teen, 'journal.start');
+    const theirs = await agentFor(teen);
+    expect(await run(theirs, 'journal.log', { note: 'Practice' })).toMatchObject({ noted: true });
+    await expect(run(theirs, 'journal.get_day', { memberId: owner.memberId })).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('trends', () => {
+  it('compare a day with the morning after, and count only days called right', async () => {
+    const drinks = await idOf(owner, 'Late meal'),
+      alcohol = await idOf(owner, 'Alcohol'),
+      first = addDays(now, -40);
+    await as(owner, async () => {
+      const marker = await db()
+        .insertInto('healthBiomarkers')
+        .values({
+          key: 'recovery-score',
+          name: 'Recovery',
+          domain: 'fitness',
+          category: 'recovery',
+          canonicalUnit: '%',
+        })
+        .onConflict((oc) => oc.doNothing())
+        .returning('id')
+        .executeTakeFirst();
+      const id =
+        marker?.id ??
+        (
+          await db()
+            .selectFrom('healthBiomarkers')
+            .select('id')
+            .where('key', '=', 'recovery-score')
+            .executeTakeFirstOrThrow()
+        ).id;
+      const test = async (on: string, value: number) => {
+        const t = await db()
+          .insertInto('healthTests')
+          .values({ memberId: owner.memberId, collectedOn: on, sourceType: 'device' })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await db()
+          .insertInto('healthResults')
+          .values({ memberId: owner.memberId, testId: t.id, biomarkerId: id, valueNumeric: value, unit: '%' })
+          .execute();
+      };
+      // A late meal on every second day, and a morning after it that is 30 lower.
+      for (let n = 0; n < 16; n++) {
+        const on = addDays(first, n);
+        if (n % 2 === 0)
+          await db()
+            .insertInto('journalEntries')
+            .values({ memberId: owner.memberId, itemId: drinks, entryDate: on })
+            .execute();
+        await db()
+          .insertInto('journalEntries')
+          .values({ memberId: owner.memberId, itemId: alcohol, entryDate: on, value: n % 4 })
+          .execute();
+        await db().insertInto('journalReviews').values({ memberId: owner.memberId, entryDate: on }).execute();
+        await test(addDays(on, 1), (n % 2 === 0 ? 40 : 70) + (n % 3));
+      }
+      // Not looked over: it would drag the average down if it counted.
+      const loose = addDays(first, 17);
+      await db()
+        .insertInto('journalEntries')
+        .values({ memberId: owner.memberId, itemId: drinks, entryDate: loose })
+        .execute();
+      await test(addDays(loose, 1), 1);
+    });
+    const t = await run(owner, 'journal.trends', { measure: 'recovery-score', days: 60 });
+    expect(t.comparedDays).toBe(16);
+    expect(t.items.find((x: Item) => x.id === drinks)).toMatchObject({
+      withDays: 8,
+      withoutDays: 8,
+      with: 41,
+      without: 71,
+      difference: -30,
+      clear: true,
+    });
+    expect(t.items.find((x: Item) => x.id === alcohol)).toMatchObject({ orMore: 2, withDays: 8 });
+    // None of its days are that recent.
+    expect((await run(owner, 'journal.trends', { days: 14 })).items.find((x: Item) => x.id === drinks)).toBeUndefined();
+    const one = await run(juno, 'journal.get_item', { id: drinks, days: 60 });
+    expect(one.measures[0]).toMatchObject({ key: 'recovery-score', difference: -30 });
+    expect(one.chart.filter((c: { had: boolean | null }) => c.had)).toHaveLength(8);
+    expect(one.latest[0]).toMatchObject({ on: addDays(first, 17), recovery: 1 });
+  });
+});
+
+it('is gone with its person', async () => {
+  const left = await withScope({ kind: 'system', householdId: owner.householdId }, async () => {
+    await sql`delete from journals where member_id = ${teen.memberId}`.execute(db());
+    return db().selectFrom('journalItems').select('id').where('memberId', '=', teen.memberId).execute();
+  });
+  expect(left).toEqual([]);
+});

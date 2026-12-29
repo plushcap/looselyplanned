@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { addDays } from '@lp/shared';
 import { act, pick } from './seed.ts';
 const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))(
   'otpauth',
@@ -1007,4 +1008,41 @@ test('what is done comes with the last one finished first', async ({ page }) => 
   const all = await titles.allInnerTexts(),
     at = (t: string) => all.findIndex((x) => x.includes(t));
   expect(at('Finished last')).toBeLessThan(at('Finished first'));
+});
+
+test('the journal: fill in a day, call it right, and add a tag', async ({ page }) => {
+  await page.goto('/wellness/journal');
+  const { today } = await page.evaluate(async () => (await fetch('/api/session')).json()),
+    day = addDays(today, -80);
+  await page.goto(`/wellness/journal?on=${day}`);
+  const coffees = page.getByRole('group', { name: 'Coffees' }),
+    zone = page.getByRole('group', { name: 'Time zone' }),
+    nap = page.getByRole('button', { name: 'Nap', exact: true });
+  // Two taps in a row, with no wait for the first to be saved.
+  await nap.click();
+  await coffees.getByRole('button', { name: '4+' }).click();
+  // Hours either way slide along when the one at an end is chosen.
+  await zone.getByRole('button', { name: '+2' }).click();
+  await zone.getByRole('button', { name: '+4' }).click();
+  await expect(zone.getByRole('button', { name: '+4' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByLabel('Write a note').fill('A quiet Sunday');
+  await page.getByRole('button', { name: 'Save note' }).click();
+  await expect(page.getByText('A quiet Sunday')).toBeVisible();
+  await page.getByRole('button', { name: 'Looks right' }).click();
+  await expect(page.locator('.jr-bar').getByText('Looked over')).toBeVisible();
+  await page.reload();
+  await expect(nap).toHaveAttribute('aria-pressed', 'true');
+  await expect(coffees.getByRole('button', { name: '4+' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(zone.getByRole('button', { name: '+4' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Add to Sleep' }).click();
+  await page.getByRole('dialog').getByLabel('Name').fill('New pillow');
+  await page.getByRole('dialog').getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'New pillow' })).toHaveAttribute('aria-pressed', 'false');
+  // The day after is offered what this one had, and takes it only once it is called right.
+  await page.goto(`/wellness/journal?on=${addDays(day, 1)}`);
+  const offered = zone.getByRole('button', { name: '+4, suggested' });
+  await expect(offered).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Looks right' }).click();
+  await expect(zone.getByRole('button', { name: '+4', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });

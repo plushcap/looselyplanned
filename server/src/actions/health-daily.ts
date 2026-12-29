@@ -23,11 +23,12 @@ const ofDay = (values: number[], how: string | null): number =>
  * What a tracker, a scale or a cuff measured, one value a marker a day, from the two places it is kept: the readings a
  * connected tracker brings in, and results, where an imported tracker's history and anything added by hand are. On a day
  * with both, the reading counts. A result counts only as a number in its marker's unit: not text, a bound such as
- * "<0.2", or a value in another unit that was never converted.
+ * "<0.2", or a value in another unit that was never converted. Given two dates, only the days from one to the other.
  */
-async function measuredDays(
+export async function measuredDays(
   memberId: string,
   markers: { id: string; domain: string; unit: string | null; defaultAggregation: string | null }[],
+  between?: { from: string; to: string },
 ) {
   const all = markers.map((m) => m.id),
     fitness = markers.filter((m) => isFitness(m.domain)).map((m) => m.id);
@@ -39,6 +40,7 @@ async function measuredDays(
           .select(['biomarkerId', 'measuredOn as on', 'value', 'source'])
           .where('memberId', '=', memberId)
           .where('biomarkerId', 'in', all)
+          .$if(!!between, (q) => q.where('measuredOn', '>=', between!.from).where('measuredOn', '<=', between!.to))
           .execute()
       : [],
     fitness.length
@@ -56,6 +58,9 @@ async function measuredDays(
           .where('r.memberId', '=', memberId)
           .where('t.deletedAt', 'is', null)
           .where('r.biomarkerId', 'in', fitness)
+          .$if(!!between, (q) =>
+            q.where('t.collectedOn', '>=', between!.from).where('t.collectedOn', '<=', between!.to),
+          )
           .execute()
       : [],
   ]);

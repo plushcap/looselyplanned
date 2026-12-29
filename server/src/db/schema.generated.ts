@@ -7,6 +7,14 @@ import type { ColumnType } from "kysely";
 
 export type AccessLevel = "all" | "asks" | "none" | "own" | "view";
 
+export type ArrayType<T> = ArrayTypeImpl<T> extends (infer U)[]
+  ? U[]
+  : ArrayTypeImpl<T>;
+
+export type ArrayTypeImpl<T> = T extends ColumnType<infer S, infer I, infer U>
+  ? ColumnType<S[], I[], U[]>
+  : T[];
+
 export type Generated<T> = T extends ColumnType<infer S, infer I, infer U>
   ? ColumnType<S, I | undefined, U>
   : ColumnType<T, T | undefined, T>;
@@ -978,6 +986,72 @@ export interface ItineraryItems {
   updatedAt: Generated<Timestamp>;
 }
 
+export interface JournalEntries {
+  createdAt: Generated<Timestamp>;
+  entryDate: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  itemId: string;
+  memberId: string;
+  updatedAt: Generated<Timestamp>;
+  value: Numeric | null;
+}
+
+export interface JournalItems {
+  createdAt: Generated<Timestamp>;
+  hint: Generated<string>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  justMe: Generated<boolean>;
+  kind: string;
+  memberId: string;
+  name: string;
+  openEnded: Generated<boolean>;
+  putAwayAt: Timestamp | null;
+  steps: ArrayType<Numeric> | null;
+  suggest: Generated<string>;
+  topicId: string;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface JournalNotes {
+  agentName: string | null;
+  body: Generated<string>;
+  changes: Json | null;
+  createdAt: Generated<Timestamp>;
+  entryDate: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface JournalReviews {
+  createdAt: Generated<Timestamp>;
+  entryDate: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string;
+}
+
+export interface Journals {
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+}
+
+export interface JournalTopics {
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string;
+  name: string;
+  updatedAt: Generated<Timestamp>;
+}
+
 export interface McpClients {
   agentId: string;
   clientName: string;
@@ -1408,6 +1482,12 @@ export interface DB {
   identityDocuments: IdentityDocuments;
   invitations: Invitations;
   itineraryItems: ItineraryItems;
+  journalEntries: JournalEntries;
+  journalItems: JournalItems;
+  journalNotes: JournalNotes;
+  journalReviews: JournalReviews;
+  journals: Journals;
+  journalTopics: JournalTopics;
   mcpClients: McpClients;
   memberHealthAccess: MemberHealthAccess;
   memberProfiles: MemberProfiles;

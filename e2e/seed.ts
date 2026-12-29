@@ -118,6 +118,46 @@ async function seedFitness(page: Page, me: string, on: (days: number) => string)
     SELECT m.household_id, m.id, v.b::uuid, v.d::date, v.n, v.u, 'whoop', v.x
     FROM members m, (VALUES ${rows.join(',')}) AS v (b, d, n, u, x) WHERE m.id = '${me}';`);
 }
+/** Eleven weeks of a journal, looked over but for today, with a tag that goes with a bad night and one that doesn't. */
+async function seedJournal(page: Page, me: string, on: (days: number) => string) {
+  await act(page, 'journal.start');
+  const topics = (await act(page, 'journal.list_items')) as { items: { id: string; name: string }[] }[],
+    ids = new Map(topics.flatMap((t) => t.items).map((x) => [x.name, x.id])),
+    rows: string[] = [],
+    put = (name: string, day: number, value: number | null = null) =>
+      rows.push(`('${ids.get(name)}', '${on(day)}', ${value === null ? 'NULL::numeric' : value})`);
+  for (let day = -77; day < 0; day++) {
+    const n = day + 77;
+    for (const [name, each] of [
+      ['Late coffee', 5],
+      ['Family time', 3],
+      ['Morning walk', 4],
+      ['Worked late', 6],
+      ['Had sex', 9],
+      ['Travel day', 30],
+    ] as const)
+      if (n % each === 0) put(name, day);
+    put('Work stress', day, 1 + ((n * 3) % 5));
+    put('Coffees', day, n % 5 === 0 ? 3 : 1 + (n % 2));
+    put('Mood', day, 2 + (n % 4));
+    put('Time zone', day, n > 40 && n < 45 ? -3 : 0);
+  }
+  for (const name of ['Happy', 'Packed schedule', 'Family time']) put(name, 0);
+  inDatabase(`INSERT INTO journal_entries (household_id, member_id, item_id, entry_date, value)
+    SELECT m.household_id, m.id, v.i::uuid, v.d::date, v.n FROM members m, (VALUES ${rows.join(',')}) AS v (i, d, n)
+    WHERE m.id = '${me}';
+    INSERT INTO journal_reviews (household_id, member_id, entry_date)
+    SELECT m.household_id, m.id, d::date FROM members m, generate_series('${on(-77)}'::date, '${on(-1)}'::date, '1 day') d
+    WHERE m.id = '${me}';
+    INSERT INTO journal_notes (household_id, member_id, entry_date, body, agent_name, changes)
+    SELECT m.household_id, m.id, '${on(0)}', 'You told me your shoulder felt tight, and that you had family over.', 'Atlas',
+      '[{"itemId": "${ids.get('Family time')}", "after": null}]' FROM members m WHERE m.id = '${me}';
+    UPDATE health_readings r SET value = r.value - 18 FROM health_biomarkers b, journal_entries e
+    WHERE b.id = r.biomarker_id AND b.key = 'recovery-score' AND e.item_id = '${ids.get('Late coffee')}'
+      AND r.measured_on = e.entry_date + 1;`);
+  await act(page, 'journal.save_note', { body: 'Long afternoon in the garage, finished the shelves.' });
+  return ids.get('Late coffee')!;
+}
 /** A household to look at: one of everything, dated around today. */
 export async function seed(page: Page, today: string) {
   const on = (days: number): string => addDays(today, days),
@@ -528,5 +568,23 @@ export async function seed(page: Page, today: string) {
     printedOn: on(-300),
   });
   await seedFitness(page, me, on);
-  return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, home, first, draw, visit, past, hale };
+  const lateCoffee = await seedJournal(page, me, on);
+  return {
+    lateCoffee,
+    me,
+    sam,
+    noah,
+    ellie,
+    gran,
+    plumber,
+    trip,
+    project,
+    purchase,
+    home,
+    first,
+    draw,
+    visit,
+    past,
+    hale,
+  };
 }

@@ -3069,3 +3069,265 @@ td .link {
     order: 7;
   }
 }
+
+/* Journal: every topic is the same card, its numbers and then its tags. What is chosen has one color. */
+.journal {
+  --pick: light-dark(#4a2f5e, #d9c4ec);
+  --on-pick: light-dark(#ffffff, #22152e);
+  --soft: light-dark(#ece4f3, #3b2a52);
+  --on-soft: light-dark(#3a2150, #f1e6fb);
+  --small-tap: 36px;
+}
+.jr-bar h2 {
+  font-size: 18px;
+  white-space: nowrap;
+}
+.journal .meta svg.lucide {
+  width: 16px;
+  height: 16px;
+}
+.jr-date {
+  gap: 8px 20px;
+  flex-wrap: wrap;
+}
+.jr-week {
+  display: flex;
+  gap: 2px;
+}
+.jr-week button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--small-tap);
+  padding: 0 9px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: var(--small);
+}
+.jr-week button svg.lucide {
+  width: 16px;
+  height: 16px;
+}
+.jr-week button:disabled {
+  opacity: 0.4;
+}
+.jr-week button.reviewed {
+  color: var(--ink);
+  box-shadow: inset 0 -2px var(--pick);
+}
+.jr-week button[aria-pressed='true'] {
+  background: var(--soft);
+  color: var(--on-soft);
+  font-weight: 600;
+}
+.jr-topics {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: minmax(0, 1fr);
+}
+.jr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px 14px;
+}
+.jr-card.all {
+  grid-column: 1 / -1;
+}
+.jr-card > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+.jr-card > header > svg.lucide {
+  width: 18px;
+  height: 18px;
+  color: var(--pick);
+}
+.jr-card h3 {
+  flex: 1;
+  font-size: var(--title);
+}
+.jr-card > header .link {
+  gap: 4px;
+  font-size: var(--small);
+  color: var(--muted);
+}
+.jr-card > header .link svg.lucide {
+  width: 14px;
+  height: 14px;
+}
+.jr-num > p {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: var(--small);
+}
+.jr-num > div {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+}
+.jr-num button {
+  min-height: calc(var(--small-tap) + 2px);
+  color: var(--ink);
+  font-size: var(--small);
+  font-variant-numeric: tabular-nums;
+}
+.jr-num button + button {
+  border-left: 1px solid var(--hairline);
+}
+.jr-num button:focus-visible,
+.jr-num button.offered {
+  outline-offset: -3px;
+}
+.jr-num button.offered:not(:focus-visible) {
+  outline: 1px dashed var(--pick);
+  border-radius: 8px;
+}
+.jr-num button[aria-pressed='true'] {
+  background: var(--pick);
+  color: var(--on-pick);
+  font-weight: 700;
+}
+.jr-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.jr-tags button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: var(--small-tap);
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: var(--small);
+  text-align: left;
+}
+.jr-tags button[aria-pressed='true'] {
+  border-color: var(--pick);
+  background: var(--soft);
+  color: var(--on-soft);
+  font-weight: 600;
+}
+.jr-num button:disabled,
+.jr-tags button:disabled {
+  cursor: default;
+}
+.journal svg.lucide.jr-lock {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+.jr-notes,
+.jr-notes > div {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.jr-note {
+  display: grid;
+  gap: 2px;
+}
+.jr-note.theirs {
+  padding-left: 10px;
+  border-left: 2px solid var(--hairline);
+}
+.jr-note > p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.jr-row {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 240px;
+  gap: 4px 20px;
+}
+.jr-row .meta,
+.jr-diff > * {
+  display: block;
+}
+.jr-effect {
+  position: relative;
+  height: 14px;
+  background: linear-gradient(var(--control), var(--control)) center / 1px 100% no-repeat;
+}
+.jr-effect i {
+  position: absolute;
+  inset-block: 0;
+  border-radius: 4px;
+}
+.jr-effect .good {
+  background: var(--success);
+}
+.jr-effect .bad {
+  background: var(--accent);
+}
+.jr-measures {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+}
+.jr-measures > .stat {
+  align-content: start;
+}
+.jr-lists {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+}
+@media (width >= 700px) {
+  .jr-topics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (width >= 1024px) {
+  .jr-notes {
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+  }
+}
+@media (width >= 1024px) and (pointer: fine) {
+  .journal {
+    --small-tap: 28px;
+  }
+  .jr-tags {
+    gap: 6px;
+  }
+}
+@media (width >= 1200px) {
+  .jr-topics,
+  .jr-lists {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (width < 700px) {
+  .jr-week {
+    order: 3;
+    width: 100%;
+  }
+  .jr-week button {
+    flex: 1;
+    flex-direction: column;
+    gap: 0;
+    min-height: 48px;
+    padding: 0;
+  }
+  .jr-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .jr-row .jr-effect {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+  .jr-diff {
+    text-align: right;
+  }
+}
