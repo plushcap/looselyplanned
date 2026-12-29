@@ -1010,15 +1010,16 @@ test('what is done comes with the last one finished first', async ({ page }) => 
 });
 test('when Whoop is read: how often, and at set times', async ({ page }) => {
   // A stand-in for a connected Whoop: connecting one needs Whoop itself.
-  let schedule: unknown = { everyMinutes: 60, times: [] };
+  let schedule: unknown = { everyMinutes: 60, times: [] },
+    status = 'active';
   await page.route('**/api/whoop', (route) =>
     route.fulfill({
       json: {
         configured: true,
         connected: true,
-        status: 'active',
+        status,
         visibility: 'only_me',
-        lastSyncedAt: '2026-12-10T12:00:00.000Z',
+        lastSyncedAt: new Date().toISOString(),
         backfilled: true,
         lastErrorCode: null,
         connectedAt: '2026-12-01T12:00:00.000Z',
@@ -1033,6 +1034,11 @@ test('when Whoop is read: how often, and at set times', async ({ page }) => {
     return route.fulfill({ json: {} });
   });
   await page.goto('/wellness/fitness');
+  // The connection is out of the way of the readings, behind the gear.
+  const gear = page.getByRole('main').getByRole('button', { name: 'Whoop settings' });
+  await expect(gear).toBeVisible();
+  await expect(page.getByText('Whoop connected')).toHaveCount(0);
+  await gear.click();
   await expect(page.getByText('Reads every hour.')).toBeVisible();
   await page.getByRole('button', { name: 'Change schedule' }).click();
   await page.getByLabel('How often').selectOption('Every 6 hours');
@@ -1047,4 +1053,8 @@ test('when Whoop is read: how often, and at set times', async ({ page }) => {
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Reads every 6 hours, and at 9:30 pm.')).toBeVisible();
   expect(schedule).toEqual({ everyMinutes: 360, times: ['21:30'] });
+  // Only what needs the person shows on the page itself.
+  status = 'needs_reconnect';
+  await page.reload();
+  await expect(page.getByRole('main').getByRole('button', { name: 'Connect again' })).toBeVisible();
 });

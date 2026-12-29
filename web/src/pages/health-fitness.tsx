@@ -17,7 +17,7 @@ import {
   withBreaks,
 } from '../lib/health.ts';
 import { Empty, Loading, Problem, SectionHead, Segmented, Tile } from '../ui.tsx';
-import { WhoopCard, Workouts } from './health-whoop.tsx';
+import { WhoopCard, WhoopGear, WhoopNotice, Workouts } from './health-whoop.tsx';
 import { MarkerForm } from './health.tsx';
 
 type Marker = NonNullable<ReturnType<typeof useAction<'health.daily'>>['data']>['markers'][number];
@@ -73,13 +73,14 @@ const RangeChoice = ({ range, setRange }: { range: Range; setRange: (r: Range) =
 export function Fitness({ memberId, link }: { memberId: string; link: (t: string) => string }) {
   const me = useMe(),
     own = memberId === me.member.id,
+    connects = own && (me.access.health === 'all' || me.access.health === 'own'),
     [range, setRange] = useState<Range>('90'),
     { data, error } = useDaily(memberId, range);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   if (!data.markers.length && !data.notNumeric.length)
     return (
       <div className="stack lg">
-        {own && <WhoopCard />}
+        {connects && <WhoopCard />}
         <Empty icon={Watch} title="No fitness data yet">
           {own
             ? 'Connect Whoop above, and each day’s recovery, sleep and strain show here. So does what another watch or tracker measured, once it is imported.'
@@ -105,12 +106,15 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
     }),
   ]);
   const rest = data.markers.filter((m) => !drawn.has(m.key)),
-    tiles = FIRST.map(of).filter((m) => m !== undefined);
+    tiles = FIRST.map(of).filter((m) => m !== undefined),
+    gear = connects ? <WhoopGear /> : undefined;
   return (
     <div className="stack lg">
+      {connects && <WhoopNotice />}
+      {!tiles.length && gear && <SectionHead title="Fitness" gear={gear} />}
       {tiles.length > 0 && (
         <section className="stack">
-          <SectionHead title="Latest" sub="Next to the usual value over the month before it" />
+          <SectionHead title="Latest" sub="Next to the usual value over the month before it" gear={gear} />
           <div className="cards health-stats fit-tiles">
             {tiles.map((m) => (
               <Link key={m.id} className="card pad stat fit-tile" to={link(`fitness/${m.key}`)}>
@@ -170,7 +174,6 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
       )}
       <Workouts memberId={memberId} />
       <NotMeasured list={data.notMeasured} link={link} />
-      {own && <WhoopCard />}
     </div>
   );
 }

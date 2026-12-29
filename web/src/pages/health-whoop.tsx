@@ -6,7 +6,7 @@ import { Link, useSearchParams } from 'react-router';
 import { errorText, send, useAct, useAction, useMe } from '../lib/api.ts';
 import { fullDate } from '../lib/format.ts';
 import { VISIBILITY, number } from '../lib/health.ts';
-import { Confirm, Loading, Problem, SectionHead, Tile, toast } from '../ui.tsx';
+import { Confirm, GearButton, Loading, Modal, Problem, SectionHead, Tile, toast } from '../ui.tsx';
 import { ScheduleDialog, scheduleText } from './whoop-schedule.tsx';
 
 /** What GET /api/whoop answers: the signed-in person's own connection. */
@@ -84,21 +84,18 @@ const ERRORS: Record<string, string> = {
   WHOOP_UNAVAILABLE: 'Whoop didn’t answer the last time. The next read tries again.',
   WHOOP_REFUSED: 'Whoop refused the last read. The next read tries again.',
 };
-/** The person's own Whoop: connect, who sees it, read now, disconnect. */
-export function WhoopCard() {
+const HISTORY = 'Reading your whole history. This can take a few minutes…';
+const useWhoop = () =>
+  useQuery({
+    queryKey: ['whoop'],
+    queryFn: () => send<WhoopStatus>('GET', '/whoop'),
+    // While the history comes in, the page follows it.
+    refetchInterval: (q) => (q.state.data?.syncing ? 5000 : false),
+  });
+/** What the page does as Whoop's state changes: says how connecting went, and shows the readings a read brought. */
+function useWhoopEvents(syncing: boolean | undefined) {
   const client = useQueryClient(),
-    act = useAct(),
-    me = useMe(),
-    { data: w, error } = useQuery({
-      queryKey: ['whoop'],
-      queryFn: () => send<WhoopStatus>('GET', '/whoop'),
-      // While the history comes in, the page follows it.
-      refetchInterval: (q) => (q.state.data?.syncing ? 5000 : false),
-    }),
     [params, setParams] = useSearchParams(),
-    [busy, setBusy] = useState(''),
-    [off, setOff] = useState<'connection' | 'readings' | null>(null),
-    [scheduling, setScheduling] = useState(false),
     outcome = params.get('whoop');
   useEffect(() => {
     const o = outcome && OUTCOME[outcome];
@@ -113,34 +110,38 @@ export function WhoopCard() {
       );
     }
   }, [outcome, setParams]);
-  const wasSyncing = w?.syncing;
   useEffect(() => {
-    // Once a read ends, the readings it brought show.
-    if (wasSyncing === false) void client.invalidateQueries({ queryKey: ['health.daily'] });
-    if (wasSyncing === false) void client.invalidateQueries({ queryKey: ['health.list_workouts'] });
-  }, [wasSyncing, client]);
-  if (me.access.health !== 'all' && me.access.health !== 'own') return null;
-  if (!w) return error ? <Problem error={error} /> : null;
-  const refresh = () => client.invalidateQueries({ queryKey: ['whoop'] });
-  const run = (label: string, fn: () => Promise<string | undefined>) => {
-    setBusy(label);
+    if (syncing === false) void client.invalidateQueries({ queryKey: ['health.daily'] });
+    if (syncing === false) void client.invalidateQueries({ queryKey: ['health.list_workouts'] });
+  }, [syncing, client]);
+}
+/** Runs one change at a time, says how it went, and reads the connection again. */
+function useRun() {
+  const client = useQueryClient(),
+    [busy, setBusy] = useState(false);
+  const run = (fn: () => Promise<string | undefined>) => {
+    setBusy(true);
     fn()
       .then(
         (m) => m && toast(m),
         (e: unknown) => toast(errorText(e), { bad: true }),
       )
       .finally(() => {
-        setBusy('');
-        void refresh();
+        setBusy(false);
+        void client.invalidateQueries({ queryKey: ['whoop'] });
       });
   };
-  const connectButton = (text: string, primary: boolean) => (
+  return { busy, run };
+}
+function ConnectButton({ text }: { text: string }) {
+  const { busy, run } = useRun();
+  return (
     <button
       type="button"
-      className={`btn ${primary ? 'primary' : ''}`}
-      disabled={!!busy}
+      className="btn primary"
+      disabled={busy}
       onClick={() =>
-        run('connect', async () => {
+        run(async () => {
           location.assign((await send<{ url: string }>('POST', '/whoop/connect', { body: {} })).url);
           return undefined;
         })
@@ -149,9 +150,73 @@ export function WhoopCard() {
       {text}
     </button>
   );
+}
+
+/** Above the readings, and only when there is something to do or wait for: the rest is behind the gear. */
+export function WhoopNotice() {
+  const { data: w } = useWhoop();
+  useWhoopEvents(w?.syncing);
+  if (!w?.connected) return null;
+  const reconnect = w.status === 'needs_reconnect',
+    // A failed read is tried again by itself: worth a word only once that has gone on.
+    stuck = w.lastErrorCode && w.lastSyncedAt && Date.now() - Date.parse(w.lastSyncedAt) > 2 * 86_400_000;
+  if (!reconnect && !stuck && !(w.syncing && !w.backfilled)) return null;
+  return (
+    <div className="note row between wrap" style={{ alignItems: 'center' }} role="status">
+      <span>
+        {reconnect
+          ? ERRORS['WHOOP_RECONNECT']
+          : stuck
+            ? `Whoop hasn’t been read since ${new Date(w.lastSyncedAt!).toLocaleString()}. It is still being tried.`
+            : HISTORY}
+      </span>
+      {reconnect && <ConnectButton text="Connect again" />}
+    </div>
+  );
+}
+/** The Fitness tab's gear: the person's own Whoop connection. */
+export function WhoopGear() {
+  const me = useMe(),
+    { data: w } = useWhoop(),
+    [open, setOpen] = useState(false);
+  // With no app to connect through, only the Owner can do anything about it.
+  if (w && !w.connected && !w.configured && me.access.settings !== 'all') return null;
+  return (
+    <>
+      <GearButton label="Whoop settings" onClick={() => setOpen(true)} />
+      {open && (
+        <Modal title="Whoop" onClose={() => setOpen(false)}>
+          <WhoopConnection />
+        </Modal>
+      )}
+    </>
+  );
+}
+/** On a page with nothing to show yet, connecting is what there is to do: the connection has the page. */
+export function WhoopCard() {
+  const { data: w, isPending } = useWhoop();
+  useWhoopEvents(w?.syncing);
+  return isPending ? null : (
+    <section className="card pad">
+      <WhoopConnection />
+    </section>
+  );
+}
+
+/** The person's own Whoop: connect, read now, when it is read, who sees it, disconnect. */
+function WhoopConnection() {
+  const client = useQueryClient(),
+    act = useAct(),
+    me = useMe(),
+    { data: w, error } = useWhoop(),
+    { busy, run } = useRun(),
+    [off, setOff] = useState<'connection' | 'readings' | null>(null),
+    [scheduling, setScheduling] = useState(false);
+  if (!w) return error ? <Problem error={error} /> : <Loading />;
+  const refresh = () => client.invalidateQueries({ queryKey: ['whoop'] });
   if (!w.connected && !w.configured)
     return (
-      <section className="card pad row" style={{ gap: 12 }}>
+      <div className="row" style={{ gap: 12 }}>
         <Tile icon={Watch} />
         <p className="meta">
           {me.access.settings === 'all' ? (
@@ -162,10 +227,10 @@ export function WhoopCard() {
             'Whoop readings can come in here once the Owner sets up Whoop in Settings.'
           )}
         </p>
-      </section>
+      </div>
     );
   return (
-    <section className="card pad stack">
+    <div className="stack">
       <div className="row between wrap">
         <div className="row" style={{ gap: 12 }}>
           <Tile icon={Watch} tint={w.status === 'needs_reconnect' ? 'rose' : w.connected ? 'green' : 'quiet'} />
@@ -183,77 +248,83 @@ export function WhoopCard() {
                 : w.syncing
                   ? w.backfilled
                     ? 'Reading the last few days…'
-                    : 'Reading your whole history. This can take a few minutes…'
+                    : HISTORY
                   : w.lastSyncedAt
-                    ? `Last read ${new Date(w.lastSyncedAt).toLocaleString()}.${w.status === 'active' && w.schedule ? ` Reads ${scheduleText(w.schedule)}.` : ''}`
-                    : 'Not read yet.'}
+                    ? `Last read ${new Date(w.lastSyncedAt).toLocaleString()}`
+                    : 'Not read yet'}
             </p>
           </div>
         </div>
-        <div className="row wrap">
-          {!w.connected && connectButton('Connect Whoop', true)}
-          {w.status === 'needs_reconnect' && connectButton('Connect again', true)}
-          {w.status === 'active' && (
+        {!w.connected && <ConnectButton text="Connect Whoop" />}
+        {w.status === 'needs_reconnect' && <ConnectButton text="Connect again" />}
+        {w.status === 'active' && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy || w.syncing}
+            onClick={() =>
+              run(async () => {
+                await send('POST', '/whoop/sync', { body: {} });
+                return undefined;
+              })
+            }
+          >
+            Sync now
+          </button>
+        )}
+      </div>
+      {w.lastErrorCode && w.status === 'active' && (
+        <p className="meta">{ERRORS[w.lastErrorCode] ?? 'The last read didn’t finish. The next read tries again.'}</p>
+      )}
+      {w.status === 'active' && w.schedule && (
+        <>
+          <hr className="hr" />
+          <div className="row between wrap">
+            <div>
+              <p className="title">When it is read</p>
+              <p className="meta">Reads {scheduleText(w.schedule)}.</p>
+            </div>
             <button type="button" className="btn" onClick={() => setScheduling(true)}>
               Change schedule
             </button>
-          )}
-          {w.status === 'active' && (
-            <button
-              type="button"
-              className="btn"
-              disabled={!!busy || w.syncing}
-              onClick={() =>
-                run('sync', async () => {
-                  await send('POST', '/whoop/sync', { body: {} });
-                  return undefined;
-                })
-              }
-            >
-              Sync now
-            </button>
-          )}
-        </div>
-      </div>
-      {w.connected && w.lastErrorCode && w.status === 'active' && (
-        <p className="meta">{ERRORS[w.lastErrorCode] ?? 'The last read didn’t finish. The next read tries again.'}</p>
+          </div>
+        </>
       )}
       {w.connected && (
         <>
           <hr className="hr" />
+          <label className="stack sm">
+            <span className="title">Who sees your Whoop readings</span>
+            <select
+              className="input"
+              value={w.visibility}
+              disabled={busy}
+              onChange={(e) => {
+                const visibility = e.target.value;
+                run(async () => {
+                  await send('PUT', '/whoop/visibility', { body: { visibility } });
+                  await client.invalidateQueries({ queryKey: ['health.daily'] });
+                  return 'Saved';
+                });
+              }}
+            >
+              {VISIBILITY.filter(([v]) => v !== 'adults' || ['owner', 'adult'].includes(me.member.role)).map(
+                ([v, name]) => (
+                  <option key={v} value={v}>
+                    {name}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <hr className="hr" />
           <div className="row between wrap">
-            <label className="row wrap">
-              <span className="title">Who sees your Whoop readings</span>
-              <select
-                className="input"
-                value={w.visibility}
-                disabled={!!busy}
-                onChange={(e) => {
-                  const visibility = e.target.value;
-                  run('visibility', async () => {
-                    await send('PUT', '/whoop/visibility', { body: { visibility } });
-                    await client.invalidateQueries({ queryKey: ['health.daily'] });
-                    return 'Saved';
-                  });
-                }}
-              >
-                {VISIBILITY.filter(([v]) => v !== 'adults' || ['owner', 'adult'].includes(me.member.role)).map(
-                  ([v, name]) => (
-                    <option key={v} value={v}>
-                      {name}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
-            <div className="row wrap">
-              <button type="button" className="link danger" onClick={() => setOff('readings')}>
-                Delete Whoop readings
-              </button>
-              <button type="button" className="link danger" onClick={() => setOff('connection')}>
-                Disconnect
-              </button>
-            </div>
+            <button type="button" className="link danger" onClick={() => setOff('readings')}>
+              Delete Whoop readings
+            </button>
+            <button type="button" className="link danger" onClick={() => setOff('connection')}>
+              Disconnect
+            </button>
           </div>
         </>
       )}
@@ -297,6 +368,6 @@ export function WhoopCard() {
           New readings stop coming in. What was already read stays here until you delete it.
         </Confirm>
       )}
-    </section>
+    </div>
   );
 }
