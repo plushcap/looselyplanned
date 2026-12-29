@@ -25,9 +25,9 @@
   --rail-ink: #d8c9d6;
   --rail-on: #4a2f5e;
   --rail-mark: #ff8fa8;
-  --folder: light-dark(#fdeedd, #2b1c3a);
-  --folder-back: light-dark(#f6dfc8, #1f1430);
-  --folder-edge: light-dark(#dcb898, #57406b);
+  --folder: light-dark(#fef5ec, #2b1c3a);
+  --folder-back: light-dark(#f9e8d8, #1f1430);
+  --folder-edge: light-dark(#e0c2a6, #57406b);
   --weekend: light-dark(#fff8f3, #21152d);
   --display: 'Atkinson Hyperlegible', ui-sans-serif, system-ui, sans-serif;
   --sans: 'Atkinson Hyperlegible', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -1301,8 +1301,7 @@ a.card:hover {
 .folder-tabs > div {
   position: relative;
   display: flex;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: hidden;
   padding: 4px 8px 0;
 }
 .folder-tabs a,
@@ -1358,20 +1357,40 @@ a.card:hover {
   background: var(--folder);
   border-bottom-color: var(--folder);
 }
+/* Tabs that don't fit: a list is shown instead, and these are only measured. */
+.folder-tabs.unseen {
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+/* A phone picks the section from a list, and has the page's whole width for it. */
+.folder-pick {
+  margin-bottom: var(--gap);
+  font-weight: 600;
+}
 .folder-body {
+  /* What is sunken into a page would vanish on a folder. */
+  --sunken: light-dark(#fce6d9, #3d2a50);
   min-width: 0;
   padding: var(--pad);
   background: var(--folder);
   border: 1px solid var(--folder-edge);
   border-radius: 14px;
 }
-@media (width < 600px) {
-  .folder-tabs {
-    margin-inline: 0;
+@media (width < 1760px) {
+  .folder-tabs svg {
+    display: none;
   }
+  .folder-tabs a,
+  .folder-tabs button {
+    padding: 0 16px;
+  }
+}
+@media print {
   .folder-body {
-    margin-inline: -8px;
-    padding: 16px 8px;
+    padding: 0;
+    background: none;
+    border: 0;
   }
 }
 .progress {

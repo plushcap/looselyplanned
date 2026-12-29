@@ -1261,12 +1261,8 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
         tabs={tabs.map(({ id, name, icon: I }) => ({
           id,
           to: `/settings/${id}`,
-          name: (
-            <>
-              <I aria-hidden />
-              {name}
-            </>
-          ),
+          name,
+          icon: <I aria-hidden />,
         }))}
       >
         {page}

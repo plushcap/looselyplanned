@@ -301,7 +301,7 @@ test('a token for a client on the home network: shown once with its setup, held 
   const token = (await shown.locator('pre.snippet').first().innerText()).trim();
   expect(token).toMatch(/^lppat_/);
   await expect(shown.getByText(`--header "Authorization: Bearer ${token}"`)).toBeVisible();
-  await shown.getByRole('button', { name: 'Claude Desktop' }).click();
+  await shown.getByRole('tab', { name: 'Claude Desktop' }).click();
   await expect(shown.getByText(`"AUTH_HEADER": "Bearer ${token}"`)).toBeVisible();
   await page.screenshot({ path: 'e2e/shots/mcp-token-shown.png', fullPage: true });
   await shown.getByRole('button', { name: 'Done' }).click();
@@ -594,6 +594,9 @@ test('an insurance card is added in Family with its photos, and shows in Health'
   const card = page.getByRole('article', { name: 'Sample Dental card' });
   await expect(card.getByText('DENTAL-0077')).toBeVisible();
   await page.goto('/wellness/documents');
+  await expect(page.getByRole('main').getByRole('heading', { name: 'Documents' })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Health' }).getByRole('link', { name: 'Insurance' }).click();
   await expect(card.getByText('$12.50')).toBeVisible();
   await expect(card.getByRole('link', { name: '800-555-0199' })).toHaveAttribute('href', 'tel:8005550199');
   for (const side of ['Front', 'Back']) {
@@ -609,6 +612,46 @@ test('an insurance card is added in Family with its photos, and shows in Health'
   await card.getByRole('button', { name: 'Delete the Sample Dental card' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
   await expect(card).toBeHidden();
+});
+test('a page’s sections are folder tabs on a computer, and a list to pick from on a phone', async ({ page }) => {
+  const main = page.getByRole('main');
+  await page.goto('/wellness/insurance');
+  await expect(main.getByRole('link', { name: 'Insurance', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(main.getByRole('combobox', { name: 'Health' })).toHaveCount(0);
+  await page.goto('/trips');
+  await main.getByRole('link', { name: /Lake week/ }).click();
+  await main.getByRole('tab', { name: 'Itinerary' }).press('ArrowRight');
+  await expect(main.getByRole('tab', { name: 'Packing' })).toBeFocused();
+  await expect(main.getByRole('tabpanel', { name: 'Packing' })).toBeVisible();
+  // Every section is in sight, whatever fits: a row of tabs, or the list.
+  await page.goto('/settings/account');
+  const last = main.getByRole('link', { name: 'Security log' }),
+    settings = main.getByRole('combobox', { name: 'Settings' });
+  for (const [width, tabs] of [
+    [1024, false],
+    [1440, true],
+    [1512, true],
+    [1800, true],
+  ] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(settings).toHaveCount(tabs ? 0 : 1);
+    if (tabs) await expect(last).toBeInViewport({ ratio: 1 });
+    else await expect(last).toBeHidden();
+  }
+  await page.goBack();
+  await main.getByRole('tab', { name: 'Packing' }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const trip = main.getByRole('combobox', { name: 'Trip sections' });
+  await expect(main.getByRole('tab')).toHaveCount(0);
+  // What was open on a wide screen stays open on a narrow one.
+  await expect(trip.locator('option:checked')).toHaveText('Packing');
+  await trip.selectOption('Bookings');
+  await expect(main.getByText('HMXK42Q9')).toBeVisible();
+  await page.goto('/wellness/insurance');
+  const health = main.getByRole('combobox', { name: 'Health', exact: true });
+  await expect(health.locator('option:checked')).toHaveText('Insurance');
+  await health.selectOption('Vaccines');
+  await expect(page).toHaveURL(/\/wellness\/vaccines$/);
 });
 test('the Owner keeps the purchase categories, and a home is kept with its papers', async ({ page }) => {
   await page.goto('/purchases');

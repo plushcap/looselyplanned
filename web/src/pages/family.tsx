@@ -684,12 +684,8 @@ export default function Family() {
           tabs={people.map((p) => ({
             id: p.id,
             to: `/family/${p.id}`,
-            name: (
-              <>
-                <Avatar name={p.name} tint={p.tint} />
-                {p.name}
-              </>
-            ),
+            name: p.name,
+            icon: <Avatar name={p.name} tint={p.tint} />,
           }))}
         >
           <Person key={id} id={id} />

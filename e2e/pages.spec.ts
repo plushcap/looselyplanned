@@ -36,6 +36,7 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['health-eyes', '/wellness/eyes'],
   ['health-notes', '/wellness/notes'],
   ['health-documents', '/wellness/documents'],
+  ['health-insurance', '/wellness/insurance'],
   ['health-visits', '/wellness/visits'],
   ['health-visit', `/wellness/visits/${ids['visit']}`],
   ['health-visit-done', `/wellness/visits/${ids['past']}`],

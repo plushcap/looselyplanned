@@ -34,9 +34,10 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { call, errorText, useDo, useMe } from './lib/api.ts';
 import { Choose, Picker, type PickFrom } from './picker.tsx';
+import { useWide } from './lib/layout.ts';
 import { dueText, fromCents, initials, shortDate, toCents } from './lib/format.ts';
 
 // ── Notices ──────────────────────────────────────────────────────────────────────────
@@ -317,10 +318,11 @@ export function Segmented<T extends string>({
 /** One tab of a `Folder`. With a place to go it is a link, else a button. */
 export interface FolderTab<T extends string> {
   id: T;
-  name: ReactNode;
+  name: string;
+  icon?: ReactNode;
   to?: string;
 }
-/** The sections of a page as the tabs of a file folder, with the open one's contents inside it. */
+/** The sections of a page, with the open one's contents: the tabs of a file folder, or on a phone a list to pick from. */
 export function Folder<T extends string>({
   label,
   value,
@@ -338,60 +340,102 @@ export function Folder<T extends string>({
 }) {
   const strip = useRef<HTMLDivElement>(null),
     base = useId(),
+    wide = useWide(),
+    nav = useNavigate(),
+    at = tabs.findIndex((t) => t.id === value),
     links = tabs.some((t) => t.to !== undefined);
-  // The open tab is never left out of sight past the edge of a narrow screen.
-  useEffect(() => {
-    const row = strip.current,
-      on = row?.querySelector<HTMLElement>('[aria-current="page"], [aria-selected="true"]');
-    if (row && on) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
-  }, [value, tabs.length]);
-  const row = links
-    ? tabs.map((t) => (
-        <Link key={t.id} to={t.to ?? ''} aria-current={t.id === value ? 'page' : undefined}>
+  const [fits, setFits] = useState(true),
+    tabbed = wide && fits;
+  // Tabs that don't all fit in the window are a list too, so none is ever out of sight. The strip stays, unseen, to
+  // measure when they fit again.
+  useLayoutEffect(() => {
+    const row = strip.current;
+    if (!row) return;
+    const measure = () => setFits(row.scrollWidth <= row.clientWidth),
+      size = new ResizeObserver(measure);
+    measure();
+    for (const e of [row, ...row.children]) size.observe(e);
+    return () => size.disconnect();
+  }, [wide, tabs.length]);
+  const open = (n: number) => {
+    const t = tabs[n];
+    if (t?.to !== undefined) void nav(t.to);
+    else if (t) onChange?.(t.id);
+  };
+  const list = !tabbed && (
+    <select
+      className="input folder-pick no-print"
+      aria-label={label}
+      value={at}
+      onChange={(e) => open(Number(e.target.value))}
+    >
+      {at < 0 && (
+        <option value={-1} disabled>
+          Choose
+        </option>
+      )}
+      {tabs.map((t, n) => (
+        <option key={t.id} value={n}>
           {t.name}
-        </Link>
-      ))
-    : tabs.map((t) => (
-        <button
-          type="button"
-          role="tab"
-          key={t.id}
-          id={`${base}-${t.id}`}
-          aria-controls={`${base}-panel`}
-          aria-selected={t.id === value}
-          tabIndex={t.id === value ? 0 : -1}
-          onClick={() => onChange?.(t.id)}
+        </option>
+      ))}
+    </select>
+  );
+  const kind = `folder-tabs no-print ${tabbed ? '' : 'unseen'}`;
+  let row: ReactNode = null;
+  if (wide && links)
+    row = (
+      <nav className={kind} aria-label={label}>
+        <div ref={strip}>
+          {tabs.map((t) => (
+            <Link key={t.id} to={t.to ?? ''} aria-current={t.id === value ? 'page' : undefined}>
+              {t.icon}
+              {t.name}
+            </Link>
+          ))}
+        </div>
+      </nav>
+    );
+  else if (wide)
+    row = (
+      <div className={kind}>
+        <div
+          ref={strip}
+          role="tablist"
+          aria-label={label}
+          onKeyDown={(e) => {
+            const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+            if (!by) return;
+            const next = (at + by + tabs.length) % tabs.length;
+            open(next);
+            (e.currentTarget.children[next] as HTMLElement).focus();
+          }}
         >
-          {t.name}
-        </button>
-      ));
+          {tabs.map((t) => (
+            <button
+              type="button"
+              role="tab"
+              key={t.id}
+              id={`${base}-${t.id}`}
+              aria-controls={`${base}-panel`}
+              aria-selected={t.id === value}
+              tabIndex={t.id === value ? 0 : -1}
+              onClick={() => onChange?.(t.id)}
+            >
+              {t.icon}
+              {t.name}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
   return (
     <div className="folder">
-      {links ? (
-        <nav className="folder-tabs" aria-label={label}>
-          <div ref={strip}>{row}</div>
-        </nav>
-      ) : (
-        <div className="folder-tabs">
-          <div
-            ref={strip}
-            role="tablist"
-            aria-label={label}
-            onKeyDown={(e) => {
-              const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-              if (!by) return;
-              const next = (tabs.findIndex((t) => t.id === value) + by + tabs.length) % tabs.length;
-              onChange?.(tabs[next]!.id);
-              (e.currentTarget.children[next] as HTMLElement).focus();
-            }}
-          >
-            {row}
-          </div>
-        </div>
-      )}
+      {list}
+      {row}
       <div
-        className={`folder-body ${className}`}
-        {...(links ? {} : { role: 'tabpanel', id: `${base}-panel`, 'aria-labelledby': `${base}-${value}` })}
+        className={`${tabbed ? 'folder-body' : ''} ${className}`}
+        {...(tabbed && !links ? { role: 'tabpanel', id: `${base}-panel`, 'aria-labelledby': `${base}-${value}` } : {})}
       >
         {children}
       </div>
