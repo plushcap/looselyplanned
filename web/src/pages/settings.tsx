@@ -33,6 +33,7 @@ import {
   Confirm,
   Empty,
   Form,
+  Folder,
   FormDialog,
   Loading,
   Modal,
@@ -1253,36 +1254,19 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
   return (
     <>
       <PageHead title={notices ? 'Notifications' : 'Settings'} sub="Household, agents and connections" />
-      <div className="split nav-left">
-        <nav
-          aria-label="Settings"
-          className="scroll-x sub-nav"
-          style={{ background: 'var(--sunken)', borderRadius: 16, padding: 8, margin: 0, maxWidth: '100%' }}
-        >
-          {tabs.map(({ id, name, icon: I }) => (
-            <Link
-              key={id}
-              to={`/settings/${id}`}
-              aria-current={id === at ? 'page' : undefined}
-              className="row"
-              style={{
-                minHeight: 48,
-                padding: '0 14px',
-                borderRadius: 10,
-                gap: 12,
-                whiteSpace: 'nowrap',
-                fontWeight: id === at ? 600 : 500,
-                border: `1px solid ${id === at ? 'var(--control)' : 'transparent'}`,
-                background: id === at ? 'var(--panel)' : 'none',
-              }}
-            >
-              <I aria-hidden />
-              {name}
-            </Link>
-          ))}
-        </nav>
-        <div className="stack lg">{page}</div>
-      </div>
+      <Folder
+        label="Settings"
+        className="stack lg"
+        value={at}
+        tabs={tabs.map(({ id, name, icon: I }) => ({
+          id,
+          to: `/settings/${id}`,
+          name,
+          icon: <I aria-hidden />,
+        }))}
+      >
+        {page}
+      </Folder>
     </>
   );
 }

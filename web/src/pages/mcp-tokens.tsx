@@ -15,7 +15,7 @@ import {
   TOKEN_PLACEHOLDER,
   type Reach,
 } from '../lib/mcp-setup.ts';
-import { Modal, Problem, Segmented } from '../ui.tsx';
+import { Modal, Problem, Folder } from '../ui.tsx';
 import { copy } from './settings.tsx';
 
 type Client = ActionOutput<'agents.clients'>[number];
@@ -59,18 +59,17 @@ export function ClientSetup({ token }: { token?: string }) {
     t = token ?? TOKEN_PLACEHOLDER,
     [which, setWhich] = useState<'code' | 'desktop' | 'project' | 'other'>('code');
   return (
-    <div className="stack">
-      <Segmented
-        label="Client"
-        value={which}
-        onChange={setWhich}
-        options={[
-          ['code', 'Claude Code'],
-          ['desktop', 'Claude Desktop'],
-          ['project', '.mcp.json'],
-          ['other', 'Other'],
-        ]}
-      />
+    <Folder
+      label="Client"
+      value={which}
+      onChange={setWhich}
+      tabs={[
+        { id: 'code', name: 'Claude Code' },
+        { id: 'desktop', name: 'Claude Desktop' },
+        { id: 'project', name: '.mcp.json' },
+        { id: 'other', name: 'Other' },
+      ]}
+    >
       {which === 'code' && (
         <Snippet title="Claude Code" text={claudeCodeCommand(mcpUrl, t)}>
           Run once in a terminal on the computer that connects. Claude Code speaks HTTP itself, so it needs nothing
@@ -91,7 +90,7 @@ export function ClientSetup({ token }: { token?: string }) {
         </Snippet>
       )}
       {which === 'other' && <Snippet title="Any other MCP client" text={otherClient(mcpUrl, t)} />}
-    </div>
+    </Folder>
   );
 }
 

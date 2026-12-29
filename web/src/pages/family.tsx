@@ -24,6 +24,7 @@ import {
   Avatar,
   Badge,
   Confirm,
+  Folder,
   FormDialog,
   Loading,
   Modal,
@@ -676,35 +677,22 @@ export default function Family() {
           </Link>
         )}
       </PageHead>
-      <div className={people.length > 1 ? 'split nav-left' : 'stack'}>
-        {people.length > 1 && (
-          <nav className="card scroll-x" style={{ margin: 0, padding: 12, flexWrap: 'wrap' }} aria-label="People">
-            {people.map((p) => (
-              <Link
-                key={p.id}
-                to={`/family/${p.id}`}
-                aria-current={p.id === id ? 'page' : undefined}
-                className="row grow"
-                style={{
-                  padding: 12,
-                  borderRadius: 12,
-                  minWidth: 180,
-                  border: `1px solid ${p.id === id ? 'var(--control)' : 'transparent'}`,
-                  background: p.id === id ? 'var(--sunken)' : 'none',
-                }}
-              >
-                <Avatar name={p.name} tint={p.tint} size="md" />
-                <span>
-                  <span className="strong">{p.name}</span>
-                  <br />
-                  <span className="meta">{p.role && ROLE_NAME[p.role]}</span>
-                </span>
-              </Link>
-            ))}
-          </nav>
-        )}
+      {people.length > 1 ? (
+        <Folder
+          label="People"
+          value={id}
+          tabs={people.map((p) => ({
+            id: p.id,
+            to: `/family/${p.id}`,
+            name: p.name,
+            icon: <Avatar name={p.name} tint={p.tint} />,
+          }))}
+        >
+          <Person key={id} id={id} />
+        </Folder>
+      ) : (
         <Person key={id} id={id} />
-      </div>
+      )}
     </>
   );
 }

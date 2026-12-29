@@ -13,6 +13,7 @@ import {
   Chip,
   Confirm,
   Empty,
+  Folder,
   FormDialog,
   Loading,
   PageHead,
@@ -269,37 +270,14 @@ function TripPage({ id }: { id: string }) {
         )}
         <CloseLink to="/trips" />
       </PageHead>
-      <div
-        className="tabset"
-        role="tablist"
-        aria-label="Trip sections"
-        onKeyDown={(e) => {
-          const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-          if (by) {
-            const next = (TABS.indexOf(tab) + by + TABS.length) % TABS.length;
-            setTab(TABS[next]!);
-            (e.currentTarget.children[next] as HTMLElement).focus();
-          }
-        }}
-      >
-        {TABS.map((x) => (
-          <button
-            type="button"
-            role="tab"
-            key={x}
-            id={`tab-${x}`}
-            aria-controls="trip-panel"
-            aria-selected={x === tab}
-            tabIndex={x === tab ? 0 : -1}
-            onClick={() => setTab(x)}
-          >
-            {x}
-            {x === 'Tasks' && t.tasks.length ? ` · ${t.tasks.length}` : ''}
-          </button>
-        ))}
-      </div>
       <div className="split">
-        <div className="stack" role="tabpanel" id="trip-panel" aria-labelledby={`tab-${tab}`}>
+        <Folder
+          label="Trip sections"
+          className="stack"
+          value={tab}
+          onChange={setTab}
+          tabs={TABS.map((x) => ({ id: x, name: x === 'Tasks' && t.tasks.length ? `${x} · ${t.tasks.length}` : x }))}
+        >
           {tab === 'Itinerary' &&
             (days.length ? (
               days.map((d) => (
@@ -341,7 +319,7 @@ function TripPage({ id }: { id: string }) {
             ))}
           {tab === 'Budget' && budget}
           {tab === 'Tasks' && tasks}
-        </div>
+        </Folder>
         <div className="stack">
           {tab !== 'Budget' && budget}
           {tab !== 'Tasks' && tasks}

@@ -5,6 +5,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- The sections of a page look like the tabs of a file folder: in Health, a trip, Family, Settings, and the steps for
+  setting up an MCP client. On a phone, or in a window too small for every tab, they are a list at
+  the top to pick from.
+- Health has an Insurance tab, so insurance cards are no longer above the files on its Documents tab.
 - Text, buttons, rows and the space between them are smaller on a computer, so more fits on the screen. Pages are no
   longer drawn larger on a very large screen. Phones, and tablets used by touch, keep their sizes.
 - Backups can be copied to an Amazon S3 bucket of your own, without making an AWS key. Settings › Backups gives you a

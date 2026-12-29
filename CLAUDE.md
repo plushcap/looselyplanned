@@ -127,6 +127,8 @@ number or a token. Errors go in as `{ err }`.
   goes with it. `useWide` (`lib/layout.ts`) decides, and `styles.css` has the same width. Below it: one column, no extra requests.
 - Sizes come from `--text`, `--small`, `--fine`, `--tap`, `--row`, `--gap` and `--pad` in `styles.css`: a finger's by default, and
   smaller for a computer with a mouse (from 1024px, `pointer: fine`). Never scale the page up for a big screen: its owner has.
+- The sections of a page are a `Folder` (`ui.tsx`): folder tabs from 1024px, and a list to pick from below it or where
+  the tabs don't all fit. What only filters a list is `Segmented` or a `filter` button.
 - Choosing from what a household can have many of (contacts, files, medications) is a `pick` field, `Picker` or
   `FindWindow` (`picker.tsx`), with a finder from `lib/choices.ts` that searches on the server. Never a menu of the
   first page. `Choose`, and a form's `select`, turn into the search by themselves past a dozen choices.

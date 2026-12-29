@@ -25,6 +25,9 @@
   --rail-ink: #d8c9d6;
   --rail-on: #4a2f5e;
   --rail-mark: #ff8fa8;
+  --folder: light-dark(#fef5ec, #2b1c3a);
+  --folder-back: light-dark(#f9e8d8, #1f1430);
+  --folder-edge: light-dark(#e0c2a6, #57406b);
   --weekend: light-dark(#fff8f3, #21152d);
   --display: 'Atkinson Hyperlegible', ui-sans-serif, system-ui, sans-serif;
   --sans: 'Atkinson Hyperlegible', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -954,9 +957,6 @@ a.line:hover,
   .split.even {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .split.nav-left {
-    grid-template-columns: 240px minmax(0, 1fr);
-  }
 }
 /* Parts */
 .btn {
@@ -1286,26 +1286,112 @@ a.card:hover {
   border-color: var(--control);
   font-weight: 600;
 }
-.tabset {
-  display: flex;
-  gap: 20px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--hairline);
-  scrollbar-width: none;
+/* The sections of a page, as the tabs of a file folder. */
+.folder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
 }
-.tabset button {
-  min-height: calc(var(--tap) + 4px);
+.folder-tabs {
+  position: relative;
+  z-index: 1;
+  margin: 0 16px -1px;
+  min-width: 0;
+}
+.folder-tabs > div {
+  position: relative;
+  display: flex;
+  overflow: hidden;
+  padding: 4px 8px 0;
+}
+.folder-tabs a,
+.folder-tabs button {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  min-height: var(--tap);
+  margin-right: -4px;
+  padding: 0 20px;
   color: var(--muted);
   font-weight: 500;
   white-space: nowrap;
-  border-bottom: 3px solid transparent;
 }
-.tabset button:focus-visible {
-  outline-offset: -3px;
+.folder-tabs .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
 }
-.tabset [aria-selected='true'] {
+/* The slanted sides: a rectangle tipped back from its lower edge. */
+.folder-tabs a::before,
+.folder-tabs button::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 2px 3px 0;
+  border: 1px solid var(--folder-edge);
+  border-radius: 9px 9px 0 0;
+  background: var(--folder-back);
+  transform: perspective(60px) rotateX(9deg);
+  transform-origin: bottom;
+}
+.folder-tabs a:hover,
+.folder-tabs button:hover {
   color: var(--ink);
-  border-color: var(--accent);
+}
+.folder-tabs a:focus-visible,
+.folder-tabs button:focus-visible {
+  outline-offset: -6px;
+}
+.folder-tabs [aria-current='page'],
+.folder-tabs [aria-selected='true'] {
+  z-index: 1;
+  color: var(--ink);
+  font-weight: 700;
+}
+.folder-tabs [aria-current='page']::before,
+.folder-tabs [aria-selected='true']::before {
+  top: -2px;
+  background: var(--folder);
+  border-bottom-color: var(--folder);
+}
+/* Tabs that don't fit: a list is shown instead, and these are only measured. */
+.folder-tabs.unseen {
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+/* A phone picks the section from a list, and has the page's whole width for it. */
+.folder-pick {
+  margin-bottom: var(--gap);
+  font-weight: 600;
+}
+.folder-body {
+  /* What is sunken into a page would vanish on a folder. */
+  --sunken: light-dark(#fce6d9, #3d2a50);
+  min-width: 0;
+  padding: var(--pad);
+  background: var(--folder);
+  border: 1px solid var(--folder-edge);
+  border-radius: 14px;
+}
+@media (width < 1760px) {
+  .folder-tabs svg {
+    display: none;
+  }
+  .folder-tabs a,
+  .folder-tabs button {
+    padding: 0 16px;
+  }
+}
+@media print {
+  .folder-body {
+    padding: 0;
+    background: none;
+    border: 0;
+  }
 }
 .progress {
   flex: 1;
@@ -2149,18 +2235,6 @@ dialog form {
   max-width: 26rem;
 }
 
-.sub-nav {
-  scrollbar-width: thin;
-}
-@media (width >= 1180px) {
-  .sub-nav {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .sub-nav button {
-    justify-content: flex-start;
-  }
-}
 @media (width < 600px) {
   .facts-grid.two {
     grid-template-columns: 1fr 1fr;
