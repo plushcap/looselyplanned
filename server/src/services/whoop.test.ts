@@ -46,6 +46,8 @@ const fake = {
   refuseRefresh: false,
   /** A status the token call answers a refresh with, after rotating the pair as Whoop would. */
   refreshStatus: 0,
+  /** Runs before each call is answered. */
+  before: (async () => undefined) as (path: string) => Promise<unknown>,
   /** An access token Whoop stops taking before its time. */
   rejectToken: '',
   expiresIn: 3600,
@@ -58,6 +60,7 @@ function reset(): void {
     refuseRefresh: false,
     refreshStatus: 0,
     rejectToken: '',
+    before: async () => undefined,
     expiresIn: 3600,
     calls: [],
     starts: [],
@@ -70,6 +73,7 @@ setWhoopPause(async () => undefined);
 setWhoopFetch(async (input, init) => {
   const url = new URL(String(input));
   fake.calls.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+  await fake.before(url.pathname);
   if (url.pathname === '/oauth/oauth2/token') {
     const body = new URLSearchParams(String(init?.body));
     if (body.get('client_secret') !== 'secret') return json({ error: 'invalid_client' }, 401);
@@ -498,6 +502,22 @@ describe('a schedule of one’s own', () => {
       vi.useRealTimers();
     }
   });
+  it('goes by what is true when a connection’s turn comes, not when the round began', async () => {
+    fake.userId = 3003;
+    await connect(owner);
+    reset();
+    await setSchedule(adult, { everyMinutes: 60, times: [] });
+    await last(2 * HOUR);
+    let reads = 0;
+    // While the first person's read is under way, the other's is done: with Sync now, say.
+    fake.before = async (path) => {
+      if (path === '/developer/v2/cycle' && !reads++) await last(0);
+    };
+    await tick();
+    expect(fake.calls.filter((x) => x === 'GET /developer/v2/user/measurement/body')).toHaveLength(1);
+    await disconnect(owner);
+    await run(owner, 'health.delete_device_data', { source: 'whoop' });
+  });
   it('refuses a schedule that never reads, someone not connected, and an agent', async () => {
     await expect(setSchedule(adult, { everyMinutes: null, times: [] })).rejects.toMatchObject({ status: 400 });
     await expect(setSchedule(owner, { everyMinutes: 60, times: [] })).rejects.toMatchObject({
@@ -628,6 +648,44 @@ describe('when Whoop misbehaves', () => {
 });
 
 describe('ending it', () => {
+  it('lets no read start while it disconnects, so the refresh token is spent once', async () => {
+    await connect(teen);
+    reset();
+    await system(() =>
+      db()
+        .updateTable('healthDeviceConnections')
+        .set({ tokenExpiresAt: new Date(0), lastSyncedAt: new Date(0) })
+        .where('memberId', '=', teen.memberId)
+        .execute(),
+    );
+    let reading: Promise<void> | undefined;
+    fake.before = async (path) => {
+      if (path === '/oauth/oauth2/token' && !reading) {
+        reading = syncNow(teen);
+        await reading;
+      }
+    };
+    await disconnect(teen);
+    await settled();
+    expect(fake.calls).toEqual(['POST /oauth/oauth2/token', 'DELETE /developer/v2/user/access']);
+    expect(await connection(teen.memberId)).toBeUndefined();
+    await run(teen, 'health.delete_device_data', { source: 'whoop' });
+  });
+  it('tells Whoop with a token that still works, however little it has left', async () => {
+    await connect(teen);
+    reset();
+    fake.refuseRefresh = true;
+    await system(() =>
+      db()
+        .updateTable('healthDeviceConnections')
+        .set({ tokenExpiresAt: new Date(Date.now() + 60_000) })
+        .where('memberId', '=', teen.memberId)
+        .execute(),
+    );
+    await disconnect(teen);
+    expect(fake.calls).toEqual(['DELETE /developer/v2/user/access']);
+    await run(teen, 'health.delete_device_data', { source: 'whoop' });
+  });
   it('lets only the person delete what Whoop brought in, and an agent only with approval', async () => {
     const agent = await agentFor(adult);
     const asked = await run(agent, 'health.delete_device_data', { source: 'whoop' });
