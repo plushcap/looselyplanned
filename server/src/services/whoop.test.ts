@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { registry } from '../actions/registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
@@ -14,6 +14,7 @@ import {
   localDay,
   myStatus,
   saveApp,
+  setSchedule,
   setVisibility,
   setWhoopFetch,
   setWhoopPause,
@@ -441,6 +442,79 @@ describe('the hourly read', () => {
   });
 });
 
+describe('a schedule of one’s own', () => {
+  const last = (ago: number) =>
+    system(() =>
+      db()
+        .updateTable('healthDeviceConnections')
+        .set({ lastSyncedAt: new Date(Date.now() - ago), lastErrorCode: null })
+        .execute(),
+    );
+  const tick = async () => {
+    fake.calls = [];
+    await syncDue(owner.householdId);
+    await settled();
+    return fake.calls.length > 0;
+  };
+  /** 'HH:MM' on the household's clock, so many minutes from now. */
+  const inMinutes = async (n: number) => {
+    const { timeZone } = await system(() => db().selectFrom('households').select('timeZone').executeTakeFirstOrThrow());
+    return new Intl.DateTimeFormat('sv-SE', { timeZone, timeStyle: 'short' }).format(Date.now() + n * 60_000);
+  };
+  const HOUR = 3_600_000;
+  it('is hourly until the person changes it, then every so often as they say', async () => {
+    expect((await myStatus(adult)).schedule).toEqual({ everyMinutes: 60, times: [] });
+    await setSchedule(adult, { everyMinutes: 360, times: [] });
+    await last(2 * HOUR);
+    expect(await tick()).toBe(false);
+    await last(6 * HOUR);
+    expect(await tick()).toBe(true);
+    expect(await tick()).toBe(false);
+  });
+  it('reads at set times only, once each, in the order of the day', async () => {
+    const [passed, coming] = [await inMinutes(-10), await inMinutes(10)];
+    await setSchedule(adult, { everyMinutes: null, times: [coming, passed, passed] });
+    expect((await myStatus(adult)).schedule).toEqual({ everyMinutes: null, times: [passed, coming].sort() });
+    await last(5 * 60_000);
+    expect(await tick()).toBe(false);
+    await last(HOUR);
+    expect(await tick()).toBe(true);
+    expect(await tick()).toBe(false);
+  });
+  it('tries a failed read again in an hour, not each minute, however rare the schedule', async () => {
+    await setSchedule(adult, { everyMinutes: 1440, times: [] });
+    await last(25 * HOUR);
+    fake.refreshStatus = 502;
+    await system(() => db().updateTable('healthDeviceConnections').set({ tokenExpiresAt: new Date() }).execute());
+    expect(await tick()).toBe(true);
+    expect(await tick()).toBe(false);
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now: now + HOUR });
+    try {
+      fake.refreshStatus = 0;
+      expect(await tick()).toBe(true);
+      expect((await connection(adult.memberId))!.lastErrorCode).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('refuses a schedule that never reads, someone not connected, and an agent', async () => {
+    await expect(setSchedule(adult, { everyMinutes: null, times: [] })).rejects.toMatchObject({ status: 400 });
+    await expect(setSchedule(owner, { everyMinutes: 60, times: [] })).rejects.toMatchObject({
+      code: 'WHOOP_NOT_CONNECTED',
+    });
+    await expect(setSchedule(await agentFor(adult), { everyMinutes: 60, times: [] })).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+  it('keeps the schedule when the person connects again', async () => {
+    await setSchedule(adult, { everyMinutes: 180, times: ['07:30'] });
+    await connect(adult);
+    expect((await myStatus(adult)).schedule).toEqual({ everyMinutes: 180, times: ['07:30'] });
+    await setSchedule(adult, { everyMinutes: 60, times: [] });
+  });
+});
+
 describe('when Whoop misbehaves', () => {
   const due = () =>
     system(() =>
@@ -562,6 +636,13 @@ describe('ending it', () => {
     expect(await run(owner, 'health.delete_device_data', { source: 'whoop' })).toEqual({ readings: 0, workouts: 0 });
   });
   it('disconnects, telling Whoop, and keeps the readings until deleted', async () => {
+    // Between reads hours apart the access token has run out: it is refreshed to tell Whoop.
+    await system(() =>
+      db()
+        .updateTable('healthDeviceConnections')
+        .set({ tokenExpiresAt: new Date(0) })
+        .execute(),
+    );
     await disconnect(adult);
     expect(fake.calls).toContain('DELETE /developer/v2/user/access');
     expect(await connection(adult.memberId)).toBeUndefined();

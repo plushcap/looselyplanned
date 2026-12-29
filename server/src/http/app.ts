@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { FILE_KINDS } from '@lp/shared';
+import { FILE_KINDS, SYNC_EVERY, SYNC_TIMES_MAX } from '@lp/shared';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
@@ -890,6 +890,24 @@ export function createApp(): express.Express {
         ctxOf(r),
         parse(z.strictObject({ visibility: z.enum(['only_me', 'person_and_adults', 'adults', 'everyone']) }), r.body)
           .visibility,
+      ),
+    ),
+  );
+  w.put(
+    '/schedule',
+    small,
+    ok((r) =>
+      whoop.setSchedule(
+        ctxOf(r),
+        parse(
+          z.strictObject({
+            everyMinutes: z.literal([...SYNC_EVERY]).nullable(),
+            times: z
+              .array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a time such as 07:00.'))
+              .max(SYNC_TIMES_MAX),
+          }),
+          r.body,
+        ),
       ),
     ),
   );

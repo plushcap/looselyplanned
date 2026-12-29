@@ -938,3 +938,43 @@ test('what is done comes with the last one finished first', async ({ page }) => 
     at = (t: string) => all.findIndex((x) => x.includes(t));
   expect(at('Finished last')).toBeLessThan(at('Finished first'));
 });
+test('when Whoop is read: how often, and at set times', async ({ page }) => {
+  // A stand-in for a connected Whoop: connecting one needs Whoop itself.
+  let schedule: unknown = { everyMinutes: 60, times: [] };
+  await page.route('**/api/whoop', (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        connected: true,
+        status: 'active',
+        visibility: 'only_me',
+        lastSyncedAt: '2026-12-10T12:00:00.000Z',
+        backfilled: true,
+        lastErrorCode: null,
+        connectedAt: '2026-12-01T12:00:00.000Z',
+        syncing: false,
+        schedule,
+        timeZone: 'America/New_York',
+      },
+    }),
+  );
+  await page.route('**/api/whoop/schedule', (route) => {
+    schedule = route.request().postDataJSON();
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/wellness/daily');
+  await expect(page.getByText('Reads every hour.')).toBeVisible();
+  await page.getByRole('button', { name: 'Change schedule' }).click();
+  await page.getByLabel('How often').selectOption('Every 6 hours');
+  const add = page.getByRole('button', { name: 'Add a time' });
+  await add.click();
+  await page.getByLabel('Time 1', { exact: true }).fill('07:00');
+  await add.click();
+  await page.getByLabel('Time 2', { exact: true }).fill('21:30');
+  // Taking one away leaves the other as typed.
+  await page.getByRole('button', { name: 'Remove time 1' }).click();
+  await expect(page.getByLabel('Time 1', { exact: true })).toHaveValue('21:30');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Reads every 6 hours, and at 9:30 pm.')).toBeVisible();
+  expect(schedule).toEqual({ everyMinutes: 360, times: ['21:30'] });
+});

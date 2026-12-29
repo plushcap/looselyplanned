@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveLine } from '@nivo/line';
+import type { SyncSchedule } from '@lp/shared';
 import { Activity, Watch } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -9,6 +10,7 @@ import { fullDate, plural } from '../lib/format.ts';
 import { Choose } from '../picker.tsx';
 import { Confirm, Empty, Loading, Problem, SectionHead, Segmented, Tile, toast } from '../ui.tsx';
 import { VISIBILITY } from './health.tsx';
+import { ScheduleDialog, scheduleText } from './whoop-schedule.tsx';
 
 /** What GET /api/whoop answers: the signed-in person's own connection. */
 interface WhoopStatus {
@@ -21,6 +23,9 @@ interface WhoopStatus {
   lastErrorCode: string | null;
   connectedAt: string | null;
   syncing: boolean;
+  schedule: SyncSchedule | null;
+  /** The household's, which the schedule's times are in. */
+  timeZone: string;
 }
 const OUTCOME: Record<string, [string, boolean]> = {
   connected: ['Whoop is connected. Your history is being read now, which can take a few minutes.', false],
@@ -243,8 +248,8 @@ function Workouts({ memberId }: { memberId: string }) {
 
 const ERRORS: Record<string, string> = {
   WHOOP_RECONNECT: 'Whoop stopped accepting this server’s access. Connect again to keep readings coming.',
-  WHOOP_UNAVAILABLE: 'Whoop didn’t answer the last time. The next hourly read tries again.',
-  WHOOP_REFUSED: 'Whoop refused the last read. The next hourly read tries again.',
+  WHOOP_UNAVAILABLE: 'Whoop didn’t answer the last time. The next read tries again.',
+  WHOOP_REFUSED: 'Whoop refused the last read. The next read tries again.',
 };
 /** The person's own Whoop: connect, who sees it, read now, disconnect. */
 function WhoopCard() {
@@ -260,6 +265,7 @@ function WhoopCard() {
     [params, setParams] = useSearchParams(),
     [busy, setBusy] = useState(''),
     [off, setOff] = useState<'connection' | 'readings' | null>(null),
+    [scheduling, setScheduling] = useState(false),
     outcome = params.get('whoop');
   useEffect(() => {
     const o = outcome && OUTCOME[outcome];
@@ -340,13 +346,13 @@ function WhoopCard() {
             </p>
             <p className="meta" role="status">
               {!w.connected
-                ? 'Reads your recovery, sleep, strain and workouts every hour.'
+                ? 'Reads your recovery, sleep, strain and workouts, every hour unless you change it.'
                 : w.syncing
                   ? w.backfilled
                     ? 'Reading the last few days…'
                     : 'Reading your whole history. This can take a few minutes…'
                   : w.lastSyncedAt
-                    ? `Last read ${new Date(w.lastSyncedAt).toLocaleString()}. Read again every hour.`
+                    ? `Last read ${new Date(w.lastSyncedAt).toLocaleString()}.${w.status === 'active' && w.schedule ? ` Reads ${scheduleText(w.schedule)}.` : ''}`
                     : 'Not read yet.'}
             </p>
           </div>
@@ -354,6 +360,11 @@ function WhoopCard() {
         <div className="row wrap">
           {!w.connected && connectButton('Connect Whoop', true)}
           {w.status === 'needs_reconnect' && connectButton('Connect again', true)}
+          {w.status === 'active' && (
+            <button type="button" className="btn" onClick={() => setScheduling(true)}>
+              Change schedule
+            </button>
+          )}
           {w.status === 'active' && (
             <button
               type="button"
@@ -372,9 +383,7 @@ function WhoopCard() {
         </div>
       </div>
       {w.connected && w.lastErrorCode && w.status === 'active' && (
-        <p className="meta">
-          {ERRORS[w.lastErrorCode] ?? 'The last read didn’t finish. The next hourly read tries again.'}
-        </p>
+        <p className="meta">{ERRORS[w.lastErrorCode] ?? 'The last read didn’t finish. The next read tries again.'}</p>
       )}
       {w.connected && (
         <>
@@ -414,6 +423,18 @@ function WhoopCard() {
             </div>
           </div>
         </>
+      )}
+      {scheduling && w.schedule && (
+        <ScheduleDialog
+          schedule={w.schedule}
+          timeZone={w.timeZone}
+          onClose={() => setScheduling(false)}
+          onSave={async (schedule) => {
+            await send('PUT', '/whoop/schedule', { body: schedule });
+            await refresh();
+            toast('Saved');
+          }}
+        />
       )}
       {off === 'readings' && (
         <Confirm

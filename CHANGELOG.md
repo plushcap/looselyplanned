@@ -5,6 +5,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Each person chooses when their Whoop is read: every so often (from 30 minutes to a day), at up to six set times of the
+  day, or both. Change schedule is on the Whoop card in Health › Daily. It stays every hour until changed.
 - The sections of a page look like the tabs of a file folder: in Health, a trip, Family, Settings, and the steps for
   setting up an MCP client. On a phone, or in a window too small for every tab, they are a list at
   the top to pick from.
