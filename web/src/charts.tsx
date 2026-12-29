@@ -1,5 +1,7 @@
 import type { ResponsiveLine } from '@nivo/line';
+import { ChartLine, Table2 } from 'lucide-react';
 import { useId, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { Link } from 'react-router';
 
 /**
  * The colours a chart draws with, read from the page's own custom properties, so a chart follows light and dark as the
@@ -93,6 +95,33 @@ function subscribe(listener: () => void): () => void {
 }
 export const useChartColors = (): ChartColors => useSyncExternalStore(subscribe, () => (cached ??= read()));
 
+interface ChartData {
+  head: string[];
+  rows: ReactNode[][];
+}
+const DataTable = ({ head, rows }: ChartData) => (
+  <div className="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          {head.map((h) => (
+            <th key={h}>{h}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={i}>
+            {r.map((c, j) => (
+              <td key={j}>{c}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+);
+
 /**
  * A chart with its title and a sentence saying what it shows, for anyone who can't see it, and its numbers as a table
  * one press away.
@@ -105,7 +134,7 @@ export function ChartFigure({
 }: {
   title: string;
   summary: string;
-  table: { head: string[]; rows: ReactNode[][] };
+  table: ChartData;
   children: ReactNode;
 }) {
   const [showTable, setShowTable] = useState(false),
@@ -124,31 +153,59 @@ export function ChartFigure({
         </button>
       </div>
       {showTable ? (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                {table.head.map((h) => (
-                  <th key={h}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {table.rows.map((r, i) => (
-                <tr key={i}>
-                  {r.map((c, j) => (
-                    <td key={j}>{c}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable {...table} />
       ) : (
         <div className="chart" aria-hidden>
           {children}
         </div>
       )}
+    </figure>
+  );
+}
+
+/** The same in a card among others: its title opens the marker, and its latest value stands in for the sentence. */
+export function ChartCard({
+  title,
+  to,
+  value,
+  summary,
+  table,
+  className = '',
+  children,
+}: {
+  title: string;
+  to?: string;
+  value: string;
+  summary: string;
+  table: ChartData;
+  className?: string;
+  children: ReactNode;
+}) {
+  const [showTable, setShowTable] = useState(false),
+    id = useId(),
+    action = `${showTable ? 'Show the chart' : 'Show the data'}: ${title}`;
+  return (
+    <figure className={`card pad fit-chart ${className}`} aria-labelledby={`${id}-t`} aria-describedby={`${id}-s`}>
+      <div className="row between">
+        <h3 id={`${id}-t`}>{to ? <Link to={to}>{title}</Link> : title}</h3>
+        <span className="row fit-value">
+          <span className="strong">{value}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={action}
+            title={action}
+            aria-pressed={showTable}
+            onClick={() => setShowTable((v) => !v)}
+          >
+            {showTable ? <ChartLine aria-hidden /> : <Table2 aria-hidden />}
+          </button>
+        </span>
+      </div>
+      <p className="sr" id={`${id}-s`}>
+        {summary}
+      </p>
+      {showTable ? <DataTable {...table} /> : <div aria-hidden>{children}</div>}
     </figure>
   );
 }

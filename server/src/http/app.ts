@@ -876,7 +876,7 @@ export function createApp(): express.Express {
           return err instanceof AppError && err.code === 'WHOOP_TAKEN' ? 'taken' : 'failed';
         },
       );
-    res.redirect(`/wellness/daily?whoop=${outcome}`);
+    res.redirect(`/wellness/fitness?whoop=${outcome}`);
   });
   w.post(
     '/sync',

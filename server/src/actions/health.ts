@@ -5,6 +5,7 @@ import {
   CONDITION_STATUSES,
   COURSE_STATUSES,
   DIRECTIONS,
+  FITNESS_DOMAINS,
   HEALTH_DOCUMENT_TYPES,
   MEDICATION_KINDS,
   NOTE_STATUSES,
@@ -15,6 +16,7 @@ import {
   SOURCE_TYPES,
   SPECIMEN_TYPES,
   addDays,
+  isFitness,
   judge,
   type Range,
 } from '@lp/shared';
@@ -35,7 +37,7 @@ import { holdContacts, providersInUse } from '../services/providers.ts';
 
 export const visibility = z.enum(['everyone', 'adults', 'person_and_adults', 'only_me']);
 export type Visibility = z.infer<typeof visibility>;
-const key = z
+export const key = z
   .string()
   .regex(/^[a-z0-9]+([_-][a-z0-9]+)*$/, 'Use lowercase letters, numbers and hyphens.')
   .max(80);
@@ -390,6 +392,8 @@ const resultColumns = [
   'r.notes',
   'r.importKey',
   't.collectedOn',
+  't.sourceType',
+  'b.domain',
   'b.key as biomarkerKey',
   'b.name as biomarkerName',
   'b.category',
@@ -457,8 +461,31 @@ export async function latestResults(memberId: string) {
     .orderBy('r.id', 'desc')
     .distinctOn('r.biomarkerId')
     .execute();
-  return rows.map((r) => shapeResult(r, targets));
+  return rows.map((r) => ({
+    ...shapeResult(r, targets),
+    fromTracker: r.sourceType === 'device' && isFitness(r.domain),
+  }));
 }
+/** The most results of a marker a list gives with it. The marker's own page has them all. */
+const HISTORY = 200;
+/** A result's value in its marker's unit, or nothing when it is in another and was never converted. */
+const inUnit = (r: { value: number | null; valueCanonical: number | null; unit: string | null }, unit: string | null) =>
+  r.valueCanonical ?? (!unit || !r.unit || r.unit === unit ? r.value : null);
+/** Leaves out the days a tracker's import saved as draws: a device's, with nothing on them but fitness markers. */
+const notTrackerDay = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) => {
+  const onResults = eb.selectFrom('healthResults as d').select('d.testId').where('d.memberId', '=', memberId);
+  return eb.or([
+    eb('t.sourceType', '!=', 'device'),
+    eb('t.id', 'not in', onResults),
+    eb(
+      't.id',
+      'in',
+      onResults
+        .innerJoin('healthBiomarkers as m', 'm.id', 'd.biomarkerId')
+        .where('m.domain', 'not in', FITNESS_DOMAINS),
+    ),
+  ]);
+};
 
 // ── What a note or a file hangs on ───────────────────────────────────────────────────
 
@@ -1080,7 +1107,8 @@ export const health = {
         .execute(),
   }),
   'health.summary': action({
-    summary: 'One person’s health at a glance: latest draw, results out of range, what they take, open questions',
+    summary:
+      'One person’s health at a glance: recent draws, lab and doctor’s results out of range, what they take, open questions. What a tracker measures is in health.daily',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -1089,13 +1117,15 @@ export const health = {
       const memberId = await personOf(ctx, i.memberId),
         now = await today();
       const [latest, tests, courses, questions, conditions, vision] = await Promise.all([
-        latestResults(memberId),
+        // A tracker's own days are on the Fitness tab, not among what a lab or a doctor found.
+        latestResults(memberId).then((all) => all.filter((r) => !r.fromTracker)),
         db()
-          .selectFrom('healthTests')
-          .select(['id', 'collectedOn', 'name'])
-          .where('memberId', '=', memberId)
-          .where('deletedAt', 'is', null)
-          .orderBy('collectedOn', 'desc')
+          .selectFrom('healthTests as t')
+          .select(['t.id', 't.collectedOn', 't.name'])
+          .where('t.memberId', '=', memberId)
+          .where('t.deletedAt', 'is', null)
+          .where(notTrackerDay(memberId))
+          .orderBy('t.collectedOn', 'desc')
           .limit(5)
           .execute(),
         activeCourses(memberId, now),
@@ -1131,7 +1161,14 @@ export const health = {
     area: 'health',
     effect: 'read',
     mcp: 'open',
-    input: z.strictObject({ ...person, ...page }),
+    input: z.strictObject({
+      ...person,
+      ...page,
+      bloodWork: z
+        .boolean()
+        .optional()
+        .describe('Leave out the days a tracker’s import saved, which hold only fitness data'),
+    }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
       return db()
@@ -1160,6 +1197,7 @@ export const health = {
         ])
         .where('t.memberId', '=', memberId)
         .where('t.deletedAt', 'is', null)
+        .$if(!!i.bloodWork, (q) => q.where(notTrackerDay(memberId)))
         .orderBy('t.collectedOn', 'desc')
         .limit(i.limit)
         .offset(i.offset)
@@ -1302,6 +1340,12 @@ export const health = {
       ...person,
       search: text(200).optional(),
       measuredOnly: z.boolean().optional().describe('Only markers this person has a result for'),
+      bloodWork: z
+        .boolean()
+        .optional()
+        .describe(
+          'Only blood, urine and other lab markers, not fitness ones, each with its history: every result, oldest first',
+        ),
     }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
@@ -1331,8 +1375,11 @@ export const health = {
             eb('shortCode', 'ilike', like(i.search!)),
           ]),
         );
-      const [markers, latest, counts] = await Promise.all([
+      if (i.bloodWork) q = q.where('domain', 'not in', FITNESS_DOMAINS);
+      const now = await today();
+      const [markers, targets, latest, counts, results] = await Promise.all([
         q.orderBy('category').orderBy('sortOrder').orderBy('name').execute(),
+        targetsOf(memberId),
         latestResults(memberId),
         db()
           .selectFrom('healthResults as r')
@@ -1342,9 +1389,18 @@ export const health = {
           .where('t.deletedAt', 'is', null)
           .groupBy('r.biomarkerId')
           .execute(),
+        i.bloodWork
+          ? resultsQuery()
+              .where('r.memberId', '=', memberId)
+              .where('b.domain', 'not in', FITNESS_DOMAINS)
+              .orderBy('t.collectedOn')
+              .orderBy('r.id')
+              .execute()
+          : [],
       ]);
       const byMarker = new Map(latest.map((r) => [r.biomarkerId, r]));
       const n = new Map(counts.map((c) => [c.biomarkerId, Number(c.n)]));
+      const history = Map.groupBy(results, (r) => r.biomarkerId);
       return markers
         .filter((m) => !i.measuredOnly || byMarker.has(m.id))
         .map((m) => ({
@@ -1353,8 +1409,21 @@ export const health = {
           defaultOptimalHigh: num(m.defaultOptimalHigh),
           conventionalLow: num(m.conventionalLow),
           conventionalHigh: num(m.conventionalHigh),
+          // The range to aim for today: the person's own target, or the marker's usual one.
+          optimal: targetOn(targets, m.id, now) ?? range(m.defaultOptimalLow, m.defaultOptimalHigh),
           results: n.get(m.id) ?? 0,
           latest: byMarker.get(m.id) ?? null,
+          ...(i.bloodWork && {
+            history: (history.get(m.id) ?? []).slice(-HISTORY).map((r) => {
+              const s = shapeResult(r, targets);
+              return {
+                on: r.collectedOn,
+                value: inUnit(s, m.canonicalUnit),
+                comparator: s.comparator,
+                status: s.status,
+              };
+            }),
+          }),
         }));
     },
   }),

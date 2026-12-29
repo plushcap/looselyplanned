@@ -13,6 +13,8 @@ import {
   RX_TYPES,
   SOURCE_TYPES,
   VISIT_KINDS,
+  fromUtc,
+  isFitness,
   rangeText,
   type ResultStatus,
 } from '@lp/shared';
@@ -32,16 +34,17 @@ import {
   Upload,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
-import { Daily } from './health-daily.tsx';
+import { BloodWork } from './health-blood.tsx';
+import { Fitness, FitnessHistory } from './health-fitness.tsx';
 import { Vaccines } from './health-vaccines.tsx';
 import { Insurance } from './insurance.tsx';
 import { CareTeam, Doctors, NextVisits, Reports, Visit, Visits } from './health-visits.tsx';
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { type Choice } from '../lib/choices.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
-import { VISIBILITY, label, opts } from '../lib/health.ts';
+import { VISIBILITY, dayTicks, label, opts, tickLabel } from '../lib/health.ts';
 import {
   Back,
   Badge,
@@ -53,7 +56,6 @@ import {
   Modal,
   PageHead,
   Problem,
-  SearchBox,
   SectionHead,
   Segmented,
   Tile,
@@ -75,10 +77,10 @@ const STATUS: Record<ResultStatus, { name: string; tint: Tint }> = {
 };
 const TABS = [
   ['', 'Overview'],
-  ['daily', 'Daily'],
+  ['fitness', 'Fitness'],
+  ['blood', 'Blood work'],
   ['visits', 'Visits'],
   ['doctors', 'Doctors'],
-  ['results', 'Results'],
   ['medications', 'Medications'],
   ['vaccines', 'Vaccines'],
   ['eyes', 'Eyes'],
@@ -140,8 +142,12 @@ function usePerson(): [string, (id: string) => void, ActionOutput<'health.people
   ];
 }
 
+/** Where the tabs that were renamed are now, for links kept from before. */
+const MOVED: Record<string, string> = { daily: 'fitness', results: 'blood' };
+
 export default function Health() {
   const { tab = '', id } = useParams(),
+    { search } = useLocation(),
     me = useMe(),
     [memberId, setMember, people] = usePerson(),
     [params] = useSearchParams(),
@@ -151,6 +157,8 @@ export default function Health() {
       (me.access.health === 'own' && (memberId === me.member.id || people.some((p) => p.id === memberId)));
   const person = people.find((p) => p.id === memberId);
   const link = (t: string) => `/wellness${t ? `/${t}` : ''}${params.get('p') ? `?p=${params.get('p')}` : ''}`;
+  const now = Object.hasOwn(MOVED, tab) && MOVED[tab];
+  if (now) return <Navigate replace to={`/wellness/${now}${id ? `/${encodeURIComponent(id)}` : ''}${search}`} />;
   return (
     <div className="stack lg health">
       <PageHead title="Health" sub={person && memberId !== me.member.id ? `${person.name}’s records` : 'Your records'}>
@@ -166,16 +174,21 @@ export default function Health() {
       <Folder
         label="Health"
         className="stack lg"
-        value={tab === 'draws' ? 'results' : tab}
+        value={tab === 'draws' ? 'blood' : tab}
         tabs={TABS.map(([t, name]) => ({ id: t as string, name, to: link(t) }))}
       >
         {tab === '' && <Overview memberId={memberId} link={link} can={can} />}
-        {tab === 'daily' && <Daily memberId={memberId} />}
-        {tab === 'results' &&
+        {tab === 'fitness' &&
           (id ? (
-            <Marker memberId={memberId} id={id} can={can} />
+            <Marker memberId={memberId} id={id} can={can} tab={tab} />
           ) : (
-            <Results memberId={memberId} can={can} link={link} />
+            <Fitness memberId={memberId} link={link} />
+          ))}
+        {tab === 'blood' &&
+          (id ? (
+            <Marker memberId={memberId} id={id} can={can} tab={tab} />
+          ) : (
+            <BloodWork memberId={memberId} can={can} link={link} />
           ))}
         {tab === 'draws' && id && <Draw id={id} can={can} />}
         {tab === 'medications' && <Medications memberId={memberId} can={can} />}
@@ -215,7 +228,7 @@ function Overview({ memberId, link, can }: { memberId: string; link: (t: string)
           {s.outOfRange.length ? (
             <div className="list flush">
               {s.outOfRange.map((r) => (
-                <Link key={r.id} className="item" to={link(`results/${r.biomarkerKey}`)}>
+                <Link key={r.id} className="item" to={link(`blood/${r.biomarkerKey}`)}>
                   <Tile icon={Activity} tint="rose" />
                   <span className="grow">
                     <span className="title">{r.biomarkerName}</span>
@@ -345,151 +358,6 @@ export const doseText = (c: {
 
 // ── Results ───────────────────────────────────────────────────────────────────────────
 
-function Results({ memberId, can, link }: { memberId: string; can: boolean; link: (t: string) => string }) {
-  const me = useMe(),
-    [q, setQ] = useState(''),
-    [all, setAll] = useState<'measured' | 'all'>('measured'),
-    [open, setOpen] = useState<'draw' | 'marker' | null>(null),
-    act = useAct(),
-    nav = useNavigate();
-  // The whole catalogue once; searching and the Measured/All choice filter it here, with no request a keystroke.
-  const markers = useAction('health.list_biomarkers', { memberId }),
-    tests = useAction('health.list_tests', { memberId });
-  const needle = q.trim().toLowerCase();
-  const groups = Map.groupBy(
-    (markers.data ?? []).filter(
-      (m) =>
-        (all === 'all' || m.latest) &&
-        (!needle || [m.name, m.key, m.shortCode ?? ''].some((v) => v.toLowerCase().includes(needle))),
-    ),
-    (m) => m.category,
-  );
-  return (
-    <div className="stack lg">
-      <section className="stack">
-        <SectionHead title="Draws" sub="Each collection, with its results and reports">
-          {can && (
-            <button type="button" className="btn primary" onClick={() => setOpen('draw')}>
-              <Plus aria-hidden />
-              Add draw
-            </button>
-          )}
-        </SectionHead>
-        {tests.data?.length ? (
-          <div className="card list">
-            {tests.data.map((t) => (
-              <Link key={t.id} className="item" to={link(`draws/${t.id}`)}>
-                <Tile icon={FlaskConical} />
-                <span className="grow">
-                  <span className="title">{t.name ?? 'Lab draw'}</span>
-                  <span className="meta">
-                    {[
-                      fullDate(t.collectedOn),
-                      t.performingLab,
-                      plural(t.results, 'result'),
-                      t.documents && plural(t.documents, 'report'),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                </span>
-              </Link>
-            ))}
-          </div>
-        ) : tests.error ? (
-          <Problem error={tests.error} />
-        ) : tests.data ? (
-          <Empty icon={FlaskConical} title="No draws yet">
-            Add one, or bring records over from Coralbase.
-          </Empty>
-        ) : (
-          <Loading />
-        )}
-      </section>
-      <section className="stack">
-        <SectionHead
-          title="Markers"
-          sub="The latest result of each, judged by the person’s target, the optimal range, then the lab’s"
-        >
-          {me.access.health === 'all' && (
-            <button type="button" className="btn" onClick={() => setOpen('marker')}>
-              <Plus aria-hidden />
-              Add marker
-            </button>
-          )}
-        </SectionHead>
-        <div className="row wrap">
-          <SearchBox label="Find a marker" value={q} onChange={setQ} />
-          <Segmented
-            label="Which markers"
-            value={all}
-            options={[
-              ['measured', 'Measured'],
-              ['all', 'All'],
-            ]}
-            onChange={setAll}
-          />
-        </div>
-        {markers.error && <Problem error={markers.error} />}
-        {!markers.data ? (
-          !markers.error && <Loading />
-        ) : markers.data.length === 0 ? (
-          <p className="muted">No markers{q ? ' match' : ' yet'}.</p>
-        ) : (
-          [...groups].map(([cat, list]) => (
-            <section key={cat} className="card clip">
-              <h3 className="pad-x card-title">{label(BIOMARKER_CATEGORIES, cat)}</h3>
-              <div className="table-wrap">
-                <table className="adapt">
-                  <thead>
-                    <tr>
-                      <th>Marker</th>
-                      <th className="num">Latest</th>
-                      <th>Date</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {list.map((m) => (
-                      <tr key={m.id} className="go">
-                        <td className="lead">
-                          <Link className="title" to={link(`results/${m.key}`)}>
-                            {m.name}
-                          </Link>
-                          <span className="meta">{plural(m.results, 'result')}</span>
-                        </td>
-                        <td className="num" data-label="Latest">
-                          {m.latest ? valueText(m.latest) : '—'}
-                        </td>
-                        <td data-label="Date">{m.latest ? fullDate(m.latest.collectedOn) : '—'}</td>
-                        <td data-label="Status">
-                          {m.latest && <StatusBadge status={m.latest.status as ResultStatus} />}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          ))
-        )}
-      </section>
-      {open === 'draw' && (
-        <FormDialog
-          title="Add a draw"
-          submit="Add draw"
-          onClose={() => setOpen(null)}
-          fields={testFields()}
-          onSubmit={async (v) => {
-            const r = await act('health.save_test', { memberId, ...v } as ActionInput<'health.save_test'>);
-            void nav(link(`draws/${r.id}`));
-          }}
-        />
-      )}
-      {open === 'marker' && <MarkerForm onClose={() => setOpen(null)} />}
-    </div>
-  );
-}
 export const StatusBadge = ({ status }: { status: ResultStatus }) => (
   <Badge tint={STATUS[status].tint}>{STATUS[status].name}</Badge>
 );
@@ -513,7 +381,7 @@ export function testFields(): FieldSpec[] {
     f('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
   ];
 }
-function MarkerForm({ onClose, edit }: { onClose: () => void; edit?: Values }) {
+export function MarkerForm({ onClose, edit }: { onClose: () => void; edit?: Values }) {
   const act = useAct();
   return (
     <FormDialog
@@ -551,7 +419,7 @@ function MarkerForm({ onClose, edit }: { onClose: () => void; edit?: Values }) {
 
 // ── One marker ────────────────────────────────────────────────────────────────────────
 
-function Marker({ memberId, id, can }: { memberId: string; id: string; can: boolean }) {
+function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can: boolean; tab: string }) {
   const me = useMe(),
     act = useAct(),
     run = useDo(),
@@ -560,7 +428,9 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
     colors = useChartColors();
   if (!g) return error ? <Problem error={error} /> : <Loading />;
   const b = g.biomarker,
-    unit = b.canonicalUnit ?? '';
+    home = isFitness(b.domain) ? 'fitness' : 'blood';
+  if (tab !== home) return <Navigate replace to={healthPath(`${home}/${encodeURIComponent(id)}`, memberId)} />;
+  const unit = b.canonicalUnit ?? '';
   // One axis, one unit: a value printed in another unit shows only once it has been converted.
   const inUnit = (r: (typeof g.results)[number]) => !b.canonicalUnit || !r.unit || r.unit === b.canonicalUnit;
   const points = g.results
@@ -588,7 +458,7 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
     <div className="stack lg">
       <div className="page-head">
         <div>
-          <Back to={healthPath('results', memberId)}>Results</Back>
+          <Back to={healthPath(home, memberId)}>{home === 'fitness' ? 'Fitness' : 'Blood work'}</Back>
           <h2>{b.name}</h2>
           <p className="meta">
             {[label(BIOMARKER_CATEGORIES, b.category), unit, b.loincCode && `LOINC ${b.loincCode}`]
@@ -597,7 +467,9 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
           </p>
         </div>
         <div className="row wrap">
-          {latest && <StatusBadge status={latest.status as ResultStatus} />}
+          {latest && (home === 'blood' || latest.status !== 'unknown') && (
+            <StatusBadge status={latest.status as ResultStatus} />
+          )}
           {me.access.health === 'all' && (
             <button type="button" className="btn" onClick={() => setOpen('edit')}>
               <Pencil aria-hidden />
@@ -606,7 +478,30 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
           )}
         </div>
       </div>
-      {points.length > 0 ? (
+      {home === 'fitness' ? (
+        <FitnessHistory
+          memberId={memberId}
+          id={id}
+          marks={marks}
+          otherwise={
+            g.results.length ? (
+              <section className="card pad stack">
+                <SectionHead title="Results" />
+                <ul className="stack sm">
+                  {g.results.toReversed().map((r) => (
+                    <li key={r.id}>
+                      <span className="strong">{valueText(r)}</span>{' '}
+                      <span className="meta">{fullDate(r.collectedOn)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : (
+              <p className="muted">No results for this marker yet.</p>
+            )
+          }
+        />
+      ) : points.length > 0 ? (
         <section className="card pad">
           <ChartFigure
             title="Over time"
@@ -631,7 +526,10 @@ function Marker({ memberId, id, can }: { memberId: string; id: string; can: bool
               xScale={{ type: 'time', format: '%Y-%m-%d', precision: 'day', useUTC: true }}
               xFormat="time:%b %d, %Y"
               yScale={{ type: 'linear', min: lo - pad, max: hi + pad }}
-              axisBottom={{ format: '%b %Y', tickValues: 5 }}
+              axisBottom={{
+                format: (d: Date) => tickLabel(fromUtc(d), true),
+                tickValues: dayTicks(points[0]!.x, points.at(-1)!.x, 5).map((on) => new Date(on)),
+              }}
               axisLeft={{ tickValues: 5, legend: unit, legendOffset: -44, legendPosition: 'middle' }}
               pointSize={9}
               pointBorderWidth={2}
@@ -773,7 +671,7 @@ function Draw({ id, can }: { id: string; can: boolean }) {
     <div className="stack lg">
       <div className="page-head">
         <div>
-          <Back to={healthPath('results', t.memberId)}>Results</Back>
+          <Back to={healthPath('blood', t.memberId)}>Blood work</Back>
           <h2>{t.name ?? 'Lab draw'}</h2>
           <p className="meta">
             {[
@@ -829,7 +727,7 @@ function Draw({ id, can }: { id: string; can: boolean }) {
                 {rs.map((r) => (
                   <tr key={r.id}>
                     <td className="lead">
-                      <Link className="title" to={healthPath(`results/${r.biomarkerKey}`, t.memberId)}>
+                      <Link className="title" to={healthPath(`blood/${r.biomarkerKey}`, t.memberId)}>
                         {r.biomarkerName}
                       </Link>
                       {r.notes && <span className="meta">{r.notes}</span>}
@@ -894,7 +792,7 @@ function Draw({ id, can }: { id: string; can: boolean }) {
           onClose={() => setOpen(null)}
           onConfirm={async () => {
             await act('health.delete_test', { id });
-            void nav(healthPath('results', t.memberId));
+            void nav(healthPath('blood', t.memberId));
           }}
         >
           Its {plural(t.results.length, 'result')} go with it.

@@ -1,0 +1,163 @@
+import { addDays } from '@lp/shared';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { registry } from './registry.ts';
+import { runAction } from '../core/action.ts';
+import type { Ctx } from '../core/context.ts';
+import { db, today, withScope } from '../db/db.ts';
+import { addMember, freshHousehold } from '../test/helpers.ts';
+
+// A tracker's history is saved as results on one draw a day, and a connected tracker's days as readings. The Fitness tab
+// reads both as one, and Blood work reads neither. Every value here is made up.
+let owner: Ctx, adult: Ctx, now: string;
+const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
+const system = <T>(fn: () => Promise<T>): Promise<T> =>
+  withScope({ kind: 'system', householdId: owner.householdId }, fn);
+const marker = async (name: string, domain: string, more: object = {}): Promise<string> =>
+  (await run(owner, 'health.save_biomarker', { name, domain, category: 'other', ...more })).id;
+const draw = async (on: string, results: [string, object][], more: object = {}): Promise<string> => {
+  const { id } = await run(owner, 'health.save_test', { collectedOn: on, name: 'Draw', ...more });
+  for (const [biomarkerId, v] of results) await run(owner, 'health.save_result', { testId: id, biomarkerId, ...v });
+  return id;
+};
+const reading = (biomarkerId: string, on: string, value: number, visibility = 'person_and_adults') =>
+  system(() =>
+    db()
+      .insertInto('healthReadings')
+      .values({
+        memberId: owner.memberId,
+        biomarkerId,
+        measuredOn: on,
+        value: String(value),
+        source: 'whoop',
+        externalId: `t:${on}`,
+        visibility: visibility as 'only_me',
+      })
+      .execute(),
+  );
+const fitness = async (ctx: Ctx, key: string, input: object = {}) =>
+  (await run(ctx, 'health.daily', { memberId: owner.memberId, key, ...input })).markers[0];
+let pulse: string, steps: string, weight: string, sugar: string, urine: string;
+const ago = (n: number) => addDays(now, -n);
+
+beforeAll(async () => {
+  ({ owner } = await freshHousehold());
+  adult = await addMember(owner, 'Ash', 'adult');
+  now = await system(() => today());
+  pulse = await marker('Resting pulse', 'fitness', { canonicalUnit: 'bpm' });
+  steps = await marker('Steps walked', 'fitness', { canonicalUnit: 'steps' });
+  await system(() =>
+    db().updateTable('healthBiomarkers').set({ defaultAggregation: 'daily_sum' }).where('id', '=', steps).execute(),
+  );
+  weight = await marker('Body weight', 'body_composition', { canonicalUnit: 'lb', conventionalHigh: 150 });
+  sugar = await marker('Sugar', 'blood', { canonicalUnit: 'mg/dL', conventionalHigh: 99, defaultOptimalHigh: 90 });
+  urine = await marker('Urine color', 'urine');
+});
+
+describe('fitness data from two trackers', () => {
+  it('reads an old tracker’s results and a connected one’s readings as one history', async () => {
+    for (const [n, v] of [
+      [60, 60],
+      [50, 62],
+      [40, 64],
+    ] as const)
+      await draw(ago(n), [[pulse, { value: v, unit: 'bpm' }]], { sourceType: 'device' });
+    await reading(pulse, ago(40), 50);
+    await reading(pulse, ago(39), 51);
+    const m = await fitness(owner, 'resting-pulse');
+    // The day both measured is one day, and the connected tracker's.
+    expect(m.days).toEqual([
+      { on: ago(60), value: 60 },
+      { on: ago(50), value: 62 },
+      { on: ago(40), value: 50 },
+      { on: ago(39), value: 51 },
+    ]);
+    expect(m.whoopFrom).toBe(ago(40));
+    expect(m.latest).toEqual({ on: ago(39), value: 51 });
+    expect(m.usual).toBe(57.33);
+  });
+  it('keeps the latest value of a marker nothing measured in the range', async () => {
+    const m = await fitness(owner, 'resting-pulse', { days: 7 });
+    expect(m).toMatchObject({ latest: { on: ago(39), value: 51 }, days: [] });
+  });
+  it('adds up two results of a day when the marker says so', async () => {
+    await draw(ago(3), [[steps, { value: 1000 }]], { sourceType: 'device' });
+    await draw(ago(3), [[steps, { value: 500 }]], { sourceType: 'device' });
+    expect((await fitness(owner, 'steps-walked')).days).toEqual([{ on: ago(3), value: 1500 }]);
+  });
+  it('takes a value only in the marker’s unit, and never a bound', async () => {
+    await draw(ago(9), [[weight, { value: 80, unit: 'kg' }]]);
+    await draw(ago(8), [[weight, { value: 400, unit: 'lb', comparator: 'gt' }]]);
+    await draw(ago(7), [[weight, { value: 70, unit: 'kg', valueCanonical: 154.3 }]]);
+    expect((await fitness(owner, 'body-weight')).days).toEqual([{ on: ago(7), value: 154.3 }]);
+  });
+  it('names what was only ever written as text', async () => {
+    const cuff = await marker('Cuff', 'vital_sign');
+    await draw(ago(12), [[cuff, { valueText: '120/80' }]]);
+    const d = await run(owner, 'health.daily');
+    expect(d.notNumeric).toEqual([{ id: cuff, key: 'cuff', name: 'Cuff', latestOn: ago(12) }]);
+  });
+  it('gives a week as its average', async () => {
+    const days = (await fitness(owner, 'resting-pulse', { by: 'week' })).days;
+    expect(days.every((d: { on: string }) => new Date(`${d.on}T00:00:00Z`).getUTCDay() === 1)).toBe(true);
+    expect(days.length).toBeLessThan(5);
+  });
+  it('shows another adult only what the person shares, whichever tracker it came from', async () => {
+    await reading(pulse, ago(1), 99, 'only_me');
+    const hidden = await draw(ago(2), [[pulse, { value: 98 }]], { sourceType: 'device', visibility: 'only_me' });
+    expect((await fitness(owner, 'resting-pulse')).latest.value).toBe(99);
+    expect((await fitness(adult, 'resting-pulse')).latest.value).toBe(51);
+    await run(owner, 'health.delete_test', { id: hidden });
+    expect((await fitness(owner, 'resting-pulse')).days.map((d: { value: number }) => d.value)).not.toContain(98);
+  });
+  it('has no blood in it', async () => {
+    await draw(ago(20), [[sugar, { value: 88, unit: 'mg/dL' }]]);
+    expect(await fitness(owner, 'sugar')).toBeUndefined();
+  });
+});
+
+describe('blood work without the tracker', () => {
+  let mixed: string, empty: string;
+  it('lists every draw but a tracker’s days', async () => {
+    mixed = await draw(
+      ago(5),
+      [
+        [pulse, { value: 55 }],
+        [sugar, { value: 120, unit: 'mg/dL' }],
+      ],
+      { sourceType: 'device' },
+    );
+    empty = await draw(ago(4), [], { sourceType: 'device' });
+    const all = await run(owner, 'health.list_tests'),
+      lab = await run(owner, 'health.list_tests', { bloodWork: true });
+    expect(all.length).toBeGreaterThan(lab.length);
+    expect(lab.map((t: { id: string }) => t.id)).toEqual(expect.arrayContaining([mixed, empty]));
+    // Three of weight, one of blood, one of text, the one with both, and the empty one.
+    expect(lab).toHaveLength(7);
+    const s = await run(owner, 'health.summary');
+    expect(s.recentTests.map((t: { id: string }) => t.id)).toEqual(lab.slice(0, 5).map((t: { id: string }) => t.id));
+  });
+  it('gives each lab marker its history, judged, with today’s target', async () => {
+    await run(owner, 'health.save_target', { biomarkerId: sugar, optimalHigh: 85, startsOn: ago(1) });
+    await draw(ago(6), [[urine, { valueText: 'Yellow' }]]);
+    const rows = await run(owner, 'health.list_biomarkers', { bloodWork: true, measuredOnly: true });
+    expect(rows.map((m: { key: string }) => m.key).sort()).toEqual(['sugar', 'urine-color']);
+    const m = rows.find((x: { key: string }) => x.key === 'sugar');
+    expect(m.history).toEqual([
+      { on: ago(20), value: 88, comparator: null, status: 'optimal' },
+      { on: ago(5), value: 120, comparator: null, status: 'out_of_range' },
+    ]);
+    expect(m.optimal).toEqual({ low: null, high: 85 });
+    expect(rows.find((x: { key: string }) => x.key === 'urine-color').history).toMatchObject([{ value: null }]);
+  });
+  it('counts a doctor’s weight on Overview, and never a tracker’s', async () => {
+    const before = await run(owner, 'health.summary');
+    expect(before.outOfRange.map((r: { biomarkerKey: string }) => r.biomarkerKey).sort()).toEqual([
+      'body-weight',
+      'sugar',
+    ]);
+    await draw(ago(1), [[weight, { value: 160, unit: 'lb' }]], { sourceType: 'device' });
+    const after = await run(owner, 'health.summary');
+    expect(after.outOfRange.map((r: { biomarkerKey: string }) => r.biomarkerKey)).toEqual(['sugar']);
+    expect(after.markers).toBe(3);
+  });
+});

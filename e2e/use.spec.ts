@@ -577,6 +577,58 @@ test('a vaccine is recorded with what, where and when, then corrected and delete
   await dialog.getByRole('button', { name: 'Delete' }).click();
   await expect(row).toHaveCount(0);
 });
+test('Fitness joins two trackers, and a chart gives up its numbers', async ({ page }) => {
+  const main = page.getByRole('main');
+  // A link kept from before the tabs were renamed, with the outcome Whoop sends a person back with.
+  await page.goto('/wellness/daily?whoop=declined');
+  await expect(page).toHaveURL(/\/wellness\/fitness$/);
+  await expect(page.getByText('Whoop was not connected: the request was declined.')).toBeVisible();
+  const chart = main.getByRole('figure', { name: 'Resting Heart Rate' });
+  await expect(chart).toBeVisible();
+  // Only the old tracker measured this, long ago: it says when, and isn't drawn as if it were new.
+  await expect(main.getByRole('figure', { name: 'VO2 Max' })).toHaveCount(0);
+  await expect(main.getByRole('link', { name: /VO2 Max/ })).toContainText(/\d{4}/);
+  // A bar says its day under the pointer.
+  const steps = main.getByRole('figure', { name: 'Steps' });
+  await steps.locator('.fit-area').hover();
+  await expect(steps.locator('.chart-tip')).toContainText(/\d,\d{3}/);
+  await main.getByRole('button', { name: 'All', exact: true }).click();
+  await expect(chart.getByText('Whoop from here')).toBeVisible();
+  await expect(main.getByRole('figure', { name: 'VO2 Max' })).toBeVisible();
+  await expect(main.getByRole('figure', { name: 'Sleep a night, by week' })).toBeVisible();
+  await chart.getByRole('button', { name: 'Show the data: Resting Heart Rate' }).click();
+  await expect(chart.getByRole('row').nth(1)).toContainText('bpm');
+  await chart.getByRole('link', { name: 'Resting Heart Rate' }).click();
+  await expect(main.getByRole('heading', { name: 'Resting Heart Rate', level: 2 })).toBeVisible();
+  await expect(main.getByText('Whoop from here')).toBeVisible();
+  await main.getByRole('link', { name: 'Fitness' }).last().click();
+  await expect(page).toHaveURL(/\/wellness\/fitness\?p=/);
+});
+test('Blood work has only lab results, and takes a new draw', async ({ page }) => {
+  const main = page.getByRole('main');
+  await page.goto('/wellness/results/ldl-c');
+  await expect(page).toHaveURL(/\/wellness\/blood\/ldl-c/);
+  // A fitness marker's old link goes to the tab it is on now.
+  await page.goto('/wellness/results/steps');
+  await expect(page).toHaveURL(/\/wellness\/fitness\/steps/);
+  await page.goto('/wellness/results');
+  await expect(main.getByRole('heading', { name: 'All markers' })).toBeVisible();
+  await expect(main.getByRole('link', { name: /Annual panel/ }).first()).toBeVisible();
+  await expect(main.getByText('Watch daily data')).toHaveCount(0);
+  await expect(main.getByText('Resting Heart Rate')).toHaveCount(0);
+  await expect(main.getByRole('link', { name: /Vitamin D/ })).toContainText('Up 7');
+  await expect(main.getByRole('link', { name: /^Ferritin.*Lab range/ })).toContainText('Down 8');
+  await main.getByLabel('Find a marker').fill('ldl');
+  await expect(main.getByRole('link', { name: /Vitamin D/ })).toHaveCount(0);
+  await main.getByRole('button', { name: 'Out of range', exact: true }).click();
+  await expect(main.getByText('No markers match.')).toBeVisible();
+  await main.getByRole('button', { name: 'Add draw' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Collected').fill('2020-01-02');
+  await dialog.getByLabel('What it was').fill('Old panel');
+  await dialog.getByRole('button', { name: 'Add draw' }).click();
+  await expect(main.getByRole('heading', { name: 'Old panel' })).toBeVisible();
+});
 test('an insurance card is added in Family with its photos, and shows in Health', async ({ page }) => {
   await page.goto('/family');
   const photo = { name: 'IMG_0001.png', mimeType: 'image/png', buffer: await page.screenshot() };
