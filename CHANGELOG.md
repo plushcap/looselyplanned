@@ -5,6 +5,13 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health has a Journal tab for how your days go: mood, stress, coffees, work, travel, and any tag or number you add, in
+  topics you make your own, with notes. A new day suggests the numbers you usually have, one button fills them all in,
+  and nothing suggested counts until you press Looks right. Worked out is suggested when your tracker recorded a
+  workout. Trends compares the days with a tag, or with more of a number, with the days without it: sleep that night,
+  and recovery, heart rate variability and resting heart rate the next morning. It says when a difference could be
+  chance. A journal is only yours until you share it with the adults and whoever you gave access to your health. Your
+  agent can read it and add to it, you can undo what it adds, and it never sees a tag you mark Just me.
 - Each person chooses when their Whoop is read: every so often (from 30 minutes to a day), at up to six set times of the
   day, or both. It stays every hour until changed.
 - Your Whoop connection no longer takes up space on the page. A gear at the top right of Health › Fitness opens it: read

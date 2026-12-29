@@ -773,7 +773,9 @@ describe('OAuth and MCP', () => {
       .map(([n]) => n);
     expect(
       closed.every((n) =>
-        /^(ids|settings|members|agents|approvals|audit|account)\.|^notifications\.((un)?subscribe|subscribed)$/.test(n),
+        /^(ids|settings|members|agents|approvals|audit|account)\.|^notifications\.((un)?subscribe|subscribed)$|^journal\.(start|set_visibility|confirm_day|undo_note|delete_topic)$/.test(
+          n,
+        ),
       ),
     ).toBe(true);
   });

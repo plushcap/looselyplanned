@@ -29,6 +29,10 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['health', '/wellness'],
   ['health-fitness', '/wellness/fitness'],
   ['health-fitness-marker', '/wellness/fitness/resting-heart-rate'],
+  ['health-journal', '/wellness/journal'],
+  ['health-journal-trends', '/wellness/journal/trends'],
+  ['health-journal-topics', '/wellness/journal/topics'],
+  ['health-journal-tag', `/wellness/journal/${ids['lateCoffee']}`],
   ['health-blood', '/wellness/blood'],
   ['health-marker', '/wellness/blood/ldl-c'],
   ['health-draw', `/wellness/draws/${ids['draw']}`],
@@ -64,35 +68,41 @@ for (const [size, width, height] of [
   ['desktop', 1440, 900],
   ['phone', 390, 844],
 ] as const)
-  // Dark is the same layout, and a person may ask for only so many things in five minutes: once is enough on a large screen.
-  for (const colorScheme of size === 'large' ? (['light'] as const) : (['light', 'dark'] as const))
-    for (const part of [0, 1, 2]) {
-      test(`every page loads and fits: ${size}, ${colorScheme}, part ${part + 1}`, async ({ page }) => {
-        const problems: string[] = [];
-        page.on('pageerror', (e) => problems.push(`${page.url()}: ${e.message}`));
-        page.on('console', (m) => {
-          if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`);
-        });
-        await page.setViewportSize({ width, height });
-        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
-        for (const [name, path] of list(
-          JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>,
-        ).filter((_, i) => i % 3 === part)) {
-          await page.goto(path, { waitUntil: 'networkidle' });
-          await expect(page.locator('main h1').first()).toBeVisible();
-          await page.screenshot({ path: `e2e/shots/${name}-${size}-${colorScheme}.png`, fullPage: true });
-          if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
-            problems.push(`${name} scrolls sideways`);
-        }
-        if (part === 0 && width >= 1024)
-          for (const [name, view] of wide) {
-            await page.goto(`/${name}`, { waitUntil: 'networkidle' });
-            await page.getByRole('button', { name: view, exact: true }).click();
-            await page.waitForLoadState('networkidle');
-            await page.screenshot({ path: `e2e/shots/${name}-${view.toLowerCase()}-${size}-${colorScheme}.png` });
-            if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
-              problems.push(`${name} as ${view} scrolls sideways`);
-          }
-        expect(problems).toEqual([]);
+  for (const part of [0, 1, 2]) {
+    // Dark is the same page in other colors, so it is looked at without loading it again: a person may ask for only so
+    // many things in five minutes. Once is enough on a large screen.
+    const schemes = size === 'large' ? (['light'] as const) : (['light', 'dark'] as const);
+    test(`every page loads and fits: ${size}, part ${part + 1}`, async ({ page }) => {
+      const problems: string[] = [];
+      page.on('pageerror', (e) => problems.push(`${page.url()}: ${e.message}`));
+      page.on('console', (m) => {
+        if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`);
       });
-    }
+      await page.setViewportSize({ width, height });
+      const look = async (name: string, fullPage: boolean) => {
+        for (const colorScheme of schemes) {
+          await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+          await page.screenshot({ path: `e2e/shots/${name}-${size}-${colorScheme}.png`, fullPage });
+          if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
+            problems.push(`${name} scrolls sideways in ${colorScheme}`);
+        }
+        await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+      };
+      await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+      for (const [name, path] of list(
+        JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>,
+      ).filter((_, i) => i % 3 === part)) {
+        await page.goto(path, { waitUntil: 'networkidle' });
+        await expect(page.locator('main h1').first()).toBeVisible();
+        await look(name, true);
+      }
+      if (part === 0 && width >= 1024)
+        for (const [name, view] of wide) {
+          await page.goto(`/${name}`, { waitUntil: 'networkidle' });
+          await page.getByRole('button', { name: view, exact: true }).click();
+          await page.waitForLoadState('networkidle');
+          await look(`${name}-${view.toLowerCase()}`, false);
+        }
+      expect(problems).toEqual([]);
+    });
+  }
