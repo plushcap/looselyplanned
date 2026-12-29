@@ -5,6 +5,7 @@ import {
   CONDITION_STATUSES,
   COURSE_STATUSES,
   DIRECTIONS,
+  FITNESS_DOMAINS,
   HEALTH_DOCUMENT_TYPES,
   MEDICATION_KINDS,
   NOTE_STATUSES,
@@ -15,7 +16,9 @@ import {
   SOURCE_TYPES,
   SPECIMEN_TYPES,
   addDays,
+  isFitness,
   judge,
+  sameUnit,
   type Range,
 } from '@lp/shared';
 import { sql, type ExpressionBuilder } from 'kysely';
@@ -35,7 +38,7 @@ import { holdContacts, providersInUse } from '../services/providers.ts';
 
 export const visibility = z.enum(['everyone', 'adults', 'person_and_adults', 'only_me']);
 export type Visibility = z.infer<typeof visibility>;
-const key = z
+export const key = z
   .string()
   .regex(/^[a-z0-9]+([_-][a-z0-9]+)*$/, 'Use lowercase letters, numbers and hyphens.')
   .max(80);
@@ -331,13 +334,16 @@ const targetOn = (targets: Target[], biomarkerId: string, on: string): Range | n
   const t = targets.find((x) => x.biomarkerId === biomarkerId && x.startsOn <= on && (!x.endsOn || x.endsOn >= on));
   return t ? range(t.optimalLow, t.optimalHigh) : null;
 };
-/** A result judged by the ranges in force on its day. The lab's printed range is in the result's own unit. */
+/**
+ * A result judged by the ranges in force on its day. The lab's printed range is in the result's own unit, and every
+ * other range in the marker's: a value in another unit that was never converted isn't held against those.
+ */
 function judged(
   r: {
     valueNumeric: string | null;
     valueCanonical: string | null;
     unit: string | null;
-    canonicalUnit: string | null;
+    markerUnit: string | null;
     comparator: string | null;
     refLow: string | null;
     refHigh: string | null;
@@ -347,7 +353,7 @@ function judged(
   targets: Target[],
 ) {
   const raw = num(r.valueNumeric),
-    canonical = num(r.valueCanonical) ?? (r.unit === r.canonicalUnit || !r.canonicalUnit ? raw : null);
+    canonical = num(r.valueCanonical) ?? (sameUnit(r.unit, r.markerUnit) ? raw : null);
   const cmp = (r.comparator as 'lt' | null) ?? null;
   const lab = judge(raw, cmp, { lab: range(r.refLow, r.refHigh) });
   const best = judge(canonical, cmp, {
@@ -390,9 +396,13 @@ const resultColumns = [
   'r.notes',
   'r.importKey',
   't.collectedOn',
+] as const;
+const markerColumns = [
+  'b.domain',
   'b.key as biomarkerKey',
   'b.name as biomarkerName',
   'b.category',
+  'b.canonicalUnit as markerUnit',
   'b.direction',
   'b.conventionalLow',
   'b.conventionalHigh',
@@ -400,13 +410,16 @@ const resultColumns = [
   'b.defaultOptimalHigh',
   'b.decimalPlaces',
 ] as const;
-export const resultsQuery = () =>
+const takenResults = () =>
   db()
     .selectFrom('healthResults as r')
     .innerJoin('healthTests as t', 't.id', 'r.testId')
-    .innerJoin('healthBiomarkers as b', 'b.id', 'r.biomarkerId')
-    .select(resultColumns)
     .where('t.deletedAt', 'is', null);
+/** The results of one draw or one marker. For all of a person's, resultsOf. */
+export const resultsQuery = () =>
+  takenResults()
+    .innerJoin('healthBiomarkers as b', 'b.id', 'r.biomarkerId')
+    .select([...resultColumns, ...markerColumns]);
 type ResultRow = Awaited<ReturnType<ReturnType<typeof resultsQuery>['execute']>>[number];
 export const shapeResult = (r: ResultRow, targets: Target[]) => ({
   id: r.id,
@@ -447,18 +460,57 @@ export const shapeResult = (r: ResultRow, targets: Target[]) => ({
   ),
 });
 
+/**
+ * A person's results of many markers, with each marker's own columns. The markers are read apart: joined, the planner
+ * goes through all of a person's results again for every marker, which takes seconds for a few years of a tracker's.
+ */
+async function withMarkers<T extends { biomarkerId: string }>(rows: T[]) {
+  const markers = new Map(
+    (await db().selectFrom('healthBiomarkers as b').select('b.id').select(markerColumns).execute()).map(
+      ({ id: markerId, ...m }) => [markerId, m],
+    ),
+  );
+  return rows.flatMap((r) => (markers.has(r.biomarkerId) ? [{ ...r, ...markers.get(r.biomarkerId)! }] : []));
+}
 /** The latest result of every marker a person has, judged. */
 export async function latestResults(memberId: string) {
   const targets = await targetsOf(memberId);
-  const rows = await resultsQuery()
+  const rows = await takenResults()
+    .select([...resultColumns, 't.sourceType', 't.importKey as testImportKey'])
     .where('r.memberId', '=', memberId)
     .orderBy('r.biomarkerId')
     .orderBy('t.collectedOn', 'desc')
     .orderBy('r.id', 'desc')
     .distinctOn('r.biomarkerId')
     .execute();
-  return rows.map((r) => shapeResult(r, targets));
+  return (await withMarkers(rows))
+    .sort((a, b) => (a.biomarkerId < b.biomarkerId ? -1 : 1))
+    .map((r) => ({
+      ...shapeResult(r, targets),
+      fromTracker: r.sourceType === 'device' && r.testImportKey !== null && isFitness(r.domain),
+    }));
 }
+/** The most results of a marker a list gives with it. The marker's own page has them all. */
+const HISTORY = 200;
+/** A result's value in its marker's unit, or nothing when it is in another and was never converted. */
+const inUnit = (r: { value: number | null; valueCanonical: number | null; unit: string | null }, unit: string | null) =>
+  r.valueCanonical ?? (sameUnit(r.unit, unit) ? r.value : null);
+/** For `not in`, which the planner looks up once: a join would go through a person's results again for every marker. */
+const fitnessMarkers = (eb: ExpressionBuilder<DB, never>) =>
+  eb.selectFrom('healthBiomarkers').select('id').where('domain', 'in', FITNESS_DOMAINS);
+/**
+ * Leaves out the days a tracker's import saved as draws: imported, from a device, with nothing on them but fitness
+ * markers. One somebody added by hand, such as a body scan, stays.
+ */
+const notTrackerDay = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) => {
+  const onResults = eb.selectFrom('healthResults as d').select('d.testId').where('d.memberId', '=', memberId);
+  return eb.or([
+    eb('t.sourceType', '!=', 'device'),
+    eb('t.importKey', 'is', null),
+    eb('t.id', 'not in', onResults),
+    eb('t.id', 'in', onResults.where('d.biomarkerId', 'not in', fitnessMarkers)),
+  ]);
+};
 
 // ── What a note or a file hangs on ───────────────────────────────────────────────────
 
@@ -1080,7 +1132,8 @@ export const health = {
         .execute(),
   }),
   'health.summary': action({
-    summary: 'One person’s health at a glance: latest draw, results out of range, what they take, open questions',
+    summary:
+      'One person’s health at a glance: recent draws, lab and doctor’s results out of range, what they take, open questions. What a tracker measures is in health.daily',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -1089,13 +1142,15 @@ export const health = {
       const memberId = await personOf(ctx, i.memberId),
         now = await today();
       const [latest, tests, courses, questions, conditions, vision] = await Promise.all([
-        latestResults(memberId),
+        // A tracker's own days are on the Fitness tab, not among what a lab or a doctor found.
+        latestResults(memberId).then((all) => all.filter((r) => !r.fromTracker)),
         db()
-          .selectFrom('healthTests')
-          .select(['id', 'collectedOn', 'name'])
-          .where('memberId', '=', memberId)
-          .where('deletedAt', 'is', null)
-          .orderBy('collectedOn', 'desc')
+          .selectFrom('healthTests as t')
+          .select(['t.id', 't.collectedOn', 't.name'])
+          .where('t.memberId', '=', memberId)
+          .where('t.deletedAt', 'is', null)
+          .where(notTrackerDay(memberId))
+          .orderBy('t.collectedOn', 'desc')
           .limit(5)
           .execute(),
         activeCourses(memberId, now),
@@ -1131,7 +1186,14 @@ export const health = {
     area: 'health',
     effect: 'read',
     mcp: 'open',
-    input: z.strictObject({ ...person, ...page }),
+    input: z.strictObject({
+      ...person,
+      ...page,
+      bloodWork: z
+        .boolean()
+        .optional()
+        .describe('Leave out the days a tracker’s import saved, which hold only fitness data'),
+    }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
       return db()
@@ -1160,7 +1222,9 @@ export const health = {
         ])
         .where('t.memberId', '=', memberId)
         .where('t.deletedAt', 'is', null)
+        .$if(!!i.bloodWork, (q) => q.where(notTrackerDay(memberId)))
         .orderBy('t.collectedOn', 'desc')
+        .orderBy('t.id', 'desc')
         .limit(i.limit)
         .offset(i.offset)
         .execute()
@@ -1302,6 +1366,12 @@ export const health = {
       ...person,
       search: text(200).optional(),
       measuredOnly: z.boolean().optional().describe('Only markers this person has a result for'),
+      bloodWork: z
+        .boolean()
+        .optional()
+        .describe(
+          'Only blood, urine and other lab markers, not fitness ones, each with its history: every result, oldest first',
+        ),
     }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
@@ -1331,8 +1401,11 @@ export const health = {
             eb('shortCode', 'ilike', like(i.search!)),
           ]),
         );
-      const [markers, latest, counts] = await Promise.all([
+      if (i.bloodWork) q = q.where('domain', 'not in', FITNESS_DOMAINS);
+      const now = await today();
+      const [markers, targets, latest, counts, results] = await Promise.all([
         q.orderBy('category').orderBy('sortOrder').orderBy('name').execute(),
+        targetsOf(memberId),
         latestResults(memberId),
         db()
           .selectFrom('healthResults as r')
@@ -1342,9 +1415,20 @@ export const health = {
           .where('t.deletedAt', 'is', null)
           .groupBy('r.biomarkerId')
           .execute(),
+        i.bloodWork
+          ? takenResults()
+              .select(resultColumns)
+              .where('r.memberId', '=', memberId)
+              .where('r.biomarkerId', 'not in', fitnessMarkers)
+              .orderBy('t.collectedOn')
+              .orderBy('r.id')
+              .execute()
+              .then(withMarkers)
+          : [],
       ]);
       const byMarker = new Map(latest.map((r) => [r.biomarkerId, r]));
       const n = new Map(counts.map((c) => [c.biomarkerId, Number(c.n)]));
+      const history = Map.groupBy(results, (r) => r.biomarkerId);
       return markers
         .filter((m) => !i.measuredOnly || byMarker.has(m.id))
         .map((m) => ({
@@ -1353,8 +1437,21 @@ export const health = {
           defaultOptimalHigh: num(m.defaultOptimalHigh),
           conventionalLow: num(m.conventionalLow),
           conventionalHigh: num(m.conventionalHigh),
+          // The range to aim for today: the person's own target, or the marker's usual one.
+          optimal: targetOn(targets, m.id, now) ?? range(m.defaultOptimalLow, m.defaultOptimalHigh),
           results: n.get(m.id) ?? 0,
           latest: byMarker.get(m.id) ?? null,
+          ...(i.bloodWork && {
+            history: (history.get(m.id) ?? []).slice(-HISTORY).map((r) => {
+              const s = shapeResult(r, targets);
+              return {
+                on: r.collectedOn,
+                value: inUnit(s, m.canonicalUnit),
+                comparator: s.comparator,
+                status: s.status,
+              };
+            }),
+          }),
         }));
     },
   }),

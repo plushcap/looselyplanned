@@ -1,3 +1,6 @@
+import { addDays, average, daysBetween, type DayValue } from '@lp/shared';
+import { fullDate } from './format.ts';
+
 // What the Health pages and the contact form both say about a health record.
 
 /** A stored value's label, or the value itself when the list has none for it. */
@@ -25,3 +28,54 @@ export function contactLine(line: string): { name: string; value: string; href: 
     site = /^(?:https?:\/\/)?((?:[a-z\d-]+\.)+[a-z]{2,}(?:\/\S*)?)$/i.exec(value);
   return { name, value, href: phone ? `tel:${dial}` : site ? `https://${site[1]}` : null };
 }
+
+/** A number to one decimal, and a large one whole. */
+export const number = (v: number): string =>
+  Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : String(Math.round(v * 10) / 10);
+/** A tracker's value with its unit. Minutes read as hours and minutes: 412 is "6 h 52 min". */
+export function valueOf(v: number, unit: string | null): string {
+  if (unit === 'min' && Math.round(v) >= 60) return `${Math.floor(Math.round(v) / 60)} h ${Math.round(v) % 60} min`;
+  if (!unit || unit === 'score') return number(v);
+  if (unit === '%') return `${number(v)}%`;
+  return `${number(v)} ${{ C: '°C', F: '°F' }[unit] ?? unit}`;
+}
+/** Each day with the average of the week that ends on it, so a trend shows through the day-to-day noise. */
+export const trailingWeek = (days: readonly DayValue[]): DayValue[] =>
+  days.map((d, i) => ({
+    on: d.on,
+    value: average(
+      days
+        .slice(Math.max(0, i - 6), i + 1)
+        .filter((x) => x.on > addDays(d.on, -7))
+        .map((x) => x.value),
+    ),
+  }));
+/** Whether a marker is measured now and then, such as a weight typed in by hand, and not by something worn each day. */
+export function isSparse(days: readonly DayValue[]): boolean {
+  const gaps = days
+    .slice(1)
+    .map((d, i) => daysBetween(days[i]!.on, d.on))
+    .sort((a, b) => a - b);
+  return days.length < 8 || gaps[Math.floor(gaps.length / 2)]! > 7;
+}
+/** A break in the line wherever more than two weeks went by with nothing measured. */
+export const withBreaks = (days: readonly DayValue[]): { on: string; value: number | null }[] =>
+  days.flatMap((d, i) =>
+    i && daysBetween(days[i - 1]!.on, d.on) > 14 ? [{ on: addDays(days[i - 1]!.on, 1), value: null }, d] : [d],
+  );
+/** Every slot from the first day to the last, `step` days apart, so a missing one leaves its space. */
+export function slots(first: string, last: string, step: number): string[] {
+  return Array.from({ length: Math.floor(daysBetween(first, last) / step) + 1 }, (_, i) => addDays(first, i * step));
+}
+/** Round steps for an axis from zero, at most five of them. */
+export function axisFromZero(max: number, steps: readonly number[]): number[] {
+  const step = steps.find((s) => max / s <= 5) ?? 10 ** Math.ceil(Math.log10(max / 5));
+  return Array.from({ length: Math.max(1, Math.ceil(max / step)) + 1 }, (_, i) => i * step);
+}
+/** Days to name under a chart, evenly spread and in from its ends, where a label would be cut off. */
+export function dayTicks(first: string, last: string, count: number): string[] {
+  const span = daysBetween(first, last);
+  return [...new Set(Array.from({ length: count }, (_, i) => addDays(first, Math.round((span * (i + 0.5)) / count))))];
+}
+/** How a chart names a day: the month and year over a long time. By the calendar, whatever the browser's time zone. */
+export const tickLabel = (on: string, long: boolean): string => fullDate(on).replace(long ? / \d+,/ : /, \d{4}$/, '');

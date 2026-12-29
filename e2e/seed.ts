@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { addDays } from '@lp/shared';
 import { expect, type Page } from '@playwright/test';
 
@@ -25,6 +26,97 @@ export async function pick(page: Page, label: string, typed: string, own = false
   await window.getByRole('combobox').fill(typed);
   await window.getByRole('option', { name: own ? `Use “${typed}”` : typed }).click();
   await expect(window).toBeHidden();
+}
+/**
+ * Runs in the test database: for what only a connected tracker can write, and for more rows than a person may ask the
+ * app to save in five minutes.
+ */
+export const inDatabase = (query: string): void => {
+  execFileSync('docker', ['exec', '-i', 'lp_test_pg', 'psql', '-U', 'lp_owner', '-d', 'lp_e2e', '-Xq'], {
+    input: `\\set ON_ERROR_STOP on\n${query}`,
+  });
+};
+/**
+ * Fitness data, every figure made up: an old tracker's days as an import saves them, one draw a day, then months with
+ * none, then Whoop's readings up to today.
+ */
+async function seedFitness(page: Page, me: string, on: (days: number) => string): Promise<void> {
+  const markers: [
+    key: string,
+    name: string,
+    unit: string,
+    usual: number,
+    swing: number,
+    from: 'old' | 'both' | 'whoop',
+  ][] = [
+    ['resting-heart-rate', 'Resting Heart Rate', 'bpm', 58, 4, 'both'],
+    ['steps', 'Steps', 'steps', 8000, 3500, 'both'],
+    ['sleep-duration', 'Sleep Duration', 'min', 420, 40, 'both'],
+    ['deep-sleep-duration', 'Deep Sleep', 'min', 80, 20, 'both'],
+    ['rem-sleep-duration', 'REM Sleep', 'min', 100, 20, 'both'],
+    ['light-sleep-duration', 'Light Sleep', 'min', 240, 30, 'both'],
+    ['vo2max', 'VO2 Max', 'mL/kg/min', 42, 2, 'old'],
+    ['floors-climbed', 'Floors Climbed', 'floors', 9, 6, 'old'],
+    ['recovery-score', 'Recovery Score', '%', 60, 30, 'whoop'],
+    ['heart-rate-variability', 'Heart Rate Variability (RMSSD)', 'ms', 55, 15, 'whoop'],
+    ['day-strain', 'Day Strain', 'score', 11, 5, 'whoop'],
+  ];
+  const ids = new Map<string, string>();
+  for (const [key, name, canonicalUnit] of markers)
+    ids.set(
+      key,
+      (await act(page, 'health.save_biomarker', { key, name, domain: 'fitness', category: 'other', canonicalUnit })).id,
+    );
+  const weight = (
+    await act(page, 'health.save_biomarker', {
+      key: 'weight',
+      name: 'Weight',
+      domain: 'body_composition',
+      category: 'body_composition',
+      canonicalUnit: 'lb',
+    })
+  ).id as string;
+  // The same figures each time: a slow wave with a little noise on it.
+  const value = (usual: number, swing: number, day: number) =>
+    Math.round((usual + swing * (Math.sin(day / 9) * 0.6 + Math.sin(day * 12.9898) * 0.4)) * 10) / 10;
+  const old = Array.from({ length: 300 }, (_, i) => i - 560);
+  for (let i = 0; i < old.length; i += 100)
+    await act(page, 'health.import_results', {
+      days: old.slice(i, i + 100).map((day) => ({
+        importKey: `watch:day:${day}`,
+        test: { collectedOn: on(day), name: 'Watch daily data', sourceType: 'device' },
+        results: markers
+          .filter(([, , , , , from]) => from !== 'whoop')
+          .map(([key, , unit, usual, swing]) => ({
+            importKey: `watch:${day}:${key}`,
+            biomarkerKey: key,
+            value: value(usual, swing, day),
+            unit,
+          })),
+      })),
+    });
+  for (const [day, lb] of [
+    [-500, 171.2],
+    [-320, 168.4],
+    [-60, 165],
+  ] as const) {
+    const { id } = await act(page, 'health.save_test', {
+      collectedOn: on(day),
+      name: 'Home scale',
+      sourceType: 'self_reported',
+    });
+    await act(page, 'health.save_result', { testId: id, biomarkerId: weight, value: lb, unit: 'lb' });
+  }
+  const rows = markers
+    .filter(([, , , , , from]) => from !== 'old')
+    .flatMap(([key, , unit, usual, swing]) =>
+      Array.from({ length: 160 }, (_, i) => i - 159).map(
+        (day) => `('${ids.get(key)}', '${on(day)}', ${value(usual, swing, day)}, '${unit}', 'e2e:${day}')`,
+      ),
+    );
+  inDatabase(`INSERT INTO health_readings (household_id, member_id, biomarker_id, measured_on, value, unit, source, external_id)
+    SELECT m.household_id, m.id, v.b::uuid, v.d::date, v.n, v.u, 'whoop', v.x
+    FROM members m, (VALUES ${rows.join(',')}) AS v (b, d, n, u, x) WHERE m.id = '${me}';`);
 }
 /** A household to look at: one of everything, dated around today. */
 export async function seed(page: Page, today: string) {
@@ -278,13 +370,23 @@ export async function seed(page: Page, today: string) {
     defaultOptimalLow: 40,
     defaultOptimalHigh: 80,
   });
+  const ferritin = await marker({
+    key: 'ferritin',
+    name: 'Ferritin',
+    domain: 'blood',
+    category: 'hematology',
+    canonicalUnit: 'ng/mL',
+    conventionalLow: 30,
+    conventionalHigh: 400,
+  });
+  const urine = await marker({ key: 'urine-glucose', name: 'Glucose, urine', domain: 'urine', category: 'kidney' });
   const lab = (await act(page, 'health.save_provider', { name: 'Lakeside Lab', kind: 'performing_lab' })).id as string;
   let draw = '';
-  for (const [i, [l, d]] of [
-    [138, 24],
-    [121, 31],
-    [96, 38],
-    [82, 45],
+  for (const [i, [l, d, iron]] of [
+    [138, 24, 41],
+    [121, 31, 33],
+    [96, 38, 26],
+    [82, 45, 18],
   ].entries()) {
     draw = (
       await act(page, 'health.save_test', {
@@ -311,7 +413,9 @@ export async function seed(page: Page, today: string) {
       refLow: 30,
       refHigh: 100,
     });
+    await act(page, 'health.save_result', { testId: draw, biomarkerId: ferritin, value: iron, unit: 'ng/mL' });
   }
+  await act(page, 'health.save_result', { testId: draw, biomarkerId: urine, valueText: 'Negative' });
   const statin = (
     await act(page, 'health.save_medication', {
       key: 'rosuvastatin',
@@ -423,5 +527,6 @@ export async function seed(page: Page, today: string) {
     claimsAddress: 'Example Mutual Claims\nP.O. Box 100\nSpringfield, IL 62701',
     printedOn: on(-300),
   });
+  await seedFitness(page, me, on);
   return { me, sam, noah, ellie, gran, plumber, trip, project, purchase, home, first, draw, visit, past, hale };
 }

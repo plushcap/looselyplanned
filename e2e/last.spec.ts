@@ -1,22 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
+import { inDatabase } from './seed.ts';
 
 test.use({ storageState: 'e2e/results/state.json', viewport: { width: 1440, height: 900 } });
 test('a long list goes on past the first hundred', async ({ page }) => {
+  inDatabase(`INSERT INTO purchases (household_id, item, purchased_on)
+    SELECT h.id, 'Shelf ' || i, date '2020-01-01' FROM households h, generate_series(0, 104) i;`);
   await page.goto('/purchases');
-  await page.evaluate(async () => {
-    const { csrf } = (await (await fetch('/api/session')).json()) as { csrf: string };
-    await Promise.all(
-      Array.from({ length: 105 }, (_, i) =>
-        fetch('/api/actions/purchases.create', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
-          body: JSON.stringify({ item: `Shelf ${i}` }),
-        }),
-      ),
-    );
-  });
-  await page.reload();
   const rows = page.locator('main .pane-list a.line');
   await expect(rows).toHaveCount(100);
   await page.getByRole('button', { name: 'Show more' }).click();
@@ -28,24 +18,13 @@ test('a long list goes on past the first hundred', async ({ page }) => {
   await expect.poll(() => page.locator('tbody tr').count()).toBeGreaterThan(104);
 });
 test('a contact is chosen by searching, however many there are', async ({ page }) => {
-  await page.goto('/purchases');
-  await page.evaluate(async () => {
-    const { csrf } = (await (await fetch('/api/session')).json()) as { csrf: string };
-    for (let i = 0; i < 230; i += 10)
-      await Promise.all(
-        Array.from({ length: 10 }, (_, n) =>
-          fetch('/api/actions/contacts.create', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
-            body: JSON.stringify({
-              kind: 'organization',
-              displayName: `Repair shop ${String(i + n).padStart(3, '0')}`,
-              phone: `843-555-${String(1000 + i + n)}`,
-            }),
-          }),
-        ),
-      );
-  });
+  inDatabase(`WITH shops AS (
+      INSERT INTO contacts (household_id, owner_id, key, kind, display_name)
+      SELECT m.household_id, m.id, 'repair-shop-' || lpad(i::text, 3, '0'), 'organization', 'Repair shop ' || lpad(i::text, 3, '0')
+      FROM members m, generate_series(0, 229) i WHERE m.role = 'owner'
+      RETURNING household_id, id, right(display_name, 3)::int + 1000 AS line)
+    INSERT INTO contact_methods (household_id, contact_id, kind, value, value_normalized, is_primary)
+    SELECT household_id, id, 'phone', '843-555-' || line, '+1843555' || line, true FROM shops;`);
   await page.goto('/purchases');
   await page
     .getByRole('link', { name: /Dishwasher/ })

@@ -1,15 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ResponsiveLine } from '@nivo/line';
 import type { SyncSchedule } from '@lp/shared';
 import { Activity, Watch } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { ChartFigure, useChartColors } from '../charts.tsx';
 import { errorText, send, useAct, useAction, useMe } from '../lib/api.ts';
-import { fullDate, plural } from '../lib/format.ts';
-import { Choose } from '../picker.tsx';
-import { Confirm, Empty, Loading, Problem, SectionHead, Segmented, Tile, toast } from '../ui.tsx';
-import { VISIBILITY } from './health.tsx';
+import { fullDate } from '../lib/format.ts';
+import { VISIBILITY, number } from '../lib/health.ts';
+import { Confirm, Loading, Problem, SectionHead, Tile, toast } from '../ui.tsx';
 import { ScheduleDialog, scheduleText } from './whoop-schedule.tsx';
 
 /** What GET /api/whoop answers: the signed-in person's own connection. */
@@ -33,177 +30,13 @@ const OUTCOME: Record<string, [string, boolean]> = {
   taken: ['That Whoop account is already connected for someone else here.', true],
   failed: ['Whoop could not be connected. Try again, and allow every permission it asks for.', true],
 };
-/** The markers shown first, in this order: the rest follow by name. */
-const FIRST = [
-  'recovery-score',
-  'heart-rate-variability',
-  'resting-heart-rate',
-  'sleep-duration',
-  'day-strain',
-  'steps',
-] as const;
-const RANGES = [
-  ['30', '30 days'],
-  ['90', '90 days'],
-  ['365', 'A year'],
-] as const;
-const number = (v: number) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : String(Math.round(v * 10) / 10));
-/** Minutes as hours and minutes: 412 is "6 h 52 min". */
-const valueOf = (v: number, unit: string | null) =>
-  unit === 'min' && v >= 60
-    ? `${Math.floor(v / 60)} h ${Math.round(v % 60)} min`
-    : `${number(v)}${unit && unit !== 'score' ? ` ${unit}` : ''}`;
 const duration = (from: string, to: string) => {
   const m = Math.round((Date.parse(to) - Date.parse(from)) / 60_000);
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
 };
 
-/** Daily readings and workouts from a tracker, with the person's own Whoop connection when it is their page. */
-export function Daily({ memberId }: { memberId: string }) {
-  const me = useMe(),
-    own = memberId === me.member.id,
-    [range, setRange] = useState<'30' | '90' | '365'>('90'),
-    { data, error } = useAction('health.daily', { memberId, days: Number(range) }),
-    [chosen, setChosen] = useState<string>('recovery-score');
-  return (
-    <div className="stack lg">
-      {own && <WhoopCard />}
-      {!data ? (
-        error ? (
-          <Problem error={error} />
-        ) : (
-          <Loading />
-        )
-      ) : !data.markers.length ? (
-        <Empty icon={Watch} title="No daily readings yet">
-          {own ? 'Connect Whoop above, and each day’s recovery, sleep and strain show here.' : 'Nothing shared here.'}
-        </Empty>
-      ) : (
-        <>
-          <section className="stack">
-            <SectionHead
-              title="Latest"
-              sub="Each marker’s latest day, next to your usual value over the month before it"
-            />
-            <div className="cards health-stats">
-              {FIRST.map((k) => data.markers.find((m) => m.key === k))
-                .filter((m) => m !== undefined)
-                .map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className={`card pad stat daily-stat${m.key === chosen ? ' chosen' : ''}`}
-                    aria-pressed={m.key === chosen}
-                    onClick={() => setChosen(m.key ?? m.id)}
-                  >
-                    <span className="meta">{m.name}</span>
-                    <span className="stat-value">{valueOf(m.latest.value, m.unit)}</span>
-                    <span className="meta">
-                      {fullDate(m.latest.on)}
-                      {m.usual !== null && ` · usually ${valueOf(m.usual, m.unit)}`}
-                    </span>
-                  </button>
-                ))}
-            </div>
-          </section>
-          <Trend markers={data.markers} chosen={chosen} setChosen={setChosen} range={range} setRange={setRange} />
-        </>
-      )}
-      <Workouts memberId={memberId} />
-    </div>
-  );
-}
-
-type Marker = NonNullable<ReturnType<typeof useAction<'health.daily'>>['data']>['markers'][number];
-function Trend({
-  markers,
-  chosen,
-  setChosen,
-  range,
-  setRange,
-}: {
-  markers: Marker[];
-  chosen: string;
-  setChosen: (k: string) => void;
-  range: '30' | '90' | '365';
-  setRange: (r: '30' | '90' | '365') => void;
-}) {
-  const colors = useChartColors(),
-    m = markers.find((x) => (x.key ?? x.id) === chosen) ?? markers[0]!;
-  const ordered = [
-    ...FIRST.map((k) => markers.find((x) => x.key === k)).filter((x) => x !== undefined),
-    ...markers.filter((x) => !FIRST.includes(x.key as (typeof FIRST)[number])),
-  ];
-  const ys = [...m.days.map((d) => d.value), ...(m.usual === null ? [] : [m.usual])],
-    [lo, hi] = [Math.min(...ys), Math.max(...ys)],
-    pad = (hi - lo || Math.abs(hi) || 1) * 0.15;
-  return (
-    <section className="card pad stack">
-      <div className="row between wrap">
-        <div className="row wrap">
-          <span className="title">Marker</span>
-          <Choose
-            className="slim"
-            label="Marker"
-            value={m.key ?? m.id}
-            onChange={setChosen}
-            options={ordered.map((x) => [x.key ?? x.id, x.name] as const)}
-          />
-        </div>
-        <Segmented label="How far back" value={range} options={RANGES} onChange={setRange} />
-      </div>
-      <ChartFigure
-        title={m.name}
-        summary={`${plural(m.days.length, 'day')} from ${fullDate(m.days[0]!.on)} to ${fullDate(m.days.at(-1)!.on)}. Latest ${valueOf(m.latest.value, m.unit)}${
-          m.usual !== null ? `, usually ${valueOf(m.usual, m.unit)}` : ''
-        }.`}
-        table={{
-          head: ['Day', 'Value'],
-          rows: [...m.days].reverse().map((d) => [fullDate(d.on), valueOf(d.value, m.unit)]),
-        }}
-      >
-        <ResponsiveLine
-          data={[{ id: m.name, data: m.days.map((d) => ({ x: d.on, y: d.value })) }]}
-          theme={colors.nivo}
-          colors={[colors.accent]}
-          margin={{ top: 16, right: 24, bottom: 40, left: 56 }}
-          xScale={{ type: 'time', format: '%Y-%m-%d', precision: 'day', useUTC: true }}
-          xFormat="time:%b %d, %Y"
-          yScale={{ type: 'linear', min: lo - pad, max: hi + pad }}
-          axisBottom={{ format: range === '365' ? '%b %Y' : '%b %d', tickValues: 5 }}
-          axisLeft={{ tickValues: 5, legend: m.unit ?? '', legendOffset: -44, legendPosition: 'middle' }}
-          pointSize={m.days.length > 120 ? 0 : 5}
-          pointBorderWidth={1}
-          pointBorderColor={colors.panel}
-          useMesh
-          enableGridX={false}
-          markers={
-            m.usual === null
-              ? []
-              : [
-                  {
-                    axis: 'y' as const,
-                    value: m.usual,
-                    legend: `Usual ${valueOf(m.usual, m.unit)}`,
-                    legendPosition: 'top-left' as const,
-                    lineStyle: { stroke: colors.good, strokeWidth: 1, strokeDasharray: '4 4' },
-                    textStyle: { fill: colors.text, fontSize: 11 },
-                  },
-                ]
-          }
-          tooltip={({ point }) => (
-            <div className="chart-tip">
-              <strong>{valueOf(Number(point.data.y), m.unit)}</strong>
-              <span>{String(point.data.xFormatted)}</span>
-            </div>
-          )}
-        />
-      </ChartFigure>
-    </section>
-  );
-}
-
-function Workouts({ memberId }: { memberId: string }) {
+/** Workouts a tracker brought in. */
+export function Workouts({ memberId }: { memberId: string }) {
   const [limit, setLimit] = useState(10),
     { data, error } = useAction('health.list_workouts', { memberId, limit: limit + 1 });
   if (!data) return error ? <Problem error={error} /> : <Loading />;
@@ -252,7 +85,7 @@ const ERRORS: Record<string, string> = {
   WHOOP_REFUSED: 'Whoop refused the last read. The next read tries again.',
 };
 /** The person's own Whoop: connect, who sees it, read now, disconnect. */
-function WhoopCard() {
+export function WhoopCard() {
   const client = useQueryClient(),
     act = useAct(),
     me = useMe(),

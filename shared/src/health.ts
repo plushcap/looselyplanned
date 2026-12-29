@@ -1,4 +1,5 @@
 /** Health: the words the app shows for stored values, and how a result is judged. Server and web read the same. */
+import { addDays, toUtc } from './dates.ts';
 
 export const BIOMARKER_CATEGORIES = {
   lipids: 'Lipids',
@@ -35,6 +36,36 @@ export const BIOMARKER_DOMAINS = {
   genetic: 'Genetic',
   other: 'Other',
 } as const;
+/** What a tracker, a scale or a cuff measures: Health's Fitness tab. Every other domain is blood work's. */
+export const FITNESS_DOMAINS = ['fitness', 'vital_sign', 'body_composition'] as const;
+export const isFitness = (domain: string): boolean => (FITNESS_DOMAINS as readonly string[]).includes(domain);
+
+/**
+ * Whether two units are the same but for how they are written: "mg/dl" is "mg/dL", and a micro sign is a mu. A value
+ * with no unit is taken to be in its marker's.
+ */
+export function sameUnit(a: string | null | undefined, b: string | null | undefined): boolean {
+  const plain = (u: string) =>
+    u
+      .toLowerCase()
+      .replace(/\s/g, '')
+      .replace(/[\u00b5\u03bc]/g, 'u');
+  return !a || !b || plain(a) === plain(b);
+}
+
+/** A marker's value on a day. */
+export interface DayValue {
+  on: string;
+  value: number;
+}
+export const average = (v: number[]): number => v.reduce((s, x) => s + x, 0) / v.length;
+/** The average of each week that has any day, on its Monday. The days come in order. */
+export const byWeek = (days: readonly DayValue[]): DayValue[] =>
+  [...Map.groupBy(days, (d) => addDays(d.on, -((toUtc(d.on).getUTCDay() + 6) % 7)))].map(([on, week]) => ({
+    on,
+    value: average(week.map((d) => d.value)),
+  }));
+
 export const DIRECTIONS = {
   in_range: 'In a range',
   lower_is_better: 'Lower is better',
