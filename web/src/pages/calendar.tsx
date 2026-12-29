@@ -70,7 +70,7 @@ export default function CalendarPage() {
           <button
             type="button"
             className="btn"
-            style={{ padding: 0, width: 44 }}
+            style={{ padding: 0, width: 'var(--tap)' }}
             aria-label={`Previous ${unit}`}
             onClick={() => go(-1)}
           >
@@ -79,7 +79,7 @@ export default function CalendarPage() {
           <button
             type="button"
             className="btn"
-            style={{ padding: 0, width: 44 }}
+            style={{ padding: 0, width: 'var(--tap)' }}
             aria-label={`Next ${unit}`}
             onClick={() => go(1)}
           >

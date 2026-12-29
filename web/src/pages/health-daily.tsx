@@ -161,13 +161,13 @@ function Trend({
           data={[{ id: m.name, data: m.days.map((d) => ({ x: d.on, y: d.value })) }]}
           theme={colors.nivo}
           colors={[colors.accent]}
-          margin={{ top: colors.px(16), right: colors.px(24), bottom: colors.px(40), left: colors.px(56) }}
+          margin={{ top: 16, right: 24, bottom: 40, left: 56 }}
           xScale={{ type: 'time', format: '%Y-%m-%d', precision: 'day', useUTC: true }}
           xFormat="time:%b %d, %Y"
           yScale={{ type: 'linear', min: lo - pad, max: hi + pad }}
           axisBottom={{ format: range === '365' ? '%b %Y' : '%b %d', tickValues: 5 }}
-          axisLeft={{ tickValues: 5, legend: m.unit ?? '', legendOffset: colors.px(-44), legendPosition: 'middle' }}
-          pointSize={m.days.length > 120 ? 0 : colors.px(5)}
+          axisLeft={{ tickValues: 5, legend: m.unit ?? '', legendOffset: -44, legendPosition: 'middle' }}
+          pointSize={m.days.length > 120 ? 0 : 5}
           pointBorderWidth={1}
           pointBorderColor={colors.panel}
           useMesh
@@ -182,7 +182,7 @@ function Trend({
                     legend: `Usual ${valueOf(m.usual, m.unit)}`,
                     legendPosition: 'top-left' as const,
                     lineStyle: { stroke: colors.good, strokeWidth: 1, strokeDasharray: '4 4' },
-                    textStyle: { fill: colors.text, fontSize: colors.px(11) },
+                    textStyle: { fill: colors.text, fontSize: 11 },
                   },
                 ]
           }
