@@ -21,7 +21,7 @@ export default function WhoopSettings() {
     <section className="stack">
       <SectionHead
         title="Whoop"
-        sub="Brings each wearer’s recovery, sleep, strain and workouts into Health, read every hour. Each person connects their own account under Health, Daily."
+        sub="Brings each wearer’s recovery, sleep, strain and workouts into Health. Each person connects their own account with the gear in Health, Fitness, and chooses when it is read."
       />
       <div className="card pad stack">
         <div className="row between wrap">

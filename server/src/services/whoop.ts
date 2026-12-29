@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { fromUtc } from '@lp/shared';
+import { fromUtc, syncIsDue, type SyncSchedule } from '@lp/shared';
 import { sql } from 'kysely';
 import { config } from '../core/config.ts';
 import { isAdult, type Ctx } from '../core/context.ts';
@@ -12,16 +12,17 @@ import { notify } from './notify.ts';
 
 /**
  * Whoop, through its official API (v2). The Owner saves one app registration for the household; each person who wears
- * a Whoop connects their own account; the job reads each connection every hour. Plain fetch: four list calls, a token
- * call and a profile call need no SDK. The server is not on the public internet, so Whoop's webhooks can't reach it,
+ * a Whoop connects their own account, and says when the job reads it (every hour, unless they change it). Plain fetch:
+ * four list calls, a token call and a profile call need no SDK. The server is not on the public internet, so Whoop's webhooks can't reach it,
  * and the sync reads the last few days again each time instead, which also catches what Whoop re-scored.
  */
 const AUTH = 'https://api.prod.whoop.com/oauth/oauth2';
 const API = 'https://api.prod.whoop.com/developer';
 // offline is what makes Whoop give a refresh token: without it a connection ends after an hour.
 const SCOPES = 'offline read:recovery read:cycles read:sleep read:workout read:profile read:body_measurement';
-/** How often each connection is read, and how far back each read looks again. */
-export const SYNC_EVERY_MS = 60 * 60_000;
+/** How long a read that failed waits at most to be tried again, however rare the schedule. */
+const RETRY_MS = 60 * 60_000;
+/** How far back each read looks again. */
 const LOOK_BACK_DAYS = 3;
 const PAGE = 25;
 
@@ -126,13 +127,29 @@ function mayConnect(ctx: Ctx): void {
   if (ctx.agent) throw forbidden('An agent can’t connect a Whoop account.');
   if (ctx.access.health !== 'all' && ctx.access.health !== 'own') throw forbidden('Your role doesn’t include Health.');
 }
+const scheduleOf = (c: { syncEveryMinutes: number | null; syncTimes: string[] }): SyncSchedule => ({
+  everyMinutes: c.syncEveryMinutes,
+  times: c.syncTimes.map((t) => t.slice(0, 5)),
+});
+const householdZone = async (): Promise<string> =>
+  (await db().selectFrom('households').select('timeZone').executeTakeFirstOrThrow()).timeZone;
 const running = new Map<string, Promise<void>>();
 export const myStatus = (ctx: Ctx) =>
   system(ctx.householdId, async () => {
     const app = await readApp();
     const c = await db()
       .selectFrom('healthDeviceConnections')
-      .select(['id', 'status', 'visibility', 'lastSyncedAt', 'backfilledAt', 'lastErrorCode', 'createdAt'])
+      .select([
+        'id',
+        'status',
+        'visibility',
+        'lastSyncedAt',
+        'backfilledAt',
+        'lastErrorCode',
+        'createdAt',
+        'syncEveryMinutes',
+        'syncTimes',
+      ])
       .where('memberId', '=', ctx.memberId)
       .where('provider', '=', 'whoop')
       .executeTakeFirst();
@@ -146,6 +163,8 @@ export const myStatus = (ctx: Ctx) =>
       lastErrorCode: c?.lastErrorCode ?? null,
       connectedAt: c?.createdAt ?? null,
       syncing: !!c && running.has(c.id),
+      schedule: c ? scheduleOf(c) : null,
+      timeZone: await householdZone(),
     };
   });
 
@@ -276,16 +295,30 @@ export async function disconnect(ctx: Ctx): Promise<void> {
       .executeTakeFirst(),
   );
   if (!c) return;
-  await running.get(c.id)?.catch(() => undefined);
+  while (running.has(c.id)) await running.get(c.id);
+  // It takes the place of a read until it is over, so none starts and spends the refresh token at the same time.
+  const work = endConnection(ctx, c.id).finally(() => running.delete(c.id));
+  running.set(
+    c.id,
+    work.catch(() => undefined),
+  );
+  await work;
+}
+async function endConnection(ctx: Ctx, id: string): Promise<void> {
   try {
-    const token = openSealed(c.accessTokenSealed, `health_device_connections:${c.id}:access`).toString();
-    if (c.tokenExpiresAt.getTime() > Date.now())
-      await request(`${API}/v2/user/access`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } }, 1);
+    // Refreshed first only where it ran out: between reads hours apart, it usually has.
+    const token = await accessToken(ctx.householdId, id, false, 0);
+    const r = await request(
+      `${API}/v2/user/access`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+      1,
+    );
+    if (!r.ok) logger.warn({ connectionId: id, status: r.status }, 'Whoop refused the disconnect');
   } catch (err) {
     logger.warn({ err }, 'Whoop was not told about the disconnect');
   }
   await system(ctx.householdId, async () => {
-    await db().deleteFrom('healthDeviceConnections').where('id', '=', c.id).execute();
+    await db().deleteFrom('healthDeviceConnections').where('id', '=', id).execute();
     await audit('whoop.disconnected', ctx);
   });
 }
@@ -314,6 +347,22 @@ export const setVisibility = (ctx: Ctx, visibility: 'only_me' | 'person_and_adul
     await audit('whoop.visibility', ctx, { visibility });
   });
 
+/** When the person's Whoop is read by itself: every so often, at set times of the household's day, or both. */
+export const setSchedule = (ctx: Ctx, s: SyncSchedule) =>
+  system(ctx.householdId, async () => {
+    mayConnect(ctx);
+    if (s.everyMinutes === null && !s.times.length) throw invalid('Choose how often, or add a time.');
+    const c = await db()
+      .updateTable('healthDeviceConnections')
+      .set({ syncEveryMinutes: s.everyMinutes, syncTimes: [...new Set(s.times)].sort() })
+      .where('memberId', '=', ctx.memberId)
+      .where('provider', '=', 'whoop')
+      .returning('id')
+      .executeTakeFirst();
+    if (!c) throw conflict('Whoop isn’t connected.', 'WHOOP_NOT_CONNECTED');
+    await audit('whoop.schedule', ctx, { everyMinutes: s.everyMinutes, times: s.times.length });
+  });
+
 /** Read one person's Whoop now, from the Sync now button: answers at once, as a first read can take minutes. */
 export async function syncNow(ctx: Ctx): Promise<void> {
   mayConnect(ctx);
@@ -332,12 +381,13 @@ export async function syncNow(ctx: Ctx): Promise<void> {
 
 // ── Reading ──────────────────────────────────────────────────────────────────────────
 class NeedsReconnect extends Error {}
-async function accessToken(householdId: string, id: string, fresh = false): Promise<string> {
+/** The saved access token, or a new one where it has less than `spare` left or `fresh` asks for it. */
+async function accessToken(householdId: string, id: string, fresh = false, spare = 5 * 60_000): Promise<string> {
   const c = await system(householdId, () =>
     db().selectFrom('healthDeviceConnections').selectAll().where('id', '=', id).executeTakeFirst(),
   );
   if (!c) throw new NeedsReconnect('gone');
-  if (!fresh && c.tokenExpiresAt.getTime() - Date.now() > 5 * 60_000)
+  if (!fresh && c.tokenExpiresAt.getTime() - Date.now() > spare)
     return openSealed(c.accessTokenSealed, `health_device_connections:${id}:access`).toString();
   const app = await system(householdId, readApp);
   if (!app) throw new NeedsReconnect('no app');
@@ -1009,10 +1059,12 @@ async function readAndWrite(householdId: string, id: string): Promise<void> {
         .where('id', '=', id)
         .execute(),
     );
+    lastFailed.delete(id);
     logger.info({ connectionId: id, readings: readings.length, workouts: workouts.length }, 'Whoop synced');
   } catch (error) {
     // Stopping isn't a failure: the next start reads on from what was kept.
     if (stopping.signal.aborted) return;
+    lastFailed.set(id, new Date());
     const reconnect = error instanceof NeedsReconnect;
     await system(householdId, async () => {
       const row = await db()
@@ -1035,31 +1087,39 @@ async function readAndWrite(householdId: string, id: string): Promise<void> {
         });
     });
     if (!reconnect) throw error;
-  } finally {
-    lastTried.set(id, Date.now());
   }
 }
 
-/** When each connection was last tried in this process, so a failing one waits an hour rather than a minute. */
-const lastTried = new Map<string, number>();
-/** The hourly read, from the job clock: every active connection whose last read is an hour old. */
+/** When each connection's last read failed in this process, so it isn't tried again every minute. */
+const lastFailed = new Map<string, Date>();
+/** From the job clock: reads every active connection whose own schedule says it is time. */
 export async function syncDue(householdId: string): Promise<void> {
-  const due = await system(householdId, () =>
+  const active = () =>
     db()
       .selectFrom('healthDeviceConnections as c')
       .innerJoin('members as m', 'm.id', 'c.memberId')
-      .select(['c.id', 'c.lastSyncedAt'])
+      .select(['c.id', 'c.lastSyncedAt', 'c.syncEveryMinutes', 'c.syncTimes'])
       .where('c.status', '=', 'active')
-      .where('m.deletedAt', 'is', null)
-      .execute(),
-  );
-  const cutoff = Date.now() - SYNC_EVERY_MS + 60_000;
-  for (const c of due)
-    if (!stopping.signal.aborted && (c.lastSyncedAt?.getTime() ?? 0) < cutoff && (lastTried.get(c.id) ?? 0) < cutoff)
-      await syncConnection(householdId, c.id);
+      .where('m.deletedAt', 'is', null);
+  for (const { id } of await system(householdId, () => active().execute())) {
+    if (stopping.signal.aborted) return;
+    // Looked at again in its turn: the read before it can take minutes, and Sync now or a new schedule come meanwhile.
+    const { zone, c } = await system(householdId, async () => ({
+      zone: await householdZone(),
+      c: await active().where('c.id', '=', id).executeTakeFirst(),
+    }));
+    if (!c) continue;
+    const now = new Date(),
+      failed = lastFailed.get(id),
+      due = (last: Date | null) => syncIsDue(scheduleOf(c), last, now, zone);
+    if (!due(c.lastSyncedAt)) continue;
+    // After a failure: at the schedule's next time, or in an hour where that is sooner.
+    if (failed && !due(failed) && now.getTime() - failed.getTime() < RETRY_MS) continue;
+    await syncConnection(householdId, id);
+  }
 }
-/** For tests: forget when each connection was tried. */
-export const forgetTries = (): void => lastTried.clear();
+/** For tests: forget which connections failed, and when. */
+export const forgetTries = (): void => lastFailed.clear();
 /** Waits for every read under way: for tests. */
 export const settled = async (): Promise<void> => {
   await Promise.all(running.values());

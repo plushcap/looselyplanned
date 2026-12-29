@@ -49,6 +49,7 @@ import {
   Modal,
   Problem,
   SectionHead,
+  GearButton,
   Segmented,
   Tile,
   toast,
@@ -93,7 +94,7 @@ export function Journal({ memberId, id, link }: { memberId: string; id: string |
   if (id && view === 'day') return <OneItem id={id} mine={memberId === me.member.id} link={link} />;
   return (
     <div className="stack lg journal">
-      <div>
+      <div className="row between">
         <Segmented
           label="Journal"
           value={view}
@@ -106,11 +107,26 @@ export function Journal({ memberId, id, link }: { memberId: string; id: string |
             ] as const
           }
         />
+        {memberId === me.member.id && <JournalSettings memberId={memberId} />}
       </div>
       {view === 'day' && <DayPage memberId={memberId} />}
       {view === 'trends' && <Trends memberId={memberId} link={link} />}
       {view === 'topics' && <Topics memberId={memberId} link={link} />}
     </div>
+  );
+}
+
+/** Who sees it, behind the gear at the top right. */
+function JournalSettings({ memberId }: { memberId: string }) {
+  const { data: day } = useAction('journal.get_day', { memberId, date: useMe().today }),
+    [open, setOpen] = useState(false);
+  return (
+    day?.visibility && (
+      <>
+        <GearButton label="Journal settings" onClick={() => setOpen(true)} />
+        {open && <Sharing now={day.visibility} onClose={() => setOpen(false)} />}
+      </>
+    )
   );
 }
 
@@ -168,7 +184,6 @@ function DayPage({ memberId }: { memberId: string }) {
     on = asked && /^\d{4}-\d{2}-\d{2}$/.test(asked) && asked < me.today ? asked : me.today,
     input = { memberId, date: on },
     [adding, setAdding] = useState<{ id: string; name: string } | null>(null),
-    [sharing, setSharing] = useState(false),
     [busy, setBusy] = useState(false);
   const { data: day, error } = useAction('journal.get_day', input);
   if (!day) return error ? <Problem error={error} /> : <Loading />;
@@ -334,13 +349,9 @@ function DayPage({ memberId }: { memberId: string }) {
           {day.visibility === 'only_me' ? 'Only you' : 'You and the adults'}
           {day.assistant ? `${day.visibility === 'only_me' ? '' : ','} and ${day.assistant}` : ''} can see this.{' '}
           {day.visibility === 'only_me' && !day.assistant ? '' : 'What you lock is yours alone. '}
-          <button type="button" className="link" onClick={() => setSharing(true)}>
-            Change
-          </button>
         </p>
       )}
       {adding && <ItemForm topicId={adding.id} topics={day.topics} onClose={() => setAdding(null)} />}
-      {sharing && <Sharing now={day.visibility!} onClose={() => setSharing(false)} />}
     </div>
   );
 }

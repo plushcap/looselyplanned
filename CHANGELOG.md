@@ -12,6 +12,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   and recovery, heart rate variability and resting heart rate the next morning. It says when a difference could be
   chance. A journal is only yours until you share it with the adults and whoever you gave access to your health. Your
   agent can read it and add to it, you can undo what it adds, and it never sees a tag you mark Just me.
+- Each person chooses when their Whoop is read: every so often (from 30 minutes to a day), at up to six set times of the
+  day, or both. It stays every hour until changed.
+- Your Whoop connection no longer takes up space on the page. A gear at the top right of Health › Fitness opens it: read
+  now, when it is read, who sees it, and disconnecting. A notice shows above the readings only when Whoop needs you.
 - Health has a Fitness tab in place of Daily. It shows what a watch, a tracker or a scale measures, whichever one did:
   results imported from an earlier tracker and Whoop's readings are on the same charts, with a line where Whoop starts.
   It has recovery, heart rate, sleep by stage, steps, strain and weight over 30 days, 90 days, a year or everything,

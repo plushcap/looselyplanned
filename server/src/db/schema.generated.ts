@@ -552,6 +552,8 @@ export interface HealthDeviceConnections {
   provider: string;
   refreshTokenSealed: string;
   status: Generated<string>;
+  syncEveryMinutes: Generated<number | null>;
+  syncTimes: Generated<string[]>;
   tokenExpiresAt: Timestamp;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;

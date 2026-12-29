@@ -1082,6 +1082,12 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(page.locator('.jr-num .offered')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Fill in my usual' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Looks right' })).toBeVisible();
+  // Who sees it is behind the gear.
+  await expect(page.getByText('Only you and Atlas can see this.')).toBeVisible();
+  await page.getByRole('button', { name: 'Journal settings' }).click();
+  await page.getByLabel('Who sees it').selectOption('person_and_adults');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('You and the adults, and Atlas can see this.')).toBeVisible();
   // A workout the tracker recorded is offered, and says what it was.
   await page.goto('/wellness/journal');
   const workout = page.getByRole('button', { name: 'Worked out Running 42 min' });
@@ -1094,4 +1100,72 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await page.reload();
   await expect(workout).toHaveAttribute('aria-pressed', 'false');
   await expect(workout).not.toHaveClass(/offered/);
+});
+
+test('when Whoop is read: how often, and at set times', async ({ page }) => {
+  // A stand-in for a connected Whoop: connecting one needs Whoop itself.
+  let schedule: unknown = { everyMinutes: 60, times: [] },
+    status = 'active';
+  await page.route('**/api/whoop', (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        connected: true,
+        status,
+        visibility: 'only_me',
+        lastSyncedAt: new Date().toISOString(),
+        backfilled: true,
+        lastErrorCode: null,
+        connectedAt: '2026-12-01T12:00:00.000Z',
+        syncing: false,
+        schedule,
+        timeZone: 'America/New_York',
+      },
+    }),
+  );
+  await page.route('**/api/whoop/schedule', (route) => {
+    schedule = route.request().postDataJSON();
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/wellness/fitness');
+  // The connection is out of the way of the readings, behind the gear.
+  const gear = page.getByRole('main').getByRole('button', { name: 'Whoop settings' });
+  await expect(gear).toBeVisible();
+  await expect(page.getByText('Whoop connected')).toHaveCount(0);
+  await gear.click();
+  await expect(page.getByText('Reads every hour.')).toBeVisible();
+  await page.getByRole('button', { name: 'Change schedule' }).click();
+  await page.getByLabel('How often').selectOption('Every 6 hours');
+  const add = page.getByRole('button', { name: 'Add a time' });
+  await add.click();
+  await page.getByLabel('Time 1', { exact: true }).fill('07:00');
+  await add.click();
+  await page.getByLabel('Time 2', { exact: true }).fill('21:30');
+  // Taking one away leaves the other as typed.
+  await page.getByRole('button', { name: 'Remove time 1' }).click();
+  await expect(page.getByLabel('Time 1', { exact: true })).toHaveValue('21:30');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Reads every 6 hours, and at 9:30 pm.')).toBeVisible();
+  expect(schedule).toEqual({ everyMinutes: 360, times: ['21:30'] });
+  // Only what needs the person shows on the page itself.
+  status = 'needs_reconnect';
+  await page.reload();
+  await expect(page.getByRole('main').getByRole('button', { name: 'Connect again' })).toBeVisible();
+});
+test('Fitness with nothing in it says once that Whoop’s state can’t be read', async ({ page }) => {
+  let asked = 0;
+  await page.route('**/api/whoop', (route) => {
+    asked++;
+    return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: 'Not today.' } } });
+  });
+  await page.route('**/api/actions/health.daily', async (route) => {
+    const response = await route.fetch(),
+      body = (await response.json()) as object;
+    await route.fulfill({ response, json: { ...body, markers: [], notNumeric: [] } });
+  });
+  await page.goto('/wellness/fitness');
+  await expect(page.getByText('No fitness data yet')).toBeVisible();
+  await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(asked).toBeLessThan(4);
 });
