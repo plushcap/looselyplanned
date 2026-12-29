@@ -19,6 +19,7 @@ import {
   Receipt,
   Repeat,
   Search,
+  Settings,
   SquareCheck,
   User,
   X,
@@ -195,14 +196,32 @@ export function PageHead({
     </div>
   );
 }
-export const SectionHead = ({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) => (
-  <div className="row between wrap">
+export const SectionHead = ({
+  title,
+  sub,
+  gear,
+  children,
+}: {
+  title: string;
+  sub?: ReactNode;
+  /** A tab's settings, on the first heading of the tab: always at its top right, on a phone too. */
+  gear?: ReactNode;
+  children?: ReactNode;
+}) => (
+  <div className={`row between ${gear ? '' : 'wrap'}`}>
     <div>
       <h2>{title}</h2>
       {sub && <p className="meta">{sub}</p>}
     </div>
     {children}
+    {gear}
   </div>
+);
+/** What a tab lets a person set, out of the way of what they come to it for: opens a dialog with it. */
+export const GearButton = ({ label, onClick }: { label: string; onClick: () => void }) => (
+  <button type="button" className="icon-btn" aria-label={label} title={label} onClick={onClick}>
+    <Settings aria-hidden />
+  </button>
 );
 /** Categories in their order, with buttons to move, change and delete them for whoever may. */
 export function RankedList<T extends { id: string; name: string }>({
