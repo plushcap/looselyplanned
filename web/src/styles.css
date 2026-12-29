@@ -30,6 +30,7 @@
   --sans: 'Atkinson Hyperlegible', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   /* Sizes. These are a finger's; a computer with a mouse has smaller ones, below. */
   --text: 16px/24px;
+  --line: 24px;
   --title: 17px;
   --small: 14px;
   --small-line: 20px;
@@ -42,11 +43,13 @@
   --gap: 16px;
   --pad: 20px;
   --top: 64px;
+  --side: 92px;
   --mono: 'JetBrains Mono Variable', ui-monospace, Menlo, monospace;
 }
 @media (width >= 1024px) and (pointer: fine) {
   :root {
     --text: 14px/20px;
+    --line: 20px;
     --title: 15px;
     --small: 13px;
     --small-line: 18px;
@@ -59,6 +62,7 @@
     --gap: 12px;
     --pad: 16px;
     --top: 56px;
+    --side: 84px;
   }
 }
 :root[data-theme='light'] {
@@ -399,7 +403,10 @@ main {
   }
   .shell {
     display: grid;
-    grid-template: 'rail top' var(--top) 'rail page' minmax(calc(100dvh - var(--top)), auto) / 84px minmax(0, 1fr);
+    grid-template: 'rail top' var(--top) 'rail page' minmax(calc(100dvh - var(--top)), auto) / var(--side) minmax(
+        0,
+        1fr
+      );
   }
   .frame {
     display: contents;
@@ -434,10 +441,10 @@ main {
     align-content: center;
     gap: 4px;
     min-height: calc(var(--tap) + 12px);
-    padding: 4px 2px;
+    padding: 6px 2px;
     border-radius: 12px;
     font-size: var(--fine);
-    line-height: var(--fine-line);
+    line-height: 17px;
     color: var(--rail-ink);
   }
   .sidebar a:hover {
@@ -455,14 +462,14 @@ main {
     color: var(--rail-mark);
   }
   .sidebar .home svg {
-    height: 32px;
+    height: 38px;
   }
   .sidebar .mark-l {
     stroke: #fff6f1;
   }
   main {
     grid-area: page;
-    padding: 24px 32px 48px;
+    padding: 28px 32px 48px;
     min-width: 0;
   }
   .content {
@@ -578,8 +585,8 @@ main {
   }
   .pane-head h1,
   .pane-head .page-head h2 {
-    font-size: 22px;
-    line-height: 28px;
+    font-size: 24px;
+    line-height: 30px;
     font-weight: 700;
   }
   .pane-head .page-head .btn {
@@ -1316,7 +1323,7 @@ a.card:hover {
 .check {
   width: var(--tap);
   height: var(--tap);
-  margin: calc(12px - var(--tap) / 2) -6px calc(12px - var(--tap) / 2) calc(10px - var(--tap) / 2);
+  margin: calc((var(--line) - var(--tap)) / 2) -6px calc((var(--line) - var(--tap)) / 2) calc(10px - var(--tap) / 2);
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -1387,7 +1394,8 @@ a.card:hover {
   place-items: center;
   width: var(--tap);
   height: var(--tap);
-  margin: calc(12px - var(--tap) / 2) calc(12px - var(--tap) / 2) calc(12px - var(--tap) / 2) calc(8px - var(--tap) / 2);
+  margin: calc((var(--line) - var(--tap)) / 2) calc((var(--line) - var(--tap)) / 2) calc((var(--line) - var(--tap)) / 2)
+    calc(8px - var(--tap) / 2);
   cursor: grab;
   touch-action: none;
   color: var(--control);
@@ -2624,9 +2632,6 @@ td .link {
     width: 34px;
     height: 34px;
   }
-  .btn[aria-label]:has(> svg:only-child) {
-    padding: 0;
-  }
   .figure,
   .stat-value {
     font-size: 26px;
@@ -2644,6 +2649,26 @@ td .link {
   .check > i {
     width: 20px;
     height: 20px;
+  }
+  main:not(:has(.panes)) {
+    padding-top: 24px;
+  }
+  .sidebar a {
+    padding: 4px 2px;
+  }
+  .sidebar .home svg {
+    height: 32px;
+  }
+  .pane-head h1,
+  .pane-head .page-head h2 {
+    font-size: 22px;
+    line-height: 28px;
+  }
+  .task .body ~ .avatar {
+    margin-block: -2px;
+  }
+  .found {
+    margin-inline: -20px;
   }
   .dlg-head {
     padding: 12px 10px 6px 20px;
