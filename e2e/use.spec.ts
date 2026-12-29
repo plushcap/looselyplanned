@@ -1091,4 +1091,7 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await workout.click();
   await expect(workout).toHaveAttribute('aria-pressed', 'false');
   await expect(workout).not.toHaveClass(/offered/);
+  await page.reload();
+  await expect(workout).toHaveAttribute('aria-pressed', 'false');
+  await expect(workout).not.toHaveClass(/offered/);
 });

@@ -161,7 +161,35 @@ async function changeDay(ctx: Ctx, on: string, i: DayInput): Promise<Change[]> {
         oc.columns(['itemId', 'entryDate']).doUpdateSet((eb) => ({ value: eb.ref('excluded.value') })),
       )
       .execute();
+  // What is on the day isn't turned down any more.
+  const put = [...wanted].filter(([, v]) => v !== undefined).map(([x]) => x);
+  if (put.length)
+    await db().deleteFrom('journalDeclined').where('entryDate', '=', on).where('itemId', 'in', put).execute();
   return changes;
+}
+/** Not to be offered on this day again. */
+const turnDown = async (memberId: string, on: string, itemIds: string[]): Promise<void> => {
+  if (itemIds.length)
+    await db()
+      .insertInto('journalDeclined')
+      .values(itemIds.map((itemId) => ({ memberId, itemId, entryDate: on })))
+      .onConflict((oc) => oc.columns(['itemId', 'entryDate']).doNothing())
+      .execute();
+};
+/** Leave out what the day already has an answer for: that wins over an offer. */
+async function unanswered(memberId: string, on: string, i: DayInput): Promise<DayInput> {
+  const rows = await db()
+    .selectFrom('journalEntries')
+    .select('itemId')
+    .where('memberId', '=', memberId)
+    .where('entryDate', '=', on)
+    .execute();
+  const there = new Set(rows.map((e) => e.itemId));
+  return {
+    add: i.add?.filter((x) => !there.has(x)),
+    values: i.values?.filter((v) => !there.has(v.itemId)),
+    remove: i.remove,
+  };
 }
 /** What the assistant changed, note by note, oldest first: on one day, or on all. */
 const changesOf = async (ctx: Ctx, on?: string) =>
@@ -187,10 +215,14 @@ const saveChanges = async (notes: { id: string; changes: Change[] }[]): Promise<
           .execute();
     });
 };
-const review = (memberId: string, on: string) =>
+const review = (memberId: string, on: string, seenAt: string | undefined) =>
   db()
     .insertInto('journalReviews')
-    .values({ memberId, entryDate: on })
+    .values({
+      memberId,
+      entryDate: on,
+      ...(seenAt ? { createdAt: sql<Date>`least(${seenAt}::timestamptz, now())` } : {}),
+    })
     .onConflict((oc) => oc.columns(['memberId', 'entryDate']).doNothing())
     .execute();
 
@@ -257,8 +289,12 @@ function sides(
   item: Item,
   reviews: readonly { on: string; at: Date }[],
   entries: ReadonlyMap<string, number | null>,
-  /** Days a workout came in for after they were looked over: without the tag, they don't say there was none. */
+  /**
+   * Days a workout came in for after they were looked over: until the person says, they don't say there was none. Someone
+   * who may not see the workouts isn't told of these, and has the days as they stand.
+   */
   unsettled: ReadonlySet<string>,
+  declined: ReadonlySet<string>,
 ): { days: { on: string; had: boolean }[]; from: number | null } {
   if (item.kind === 'tag')
     // A day says no only to a tag that was there to be chosen when it was looked over.
@@ -269,7 +305,7 @@ function sides(
             entries.has(r.on) ||
             (r.at >= item.offeredAt &&
               (!item.putAwayAt || r.at < item.putAwayAt) &&
-              !(item.suggest === 'workout' && unsettled.has(r.on))),
+              !(item.suggest === 'workout' && unsettled.has(r.on) && !declined.has(item.id + r.on))),
         )
         .map(({ on }) => ({ on, had: entries.has(on) })),
       from: null,
@@ -286,7 +322,7 @@ function sides(
 async function compared(memberId: string, days: number) {
   const now = await today(),
     start = addDays(now, -days);
-  const [items, reviews, entries, workouts] = await Promise.all([
+  const [items, reviews, entries, workouts, declined] = await Promise.all([
     itemsOf(memberId),
     db()
       .selectFrom('journalReviews')
@@ -303,6 +339,12 @@ async function compared(memberId: string, days: number) {
       .orderBy('entryDate')
       .execute(),
     workoutsOf(memberId, { from: start, to: now }),
+    db()
+      .selectFrom('journalDeclined')
+      .select(['itemId', 'entryDate'])
+      .where('memberId', '=', memberId)
+      .where('entryDate', '>=', start)
+      .execute(),
   ]);
   const looked = new Map(reviews.map((r) => [r.on, r.at]));
   const by = Map.groupBy(entries, (e) => e.itemId);
@@ -311,6 +353,7 @@ async function compared(memberId: string, days: number) {
     start,
     reviews,
     items,
+    declined: new Set(declined.map((d) => d.itemId + d.entryDate)),
     unsettled: new Set(workouts.filter((w) => w.at > (looked.get(w.on) ?? w.at)).map((w) => w.on)),
     entriesOf: (itemId: string) => new Map((by.get(itemId) ?? []).map((e) => [e.entryDate, num(e.value)])),
   };
@@ -372,10 +415,12 @@ export const journal = {
       const memberId = await personOf(ctx, i.memberId),
         now = await today(),
         on = await pastDay(i.date),
-        started = await journalOf(memberId);
+        started = await journalOf(memberId),
+        { rows } = await sql<{ at: Date }>`select now() as at`.execute(db()),
+        seenAt = rows[0]!.at.toISOString();
       const base = { memberId, date: on, today: now, started: !!started, visibility: started?.visibility ?? null };
       const week = Array.from({ length: 7 }, (_, n) => addDays(on, Math.min(3, daysBetween(on, now)) - 6 + n));
-      const [topics, items, entries, notes, reviews, night, workouts, agent] = await Promise.all([
+      const [topics, items, entries, notes, reviews, night, workouts, declined, agent] = await Promise.all([
         topicsOf(memberId),
         itemsOf(memberId),
         db()
@@ -402,6 +447,12 @@ export const journal = {
         measures(memberId, ['recovery-score', 'sleep-duration'], { from: on, to: on }),
         workoutsOf(memberId, { from: on, to: on }),
         db()
+          .selectFrom('journalDeclined')
+          .select('itemId')
+          .where('memberId', '=', memberId)
+          .where('entryDate', '=', on)
+          .execute(),
+        db()
           .selectFrom('agents')
           .select('name')
           .where('memberId', '=', memberId)
@@ -412,12 +463,15 @@ export const journal = {
         reviewed = new Set(reviews.map((r) => r.entryDate)),
         logged = new Set(entries.map((e) => e.entryDate)),
         names = new Map(items.map((x) => [x.id, x]));
-      const offered = reviewed.has(on) ? new Map() : await suggestions(on, items, new Set(has.keys()));
+      const no = new Set(declined.map((d) => d.itemId));
+      const offered = reviewed.has(on) ? new Map() : await suggestions(on, items, new Set([...has.keys(), ...no]));
       const lookedAt = reviews.find((r) => r.entryDate === on)?.createdAt;
       // Still offered on a day looked over before the workout came in, which nothing changes but the person.
       const news = workouts.some((w) => !lookedAt || w.at > lookedAt);
       return {
         ...base,
+        // Sent back when the person calls the day right, so it is right as of what they saw.
+        seenAt,
         assistant: agent?.name ?? null,
         reviewed: reviewed.has(on),
         topics: topics.map((t) => ({
@@ -430,7 +484,7 @@ export const journal = {
               on: has.has(x.id),
               value: has.get(x.id) ?? null,
               /** A tag that is offered. For a number, what is suggested says so. */
-              offered: x.suggest === 'workout' && news && !putAwayAt && !has.has(x.id),
+              offered: x.suggest === 'workout' && news && !putAwayAt && !has.has(x.id) && !no.has(x.id),
               recorded:
                 x.suggest === 'workout'
                   ? workouts.map((w) => ({
@@ -560,13 +614,22 @@ export const journal = {
       remove: z.array(id).max(100).optional().describe('Tags and numbers to take off the day'),
       values: values.optional(),
       note: text().optional().describe('A short note for the day, in plain words'),
+      onlyEmpty: z.boolean().optional().describe('Leave what the day already has as it is'),
     }),
     ownOnly: own,
-    run: async (ctx, { date: d, note, ...i }) => {
+    run: async (ctx, { date: d, note, onlyEmpty, ...i }) => {
       await mine(ctx);
       const on = await pastDay(d),
-        changes = await changeDay(ctx, on, i),
+        changes = await changeDay(ctx, on, onlyEmpty ? await unanswered(ctx.memberId, on, i) : i),
         body = note?.trim() ?? '';
+      // An assistant turns down only what it took off, which the person sees and can undo.
+      await turnDown(
+        ctx.memberId,
+        on,
+        ctx.agent
+          ? changes.filter((c) => c.after === undefined).map((c) => c.itemId)
+          : [...(i.remove ?? []), ...(i.values ?? []).filter((v) => v.value === null).map((v) => v.itemId)],
+      );
       if (body || (ctx.agent && changes.length))
         await db()
           .insertInto('journalNotes')
@@ -593,26 +656,17 @@ export const journal = {
     area: 'health',
     effect: 'write',
     mcp: 'app_only',
-    input: z.strictObject({ date, values: values.default([]), add: z.array(id).max(100).default([]) }),
+    input: z.strictObject({
+      date,
+      values: values.default([]),
+      add: z.array(id).max(100).default([]),
+      seenAt: z.iso.datetime().optional(),
+    }),
     run: async (ctx, i) => {
       await mine(ctx);
       const on = await pastDay(i.date);
-      // Only what the day doesn't have: a value that arrived since the page was drawn wins over an offer.
-      const there = new Set(
-        (
-          await db()
-            .selectFrom('journalEntries')
-            .select('itemId')
-            .where('memberId', '=', ctx.memberId)
-            .where('entryDate', '=', on)
-            .execute()
-        ).map((e) => e.itemId),
-      );
-      await changeDay(ctx, on, {
-        values: i.values.filter((v) => !there.has(v.itemId)),
-        add: i.add.filter((x) => !there.has(x)),
-      });
-      await review(ctx.memberId, on);
+      await changeDay(ctx, on, await unanswered(ctx.memberId, on, { values: i.values, add: i.add }));
+      await review(ctx.memberId, on, i.seenAt);
     },
   }),
   'journal.save_note': action({
@@ -916,7 +970,7 @@ export const journal = {
         comparedDays: c.reviews.filter((r) => measured?.has(addDays(r.on, 1))).length,
         items: c.items
           .map((x) => {
-            const s = sides(x, c.reviews, c.entriesOf(x.id), c.unsettled);
+            const s = sides(x, c.reviews, c.entriesOf(x.id), c.unsettled, c.declined);
             return {
               id: x.id,
               name: x.name,
@@ -949,7 +1003,7 @@ export const journal = {
         measured = await measures(row.memberId, MEASURES, { from: c.start, to: c.now }),
         item = c.items.find((x) => x.id === i.id)!,
         entries = c.entriesOf(item.id),
-        s = sides(item, c.reviews, entries, c.unsettled),
+        s = sides(item, c.reviews, entries, c.unsettled, c.declined),
         had = new Set(s.days.filter((d) => d.had).map((d) => d.on)),
         recovery = measured.get('recovery-score');
       return {

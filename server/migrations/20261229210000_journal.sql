@@ -82,6 +82,20 @@ CREATE TABLE journal_entries (
 );
 CREATE INDEX journal_entries_day ON journal_entries (member_id, entry_date);
 
+-- What a day offered and the person turned down, so it isn't offered on that day again.
+CREATE TABLE journal_declined (
+  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
+  member_id uuid NOT NULL,
+  item_id uuid NOT NULL,
+  entry_date date NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (household_id, id),
+  UNIQUE (item_id, entry_date),
+  FOREIGN KEY (household_id, member_id, item_id) REFERENCES journal_items (household_id, member_id, id) ON DELETE CASCADE
+);
+CREATE INDEX journal_declined_day ON journal_declined (member_id, entry_date);
+
 -- The person's words, or their assistant's under its own name, with what it changed that day so it can be undone.
 CREATE TABLE journal_notes (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -106,6 +120,7 @@ CREATE TABLE journal_reviews (
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
   member_id uuid NOT NULL,
   entry_date date NOT NULL,
+  -- As of when the day was looked over: when the page the person called right was drawn.
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (household_id, id),
   UNIQUE (member_id, entry_date),
@@ -115,8 +130,8 @@ CREATE TABLE journal_reviews (
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['journals', 'journal_topics', 'journal_items', 'journal_entries', 'journal_notes', 'journal_reviews'] LOOP
-    IF t <> 'journal_reviews' THEN
+  FOREACH t IN ARRAY ARRAY['journals', 'journal_topics', 'journal_items', 'journal_entries', 'journal_declined', 'journal_notes', 'journal_reviews'] LOOP
+    IF t NOT IN ('journal_declined', 'journal_reviews') THEN
       EXECUTE format('CREATE TRIGGER touch BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION touch_updated_at()', t);
     END IF;
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
@@ -157,6 +172,12 @@ CREATE POLICY write_update ON journal_entries FOR UPDATE
   USING (in_household(household_id) AND keeps_journal(member_id) AND item_id IN (SELECT i.id FROM journal_items i))
   WITH CHECK (in_household(household_id) AND keeps_journal(member_id) AND item_id IN (SELECT i.id FROM journal_items i));
 CREATE POLICY write_delete ON journal_entries FOR DELETE
+  USING (in_household(household_id) AND keeps_journal(member_id) AND item_id IN (SELECT i.id FROM journal_items i));
+
+CREATE POLICY read ON journal_declined FOR SELECT USING (in_household(household_id) AND item_id IN (SELECT i.id FROM journal_items i));
+CREATE POLICY write_insert ON journal_declined FOR INSERT
+  WITH CHECK (in_household(household_id) AND keeps_journal(member_id) AND item_id IN (SELECT i.id FROM journal_items i));
+CREATE POLICY write_delete ON journal_declined FOR DELETE
   USING (in_household(household_id) AND keeps_journal(member_id) AND item_id IN (SELECT i.id FROM journal_items i));
 
 -- An assistant writes only under its own name, and never touches the person's words.

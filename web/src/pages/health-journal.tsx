@@ -140,10 +140,11 @@ function logDay(key: [string, ActionInput<'journal.get_day'>], date: string, inp
             return on.has(x.id)
               ? { ...x, on: true }
               : off.has(x.id)
-                ? { ...x, on: false }
+                ? { ...x, on: false, offered: false }
                 : value === undefined
                   ? x
-                  : { ...x, on: value !== null, value };
+                  : // One taken off isn't offered on the day again.
+                    { ...x, on: value !== null, value, suggested: value === null ? null : x.suggested };
           }),
         })),
       },
@@ -168,9 +169,7 @@ function DayPage({ memberId }: { memberId: string }) {
     input = { memberId, date: on },
     [adding, setAdding] = useState<{ id: string; name: string } | null>(null),
     [sharing, setSharing] = useState(false),
-    [busy, setBusy] = useState(false),
-    // Numbers taken off a day here, which aren't offered on it again.
-    [declined, setDeclined] = useState<ReadonlySet<string>>(new Set());
+    [busy, setBusy] = useState(false);
   const { data: day, error } = useAction('journal.get_day', input);
   if (!day) return error ? <Problem error={error} /> : <Loading />;
   const mine = memberId === me.member.id;
@@ -199,16 +198,14 @@ function DayPage({ memberId }: { memberId: string }) {
       }),
     log = (i: LogInput) => logDay(['journal.get_day', input], on, i),
     items = day.topics.flatMap((t) => t.items),
-    offered = day.reviewed
-      ? []
-      : items.filter((x) => !x.on && (x.offered || x.suggested !== null) && !declined.has(on + x.id)),
+    offered = day.reviewed ? [] : items.filter((x) => !x.on && (x.offered || x.suggested !== null)),
     // All that is offered, as the server takes it: the tags apart from the numbers.
     usual = {
       add: offered.filter((x) => x.kind === 'tag').map((x) => x.id),
       values: offered.flatMap((x) => (x.suggested === null ? [] : [{ itemId: x.id, value: x.suggested }])),
     },
     // A workout that came in after the day was looked over. Only the person adds it.
-    late = day.reviewed && items.some((x) => x.offered && !x.on && !declined.has(on + x.id)),
+    late = day.reviewed && items.some((x) => x.offered && !x.on),
     night = day.lastNight,
     // Another day is on its way: what is on screen isn't its.
     stale = day.date !== on;
@@ -218,7 +215,7 @@ function DayPage({ memberId }: { memberId: string }) {
     const waiting = left > 0;
     await saving;
     if (waiting && failed) return setBusy(false);
-    await run('journal.confirm_day', { date: on, ...usual });
+    await run('journal.confirm_day', { date: on, ...usual, seenAt: day.seenAt });
     setBusy(false);
   };
   return (
@@ -265,7 +262,12 @@ function DayPage({ memberId }: { memberId: string }) {
             mine && (
               <>
                 {offered.length > 0 && (
-                  <button type="button" className="btn" disabled={busy || stale} onClick={() => log(usual)}>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy || stale}
+                    onClick={() => log({ ...usual, onlyEmpty: true })}
+                  >
                     Fill in my usual
                   </button>
                 )}
@@ -278,7 +280,9 @@ function DayPage({ memberId }: { memberId: string }) {
         </div>
       </div>
       {mine && late && (
-        <p className="meta">Your tracker added a workout after you looked this day over. Tap it if it’s right.</p>
+        <p className="meta">
+          Your tracker added a workout after you looked this day over. Tap it to add it, and again to leave it out.
+        </p>
       )}
       {mine && !day.reviewed && (
         <p className="meta">
@@ -296,12 +300,9 @@ function DayPage({ memberId }: { memberId: string }) {
                 <Pick
                   key={`${on}${x.id}`}
                   item={x}
-                  offered={!day.reviewed && !declined.has(on + x.id)}
+                  offered={!day.reviewed}
                   disabled={!mine || stale}
-                  onPick={(value) => {
-                    if (value === null) setDeclined((d) => new Set(d).add(on + x.id));
-                    log({ values: [{ itemId: x.id, value }] });
-                  }}
+                  onPick={(value) => log({ values: [{ itemId: x.id, value }] })}
                 />
               ))}
             <div className="jr-tags">
@@ -312,12 +313,9 @@ function DayPage({ memberId }: { memberId: string }) {
                     key={x.id}
                     type="button"
                     aria-pressed={x.on}
-                    className={x.offered && !x.on && !declined.has(on + x.id) ? 'offered' : ''}
+                    className={x.offered && !x.on ? 'offered' : ''}
                     disabled={!mine || stale}
-                    onClick={() => {
-                      if (x.on) setDeclined((d) => new Set(d).add(on + x.id));
-                      log(x.on ? { remove: [x.id] } : { add: [x.id] });
-                    }}
+                    onClick={() => log(x.on ? { remove: [x.id] } : { add: [x.id] })}
                   >
                     {x.name}
                     {x.recorded.length > 0 && <span className="fine">{x.recorded.map(workoutText).join(', ')}</span>}

@@ -221,6 +221,13 @@ describe('a day', () => {
     expect(day.find((x) => x.id === coffee)).toMatchObject({ value: 1, suggested: null });
     expect(day.find((x) => x.id === zone)).toMatchObject({ value: -3, suggested: null });
     expect((await run(owner, 'journal.get_day', { date: on })).reviewed).toBe(true);
+    // Filling in what is usual leaves an answer that came in meanwhile, and one turned down stays away.
+    const next = addDays(now, -1);
+    await run(juno, 'journal.log', { date: next, values: [{ itemId: coffee, value: 3 }] });
+    await run(owner, 'journal.log', { date: next, onlyEmpty: true, values: [{ itemId: coffee, value: 2 }] });
+    expect((await items(owner, { date: next })).find((x) => x.id === coffee)!.value).toBe(3);
+    await run(owner, 'journal.log', { date: next, values: [{ itemId: coffee, value: null }] });
+    expect((await items(owner, { date: next })).find((x) => x.id === coffee)!.suggested).toBeNull();
     // Changing it afterwards is the person's own doing, and leaves it right.
     await run(owner, 'journal.log', { date: on, values: [{ itemId: coffee, value: 3 }] });
     expect((await run(owner, 'journal.get_day', { date: on })).reviewed).toBe(true);
@@ -253,6 +260,16 @@ describe('a day', () => {
     await run(who, 'journal.set_visibility', { visibility: 'person_and_adults' });
     const theirs = await items(owner, { memberId: who.memberId, date: on });
     expect(theirs.find((x) => x.id === tag)).toMatchObject({ on: true, recorded: [] });
+    // Turned down, on that day or any, it stays so. Taking it back on is a change of mind.
+    await run(who, 'journal.log', { date: late, add: [tag] });
+    await run(who, 'journal.log', { date: late, remove: [tag] });
+    expect(await seen(late)).toMatchObject({ on: false, offered: false });
+    // One that came in after the page was drawn wasn't seen when the day was called right.
+    const drawn = addDays(now, -6),
+      { seenAt } = await run(who, 'journal.get_day', { date: drawn });
+    await record(drawn);
+    await run(who, 'journal.confirm_day', { date: drawn, seenAt });
+    expect(await seen(drawn)).toMatchObject({ on: false, offered: true });
     // A number can't be suggested by one, nor a tag by what is usual.
     const coffee = await idOf(who, 'Coffees');
     for (const bad of [
@@ -469,6 +486,8 @@ describe('trends', () => {
     expect(await of(workout)).toBe(3);
     await recordRun(who, dates[1]!);
     expect(await of(workout)).toBe(2);
+    await run(who, 'journal.log', { date: dates[1], remove: [workout] });
+    expect(await of(workout)).toBe(3);
     // Put away and back by mistake changes nothing. Days looked over without it do.
     await run(who, 'journal.save_item', { id: nap, putAway: true });
     await run(who, 'journal.save_item', { id: nap, putAway: false });

@@ -986,6 +986,15 @@ export interface ItineraryItems {
   updatedAt: Generated<Timestamp>;
 }
 
+export interface JournalDeclined {
+  createdAt: Generated<Timestamp>;
+  entryDate: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  itemId: string;
+  memberId: string;
+}
+
 export interface JournalEntries {
   createdAt: Generated<Timestamp>;
   entryDate: string;
@@ -1483,6 +1492,7 @@ export interface DB {
   identityDocuments: IdentityDocuments;
   invitations: Invitations;
   itineraryItems: ItineraryItems;
+  journalDeclined: JournalDeclined;
   journalEntries: JournalEntries;
   journalItems: JournalItems;
   journalNotes: JournalNotes;
