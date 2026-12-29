@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { byWeek, isFitness, judge, rangeText } from './health.ts';
+import { byWeek, isFitness, judge, rangeText, sameUnit } from './health.ts';
 
 const r = (low: number | null, high: number | null) => ({ low, high });
 
@@ -63,5 +63,14 @@ describe('fitness and blood work', () => {
       { on: '2026-12-07', value: 30 },
       { on: '2026-12-21', value: 5 },
     ]);
+  });
+});
+
+describe('units', () => {
+  it('are the same however they are written, and when one is missing', () => {
+    expect(sameUnit('mg/dL', 'MG/dl')).toBe(true);
+    expect(sameUnit('µg/L', 'μg / l')).toBe(true);
+    expect(sameUnit(null, 'mg/dL')).toBe(true);
+    expect(sameUnit('mmol/L', 'mg/dL')).toBe(false);
   });
 });

@@ -2885,6 +2885,9 @@ td .link {
 .tone-rem {
   background: var(--rem);
 }
+.tone-whole {
+  background: var(--control);
+}
 .tone-light {
   background: var(--light);
 }

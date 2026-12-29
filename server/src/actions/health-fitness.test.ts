@@ -19,6 +19,18 @@ const draw = async (on: string, results: [string, object][], more: object = {}):
   for (const [biomarkerId, v] of results) await run(owner, 'health.save_result', { testId: id, biomarkerId, ...v });
   return id;
 };
+/** A day as a tracker's import saves it. */
+const tracked = async (on: string, results: [string, object][], more: object = {}): Promise<string> => {
+  const id = await draw(on, results, { sourceType: 'device', ...more });
+  await system(() =>
+    db()
+      .updateTable('healthTests')
+      .set({ importKey: `watch:${id}` })
+      .where('id', '=', id)
+      .execute(),
+  );
+  return id;
+};
 const reading = (biomarkerId: string, on: string, value: number, visibility = 'person_and_adults') =>
   system(() =>
     db()
@@ -60,7 +72,7 @@ describe('fitness data from two trackers', () => {
       [50, 62],
       [40, 64],
     ] as const)
-      await draw(ago(n), [[pulse, { value: v, unit: 'bpm' }]], { sourceType: 'device' });
+      await tracked(ago(n), [[pulse, { value: v, unit: 'bpm' }]]);
     await reading(pulse, ago(40), 50);
     await reading(pulse, ago(39), 51);
     const m = await fitness(owner, 'resting-pulse');
@@ -80,8 +92,8 @@ describe('fitness data from two trackers', () => {
     expect(m).toMatchObject({ latest: { on: ago(39), value: 51 }, days: [] });
   });
   it('adds up two results of a day when the marker says so', async () => {
-    await draw(ago(3), [[steps, { value: 1000 }]], { sourceType: 'device' });
-    await draw(ago(3), [[steps, { value: 500 }]], { sourceType: 'device' });
+    await tracked(ago(3), [[steps, { value: 1000 }]]);
+    await tracked(ago(3), [[steps, { value: 500 }]]);
     expect((await fitness(owner, 'steps-walked')).days).toEqual([{ on: ago(3), value: 1500 }]);
   });
   it('takes a value only in the marker’s unit, and never a bound', async () => {
@@ -96,6 +108,16 @@ describe('fitness data from two trackers', () => {
     const d = await run(owner, 'health.daily');
     expect(d.notNumeric).toEqual([{ id: cuff, key: 'cuff', name: 'Cuff', latestOn: ago(12) }]);
   });
+  it('names what nothing has measured yet, and never a lab marker', async () => {
+    const grip = await marker('Grip strength', 'fitness');
+    const d = await run(owner, 'health.daily');
+    expect(d.notMeasured).toEqual([{ id: grip, key: 'grip-strength', name: 'Grip strength' }]);
+  });
+  it('goes back as far as anything was measured', async () => {
+    const height = await marker('Height', 'body_composition', { canonicalUnit: 'in' });
+    await draw(ago(9000), [[height, { value: 70, unit: 'IN' }]]);
+    expect((await fitness(owner, 'height', { days: 36_500 })).days).toEqual([{ on: ago(9000), value: 70 }]);
+  });
   it('gives a week as its average', async () => {
     const days = (await fitness(owner, 'resting-pulse', { by: 'week' })).days;
     expect(days.every((d: { on: string }) => new Date(`${d.on}T00:00:00Z`).getUTCDay() === 1)).toBe(true);
@@ -103,7 +125,7 @@ describe('fitness data from two trackers', () => {
   });
   it('shows another adult only what the person shares, whichever tracker it came from', async () => {
     await reading(pulse, ago(1), 99, 'only_me');
-    const hidden = await draw(ago(2), [[pulse, { value: 98 }]], { sourceType: 'device', visibility: 'only_me' });
+    const hidden = await tracked(ago(2), [[pulse, { value: 98 }]], { visibility: 'only_me' });
     expect((await fitness(owner, 'resting-pulse')).latest.value).toBe(99);
     expect((await fitness(adult, 'resting-pulse')).latest.value).toBe(51);
     await run(owner, 'health.delete_test', { id: hidden });
@@ -118,21 +140,17 @@ describe('fitness data from two trackers', () => {
 describe('blood work without the tracker', () => {
   let mixed: string, empty: string;
   it('lists every draw but a tracker’s days', async () => {
-    mixed = await draw(
-      ago(5),
-      [
-        [pulse, { value: 55 }],
-        [sugar, { value: 120, unit: 'mg/dL' }],
-      ],
-      { sourceType: 'device' },
-    );
-    empty = await draw(ago(4), [], { sourceType: 'device' });
+    mixed = await tracked(ago(5), [
+      [pulse, { value: 55 }],
+      [sugar, { value: 120, unit: 'mg/dL' }],
+    ]);
+    empty = await tracked(ago(4), []);
     const all = await run(owner, 'health.list_tests'),
       lab = await run(owner, 'health.list_tests', { bloodWork: true });
     expect(all.length).toBeGreaterThan(lab.length);
     expect(lab.map((t: { id: string }) => t.id)).toEqual(expect.arrayContaining([mixed, empty]));
-    // Three of weight, one of blood, one of text, the one with both, and the empty one.
-    expect(lab).toHaveLength(7);
+    // Three of weight, one each of height, blood and text, the one with both, and the empty one.
+    expect(lab).toHaveLength(8);
     const s = await run(owner, 'health.summary');
     expect(s.recentTests.map((t: { id: string }) => t.id)).toEqual(lab.slice(0, 5).map((t: { id: string }) => t.id));
   });
@@ -149,15 +167,33 @@ describe('blood work without the tracker', () => {
     expect(m.optimal).toEqual({ low: null, high: 85 });
     expect(rows.find((x: { key: string }) => x.key === 'urine-color').history).toMatchObject([{ value: null }]);
   });
+  it('keeps a device’s draw somebody added by hand, such as a body scan', async () => {
+    const scan = await draw(ago(30), [[weight, { value: 140, unit: 'lb' }]], { sourceType: 'device' });
+    const lab = await run(owner, 'health.list_tests', { bloodWork: true });
+    expect(lab.map((t: { id: string }) => t.id)).toContain(scan);
+    await run(owner, 'health.delete_test', { id: scan });
+  });
+  it('never holds a value in another unit against the usual range', async () => {
+    const salt = await marker('Salt', 'blood', { canonicalUnit: 'mg/dL', conventionalLow: 70, conventionalHigh: 99 });
+    const statusOf = async () =>
+      (await run(owner, 'health.list_biomarkers', { bloodWork: true, search: 'salt' }))[0].latest.status;
+    const id = await draw(ago(10), [[salt, { value: 5, unit: 'mmol/L' }]]);
+    expect(await statusOf()).toBe('unknown');
+    const printed = await draw(ago(9), [[salt, { value: 5, unit: 'mmol/L', refLow: 3.9, refHigh: 4.5 }]]);
+    expect(await statusOf()).toBe('out_of_range');
+    const same = await draw(ago(8), [[salt, { value: 60, unit: 'mg/dl' }]]);
+    expect(await statusOf()).toBe('out_of_range');
+    for (const x of [id, printed, same]) await run(owner, 'health.delete_test', { id: x });
+  });
   it('counts a doctor’s weight on Overview, and never a tracker’s', async () => {
     const before = await run(owner, 'health.summary');
     expect(before.outOfRange.map((r: { biomarkerKey: string }) => r.biomarkerKey).sort()).toEqual([
       'body-weight',
       'sugar',
     ]);
-    await draw(ago(1), [[weight, { value: 160, unit: 'lb' }]], { sourceType: 'device' });
+    await tracked(ago(1), [[weight, { value: 160, unit: 'lb' }]]);
     const after = await run(owner, 'health.summary');
     expect(after.outOfRange.map((r: { biomarkerKey: string }) => r.biomarkerKey)).toEqual(['sugar']);
-    expect(after.markers).toBe(3);
+    expect(after.markers).toBe(4);
   });
 });

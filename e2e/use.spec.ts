@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { act, pick } from './seed.ts';
 const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))(
   'otpauth',
@@ -577,6 +577,20 @@ test('a vaccine is recorded with what, where and when, then corrected and delete
   await dialog.getByRole('button', { name: 'Delete' }).click();
   await expect(row).toHaveCount(0);
 });
+/** A line chart's tip near its right edge names a day and a value, which its table has on one row. */
+async function tipMatchesTable(chart: Locator) {
+  const plot = chart.locator('.fit-plot, .chart').first();
+  await plot.scrollIntoViewIfNeeded();
+  const box = (await plot.boundingBox())!;
+  await plot.hover({ position: { x: box.width - 26, y: box.height / 2 } });
+  const tip = chart.locator('.chart-tip');
+  await expect(tip).toBeVisible();
+  const value = await tip.locator('strong').innerText(),
+    day = (await tip.locator('span').last().innerText()).replace('Week of ', '');
+  await chart.getByRole('button', { name: /Show the data/ }).click();
+  await expect(chart.getByRole('row').filter({ hasText: day })).toContainText(value);
+  await chart.getByRole('button', { name: /Show the chart/ }).click();
+}
 test('Fitness joins two trackers, and a chart gives up its numbers', async ({ page }) => {
   const main = page.getByRole('main');
   // A link kept from before the tabs were renamed, with the outcome Whoop sends a person back with.
@@ -592,6 +606,8 @@ test('Fitness joins two trackers, and a chart gives up its numbers', async ({ pa
   const steps = main.getByRole('figure', { name: 'Steps' });
   await steps.locator('.fit-area').hover();
   await expect(steps.locator('.chart-tip')).toContainText(/\d,\d{3}/);
+  // And so does a line, though this browser is behind UTC.
+  await tipMatchesTable(chart);
   await main.getByRole('button', { name: 'All', exact: true }).click();
   await expect(chart.getByText('Whoop from here')).toBeVisible();
   await expect(main.getByRole('figure', { name: 'VO2 Max' })).toBeVisible();
@@ -601,6 +617,7 @@ test('Fitness joins two trackers, and a chart gives up its numbers', async ({ pa
   await chart.getByRole('link', { name: 'Resting Heart Rate' }).click();
   await expect(main.getByRole('heading', { name: 'Resting Heart Rate', level: 2 })).toBeVisible();
   await expect(main.getByText('Whoop from here')).toBeVisible();
+  await tipMatchesTable(main.getByRole('figure', { name: 'Over time' }));
   await main.getByRole('link', { name: 'Fitness' }).last().click();
   await expect(page).toHaveURL(/\/wellness\/fitness\?p=/);
 });
@@ -608,6 +625,7 @@ test('Blood work has only lab results, and takes a new draw', async ({ page }) =
   const main = page.getByRole('main');
   await page.goto('/wellness/results/ldl-c');
   await expect(page).toHaveURL(/\/wellness\/blood\/ldl-c/);
+  await tipMatchesTable(main.getByRole('figure', { name: 'Over time' }));
   // A fitness marker's old link goes to the tab it is on now.
   await page.goto('/wellness/results/steps');
   await expect(page).toHaveURL(/\/wellness\/fitness\/steps/);

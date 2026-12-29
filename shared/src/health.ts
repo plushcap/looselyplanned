@@ -40,6 +40,19 @@ export const BIOMARKER_DOMAINS = {
 export const FITNESS_DOMAINS = ['fitness', 'vital_sign', 'body_composition'] as const;
 export const isFitness = (domain: string): boolean => (FITNESS_DOMAINS as readonly string[]).includes(domain);
 
+/**
+ * Whether two units are the same but for how they are written: "mg/dl" is "mg/dL", and a micro sign is a mu. A value
+ * with no unit is taken to be in its marker's.
+ */
+export function sameUnit(a: string | null | undefined, b: string | null | undefined): boolean {
+  const plain = (u: string) =>
+    u
+      .toLowerCase()
+      .replace(/\s/g, '')
+      .replace(/[\u00b5\u03bc]/g, 'u');
+  return !a || !b || plain(a) === plain(b);
+}
+
 /** A marker's value on a day. */
 export interface DayValue {
   on: string;

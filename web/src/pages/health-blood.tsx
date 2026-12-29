@@ -1,20 +1,21 @@
 import type { ActionInput } from '@lp/server/api';
-import { BIOMARKER_CATEGORIES, rangeText, type ResultStatus } from '@lp/shared';
+import { BIOMARKER_CATEGORIES, rangeText, sameUnit, type ResultStatus } from '@lp/shared';
 import { FlaskConical, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { useAct, useAction, useMe } from '../lib/api.ts';
+import { useAct, useAction, useActionPages, useMe } from '../lib/api.ts';
 import { fullDate, plural } from '../lib/format.ts';
 import { label } from '../lib/health.ts';
-import { Empty, FormDialog, Loading, Problem, SearchBox, SectionHead, Segmented, Tile } from '../ui.tsx';
-import { MarkerForm, StatusBadge, testFields, valueText } from './health.tsx';
+import { Empty, FormDialog, Loading, Problem, SearchBox, SectionHead, Segmented, ShowMore, Tile } from '../ui.tsx';
+import { MarkerForm, StatusBadge, labText, testFields, valueText } from './health.tsx';
 
 type Row = NonNullable<ReturnType<typeof useAction<'health.list_biomarkers'>>['data']>[number];
 type Show = 'all' | 'out' | 'none';
 interface Point {
   on: string;
   value: number;
-  /** Such as "<0.2": the number is a bound, so it isn't compared with another. */
+  /** How it reads. For a bound such as "<0.2" that has more than the number, which then isn't compared with another. */
+  text: string;
   bound: boolean;
   bad: boolean;
 }
@@ -27,19 +28,24 @@ const pointsOf = (m: Row): Point[] =>
           {
             on: h.on,
             value: h.value,
+            text: valueText({ value: h.value, valueText: null, comparator: h.comparator, unit: null }),
             bound: h.comparator !== null && h.comparator !== 'eq',
             bad: h.status === 'out_of_range',
           },
         ],
   );
-/** The lab's range as printed when it is in the marker's unit, else the usual one. */
+/** Whether the latest result is written in another unit than the marker's, which every chart is in. */
+const otherUnit = (m: Row) => !!m.latest && !sameUnit(m.latest.unit, m.canonicalUnit);
+/** For a chart: the lab's range as printed when it is in the marker's unit, else the usual one. */
 const labRange = (m: Row) => {
   const r = m.latest,
-    printed = r && (!r.unit || !m.canonicalUnit || r.unit === m.canonicalUnit) ? r : null;
+    printed = r && !otherUnit(m) ? r : null;
   return printed && (printed.refLow !== null || printed.refHigh !== null)
     ? { low: printed.refLow, high: printed.refHigh }
     : { low: m.conventionalLow, high: m.conventionalHigh };
 };
+/** Beside the latest result: a range in the unit the result is written in, or none. */
+const rangeBeside = (m: Row): string => (m.latest && labText(m.latest)) || (otherUnit(m) ? '' : rangeText(labRange(m)));
 const isOut = (m: Row) => m.latest?.status === 'out_of_range';
 
 /** Blood, urine and other lab results: what is out of range, every marker with its range and history, and the draws. */
@@ -52,9 +58,10 @@ export function BloodWork({ memberId, can, link }: { memberId: string; can: bool
     [open, setOpen] = useState<'draw' | 'marker' | null>(null),
     // The whole catalogue once: searching and the choice of markers filter it here, with no request a keystroke.
     markers = useAction('health.list_biomarkers', { memberId, bloodWork: true }),
-    tests = useAction('health.list_tests', { memberId, bloodWork: true, limit: 200 });
-  const error = markers.error ?? tests.error;
-  if (!markers.data || !tests.data) return error ? <Problem error={error} /> : <Loading />;
+    draws = useActionPages('health.list_tests', { memberId, bloodWork: true }, (page) => page.length),
+    tests = draws.pages?.flat();
+  const error = markers.error ?? draws.error;
+  if (!markers.data || !tests) return error ? <Problem error={error} /> : <Loading />;
   const measured = markers.data.filter((m) => m.latest),
     out = measured.filter(isOut),
     count = (s: ResultStatus) => measured.filter((m) => m.latest!.status === s).length,
@@ -71,7 +78,7 @@ export function BloodWork({ memberId, can, link }: { memberId: string; can: bool
           <Count n={out.length} name="out of range" tone="bad" />
           <Count n={count('in_range')} name="in range" tone="ok" />
           <Count n={count('optimal')} name="optimal" tone="good" />
-          {tests.data[0] && <span className="meta">Latest draw {fullDate(tests.data[0].collectedOn)}</span>}
+          {tests[0] && <span className="meta">Latest draw {fullDate(tests[0].collectedOn)}</span>}
         </div>
         {can && (
           <button type="button" className="btn primary" onClick={() => setOpen('draw')}>
@@ -134,7 +141,10 @@ export function BloodWork({ memberId, can, link }: { memberId: string; can: bool
               <div className="blood-rows">
                 {list.map((m) => (
                   <Link key={m.id} to={link(`blood/${m.key}`)}>
-                    <span className="title">{m.name}</span>
+                    <span>
+                      <span className="title">{m.name}</span>
+                      {m.latest && <span className="meta">{fullDate(m.latest.collectedOn)}</span>}
+                    </span>
                     <span className="blood-num">
                       {m.latest && (
                         <>
@@ -156,9 +166,9 @@ export function BloodWork({ memberId, can, link }: { memberId: string; can: bool
       </section>
       <section className="stack">
         <SectionHead title="Draws" sub="Each collection, with its results and reports" />
-        {tests.data.length ? (
+        {tests.length ? (
           <div className="card list">
-            {tests.data.map((t) => (
+            {tests.map((t) => (
               <Link key={t.id} className="item" to={link(`draws/${t.id}`)}>
                 <Tile icon={FlaskConical} />
                 <span className="grow">
@@ -182,6 +192,7 @@ export function BloodWork({ memberId, can, link }: { memberId: string; can: bool
             Add one, or bring records over from Coralbase.
           </Empty>
         )}
+        <ShowMore more={draws.more} />
       </section>
       {open === 'draw' && (
         <FormDialog
@@ -208,7 +219,7 @@ const Count = ({ n, name, tone }: { n: number; name: string; tone: string }) => 
 
 function OutCard({ m, to }: { m: Row; to: string }) {
   const r = m.latest!,
-    lab = rangeText(labRange(m)),
+    lab = rangeBeside(m),
     points = pointsOf(m);
   return (
     <Link className="card pad fit-chart blood-card" to={to}>
@@ -219,9 +230,9 @@ function OutCard({ m, to }: { m: Row; to: string }) {
       <span className="row blood-value">
         <span className="stat-value">{valueText({ ...r, unit: null })}</span>
         <span className="meta">
-          {r.unit}
+          {[r.unit, fullDate(r.collectedOn)].filter(Boolean).join(' · ')}
           <br />
-          {lab ? `Lab range ${lab}` : r.refText && `Lab range ${r.refText}`}
+          {lab && `Lab range ${lab}`}
         </span>
       </span>
       {points.length > 1 ? <History m={m} points={points} /> : <RangeBar m={m} ends />}
@@ -239,7 +250,10 @@ function Change({ m }: { m: Row }) {
   else if (before && last && !before.bound && !last.bound && all.slice(-2).every((h) => h.value !== null)) {
     const d = last.value - before.value,
       places = Math.max(...[before, last].map((x) => String(x.value).split('.')[1]?.length ?? 0));
-    text = Math.abs(d) < 1e-9 ? 'No change' : `${d > 0 ? 'Up' : 'Down'} ${Math.abs(d).toFixed(places)}`;
+    text =
+      Math.abs(d) < 1e-9
+        ? 'No change'
+        : `${d > 0 ? 'Up' : 'Down'} ${Math.abs(d).toFixed(places)}${otherUnit(m) ? ` ${m.canonicalUnit}` : ''}`;
   }
   return <span className="meta blood-change">{text}</span>;
 }
@@ -308,10 +322,10 @@ function History({ m, points }: { m: Row; points: Point[] }) {
         <b
           key={i}
           className={p.bad ? 'is-out_of_range' : ''}
-          title={`${p.value} on ${fullDate(p.on)}`}
+          title={`${p.text}${otherUnit(m) ? ` ${m.canonicalUnit}` : ''} on ${fullDate(p.on)}`}
           style={{ left: `${x(i)}%`, top: `${100 - at(p.value)}%` }}
         >
-          {labelled(i) && <em>{p.value}</em>}
+          {labelled(i) && <em>{p.text}</em>}
         </b>
       ))}
       <small>{fullDate(points[0]!.on)}</small>

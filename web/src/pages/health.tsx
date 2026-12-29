@@ -16,6 +16,7 @@ import {
   fromUtc,
   isFitness,
   rangeText,
+  sameUnit,
   type ResultStatus,
 } from '@lp/shared';
 import { ResponsiveLine } from '@nivo/line';
@@ -124,6 +125,9 @@ export const valueText = (r: {
   r.value === null
     ? (r.valueText ?? '')
     : `${{ lt: '<', lte: '≤', gt: '>', gte: '≥', eq: '' }[r.comparator ?? 'eq'] ?? ''}${r.value}${r.unit ? ` ${r.unit}` : ''}`;
+/** The range a lab printed with a result, in the result's own unit. */
+export const labText = (r: { refText: string | null; refLow: number | null; refHigh: number | null }) =>
+  rangeText({ low: r.refLow, high: r.refHigh }) || (r.refText ?? '');
 const healthFile = (id: string) => `/api/health-files/${id}?view`;
 
 function usePerson(): [string, (id: string) => void, ActionOutput<'health.people'>] {
@@ -381,14 +385,14 @@ export function testFields(): FieldSpec[] {
     f('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
   ];
 }
-export function MarkerForm({ onClose, edit }: { onClose: () => void; edit?: Values }) {
+export function MarkerForm({ onClose, edit, initial }: { onClose: () => void; edit?: Values; initial?: Values }) {
   const act = useAct();
   return (
     <FormDialog
       title={edit ? `Edit ${String(edit['name'])}` : 'Add a marker'}
       submit="Save"
       onClose={onClose}
-      initial={edit ?? {}}
+      initial={edit ?? initial ?? {}}
       fields={[
         f('name', 'Name', { required: true }),
         half('category', 'Group', { type: 'select', options: opts(BIOMARKER_CATEGORIES) }),
@@ -432,10 +436,15 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
   if (tab !== home) return <Navigate replace to={healthPath(`${home}/${encodeURIComponent(id)}`, memberId)} />;
   const unit = b.canonicalUnit ?? '';
   // One axis, one unit: a value printed in another unit shows only once it has been converted.
-  const inUnit = (r: (typeof g.results)[number]) => !b.canonicalUnit || !r.unit || r.unit === b.canonicalUnit;
+  const inUnit = (r: (typeof g.results)[number]) => sameUnit(r.unit, b.canonicalUnit);
   const points = g.results
     .map((r) => ({ x: r.collectedOn, y: r.valueCanonical ?? (inUnit(r) ? r.value : null), r }))
     .filter((p): p is { x: string; y: number; r: (typeof g.results)[number] } => p.y !== null);
+  const bound = (r: { comparator: string | null }) => (r.comparator ?? 'eq') !== 'eq';
+  // Fitness draws no limits, such as under 5. Here they are points that say so.
+  const undrawn = g.results
+    .filter((r) => (home === 'fitness' && bound(r)) || !points.some((p) => p.r === r))
+    .toReversed();
   const latest = g.results.at(-1),
     printed = latest && inUnit(latest) ? latest : undefined;
   const current = g.targets.find((t) => t.startsOn <= me.today && (!t.endsOn || t.endsOn >= me.today));
@@ -454,6 +463,30 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
   const ys = [...points.map((p) => p.y), ...marks.map((m) => m.v)];
   const [lo, hi] = [Math.min(...ys), Math.max(...ys)],
     pad = (hi - lo || Math.abs(hi) || 1) * 0.15;
+  const rest = undrawn.length > 0 && (
+    <section className="card pad stack">
+      <SectionHead
+        title={undrawn.length < g.results.length ? 'Not on the chart' : 'Results'}
+        sub={`Words${home === 'fitness' ? ', limits such as under 5,' : ''} and values in another unit`}
+      />
+      <ul className="stack sm">
+        {undrawn.map((r) => (
+          <li key={r.id}>
+            <span className="strong">{valueText(r)}</span>{' '}
+            <span className="meta">
+              {[
+                fullDate(r.collectedOn),
+                labText(r) && `Lab range ${labText(r)}`,
+                r.status === 'out_of_range' && 'Out of range',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
   return (
     <div className="stack lg">
       <div className="page-head">
@@ -479,28 +512,7 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
         </div>
       </div>
       {home === 'fitness' ? (
-        <FitnessHistory
-          memberId={memberId}
-          id={id}
-          marks={marks}
-          otherwise={
-            g.results.length ? (
-              <section className="card pad stack">
-                <SectionHead title="Results" />
-                <ul className="stack sm">
-                  {g.results.toReversed().map((r) => (
-                    <li key={r.id}>
-                      <span className="strong">{valueText(r)}</span>{' '}
-                      <span className="meta">{fullDate(r.collectedOn)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : (
-              <p className="muted">No results for this marker yet.</p>
-            )
-          }
-        />
+        <FitnessHistory memberId={memberId} id={id} marks={marks} undrawn={rest} />
       ) : points.length > 0 ? (
         <section className="card pad">
           <ChartFigure
@@ -523,8 +535,7 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
               theme={colors.nivo}
               colors={[colors.accent]}
               margin={{ top: 16, right: 24, bottom: 40, left: 56 }}
-              xScale={{ type: 'time', format: '%Y-%m-%d', precision: 'day', useUTC: true }}
-              xFormat="time:%b %d, %Y"
+              xScale={{ type: 'time', format: '%Y-%m-%d', useUTC: true }}
               yScale={{ type: 'linear', min: lo - pad, max: hi + pad }}
               axisBottom={{
                 format: (d: Date) => tickLabel(fromUtc(d), true),
@@ -547,17 +558,23 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
               tooltip={({ point }) => (
                 <div className="chart-tip">
                   <strong>
-                    {String(point.data.yFormatted)} {unit}
+                    {valueText({
+                      value: points[point.indexInSeries]!.y,
+                      valueText: null,
+                      comparator: points[point.indexInSeries]!.r.comparator,
+                      unit,
+                    })}
                   </strong>
-                  <span>{String(point.data.xFormatted)}</span>
+                  <span>{fullDate(fromUtc(new Date(point.data.x)))}</span>
                 </div>
               )}
             />
           </ChartFigure>
         </section>
       ) : (
-        <p className="muted">No numeric results for this marker yet.</p>
+        !rest && <p className="muted">No results for this marker yet.</p>
       )}
+      {home === 'blood' && rest}
       {g.courses.length > 0 && (
         <section className="card pad stack">
           <SectionHead title="What was taken that moves it" />
