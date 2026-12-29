@@ -5,6 +5,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Text, buttons, rows and the space between them are smaller on a computer, so more fits on the screen. Pages are no
+  longer drawn larger on a very large screen. Phones, and tablets used by touch, keep their sizes.
 - Backups can be copied to an Amazon S3 bucket of your own, without making an AWS key. Settings › Backups gives you a
   template that sets AWS up, takes the four values it answers with, and then copies every backup and each new one. The
   server signs in with a certificate it makes itself, and may only add backups and list them: it can't read, replace or
@@ -17,8 +19,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - A new layout for computers, which uses the whole width of the screen. The menu is a dark strip of icons on the left,
   and the top bar keeps search, notifications and your account. Tasks, Purchases, Contacts, Projects and Trips keep
   their list on the left, with what is open beside it and what goes with it on the right. With nothing open, Tasks,
-  Purchases and Contacts show an overview there. On a very large screen everything is drawn larger, to be read from
-  where you sit. Phones keep the layout they had.
+  Purchases and Contacts show an overview there. Phones keep the layout they
+  had.
 - Tasks, Purchases and Contacts can be shown as a table on a computer, sorted by any column. Each browser remembers the
   choice.
 - The Calendar opens on two weeks on a computer, with a row for each person, one for everyone, and trips across their

@@ -125,7 +125,8 @@ number or a token. Errors go in as `{ err }`.
   server: run `npm run build -w server` after changing an action, or the web checks against the old one.
 - **From 1024px wide, a list and what it opens are side by side** (`Panes`, `panes.tsx`): the list, the item, and what
   goes with it. `useWide` (`lib/layout.ts`) decides, and `styles.css` has the same width. Below it: one column, no extra requests.
-- From 2200px the whole page is zoomed (`--zoom`). A height is `var(--screen)`, never `100vh`, and a chart's sizes are `colors.px()`.
+- Sizes come from `--text`, `--small`, `--fine`, `--tap`, `--row`, `--gap` and `--pad` in `styles.css`: a finger's by default, and
+  smaller for a computer with a mouse (from 1024px, `pointer: fine`). Never scale the page up for a big screen: its owner has.
 - Choosing from what a household can have many of (contacts, files, medications) is a `pick` field, `Picker` or
   `FindWindow` (`picker.tsx`), with a finder from `lib/choices.ts` that searches on the server. Never a menu of the
   first page. `Choose`, and a form's `select`, turn into the search by themselves past a dozen choices.
