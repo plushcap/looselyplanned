@@ -2354,21 +2354,6 @@ th.eye {
 .med > .row {
   margin-left: auto;
 }
-/* The Daily tab's latest values: each one picks the chart below it. */
-.daily-stat {
-  text-align: start;
-  cursor: pointer;
-  font: inherit;
-  border: 1px solid var(--hairline);
-}
-.daily-stat .stat-value {
-  font-size: 26px;
-  line-height: 30px;
-}
-.daily-stat.chosen {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
 .first-up::first-letter {
   text-transform: uppercase;
 }
@@ -2749,5 +2734,338 @@ td .link {
   }
   .dlg-body {
     padding: 8px 20px 20px;
+  }
+}
+/* Fitness and Blood work: cards of charts. The sleep stages are one hue, deepest first, checked apart in both themes. */
+:root {
+  --deep: light-dark(#4a2f7a, #d9c6f5);
+  --rem: light-dark(#8a63c7, #a383dc);
+  --light: light-dark(#bfa3e6, #7450b5);
+  --band: light-dark(#d3ebdc, #1d4a33);
+  --band-best: light-dark(#8fcfa9, #2f7a55);
+}
+.fit-grid {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+.fit-chart {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+.fit-chart h3 {
+  font-size: var(--title);
+  line-height: 24px;
+  font-weight: 600;
+}
+.fit-chart h3 a:hover {
+  text-decoration: underline;
+}
+.fit-value {
+  gap: 4px;
+  text-align: end;
+}
+.fit-chart .table-wrap {
+  max-height: 260px;
+  overflow: auto;
+}
+.fit-plot {
+  height: 180px;
+  min-width: 0;
+}
+@media (width >= 760px) {
+  .fit-two {
+    grid-column: span 2;
+  }
+}
+.fit-tiles {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+}
+.fit-tile {
+  align-content: start;
+  border: 1px solid var(--hairline);
+}
+.fit-tile:hover {
+  border-color: var(--accent);
+}
+.fit-tile .stat-value {
+  font-size: 26px;
+  line-height: 30px;
+}
+.fit-bars {
+  display: grid;
+  grid-template: minmax(0, 1fr) 24px / 52px minmax(0, 1fr);
+  padding-top: 8px;
+}
+.fit-y,
+.fit-area {
+  position: relative;
+}
+.fit-y span {
+  position: absolute;
+  right: 8px;
+  transform: translateY(50%);
+  white-space: nowrap;
+}
+.fit-y,
+.fit-x {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+}
+.fit-area {
+  display: flex;
+  gap: 2px;
+  touch-action: pan-y;
+}
+.fit-area.tight {
+  gap: 0;
+}
+.fit-area hr {
+  position: absolute;
+  inset-inline: 0;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+}
+.fit-area > div:not(.fit-tip) {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: 1px;
+}
+.fit-area > .over {
+  background: var(--sunken);
+}
+.fit-area i {
+  width: 100%;
+  max-width: 24px;
+}
+.fit-area i:last-child {
+  border-radius: 2px 2px 0 0;
+}
+.fit-tip {
+  position: absolute;
+  top: 0;
+  margin-inline-start: 12px;
+  pointer-events: none;
+  z-index: 1;
+}
+.fit-tip.left {
+  transform: translateX(calc(-100% - 24px));
+}
+.fit-x {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+}
+.fit-legend {
+  gap: 16px;
+  margin-top: 10px;
+}
+.fit-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin-inline-end: 6px;
+}
+.tone-accent {
+  background: var(--accent);
+}
+.tone-deep {
+  background: var(--deep);
+}
+.tone-rem {
+  background: var(--rem);
+}
+.tone-whole {
+  background: var(--control);
+}
+.tone-light {
+  background: var(--light);
+}
+.blood-sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 20px;
+}
+.blood-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.blood-count strong {
+  font: 600 26px/30px var(--display);
+}
+.blood-count i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--control);
+}
+.blood-count.is-bad i {
+  background: var(--danger);
+}
+.blood-count.is-good i {
+  background: var(--success);
+}
+.blood-card:hover {
+  background: var(--sunken);
+}
+.blood-value {
+  gap: 10px;
+}
+.blood-find > :first-child {
+  flex: 0 1 360px;
+}
+.blood-groups {
+  columns: 620px;
+  column-gap: var(--gap);
+}
+.blood-groups > section {
+  break-inside: avoid;
+  margin-bottom: var(--gap);
+}
+.blood-head {
+  align-items: baseline;
+}
+.blood-rows > a {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(90px, 0.8fr) minmax(0, 1.4fr) 84px 96px;
+  gap: 4px 14px;
+  align-items: center;
+  min-height: var(--row);
+  padding: 6px 16px;
+  border-top: 1px solid var(--hairline);
+}
+.blood-rows > a:hover {
+  background: var(--sunken);
+}
+.blood-num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.blood-status {
+  justify-self: end;
+}
+.blood-status .t-quiet {
+  background: none;
+  border: 1px solid var(--hairline);
+  color: var(--muted);
+}
+.range {
+  position: relative;
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--sunken);
+}
+.range.tall {
+  height: 14px;
+  border-radius: 7px;
+  margin: 24px 0 26px;
+}
+.range i,
+.hist i {
+  position: absolute;
+  inset-block: 0;
+  border-radius: 4px;
+}
+.range-lab {
+  background: var(--band);
+}
+.range-best {
+  background: var(--band-best);
+}
+.range b,
+.hist b {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--panel);
+  transform: translate(-50%, -50%);
+}
+.range b {
+  top: 50%;
+}
+.range b.is-out_of_range,
+.hist b.is-out_of_range {
+  background: var(--danger);
+}
+.range em {
+  position: absolute;
+  top: 20px;
+  transform: translateX(-50%);
+  font: 12px/1 var(--sans);
+  color: var(--muted);
+}
+.hist {
+  position: relative;
+  display: block;
+  height: 110px;
+  margin: 20px 0 22px;
+}
+.hist i {
+  inset: auto 0;
+}
+.hist svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.hist polyline {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.hist b em {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font: 600 12px/1 var(--sans);
+  color: var(--ink);
+}
+.hist small {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+}
+.hist small.end {
+  left: auto;
+  right: 0;
+}
+@media (width < 700px) {
+  .blood-rows > a {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-block: 12px;
+  }
+  .blood-rows .range,
+  .blood-rows .range-none {
+    grid-column: 1 / -1;
+    order: 5;
+  }
+  .blood-rows .blood-change {
+    order: 6;
+  }
+  .blood-rows .blood-status {
+    order: 7;
   }
 }

@@ -5,6 +5,16 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health has a Fitness tab in place of Daily. It shows what a watch, a tracker or a scale measures, whichever one did:
+  results imported from an earlier tracker and Whoop's readings are on the same charts, with a line where Whoop starts.
+  It has recovery, heart rate, sleep by stage, steps, strain and weight over 30 days, 90 days, a year or everything,
+  and each chart can be read as a table.
+- Health has a Blood work tab in place of Results, with only lab results. Markers out of range come first with every
+  result so far, then each group of markers with its latest result drawn against the lab's range and your own, how it
+  changed, and the draws. The days a tracker's import recorded are no longer listed as draws, or counted on Overview.
+  Old links to Daily and Results still work.
+- A result in another unit than its marker's is compared only with the range its lab printed. Before, its number was held
+  against the marker's ranges as if it were in the marker's unit.
 - The sections of a page look like the tabs of a file folder: in Health, a trip, Family, Settings, and the steps for
   setting up an MCP client. On a phone, or in a window too small for every tab, they are a list at
   the top to pick from.

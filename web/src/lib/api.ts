@@ -96,7 +96,9 @@ const PAGE = 100;
  * A long list, a hundred at a time: `more` gets the next ones, and is there while there are any. With `all` it gets them
  * itself, for a page that sorts or counts them, until one fails: then `more` is how to try again.
  */
-export function useActionPages<K extends 'tasks.list' | 'purchases.list' | 'contacts.list' | 'projects.list'>(
+export function useActionPages<
+  K extends 'tasks.list' | 'purchases.list' | 'contacts.list' | 'projects.list' | 'health.list_tests',
+>(
   name: K,
   input: Omit<ActionInput<K>, 'limit' | 'offset'>,
   count: (page: ActionOutput<K>) => number,

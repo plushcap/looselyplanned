@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { judge, rangeText } from './health.ts';
+import { byWeek, isFitness, judge, rangeText, sameUnit } from './health.ts';
 
 const r = (low: number | null, high: number | null) => ({ low, high });
 
@@ -42,5 +42,35 @@ describe('rangeText', () => {
     expect(rangeText(r(40, null))).toBe('over 40');
     expect(rangeText(r(null, null))).toBe('');
     expect(rangeText(undefined)).toBe('');
+  });
+});
+
+describe('fitness and blood work', () => {
+  it('splits the domains between the two tabs', () => {
+    expect(['fitness', 'vital_sign', 'body_composition'].every(isFitness)).toBe(true);
+    expect(['blood', 'urine', 'genetic', 'other'].some(isFitness)).toBe(false);
+  });
+  it('averages each week on its Monday, and skips a week with no day', () => {
+    expect(
+      byWeek([
+        { on: '2026-12-06', value: 10 },
+        { on: '2026-12-07', value: 20 },
+        { on: '2026-12-13', value: 40 },
+        { on: '2026-12-21', value: 5 },
+      ]),
+    ).toEqual([
+      { on: '2026-11-30', value: 10 },
+      { on: '2026-12-07', value: 30 },
+      { on: '2026-12-21', value: 5 },
+    ]);
+  });
+});
+
+describe('units', () => {
+  it('are the same however they are written, and when one is missing', () => {
+    expect(sameUnit('mg/dL', 'MG/dl')).toBe(true);
+    expect(sameUnit('µg/L', 'μg / l')).toBe(true);
+    expect(sameUnit(null, 'mg/dL')).toBe(true);
+    expect(sameUnit('mmol/L', 'mg/dL')).toBe(false);
   });
 });

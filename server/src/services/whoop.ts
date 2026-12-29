@@ -1029,7 +1029,7 @@ async function readAndWrite(householdId: string, id: string): Promise<void> {
           kind: 'whoop',
           title: 'Connect Whoop again',
           body: 'Whoop stopped accepting this server’s access, so new readings aren’t coming in.',
-          link: '/wellness/daily',
+          link: '/wellness/fitness',
           sourceKey: `whoop:reconnect:${await today()}`,
           area: 'health',
         });
