@@ -32,7 +32,7 @@ CREATE TABLE journal_topics (
 );
 CREATE UNIQUE INDEX journal_topics_name ON journal_topics (member_id, lower(name));
 
--- What a day can have: a tag is there or not; a number is one of five steps; an offset is whole hours either way.
+-- What a day can have: a tag is there or not; a number is one of five steps; an offset is hours either way.
 CREATE TABLE journal_items (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
@@ -45,8 +45,9 @@ CREATE TABLE journal_items (
   steps numeric[],
   -- Whether the last step stands for everything above it too.
   open_ended boolean NOT NULL DEFAULT false,
-  -- What a day not looked over yet is offered: what the person usually has, or what the day before had.
-  suggest text NOT NULL DEFAULT 'none' CHECK (suggest IN ('none', 'usual', 'day_before')),
+  -- What a day not looked over yet is offered: what the person usually has, what the day before had, or,
+  -- for a tag, that a tracker recorded a workout.
+  suggest text NOT NULL DEFAULT 'none' CHECK (suggest IN ('none', 'usual', 'day_before', 'workout')),
   just_me boolean NOT NULL DEFAULT false,
   -- Since when a day offers it: a day looked over before that says nothing about it.
   offered_at timestamptz NOT NULL DEFAULT now(),
@@ -58,7 +59,7 @@ CREATE TABLE journal_items (
   CHECK (CASE WHEN kind = 'number' THEN steps IS NOT NULL AND cardinality(steps) = 5 AND array_position(steps, NULL) IS NULL
     AND steps[1] < steps[2] AND steps[2] < steps[3] AND steps[3] < steps[4] AND steps[4] < steps[5]
     ELSE steps IS NULL AND NOT open_ended END),
-  CHECK (kind <> 'tag' OR (suggest = 'none' AND hint = '')),
+  CHECK (CASE WHEN kind = 'tag' THEN suggest IN ('none', 'workout') AND hint = '' ELSE suggest <> 'workout' END),
   FOREIGN KEY (household_id, member_id, topic_id) REFERENCES journal_topics (household_id, member_id, id) ON DELETE CASCADE
 );
 CREATE INDEX journal_items_topic ON journal_items (topic_id);

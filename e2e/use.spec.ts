@@ -1013,7 +1013,7 @@ test('what is done comes with the last one finished first', async ({ page }) => 
 test('the journal: fill in a day, call it right, and add a tag', async ({ page }) => {
   await page.goto('/wellness/journal');
   const { today } = await page.evaluate(async () => (await fetch('/api/session')).json()),
-    day = addDays(today, -80);
+    day = addDays(today, -90);
   await page.goto(`/wellness/journal?on=${day}`);
   const coffees = page.getByRole('group', { name: 'Coffees' }),
     zone = page.getByRole('group', { name: 'Time zone' }),
@@ -1021,10 +1021,17 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   // Two taps in a row, with no wait for the first to be saved.
   await nap.click();
   await coffees.getByRole('button', { name: '4+' }).click();
-  // Hours either way slide along when the one at an end is chosen.
-  await zone.getByRole('button', { name: '+2' }).click();
-  await zone.getByRole('button', { name: '+4' }).click();
-  await expect(zone.getByRole('button', { name: '+4' })).toHaveAttribute('aria-pressed', 'true');
+  // The time zones nearby are one press. Any other is typed, and one there is none of is refused.
+  await zone.getByRole('button', { name: '−3' }).click();
+  await expect(zone.getByRole('button', { name: '−3' })).toHaveAttribute('aria-pressed', 'true');
+  await zone.getByRole('button', { name: 'Other hours' }).click();
+  await page.getByRole('dialog').getByLabel('Hours').fill('20');
+  await page.getByRole('dialog').getByRole('button', { name: 'Set' }).click();
+  await expect(page.getByText('Give hours up to 14')).toBeVisible();
+  await page.getByRole('dialog').getByLabel('Hours').fill('10:30');
+  await page.getByRole('dialog').getByRole('button', { name: 'Set' }).click();
+  await expect(zone.getByRole('button', { name: '+10:30' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(zone.getByRole('button', { name: '−3' })).toHaveAttribute('aria-pressed', 'false');
   await page.getByLabel('Write a note').fill('A quiet Sunday');
   await page.getByRole('button', { name: 'Save note' }).click();
   await expect(page.getByText('A quiet Sunday')).toBeVisible();
@@ -1033,7 +1040,7 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await page.reload();
   await expect(nap).toHaveAttribute('aria-pressed', 'true');
   await expect(coffees.getByRole('button', { name: '4+' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(zone.getByRole('button', { name: '+4' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(zone.getByRole('button', { name: '+10:30' })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Add to Sleep' }).click();
   await page.getByRole('dialog').getByLabel('Name').fill('New pillow');
   await page.getByRole('dialog').getByRole('button', { name: 'Add', exact: true }).click();
@@ -1041,10 +1048,9 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(page.getByRole('button', { name: 'New pillow' })).toHaveAttribute('aria-pressed', 'false');
   // The day after is offered what this one had, and takes it only once it is called right.
   await page.goto(`/wellness/journal?on=${addDays(day, 1)}`);
-  const offered = zone.getByRole('button', { name: '+4, suggested' });
-  await expect(offered).toHaveAttribute('aria-pressed', 'false');
+  await expect(zone.getByRole('button', { name: '+10:30, suggested' })).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'Looks right' }).click();
-  await expect(zone.getByRole('button', { name: '+4', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(zone.getByRole('button', { name: '+10:30' })).toHaveAttribute('aria-pressed', 'true');
   // One tapped and taken off again was turned down: it is neither offered nor saved.
   await page.goto(`/wellness/journal?on=${addDays(day, 2)}`);
   await coffees.getByRole('button', { name: '4+, suggested' }).click();
@@ -1067,4 +1073,22 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await page.getByRole('button', { name: 'Looks right' }).click();
   await expect(page.locator('.jr-bar').getByText('Looked over')).toBeVisible();
   await expect(coffees.locator('[aria-pressed=true]')).toHaveCount(0);
+  // All of them can be filled in at once, but for what already has an answer. The day still waits to be called right.
+  await page.goto(`/wellness/journal?on=${addDays(day, 3)}`);
+  await coffees.getByRole('button', { name: '1', exact: true }).click();
+  await page.getByRole('button', { name: 'Fill in my usual' }).click();
+  await expect(zone.getByRole('button', { name: '+10:30, other hours' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(coffees.getByRole('button', { name: '1', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.jr-num .offered')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Fill in my usual' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Looks right' })).toBeVisible();
+  // A workout the tracker recorded is offered, and says what it was.
+  await page.goto('/wellness/journal');
+  const workout = page.getByRole('button', { name: 'Worked out Running 42 min' });
+  await expect(workout).toHaveClass(/offered/);
+  await workout.click();
+  await expect(workout).toHaveAttribute('aria-pressed', 'true');
+  await workout.click();
+  await expect(workout).toHaveAttribute('aria-pressed', 'false');
+  await expect(workout).not.toHaveClass(/offered/);
 });

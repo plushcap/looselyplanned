@@ -155,6 +155,9 @@ async function seedJournal(page: Page, me: string, on: (days: number) => string)
     UPDATE health_readings r SET value = r.value - 18 FROM health_biomarkers b, journal_entries e
     WHERE b.id = r.biomarker_id AND b.key = 'recovery-score' AND e.item_id = '${ids.get('Late coffee')}'
       AND r.measured_on = e.entry_date + 1;`);
+  inDatabase(`INSERT INTO health_workouts (household_id, member_id, source, external_id, sport, measured_on, started_at, ended_at, visibility)
+    SELECT m.household_id, m.id, 'whoop', 'e2e:run', 'running', '${on(0)}', '${on(0)}T07:00Z', '${on(0)}T07:42Z', 'only_me'
+    FROM members m WHERE m.id = '${me}';`);
   await act(page, 'journal.save_note', { body: 'Long afternoon in the garage, finished the shelves.' });
   return ids.get('Late coffee')!;
 }

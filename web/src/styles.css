@@ -3173,6 +3173,10 @@ td .link {
   border: 1px solid var(--hairline);
   border-radius: 8px;
 }
+/* Seven hours either way, and a wider one for any other. */
+.jr-num.offset > div {
+  grid-template-columns: repeat(7, 1fr) 1.6fr;
+}
 .jr-num button {
   min-height: calc(var(--small-tap) + 2px);
   color: var(--ink);
@@ -3212,6 +3216,14 @@ td .link {
   color: var(--muted);
   font-size: var(--small);
   text-align: left;
+}
+.jr-tags button.offered {
+  border: 1px dashed var(--pick);
+  color: var(--ink);
+}
+.jr-tags button .fine {
+  font-size: var(--fine);
+  font-weight: 400;
 }
 .jr-tags button[aria-pressed='true'] {
   border-color: var(--pick);

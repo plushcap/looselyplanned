@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareDays, moreFrom, stepOf, usual } from './journal.ts';
+import { compareDays, hoursOf, isOffset, moreFrom, offsetText, stepOf, usual } from './journal.ts';
 
 describe('compareDays', () => {
   it('says nothing with too few days on either side', () => {
@@ -40,6 +40,18 @@ describe('stepOf', () => {
     expect(stepOf(7, [0, 1, 2, 3, 4], true)).toBe(4);
     expect(stepOf(7, [0, 1, 2, 3, 4], false)).toBeNull();
     expect(stepOf(5, [0, 4, 6, 8, 10], true)).toBeNull();
+  });
+});
+
+describe('an offset', () => {
+  it('is read as people type it, and shown as a clock would say it', () => {
+    expect(['6', ' 10.5 ', '10,5', '10:30', '5:45', '0'].map(hoursOf)).toEqual([6, 10.5, 10.5, 10.5, 5.75, 0]);
+    expect(['', '-3', 'six', '5:75', '1.234'].map(hoursOf)).toEqual([null, null, null, null, null]);
+    expect([0, 6, -3, 10.5, -0.75].map(offsetText)).toEqual(['0', '+6', '−3', '+10:30', '−0:45']);
+  });
+  it('goes by the quarter hour, no further than clocks do', () => {
+    expect([-14, -3, 5.75, 14].every(isOffset)).toBe(true);
+    expect([15, -14.25, 5.1].some(isOffset)).toBe(false);
   });
 });
 

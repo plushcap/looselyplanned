@@ -1,5 +1,15 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { JOURNAL_MEASURES, JOURNAL_SUGGEST, OFFSET, addDays, daysBetween, type JournalMeasure } from '@lp/shared';
+import {
+  JOURNAL_MEASURES,
+  JOURNAL_SUGGEST,
+  OFFSET,
+  addDays,
+  daysBetween,
+  hoursOf,
+  isOffset,
+  offsetText,
+  type JournalMeasure,
+} from '@lp/shared';
 import { ResponsiveLine } from '@nivo/line';
 import {
   Activity,
@@ -71,7 +81,10 @@ const signed = (v: number) => (v > 0 ? `+${v}` : v < 0 ? `−${-v}` : '0');
 const stepText = (x: { steps: number[] | null; openEnded: boolean }, v: number) =>
   x.openEnded && v === x.steps?.at(-1) ? `${v}+` : String(v);
 const valueText = (x: Pick<DayItem, 'kind' | 'steps' | 'openEnded'>, v: number) =>
-  x.kind === 'offset' ? signed(v) : stepText(x, v);
+  x.kind === 'offset' ? offsetText(v) : stepText(x, v);
+
+const workoutText = (w: DayItem['recorded'][number]) =>
+  `${w.sport.charAt(0).toUpperCase()}${w.sport.slice(1)} ${valueOf(w.minutes, 'min')}`;
 
 export function Journal({ memberId, id, link }: { memberId: string; id: string | undefined; link: LinkTo }) {
   const navigate = useNavigate(),
@@ -186,7 +199,16 @@ function DayPage({ memberId }: { memberId: string }) {
       }),
     log = (i: LogInput) => logDay(['journal.get_day', input], on, i),
     items = day.topics.flatMap((t) => t.items),
-    offered = day.reviewed ? [] : items.filter((x) => !x.on && x.suggested !== null && !declined.has(on + x.id)),
+    offered = day.reviewed
+      ? []
+      : items.filter((x) => !x.on && (x.offered || x.suggested !== null) && !declined.has(on + x.id)),
+    // All that is offered, as the server takes it: the tags apart from the numbers.
+    usual = {
+      add: offered.filter((x) => x.kind === 'tag').map((x) => x.id),
+      values: offered.flatMap((x) => (x.suggested === null ? [] : [{ itemId: x.id, value: x.suggested }])),
+    },
+    // A workout that came in after the day was looked over. Only the person adds it.
+    late = day.reviewed && items.some((x) => x.offered && !x.on && !declined.has(on + x.id)),
     night = day.lastNight,
     // Another day is on its way: what is on screen isn't its.
     stale = day.date !== on;
@@ -196,10 +218,7 @@ function DayPage({ memberId }: { memberId: string }) {
     const waiting = left > 0;
     await saving;
     if (waiting && failed) return setBusy(false);
-    await run('journal.confirm_day', {
-      date: on,
-      values: offered.map((x) => ({ itemId: x.id, value: x.suggested })),
-    });
+    await run('journal.confirm_day', { date: on, ...usual });
     setBusy(false);
   };
   return (
@@ -244,17 +263,27 @@ function DayPage({ memberId }: { memberId: string }) {
             <Badge tint="green">Looked over</Badge>
           ) : (
             mine && (
-              <button type="button" className="btn primary" disabled={busy || stale} onClick={() => void confirm()}>
-                <Check aria-hidden /> Looks right
-              </button>
+              <>
+                {offered.length > 0 && (
+                  <button type="button" className="btn" disabled={busy || stale} onClick={() => log(usual)}>
+                    Fill in my usual
+                  </button>
+                )}
+                <button type="button" className="btn primary" disabled={busy || stale} onClick={() => void confirm()}>
+                  <Check aria-hidden /> Looks right
+                </button>
+              </>
             )
           )}
         </div>
       </div>
+      {mine && late && (
+        <p className="meta">Your tracker added a workout after you looked this day over. Tap it if it’s right.</p>
+      )}
       {mine && !day.reviewed && (
         <p className="meta">
           {offered.length > 0
-            ? 'A dashed value is what you usually have. It counts once you press Looks right, or tap another.'
+            ? 'What is dashed is what you usually have, or what your tracker recorded. Fill them all in at once and change what was different. The day counts once you press Looks right.'
             : 'Press Looks right once the day is complete. Only days you looked over count in Trends.'}
         </p>
       )}
@@ -283,10 +312,15 @@ function DayPage({ memberId }: { memberId: string }) {
                     key={x.id}
                     type="button"
                     aria-pressed={x.on}
+                    className={x.offered && !x.on && !declined.has(on + x.id) ? 'offered' : ''}
                     disabled={!mine || stale}
-                    onClick={() => log(x.on ? { remove: [x.id] } : { add: [x.id] })}
+                    onClick={() => {
+                      if (x.on) setDeclined((d) => new Set(d).add(on + x.id));
+                      log(x.on ? { remove: [x.id] } : { add: [x.id] });
+                    }}
                   >
                     {x.name}
+                    {x.recorded.length > 0 && <span className="fine">{x.recorded.map(workoutText).join(', ')}</span>}
                     {x.justMe && <JustMe />}
                   </button>
                 ))}
@@ -342,6 +376,8 @@ const TopicCard = ({
     </section>
   );
 };
+/** The hours either way with a button of their own: as far as the time zones of one country mostly go. */
+const NEAR: readonly number[] = [-3, -2, -1, 0, 1, 2, 3];
 /** One number, always the same: its name, what it means, and a button for each answer. Pressing the answer clears it. */
 function Pick({
   item,
@@ -356,17 +392,14 @@ function Pick({
 }) {
   const at = item.on ? item.value : null,
     hint = !item.on && offered ? item.suggested : null,
-    [start, setStart] = useState((at ?? hint ?? 0) - 2);
-  // Hours either way go further than five buttons: choosing the one at an end moves them along.
-  const now = at ?? hint ?? 0,
-    from = now <= start || now >= start + 4 ? now - 2 : start;
-  if (item.kind === 'offset' && from !== start) setStart(from);
-  const options =
-    item.kind === 'offset'
-      ? Array.from({ length: 5 }, (_, n) => Math.max(OFFSET.min, Math.min(OFFSET.max - 4, from)) + n)
-      : item.steps!;
+    offset = item.kind === 'offset',
+    options: readonly number[] = offset ? NEAR : item.steps!,
+    // Hours further than the buttons go show on the last one, which asks for them.
+    shown = at ?? hint,
+    far = offset && shown !== null && !NEAR.includes(shown) ? shown : null,
+    [asking, setAsking] = useState(false);
   return (
-    <div className="jr-num" role="group" aria-label={item.name}>
+    <div className={`jr-num ${offset ? 'offset' : ''}`} role="group" aria-label={item.name}>
       <p>
         <span className="strong">
           {item.name} {item.justMe && <JustMe />}
@@ -387,7 +420,61 @@ function Pick({
             {valueText(item, v)}
           </button>
         ))}
+        {offset && (
+          <button
+            type="button"
+            aria-pressed={far !== null && at !== null}
+            className={far !== null && at === null ? 'offered' : ''}
+            aria-label={
+              far === null ? 'Other hours' : `${offsetText(far)}, ${at === null ? 'suggested' : 'other hours'}`
+            }
+            disabled={disabled}
+            onClick={() => setAsking(true)}
+          >
+            {far === null ? 'Other' : offsetText(far)}
+          </button>
+        )}
       </div>
+      {asking && (
+        <FormDialog
+          narrow
+          title={item.name}
+          onClose={() => setAsking(false)}
+          submit="Set"
+          initial={{
+            hours: far === null ? '' : offsetText(Math.abs(far)).slice(1),
+            way: far !== null && far < 0 ? 'behind' : 'ahead',
+          }}
+          fields={[
+            {
+              name: 'hours',
+              label: 'Hours',
+              half: true,
+              max: 5,
+              placeholder: 'Such as 6 or 5:30',
+              help: 'Leave it empty to take it off the day.',
+            },
+            {
+              name: 'way',
+              label: 'Which way',
+              type: 'select',
+              half: true,
+              options: [
+                ['ahead', 'Ahead, later (+)'],
+                ['behind', 'Behind, earlier (−)'],
+              ],
+            },
+          ]}
+          onSubmit={async (v) => {
+            const text = String(v['hours'] ?? '').trim();
+            if (!text) return onPick(null);
+            const hours = hoursOf(text);
+            if (hours === null || !isOffset(hours))
+              throw new Error(`Give hours up to ${OFFSET.max}, by the quarter hour, such as 6 or 5:30.`);
+            onPick(v['way'] === 'behind' && hours ? -hours : hours);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -597,9 +684,15 @@ function ItemForm({
       name: 'suggest',
       label: 'Suggest on a new day',
       type: 'select',
-      options: opts(JOURNAL_SUGGEST),
+      options: opts(JOURNAL_SUGGEST).filter(([k]) => k !== 'workout'),
       help: 'It counts only once you say the day looks right.',
       when: isNumber,
+    },
+    {
+      name: 'fromWorkouts',
+      label: 'Suggest it when my tracker records a workout',
+      type: 'check',
+      when: (v) => !isNumber(v),
     },
     {
       name: 'justMe',
@@ -627,14 +720,15 @@ function ItemForm({
       submit={item ? 'Save' : 'Add'}
       initial={
         item
-          ? { ...item, steps: item.steps?.join(', ') }
+          ? { ...item, steps: item.steps?.join(', '), fromWorkouts: item.suggest === 'workout' }
           : { topicId, kind: 'tag', steps: '1, 2, 3, 4, 5', suggest: 'none' }
       }
       fields={kind ? fields.map((f) => (f.when ? { ...f, when: (v) => f.when!({ ...v, kind }) } : f)) : fields}
-      onSubmit={({ steps, ...v }) =>
+      onSubmit={({ steps, fromWorkouts, ...v }) =>
         act('journal.save_item', {
           ...(v as ActionInput<'journal.save_item'>),
           ...(item ? { id: item.id } : {}),
+          ...(fromWorkouts === undefined ? {} : { suggest: fromWorkouts ? 'workout' : 'none' }),
           ...(steps === undefined ? {} : { steps: parseSteps(steps) }),
         })
       }
@@ -872,7 +966,7 @@ const isGood = (m: JournalMeasure, v: number) => v > 0 === JOURNAL_MEASURES[m].u
 /** What is compared: a tag, or a number from where it divides the days. */
 const compareName = (x: { name: string; kind: string; hint: string; orMore: number | null }) =>
   x.kind === 'offset'
-    ? `${x.name}, 1 or more ${x.hint || 'hours either way'}`
+    ? `${x.name}, any ${x.hint || 'hours either way'}`
     : x.orMore === null
       ? x.name
       : `${x.name}, ${x.orMore} or more`;

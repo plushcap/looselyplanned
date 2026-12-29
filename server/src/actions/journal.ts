@@ -3,6 +3,7 @@ import {
   JOURNAL_MEASURES,
   JOURNAL_SUGGEST,
   OFFSET,
+  isOffset,
   addDays,
   compareDays,
   daysBetween,
@@ -91,7 +92,7 @@ async function pastDay(on: string | undefined): Promise<string> {
 const topicsOf = (memberId: string) =>
   db().selectFrom('journalTopics').select(['id', 'name']).where('memberId', '=', memberId).orderBy('id').execute();
 
-/** The value an item takes: nothing for a tag, one of the steps, or whole hours. */
+/** The value an item takes: nothing for a tag, one of the steps, or hours either way. */
 function fit(item: Item, value: number | null): number | null {
   if (item.kind === 'tag') {
     if (value !== null) throw invalid(`${item.name} is a tag: it is on a day or not.`);
@@ -99,8 +100,8 @@ function fit(item: Item, value: number | null): number | null {
   }
   if (value === null) throw invalid(`Give a value for ${item.name}.`);
   if (item.kind === 'offset') {
-    if (!Number.isInteger(value) || value < OFFSET.min || value > OFFSET.max)
-      throw invalid(`${item.name} is whole hours, from ${OFFSET.min} to ${OFFSET.max}.`);
+    if (!isOffset(value))
+      throw invalid(`${item.name} is hours from ${OFFSET.min} to ${OFFSET.max}, by the quarter hour, such as 5.5.`);
     return value;
   }
   const step = stepOf(value, item.steps!, item.openEnded);
@@ -206,9 +207,20 @@ async function measures(memberId: string, only: readonly JournalMeasure[], betwe
   );
 }
 
+/** What a tracker recorded, as far as the reader may see it, with when it came in. */
+const workoutsOf = (memberId: string, between: { from: string; to: string }) =>
+  db()
+    .selectFrom('healthWorkouts')
+    .select(['measuredOn as on', 'sport', 'startedAt', 'endedAt', 'createdAt as at'])
+    .where('memberId', '=', memberId)
+    .where('measuredOn', '>=', between.from)
+    .where('measuredOn', '<=', between.to)
+    .orderBy('startedAt')
+    .execute();
+
 /** What a day not looked over yet is offered, for the numbers that are offered anything and aren't on it. */
 async function suggestions(on: string, items: Item[], there: ReadonlySet<string>) {
-  const ask = items.filter((x) => x.suggest !== 'none' && !x.putAwayAt && !there.has(x.id));
+  const ask = items.filter((x) => x.kind !== 'tag' && x.suggest !== 'none' && !x.putAwayAt && !there.has(x.id));
   const before = ask.length
     ? await db()
         .selectFrom('journalEntries')
@@ -245,12 +257,20 @@ function sides(
   item: Item,
   reviews: readonly { on: string; at: Date }[],
   entries: ReadonlyMap<string, number | null>,
+  /** Days a workout came in for after they were looked over: without the tag, they don't say there was none. */
+  unsettled: ReadonlySet<string>,
 ): { days: { on: string; had: boolean }[]; from: number | null } {
   if (item.kind === 'tag')
     // A day says no only to a tag that was there to be chosen when it was looked over.
     return {
       days: reviews
-        .filter((r) => entries.has(r.on) || (r.at >= item.offeredAt && (!item.putAwayAt || r.at < item.putAwayAt)))
+        .filter(
+          (r) =>
+            entries.has(r.on) ||
+            (r.at >= item.offeredAt &&
+              (!item.putAwayAt || r.at < item.putAwayAt) &&
+              !(item.suggest === 'workout' && unsettled.has(r.on))),
+        )
         .map(({ on }) => ({ on, had: entries.has(on) })),
       from: null,
     };
@@ -266,7 +286,7 @@ function sides(
 async function compared(memberId: string, days: number) {
   const now = await today(),
     start = addDays(now, -days);
-  const [items, reviews, entries] = await Promise.all([
+  const [items, reviews, entries, workouts] = await Promise.all([
     itemsOf(memberId),
     db()
       .selectFrom('journalReviews')
@@ -282,13 +302,16 @@ async function compared(memberId: string, days: number) {
       .where('entryDate', '>=', start)
       .orderBy('entryDate')
       .execute(),
+    workoutsOf(memberId, { from: start, to: now }),
   ]);
+  const looked = new Map(reviews.map((r) => [r.on, r.at]));
   const by = Map.groupBy(entries, (e) => e.itemId);
   return {
     now,
     start,
     reviews,
     items,
+    unsettled: new Set(workouts.filter((w) => w.at > (looked.get(w.on) ?? w.at)).map((w) => w.on)),
     entriesOf: (itemId: string) => new Map((by.get(itemId) ?? []).map((e) => [e.entryDate, num(e.value)])),
   };
 }
@@ -340,7 +363,7 @@ const itemFields = {
 export const journal = {
   'journal.get_day': action({
     summary:
-      'One day of a person’s journal: their topics with the tags and numbers in each, what the day has, notes, and what was measured the night before. A suggested value is only an offer until the person says the day is right: never report it as what happened',
+      'One day of a person’s journal: their topics with the tags and numbers in each, what the day has, notes, and what was measured the night before. A suggested value is only an offer until the person says the day is right: never report it as what happened. Recorded is what a tracker recorded that day',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -352,7 +375,7 @@ export const journal = {
         started = await journalOf(memberId);
       const base = { memberId, date: on, today: now, started: !!started, visibility: started?.visibility ?? null };
       const week = Array.from({ length: 7 }, (_, n) => addDays(on, Math.min(3, daysBetween(on, now)) - 6 + n));
-      const [topics, items, entries, notes, reviews, night, agent] = await Promise.all([
+      const [topics, items, entries, notes, reviews, night, workouts, agent] = await Promise.all([
         topicsOf(memberId),
         itemsOf(memberId),
         db()
@@ -371,12 +394,13 @@ export const journal = {
           .execute(),
         db()
           .selectFrom('journalReviews')
-          .select('entryDate')
+          .select(['entryDate', 'createdAt'])
           .where('memberId', '=', memberId)
           .where('entryDate', '>=', week[0]!)
           .where('entryDate', '<=', week[6]!)
           .execute(),
         measures(memberId, ['recovery-score', 'sleep-duration'], { from: on, to: on }),
+        workoutsOf(memberId, { from: on, to: on }),
         db()
           .selectFrom('agents')
           .select('name')
@@ -389,6 +413,9 @@ export const journal = {
         logged = new Set(entries.map((e) => e.entryDate)),
         names = new Map(items.map((x) => [x.id, x]));
       const offered = reviewed.has(on) ? new Map() : await suggestions(on, items, new Set(has.keys()));
+      const lookedAt = reviews.find((r) => r.entryDate === on)?.createdAt;
+      // Still offered on a day looked over before the workout came in, which nothing changes but the person.
+      const news = workouts.some((w) => !lookedAt || w.at > lookedAt);
       return {
         ...base,
         assistant: agent?.name ?? null,
@@ -402,6 +429,15 @@ export const journal = {
               putAway: !!putAwayAt,
               on: has.has(x.id),
               value: has.get(x.id) ?? null,
+              /** A tag that is offered. For a number, what is suggested says so. */
+              offered: x.suggest === 'workout' && news && !putAwayAt && !has.has(x.id),
+              recorded:
+                x.suggest === 'workout'
+                  ? workouts.map((w) => ({
+                      sport: w.sport,
+                      minutes: Math.round((w.endedAt.getTime() - w.startedAt.getTime()) / 60_000),
+                    }))
+                  : [],
               suggested: (offered.get(x.id) as number | null | undefined) ?? null,
             })),
         })),
@@ -492,6 +528,7 @@ export const journal = {
               openEnded: n.openEnded ?? false,
               suggest: n.suggest ?? 'none',
             })),
+            ...(t.workout ? [{ ...base, kind: 'tag', name: t.workout, suggest: 'workout' }] : []),
             ...t.tags.map((x) => ({ ...base, kind: 'tag', name: x })),
             ...(t.justMe ?? []).map((x) => ({ ...base, kind: 'tag', name: x, justMe: true })),
           ])
@@ -556,7 +593,7 @@ export const journal = {
     area: 'health',
     effect: 'write',
     mcp: 'app_only',
-    input: z.strictObject({ date, values: values.default([]) }),
+    input: z.strictObject({ date, values: values.default([]), add: z.array(id).max(100).default([]) }),
     run: async (ctx, i) => {
       await mine(ctx);
       const on = await pastDay(i.date);
@@ -571,7 +608,10 @@ export const journal = {
             .execute()
         ).map((e) => e.itemId),
       );
-      await changeDay(ctx, on, { values: i.values.filter((v) => !there.has(v.itemId)) });
+      await changeDay(ctx, on, {
+        values: i.values.filter((v) => !there.has(v.itemId)),
+        add: i.add.filter((x) => !there.has(x)),
+      });
       await review(ctx.memberId, on);
     },
   }),
@@ -740,7 +780,7 @@ export const journal = {
       kind: z
         .enum(keys(JOURNAL_KINDS))
         .optional()
-        .describe('Only for a new one: offset is whole hours, before or after'),
+        .describe('Only for a new one: offset is hours before or after, such as -3 or 5.5'),
       ...itemFields,
       justMe: z.boolean().optional().describe('Only a person can lock or unlock it, in the app'),
       putAway: z.boolean().optional(),
@@ -754,8 +794,12 @@ export const journal = {
       if (!type || (!old && (!v.name || !v.topicId))) throw invalid('Give a topic, a kind and a name.');
       if (old && kind && kind !== old.kind)
         throw invalid('A tag can’t become a number, nor a number a tag. Add a new one.');
-      if (type === 'tag' && (v.hint || v.steps || v.openEnded || (v.suggest && v.suggest !== 'none')))
-        throw invalid('Only a number has steps, a hint or a suggestion.');
+      if (
+        type === 'tag' &&
+        (v.hint || v.steps || v.openEnded || (v.suggest && !['none', 'workout'].includes(v.suggest)))
+      )
+        throw invalid('A tag has no steps or hint, and only a workout can suggest it.');
+      if (type !== 'tag' && v.suggest === 'workout') throw invalid('A workout can suggest a tag, not a number.');
       if (type === 'offset' && (v.steps || v.openEnded)) throw invalid('Hours either way have no steps.');
       if (type === 'number' && !old && !v.steps) throw invalid('Give the five steps.');
       if (old && v.steps && JSON.stringify(v.steps) !== JSON.stringify(old.steps)) {
@@ -872,7 +916,7 @@ export const journal = {
         comparedDays: c.reviews.filter((r) => measured?.has(addDays(r.on, 1))).length,
         items: c.items
           .map((x) => {
-            const s = sides(x, c.reviews, c.entriesOf(x.id));
+            const s = sides(x, c.reviews, c.entriesOf(x.id), c.unsettled);
             return {
               id: x.id,
               name: x.name,
@@ -905,7 +949,7 @@ export const journal = {
         measured = await measures(row.memberId, MEASURES, { from: c.start, to: c.now }),
         item = c.items.find((x) => x.id === i.id)!,
         entries = c.entriesOf(item.id),
-        s = sides(item, c.reviews, entries),
+        s = sides(item, c.reviews, entries, c.unsettled),
         had = new Set(s.days.filter((d) => d.had).map((d) => d.on)),
         recovery = measured.get('recovery-score');
       return {

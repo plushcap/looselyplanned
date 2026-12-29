@@ -7,9 +7,24 @@ export const JOURNAL_SUGGEST = {
   none: 'Nothing',
   usual: 'What I usually have',
   day_before: 'What the day before had',
+  /** For a tag. The others are for numbers. */
+  workout: 'A workout a tracker recorded',
 } as const;
-/** How far an offset goes: the furthest two time zones are apart. */
+/** How far an offset goes. No clock is further off than half a day, but for a few islands. */
 export const OFFSET = { min: -14, max: 14 } as const;
+/** Whether an offset is one a time zone can have. Some are on the half or the quarter hour, as in India and Nepal. */
+export const isOffset = (v: number): boolean => v >= OFFSET.min && v <= OFFSET.max && Number.isInteger(v * 4);
+/** Hours as people type them, "6", "10.5" or "10:30", or null when it isn't that. */
+export function hoursOf(text: string): number | null {
+  const m = /^(\d{1,2})(?:[.,](\d{1,2})|:([0-5]\d))?$/.exec(text.trim());
+  return m && Number(m[1]) + (m[2] ? Number(`0.${m[2]}`) : 0) + Number(m[3] ?? 0) / 60;
+}
+/** An offset as a clock would say it: 0, +6, −3, +10:30. */
+export function offsetText(v: number): string {
+  const size = Math.abs(v),
+    minutes = Math.round((size % 1) * 60);
+  return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.trunc(size)}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''}`;
+}
 /** What a journal is compared with: the night after a day and the morning after that, both kept on the morning's date. */
 export const JOURNAL_MEASURES = {
   'recovery-score': { name: 'Recovery', when: 'the next morning', up: true },

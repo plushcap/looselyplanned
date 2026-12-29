@@ -4,7 +4,7 @@ type Suggest = keyof typeof JOURNAL_SUGGEST;
 interface StarterNumber {
   name: string;
   hint: string;
-  /** Five steps, or 'offset' for whole hours either way. */
+  /** Five steps, or 'offset' for hours either way. */
   steps: readonly number[] | 'offset';
   openEnded?: boolean;
   suggest?: Suggest;
@@ -16,6 +16,8 @@ export const STARTER_TOPICS: readonly {
   name: string;
   numbers: readonly StarterNumber[];
   tags: readonly string[];
+  /** The tag a tracker's workouts suggest. */
+  workout?: string;
   /** Tags that start as the person's alone. */
   justMe?: readonly string[];
 }[] = [
@@ -56,6 +58,7 @@ export const STARTER_TOPICS: readonly {
   {
     name: 'Good habits',
     numbers: [],
+    workout: 'Worked out',
     tags: ['Stretched', 'Read in bed', 'Morning walk', 'Creatine', 'Cold shower'],
   },
 ];

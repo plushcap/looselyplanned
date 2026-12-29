@@ -11,6 +11,23 @@ import { registry } from './registry.ts';
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 let owner: Ctx, adult: Ctx, teen: Ctx, juno: Ctx, now: string;
 type Item = { id: string; name: string; on: boolean; value: number | null; suggested: number | null; justMe: boolean };
+/** A run of 42 minutes, as a tracker brings it in. */
+const recordRun = (who: Ctx, on: string) =>
+  withScope({ kind: 'system', householdId: who.householdId }, () =>
+    db()
+      .insertInto('healthWorkouts')
+      .values({
+        memberId: who.memberId,
+        source: 'whoop',
+        externalId: `w:${on}`,
+        sport: 'running',
+        measuredOn: on,
+        startedAt: new Date(`${on}T07:00:00Z`),
+        endedAt: new Date(`${on}T07:42:00Z`),
+        visibility: 'only_me',
+      })
+      .execute(),
+  );
 const items = async (ctx: Ctx, input: object = {}): Promise<Item[]> =>
   (await run(ctx, 'journal.get_day', input)).topics.flatMap((t: { items: Item[] }) => t.items);
 const idOf = async (ctx: Ctx, name: string): Promise<string> => {
@@ -161,12 +178,17 @@ describe('a day', () => {
     for (const bad of [
       { values: [{ itemId: coffee, value: 1.5 }] },
       { values: [{ itemId: zone, value: 20 }] },
+      { values: [{ itemId: zone, value: 5.1 }] },
       { values: [{ itemId: late, value: 1 }] },
       { add: [coffee] },
       { add: [late], remove: [late] },
       { date: addDays(now, 1), add: [late] },
     ])
       await expect(run(owner, 'journal.log', bad), JSON.stringify(bad)).rejects.toMatchObject({ status: 400 });
+    // Some time zones are on the half hour.
+    await run(owner, 'journal.log', { date: on, values: [{ itemId: zone, value: 10.5 }] });
+    expect((await items(owner, { date: on })).find((x) => x.id === zone)!.value).toBe(10.5);
+    await run(owner, 'journal.log', { date: on, values: [{ itemId: zone, value: -3 }] });
     await run(owner, 'journal.log', { date: on, remove: [late], values: [{ itemId: coffee, value: null }] });
     expect((await items(owner, { date: on })).filter((x) => x.on).map((x) => x.name)).toEqual(['Time zone']);
   });
@@ -203,6 +225,43 @@ describe('a day', () => {
     await run(owner, 'journal.log', { date: on, values: [{ itemId: coffee, value: 3 }] });
     expect((await run(owner, 'journal.get_day', { date: on })).reviewed).toBe(true);
   });
+  it('offers a tag for a workout a tracker recorded, and leaves a day already looked over to the person', async () => {
+    const who = await addMember(owner, 'Rio', 'adult');
+    await run(who, 'journal.start');
+    const tag = await idOf(who, 'Worked out'),
+      [on, late, after] = [addDays(now, -2), addDays(now, -4), addDays(now, -5)];
+    const record = (d: string) => recordRun(who, d);
+    const seen = async (d: string) => (await items(who, { date: d })).find((x) => x.id === tag)!;
+    expect(await seen(on)).toMatchObject({ on: false, offered: false, recorded: [] });
+    await record(on);
+    expect(await seen(on)).toMatchObject({
+      on: false,
+      offered: true,
+      recorded: [{ sport: 'running', minutes: 42 }],
+    });
+    await run(who, 'journal.confirm_day', { date: on, add: [tag] });
+    expect(await seen(on)).toMatchObject({ on: true, offered: false });
+    // Called right without it, a day has none, and isn't asked again.
+    await record(after);
+    await run(who, 'journal.confirm_day', { date: after });
+    expect(await seen(after)).toMatchObject({ on: false, offered: false });
+    // One that comes in later changes nothing by itself. The others of the household aren’t told what it was.
+    await run(who, 'journal.confirm_day', { date: late });
+    await record(late);
+    expect(await seen(late)).toMatchObject({ on: false, offered: true });
+    expect((await run(who, 'journal.get_day', { date: late })).reviewed).toBe(true);
+    await run(who, 'journal.set_visibility', { visibility: 'person_and_adults' });
+    const theirs = await items(owner, { memberId: who.memberId, date: on });
+    expect(theirs.find((x) => x.id === tag)).toMatchObject({ on: true, recorded: [] });
+    // A number can't be suggested by one, nor a tag by what is usual.
+    const coffee = await idOf(who, 'Coffees');
+    for (const bad of [
+      { id: coffee, suggest: 'workout' },
+      { id: tag, suggest: 'usual' },
+    ])
+      await expect(run(who, 'journal.save_item', bad)).rejects.toMatchObject({ status: 400 });
+  });
+
   it('shows what the assistant changed, asks to be looked over again, and takes it back', async () => {
     const on = addDays(now, -2),
       coffee = await idOf(owner, 'Coffees'),
@@ -405,6 +464,11 @@ describe('trends', () => {
     const late = (await run(who, 'journal.save_item', { topicId, kind: 'tag', name: 'New one' })).id;
     await run(who, 'journal.log', { date: addDays(now, -30), add: [late] });
     expect([await of(nap), await of(late)]).toEqual([3, 0]);
+    // A workout that came in after a day was looked over: until the person says, that day isn’t one without.
+    const workout = await idOf(who, 'Worked out');
+    expect(await of(workout)).toBe(3);
+    await recordRun(who, dates[1]!);
+    expect(await of(workout)).toBe(2);
     // Put away and back by mistake changes nothing. Days looked over without it do.
     await run(who, 'journal.save_item', { id: nap, putAway: true });
     await run(who, 'journal.save_item', { id: nap, putAway: false });
