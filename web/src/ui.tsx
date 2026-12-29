@@ -12,7 +12,7 @@ import {
   CircleAlert,
   Equal,
   FileText,
-  Folder,
+  Folder as FolderIcon,
   GripVertical,
   Layers,
   Map as MapIcon,
@@ -314,6 +314,90 @@ export function Segmented<T extends string>({
     </div>
   );
 }
+/** One tab of a `Folder`. With a place to go it is a link, else a button. */
+export interface FolderTab<T extends string> {
+  id: T;
+  name: ReactNode;
+  to?: string;
+}
+/** The sections of a page as the tabs of a file folder, with the open one's contents inside it. */
+export function Folder<T extends string>({
+  label,
+  value,
+  tabs,
+  onChange,
+  className = '',
+  children,
+}: {
+  label: string;
+  value: T;
+  tabs: readonly FolderTab<T>[];
+  onChange?: (id: T) => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  const strip = useRef<HTMLDivElement>(null),
+    base = useId(),
+    links = tabs.some((t) => t.to !== undefined);
+  // The open tab is never left out of sight past the edge of a narrow screen.
+  useEffect(() => {
+    const row = strip.current,
+      on = row?.querySelector<HTMLElement>('[aria-current="page"], [aria-selected="true"]');
+    if (row && on) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
+  }, [value, tabs.length]);
+  const row = links
+    ? tabs.map((t) => (
+        <Link key={t.id} to={t.to ?? ''} aria-current={t.id === value ? 'page' : undefined}>
+          {t.name}
+        </Link>
+      ))
+    : tabs.map((t) => (
+        <button
+          type="button"
+          role="tab"
+          key={t.id}
+          id={`${base}-${t.id}`}
+          aria-controls={`${base}-panel`}
+          aria-selected={t.id === value}
+          tabIndex={t.id === value ? 0 : -1}
+          onClick={() => onChange?.(t.id)}
+        >
+          {t.name}
+        </button>
+      ));
+  return (
+    <div className="folder">
+      {links ? (
+        <nav className="folder-tabs" aria-label={label}>
+          <div ref={strip}>{row}</div>
+        </nav>
+      ) : (
+        <div className="folder-tabs">
+          <div
+            ref={strip}
+            role="tablist"
+            aria-label={label}
+            onKeyDown={(e) => {
+              const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+              if (!by) return;
+              const next = (tabs.findIndex((t) => t.id === value) + by + tabs.length) % tabs.length;
+              onChange?.(tabs[next]!.id);
+              (e.currentTarget.children[next] as HTMLElement).focus();
+            }}
+          >
+            {row}
+          </div>
+        </div>
+      )}
+      <div
+        className={`folder-body ${className}`}
+        {...(links ? {} : { role: 'tabpanel', id: `${base}-panel`, 'aria-labelledby': `${base}-${value}` })}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
 export function SearchBox({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   return (
     <label className="search">
@@ -366,7 +450,7 @@ export const TYPE_ICON: Record<string, LucideIcon> = {
   person: User,
   purchase: Receipt,
   document: FileText,
-  folder: Folder,
+  folder: FolderIcon,
 };
 export const TYPE_NAME: Record<string, string> = {
   task: 'Task',

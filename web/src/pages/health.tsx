@@ -47,6 +47,7 @@ import {
   Badge,
   Confirm,
   Empty,
+  Folder,
   FormDialog,
   Loading,
   Modal,
@@ -83,6 +84,7 @@ const TABS = [
   ['eyes', 'Eyes'],
   ['notes', 'Notes'],
   ['documents', 'Documents'],
+  ['insurance', 'Insurance'],
   ['reports', 'Reports'],
 ] as const;
 export const f = (name: string, label: string, more: Partial<FieldSpec> = {}): FieldSpec => ({
@@ -161,26 +163,31 @@ export default function Health() {
           />
         )}
       </PageHead>
-      <nav className="row wrap no-print" aria-label="Health">
-        {TABS.map(([t, name]) => (
-          <Link key={t} className="filter" aria-current={tab === t ? 'page' : undefined} to={link(t)}>
-            {name}
-          </Link>
-        ))}
-      </nav>
-      {tab === '' && <Overview memberId={memberId} link={link} can={can} />}
-      {tab === 'daily' && <Daily memberId={memberId} />}
-      {tab === 'results' &&
-        (id ? <Marker memberId={memberId} id={id} can={can} /> : <Results memberId={memberId} can={can} link={link} />)}
-      {tab === 'draws' && id && <Draw id={id} can={can} />}
-      {tab === 'medications' && <Medications memberId={memberId} can={can} />}
-      {tab === 'vaccines' && <Vaccines memberId={memberId} can={can} link={link} />}
-      {tab === 'eyes' && <Eyes memberId={memberId} can={can} />}
-      {tab === 'notes' && <Notes memberId={memberId} can={can} />}
-      {tab === 'documents' && <Documents memberId={memberId} can={can} />}
-      {tab === 'visits' && (id ? <Visit id={id} can={can} /> : <Visits memberId={memberId} can={can} link={link} />)}
-      {tab === 'doctors' && <Doctors memberId={memberId} can={can} />}
-      {tab === 'reports' && <Reports memberId={memberId} report={id} link={link} />}
+      <Folder
+        label="Health"
+        className="stack lg"
+        value={tab === 'draws' ? 'results' : tab}
+        tabs={TABS.map(([t, name]) => ({ id: t as string, name, to: link(t) }))}
+      >
+        {tab === '' && <Overview memberId={memberId} link={link} can={can} />}
+        {tab === 'daily' && <Daily memberId={memberId} />}
+        {tab === 'results' &&
+          (id ? (
+            <Marker memberId={memberId} id={id} can={can} />
+          ) : (
+            <Results memberId={memberId} can={can} link={link} />
+          ))}
+        {tab === 'draws' && id && <Draw id={id} can={can} />}
+        {tab === 'medications' && <Medications memberId={memberId} can={can} />}
+        {tab === 'vaccines' && <Vaccines memberId={memberId} can={can} link={link} />}
+        {tab === 'eyes' && <Eyes memberId={memberId} can={can} />}
+        {tab === 'notes' && <Notes memberId={memberId} can={can} />}
+        {tab === 'documents' && <Documents memberId={memberId} can={can} />}
+        {tab === 'visits' && (id ? <Visit id={id} can={can} /> : <Visits memberId={memberId} can={can} link={link} />)}
+        {tab === 'doctors' && <Doctors memberId={memberId} can={can} />}
+        {tab === 'insurance' && <Insurance memberId={memberId} can={can} />}
+        {tab === 'reports' && <Reports memberId={memberId} report={id} link={link} />}
+      </Folder>
     </div>
   );
 }
@@ -1576,7 +1583,6 @@ function Documents({ memberId, can }: { memberId: string; can: boolean }) {
     [open, setOpen] = useState(false);
   return (
     <div className="stack lg">
-      <Insurance memberId={memberId} can={can} />
       <SectionHead
         title="Documents"
         sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder, and shows by Health’s rules"
