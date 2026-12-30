@@ -543,6 +543,25 @@ describe('ending it', () => {
     // The same time four times over: one source's workouts are never put together.
     expect(day.map((w: { setCount: number }) => w.setCount).sort()).toEqual([0, 0, 1, 200]);
   });
+  it('reads a history with odd ones in it to its end', async () => {
+    const all = fake.workouts,
+      twin = workout('5', '2026-12-11T12:00:00Z', {});
+    fake.workouts = [
+      ...Array.from({ length: 10 }, () => null as never),
+      { ...twin, id: 5 as never },
+      twin,
+      { ...twin, id: { a: 1 } as never },
+      { ...workout('open', '2026-12-12T12:00:00Z', {}), end_time: null as never },
+      ...all,
+    ];
+    await disconnect(adult);
+    await connect(adult, KEY);
+    await settled();
+    fake.workouts = all;
+    expect(await myStatus(adult)).toMatchObject({ backfilled: true, lastErrorCode: null });
+    const days = (await list(adult)).map((w: { on: string }) => w.on);
+    expect(days.filter((d: string) => d === '2026-12-11' || d === '2026-12-12')).toHaveLength(2);
+  });
   it('gives up on an answer that never ends', async () => {
     fake.instead.set('/workouts/events', { page_count: 1e9, events: [] });
     await sync(adult);

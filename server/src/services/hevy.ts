@@ -189,12 +189,12 @@ const toSet = (s: NonNullable<NonNullable<HevyWorkout['exercises']>[number]['set
   rpe: amount(s.rpe),
   count: amount(s.custom_metric),
 });
-/** A workout as it is kept, or null for one with no usable id or time. Hevy gives instants, so its day is the household's. */
+/** A workout as it is kept, or null for one with no usable id or start. Hevy gives instants, so its day is the household's. */
 export function toWorkout(w: HevyWorkout, timeZone: string) {
   const externalId = idOf(w.id),
-    startedAt = momentOf(w.start_time),
-    ended = momentOf(w.end_time);
-  if (!externalId || !startedAt || !ended) return null;
+    startedAt = momentOf(w.start_time);
+  if (!externalId || !startedAt) return null;
+  const ended = momentOf(w.end_time) ?? startedAt;
   const exercises = listOf(w.exercises)
     .slice(0, 200)
     .flatMap((e) => {
@@ -241,10 +241,10 @@ async function pages<T>(
     // An answer in another shape is a failed read, never "there is nothing": that could pass for everything deleted.
     if (!Array.isArray(body[name]) || typeof body['page_count'] !== 'number')
       throw new AppError(502, 'HEVY_UNAVAILABLE', 'Hevy’s answer wasn’t understood.');
-    const here = listOf(body[name] as T[]);
+    const here = body[name] as T[];
     if (!here.length) break;
     if (page === MOST_PAGES) throw new AppError(502, 'HEVY_UNAVAILABLE', 'Hevy’s answer didn’t end.');
-    out.push(...here);
+    out.push(...listOf(here));
     last = body['page_count'];
   }
   return out;
@@ -254,12 +254,14 @@ async function pages<T>(
  * one that slid from a page not read yet onto one already read is missed. `whole` says Hevy counts no more than that.
  */
 async function everything(key: string): Promise<{ workouts: HevyWorkout[]; whole: boolean }> {
-  let before: Set<unknown> | null = null;
+  let before: Set<string> | null = null;
   for (let round = 1; round <= 5; round++) {
-    const found = new Map(
-        (await pages<HevyWorkout>(key, '/workouts', WORKOUTS, 'workouts')).map((w) => [w.id, w] as const),
-      ),
-      ids = new Set<unknown>(found.keys());
+    const found = new Map<string, HevyWorkout>();
+    for (const w of await pages<HevyWorkout>(key, '/workouts', WORKOUTS, 'workouts')) {
+      const id = idOf(w.id);
+      if (id) found.set(id, w);
+    }
+    const ids = new Set(found.keys());
     if (before?.size === ids.size && [...ids].every((id) => before!.has(id))) {
       const { workout_count: count } = await ask<{ workout_count?: number }>(key, '/workouts/count');
       return { workouts: [...found.values()], whole: typeof count === 'number' && found.size >= count };
@@ -309,7 +311,7 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
   if (kept.length < workouts.length)
     logger.warn(
       { connectionId: c.id, workouts: workouts.length - kept.length },
-      'Hevy workouts left out: no usable id or time',
+      'Hevy workouts left out: no usable id or start',
     );
   const used = new Map(kept.flatMap((w) => w.exercises).map((e) => [e.template, e.name])),
     have = new Set(known.map((k) => k.externalId)),

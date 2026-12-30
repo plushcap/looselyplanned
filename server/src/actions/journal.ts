@@ -332,7 +332,7 @@ function sides(
   return { days: known.map((d) => ({ on: d.on, had: d.value >= from })), from };
 }
 /** The items, the looked-over days and what they had, for comparing. */
-async function compared(memberId: string, days: number) {
+async function compared(ctx: Ctx, memberId: string, days: number) {
   const now = await today(),
     start = addDays(now, -days);
   const [items, reviews, entries, workouts, declined] = await Promise.all([
@@ -367,7 +367,10 @@ async function compared(memberId: string, days: number) {
     reviews,
     items,
     declined: new Set(declined.map((d) => d.itemId + d.entryDate)),
-    unsettled: new Set(workouts.filter((w) => w.at > (looked.get(w.on) ?? w.at)).map((w) => w.on)),
+    // The person's alone, as in get_day: another reader may see only the later record of a workout.
+    unsettled: new Set(
+      memberId === ctx.memberId ? workouts.filter((w) => w.at > (looked.get(w.on) ?? w.at)).map((w) => w.on) : [],
+    ),
     entriesOf: (itemId: string) => new Map((by.get(itemId) ?? []).map((e) => [e.entryDate, num(e.value)])),
   };
 }
@@ -972,7 +975,7 @@ export const journal = {
     }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId),
-        c = await compared(memberId, i.days),
+        c = await compared(ctx, memberId, i.days),
         measured = (await measures(memberId, [i.measure], { from: c.start, to: c.now })).get(i.measure),
         topics = new Map((await topicsOf(memberId)).map((t) => [t.id, t.name]));
       return {
@@ -1010,10 +1013,10 @@ export const journal = {
       id,
       days: z.number().int().min(14).max(3650).default(90).describe('How many days back. 90 if left out.'),
     }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       const row = await db().selectFrom('journalItems').select('memberId').where('id', '=', i.id).executeTakeFirst();
       if (!row) throw notFound('tag or number');
-      const c = await compared(row.memberId, i.days),
+      const c = await compared(ctx, row.memberId, i.days),
         measured = await measures(row.memberId, MEASURES, { from: c.start, to: c.now }),
         item = c.items.find((x) => x.id === i.id)!,
         entries = c.entriesOf(item.id),
