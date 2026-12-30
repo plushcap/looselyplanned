@@ -1787,6 +1787,7 @@ select.input,
   max-width: 100%;
 }
 .input.n {
+  flex: none;
   width: 76px;
   text-align: center;
 }
@@ -4020,18 +4021,12 @@ td .link {
 .rows > * {
   min-width: 0;
 }
-.rows .meta {
-  display: block;
-}
-.input.count {
-  flex: none;
-  width: 76px;
-}
 .picks {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 8px 16px;
 }
+.rows .meta,
 .picks .meta {
   display: block;
 }

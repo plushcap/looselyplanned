@@ -379,10 +379,17 @@ export interface JobKinds {
   household: boolean;
   backups: boolean;
 }
-/** Whoop reads take minutes the first time: they run beside the clock, never in its way, one round at a time. */
-let whoopRound: Promise<void> | null = null;
-/** So does Home Assistant, which may be slow to answer, or away. */
-let mileageRound: Promise<void> | null = null;
+/** What waits on another service runs beside the clock, never in its way, one round of each at a time. */
+const rounds = new Map<string, Promise<void>>();
+const beside = (job: string, fn: () => Promise<void>): void => {
+  if (rounds.has(job)) return;
+  rounds.set(
+    job,
+    fn()
+      .catch((err: unknown) => logger.error({ err, job }, 'A job failed'))
+      .finally(() => rounds.delete(job)),
+  );
+};
 async function tick(kinds: JobKinds): Promise<void> {
   const h = await withAuth(() => db().selectFrom('households').select(['id', 'timeZone']).executeTakeFirst());
   if (!h) return;
@@ -391,16 +398,8 @@ async function tick(kinds: JobKinds): Promise<void> {
   if (kinds.household) {
     await run('approvals', () => expireApprovals(h.id));
     await run('push', () => sendPushes(h.id));
-    whoopRound ??= whoopDue(h.id)
-      .catch((err: unknown) => logger.error({ err, job: 'whoop' }, 'A job failed'))
-      .finally(() => {
-        whoopRound = null;
-      });
-    mileageRound ??= mileageDue(h.id)
-      .catch((err: unknown) => logger.error({ err, job: 'mileage' }, 'A job failed'))
-      .finally(() => {
-        mileageRound = null;
-      });
+    beside('whoop', () => whoopDue(h.id));
+    beside('mileage', () => mileageDue(h.id));
   }
   const [day, hour] = new Intl.DateTimeFormat('sv-SE', { timeZone: h.timeZone, dateStyle: 'short', timeStyle: 'short' })
     .format()
@@ -454,7 +453,6 @@ export function startJobs(kinds: JobKinds = { household: true, backups: true }):
     await haltS3();
     await haltWhoop();
     haltHomeAssistant();
-    await whoopRound;
-    await mileageRound;
+    await Promise.all(rounds.values());
   };
 }

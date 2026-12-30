@@ -1,5 +1,8 @@
 import { addDays, addMonths, daysBetween } from './dates.ts';
 
+/** Miles, as they are written everywhere: "45,120 mi". */
+export const mi = (n: number): string => `${n.toLocaleString('en-US')} mi`;
+
 export interface Reading {
   readOn: string;
   miles: number;

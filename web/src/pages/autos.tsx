@@ -1,4 +1,4 @@
-import { daysBetween } from '@lp/shared';
+import { byUrgency, daysBetween, mi } from '@lp/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
   Camera,
@@ -20,7 +20,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import type { ActionInput } from '@lp/server/api';
 import { ItemFiles } from '../files.tsx';
 import { errorText, refresh, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
-import { carPath, leftText, mi, milesOf, type Car as OneCar, type CarLine } from '../lib/autos.ts';
+import { carPath, leftText, milesOf, partName, type Car as OneCar, type CarLine } from '../lib/autos.ts';
 import { findPurchases } from '../lib/choices.ts';
 import { ago, fullDate, money, plural, shortDate } from '../lib/format.ts';
 import { useWide } from '../lib/layout.ts';
@@ -87,15 +87,10 @@ function Line({ c, on }: { c: CarLine; on: boolean }) {
 }
 function Overview({ cars }: { cars: CarLine[] }) {
   const { today } = useMe(),
-    order = { late: 0, soon: 1, ok: 2, done: 3 },
     all = cars
       .flatMap((c) => c.jobs.map((j) => ({ c, j })))
       .filter((x) => x.j.state !== 'done')
-      .toSorted(
-        (a, b) =>
-          order[a.j.state] - order[b.j.state] ||
-          (a.j.aboutOn ?? '9999-12-31').localeCompare(b.j.aboutOn ?? '9999-12-31'),
-      ),
+      .toSorted((a, b) => byUrgency(a.j, b.j)),
     near = all.filter((x) => x.j.state !== 'ok'),
     later = all.filter((x) => x.j.state === 'ok').slice(0, 6),
     // Two jobs can want the same filter: it is bought once.
@@ -141,9 +136,7 @@ function Overview({ cars }: { cars: CarLine[] }) {
                   icon={ShoppingCart}
                   meta={`${n.c.name}: ${n.j.name} · ${n.onHand ? `only ${n.onHand} of ${n.quantity}` : 'none'} on the shelf`}
                 >
-                  <Link to={carPath(n.c.id, 'parts')}>
-                    {n.part ? `${n.kind}: ${`${n.part.name} ${n.part.partNo}`.trim()}` : n.kind}
-                  </Link>
+                  <Link to={carPath(n.c.id, 'parts')}>{n.part ? `${n.kind}: ${partName(n.part)}` : n.kind}</Link>
                 </Fact>
                 {n.part && <StoreLinks stores={n.part.stores} />}
               </div>
@@ -549,10 +542,7 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
               {c.readings.map((r) => (
                 <Fact
                   key={r.id}
-                  meta={
-                    { hand: 'Typed in', home_assistant: 'Home Assistant', work: 'From work logged' }[r.source] ??
-                    r.source
-                  }
+                  meta={r.source === 'hand' ? 'Typed in' : 'Home Assistant'}
                   end={
                     <span className="row">
                       {shortDate(r.readOn, today)}
@@ -686,18 +676,7 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
           file={picked}
           shape={LANDSCAPE}
           onClose={() => setPicked(null)}
-          onSave={(imageBase64) =>
-            act('autos.set_photo', { id: c.id, imageBase64 }).then(
-              () => {
-                toast('Photo saved');
-                return true;
-              },
-              (e: unknown) => {
-                toast(errorText(e), { bad: true });
-                return false;
-              },
-            )
-          }
+          onSave={(imageBase64) => act('autos.set_photo', { id: c.id, imageBase64 })}
         />
       )}
     </>

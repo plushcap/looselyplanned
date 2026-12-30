@@ -1,5 +1,5 @@
 import type { ActionOutput } from '@lp/server/api';
-import type { JobDue } from '@lp/shared';
+import { mi, type JobDue } from '@lp/shared';
 import { plural } from './format.ts';
 
 export type CarLine = ActionOutput<'autos.list'>['cars'][number];
@@ -8,7 +8,7 @@ export type Job = Car['jobs'][number];
 export type Work = Car['history'][number];
 export type Part = Car['kinds'][number]['parts'][number];
 
-export const mi = (n: number): string => `${n.toLocaleString('en-US')} mi`;
+export const partName = (p: { name: string; partNo: string }): string => `${p.name} ${p.partNo}`.trim();
 const monthsText = (n: number): string => (n % 12 ? plural(n, 'month') : plural(n / 12, 'year'));
 /** How often a job comes round: "Every 5,000 mi or 6 months". */
 export const rhythm = (j: Pick<Job, 'everyMiles' | 'everyMonths' | 'onceMiles'>): string =>

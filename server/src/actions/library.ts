@@ -19,14 +19,12 @@ import {
   isPrivateFolder,
   renameFolder,
 } from '../services/folders.ts';
-import { LINK_TYPES, assertVisible, homeOf, linkTask, type Chip } from '../services/links.ts';
+import { OWNER_TYPES, assertVisible, homeOf, isCarPart, linkTask, ownFolder, type Chip } from '../services/links.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import { addHealthDocument, refileHealthFile, refuseCardPhoto, requireHealthChange, softDelete } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
 
-/** What a file can be on. Those of a car's job, or of work done on it, are kept in the car's folder. */
-export const OWNER_TYPES = [...LINK_TYPES, 'auto_job', 'auto_service'] as const;
 const owner = z.strictObject({ type: z.enum(OWNER_TYPES), id });
 const visibility = z.enum(['everyone', 'adults', 'only_me']);
 const getFolder = async (fid: string) =>
@@ -184,7 +182,7 @@ export async function addDocument(
       visibility: i.kind === 'id' ? 'person_and_adults' : (i.visibility ?? 'everyone'),
     })
     .execute();
-  if (i.for?.type === 'auto_job' || i.for?.type === 'auto_service')
+  if (i.for && isCarPart(i.for))
     await db()
       .insertInto('documentLinks')
       .values({ documentId, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })
@@ -349,10 +347,8 @@ export const documents = {
         throw forbidden('Agents can never add or open a person’s own family files.');
       await assertVisible(i.for);
       // Those of a job or of work done are only the ones linked to it: the car's folder has everything.
-      const folder =
-        i.for.type === 'auto_job' || i.for.type === 'auto_service'
-          ? null
-          : ((await findFolder({ type: i.for.type, id: i.for.id })) ?? null);
+      const own = ownFolder(i.for),
+        folder = (own && (await findFolder(own))) ?? null;
       const linked =
         i.for.type === 'contact'
           ? db().selectFrom('contactDocuments').select('documentId').where('contactId', '=', i.for.id)
@@ -399,13 +395,9 @@ export const documents = {
     input: z.strictObject({ id, to: owner }),
     ownOnly: (_ctx, i) => isPrivate(i.id),
     run: async (ctx, i) => {
-      const d = await linkable(ctx, i.id, i.to);
-      if (
-        i.to.type !== 'auto_job' &&
-        i.to.type !== 'auto_service' &&
-        d.folderId &&
-        d.folderId === (await findFolder({ type: i.to.type, id: i.to.id }))?.id
-      )
+      const d = await linkable(ctx, i.id, i.to),
+        own = ownFolder(i.to);
+      if (own && d.folderId && d.folderId === (await findFolder(own))?.id)
         throw conflict('This file is already in its folder.');
       if (i.to.type === 'contact') {
         await db()

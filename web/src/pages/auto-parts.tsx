@@ -57,7 +57,7 @@ interface StoreDraft {
 }
 let made = 0;
 const key = (): string => `new-${++made}`;
-export function PartForm({ c, part, kind, onClose }: { c: Car; part?: Part; kind?: string; onClose: () => void }) {
+export function PartForm({ c, part, kindId, onClose }: { c: Car; part?: Part; kindId?: string; onClose: () => void }) {
   const act = useAct(),
     go = useDo(),
     [stores, setStores] = useState<StoreDraft[]>(
@@ -68,7 +68,6 @@ export function PartForm({ c, part, kind, onClose }: { c: Car; part?: Part; kind
     );
   const set = (at: string, to: Partial<StoreDraft>) =>
     setStores((all) => all.map((s) => (s.key === at ? { ...s, ...to } : s)));
-  const kindId = c.kinds.find((k) => k.name === kind)?.id;
   return (
     <FormDialog
       title={part ? 'Edit part' : 'Add a part'}
@@ -177,7 +176,7 @@ export function PartForm({ c, part, kind, onClose }: { c: Car; part?: Part; kind
 export function Parts({ c, can }: { c: Car; can: boolean }) {
   const act = useAct(),
     go = useDo(),
-    [open, setOpen] = useState<{ part?: Part; kind?: string } | null>(null),
+    [open, setOpen] = useState<{ part?: Part; kindId?: string } | null>(null),
     [kind, setKind] = useState<{ id: string; name: string; rename: boolean } | null>(null);
   return (
     <>
@@ -226,7 +225,7 @@ export function Parts({ c, can }: { c: Car; can: boolean }) {
                                 className="icon-btn"
                                 aria-label={`Add another ${k.name}`}
                                 title={`Add another ${k.name}`}
-                                onClick={() => setOpen({ kind: k.name })}
+                                onClick={() => setOpen({ kindId: k.id })}
                               >
                                 <Plus aria-hidden />
                               </button>
@@ -281,7 +280,7 @@ export function Parts({ c, can }: { c: Car; can: boolean }) {
                               type="button"
                               className="link"
                               aria-label={`Edit ${p.name}`}
-                              onClick={() => setOpen({ part: p, kind: k.name })}
+                              onClick={() => setOpen({ part: p, kindId: k.id })}
                             >
                               Edit
                             </button>

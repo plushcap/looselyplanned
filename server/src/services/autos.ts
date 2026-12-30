@@ -4,6 +4,7 @@ import {
   byUrgency,
   daysBetween,
   jobDue,
+  mi,
   mileageOn,
   type JobDue,
   type Mileage,
@@ -16,7 +17,6 @@ import { db, elevate, today } from '../db/db.ts';
 import { addTaskFirst } from './first-task.ts';
 import { releaseWork, tellReady } from './planning.ts';
 
-const mi = (n: number): string => `${n.toLocaleString('en-US')} mi`;
 /** What a photo is called where it is shown: another photo has another name, and neither says where it is kept. */
 export const photoVersion = (key: string | null): string | null =>
   key && createHash('sha256').update(key).digest('base64url').slice(0, 10);
@@ -57,8 +57,10 @@ export async function carsWithJobs(ids?: string[]) {
   const those = cars.map((c) => c.id);
   // A year and a bit of readings says what a car is usually driven. Its newest counts however old it is.
   const { rows: readings } = await sql<Reading & { autoId: string }>`
-    select r.auto_id, r.read_on, r.miles from auto_readings r where r.auto_id = any(${those}::uuid[])
-      and (r.read_on >= ${addDays(now, -400)} or r.read_on = (select max(n.read_on) from auto_readings n where n.auto_id = r.auto_id))`.execute(
+    select r.auto_id, r.read_on, r.miles from auto_readings r
+      where r.auto_id = any(${those}::uuid[]) and r.read_on >= ${addDays(now, -400)}
+    union select n.auto_id, n.read_on, n.miles from unnest(${those}::uuid[]) c (id)
+      cross join lateral (select * from auto_readings r where r.auto_id = c.id order by r.read_on desc limit 1) n`.execute(
     db(),
   );
   const jobs = await db().selectFrom('autoJobs').selectAll().where('autoId', 'in', those).orderBy('id').execute();

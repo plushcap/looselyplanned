@@ -55,6 +55,24 @@ const ICON = {
   health: HeartPulse,
   other: FileText,
 } as Record<string, typeof FileText>;
+/** Add files one after another. Each that can't be added is said so; the answer is how many were. */
+export async function uploadAll(
+  files: Iterable<File>,
+  to: Parameters<typeof uploadFile>[1],
+  each?: (f: File) => void,
+): Promise<number> {
+  let added = 0;
+  for (const f of files) {
+    each?.(f);
+    try {
+      await uploadFile(f, to);
+      added++;
+    } catch (e) {
+      toast(`${f.name}: ${errorText(e)}`, { bad: true });
+    }
+  }
+  return added;
+}
 export function Dropzone({
   text,
   kind,
@@ -71,16 +89,9 @@ export function Dropzone({
     [over, setOver] = useState(false),
     [busy, setBusy] = useState('');
   const add = async (files: FileList | null) => {
-    let added = 0;
-    for (const f of files ?? []) {
-      setBusy(`Adding ${f.name}…`);
-      try {
-        await uploadFile(f, { ...to, ...(kind ? { kind } : {}) });
-        added++;
-      } catch (e) {
-        toast(`${f.name}: ${errorText(e)}`, { bad: true });
-      }
-    }
+    const added = await uploadAll(files ?? [], { ...to, ...(kind ? { kind } : {}) }, (f) =>
+      setBusy(`Adding ${f.name}…`),
+    );
     setBusy('');
     if (added) {
       toast(added === 1 ? 'File added' : `${added} files added`);

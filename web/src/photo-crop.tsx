@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { errorText } from './lib/api.ts';
 import { Modal, toast } from './ui.tsx';
 
 /** Shown at most this wide, in CSS pixels, while cropping. */
@@ -23,7 +24,7 @@ export function PhotoCrop({
   file: File;
   shape?: Shape;
   onClose: () => void;
-  onSave: (imageBase64: string) => Promise<boolean>;
+  onSave: (imageBase64: string) => Promise<unknown>;
 }) {
   const [image, setImage] = useState<ImageBitmap | null>(null);
   // The newest onClose, without reloading the picture each time the page draws again.
@@ -73,7 +74,7 @@ function Cropper({
   image: ImageBitmap;
   shape: Shape;
   onClose: () => void;
-  onSave: (imageBase64: string) => Promise<boolean>;
+  onSave: (imageBase64: string) => Promise<unknown>;
 }) {
   const w = image.width,
     h = image.height,
@@ -116,9 +117,17 @@ function Cropper({
       out = Object.assign(document.createElement('canvas'), { width: size, height: tall });
     out.getContext('2d')!.drawImage(image, box.x, box.y, box.side, box.side / ratio, 0, 0, size, tall);
     // A failed save keeps the dialog and the crop, to try again.
-    const saved = await onSave(out.toDataURL('image/jpeg', 0.9).split(',')[1]!).catch(() => false);
+    const saved = await onSave(out.toDataURL('image/jpeg', 0.9).split(',')[1]!).then(
+      () => true,
+      (e: unknown) => {
+        toast(errorText(e), { bad: true });
+        return false;
+      },
+    );
     setSaving(false);
-    if (saved) onClose();
+    if (!saved) return;
+    toast('Photo saved');
+    onClose();
   };
   const pct = (n: number, of: number) => `${(100 * n) / of}%`;
   return (

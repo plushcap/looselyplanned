@@ -164,7 +164,7 @@ export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}
   return row.id;
 }
 const isLinkedTo = (ref: z.infer<typeof linkRef>) =>
-  sql<boolean>`exists (select 1 from ${sql.table(TASK_LINKS[ref.type].table.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`))} l where l.task_id = t.id and l.${sql.ref({ projectId: 'project_id', tripId: 'trip_id', contactId: 'contact_id', memberId: 'member_id', purchaseId: 'purchase_id', autoId: 'auto_id' }[TASK_LINKS[ref.type].column])} = ${ref.id}::uuid)`;
+  sql<boolean>`exists (select 1 from ${sql.table(TASK_LINKS[ref.type].table)} l where l.task_id = t.id and l.${sql.ref(TASK_LINKS[ref.type].column)} = ${ref.id}::uuid)`;
 
 /** The list a view's order belongs to: this person's Mine, or Everyone. */
 const listOf = (ctx: Ctx, view: 'mine' | 'everyone' | 'done') =>

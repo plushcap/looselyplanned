@@ -1,4 +1,4 @@
-import { daysBetween } from '@lp/shared';
+import { daysBetween, mi } from '@lp/shared';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { AppError, conflict, invalid, notFound } from '../core/errors.ts';
@@ -191,13 +191,17 @@ const carsRead = () =>
     .select(['id', 'haEntity', 'haCheckedAt', 'haProblem'])
     .where('deletedAt', 'is', null)
     .where('mileageSource', '=', 'home_assistant');
-const mi = (n: number): string => `${n.toLocaleString('en-US')} mi`;
-/** Keep what was read, or why nothing was. Run as the household. */
-async function keep(autoId: string, entity: string, miles: number | null, problem: string | null): Promise<void> {
+/** Keep what was read, or why nothing was. The answer is the problem there was, or null. Run as the household. */
+async function keep(
+  autoId: string,
+  entity: string,
+  miles: number | null,
+  problem: string | null,
+): Promise<string | null> {
   await holdCar(autoId);
   // The car may have been changed, or deleted, while Home Assistant was asked.
   const still = await carsRead().where('id', '=', autoId).where('haEntity', '=', entity).executeTakeFirst();
-  if (!still) return;
+  if (!still) return null;
   const now = await today();
   if (miles !== null) {
     const last = await db()
@@ -218,8 +222,13 @@ async function keep(autoId: string, entity: string, miles: number | null, proble
     .set({ haCheckedAt: new Date(), haProblem: problem })
     .where('id', '=', autoId)
     .execute();
+  return problem;
 }
-async function readCar(householdId: string, c: Connection, car: { id: string; haEntity: string | null }) {
+async function readCar(
+  householdId: string,
+  c: Connection,
+  car: { id: string; haEntity: string | null },
+): Promise<string | null> {
   const entity = car.haEntity!;
   let miles: number | null = null,
     problem: string | null = null;
@@ -230,10 +239,10 @@ async function readCar(householdId: string, c: Connection, car: { id: string; ha
     else if (miles === null) problem = 'Home Assistant can’t say right now. It is asked again within the hour.';
   } catch (error) {
     if (!(error instanceof AppError)) throw error;
-    if (stopping.signal.aborted) return;
+    if (stopping.signal.aborted) return null;
     problem = error.message;
   }
-  await system(householdId, () => keep(car.id, entity, miles, problem));
+  return system(householdId, () => keep(car.id, entity, miles, problem));
 }
 /** Read one car's mileage now, for whoever may change the cars. The answer is the problem there was, or null. */
 export async function readNow(ctx: Ctx, autoId: string): Promise<{ problem: string | null }> {
@@ -244,10 +253,7 @@ export async function readNow(ctx: Ctx, autoId: string): Promise<{ problem: stri
   }));
   if (!c) throw notSetUp();
   if (!car) throw notFound('car');
-  await readCar(ctx.householdId, c, car);
-  return system(ctx.householdId, async () => ({
-    problem: (await carsRead().where('id', '=', autoId).executeTakeFirst())?.haProblem ?? null,
-  }));
+  return { problem: await readCar(ctx.householdId, c, car) };
 }
 /** The clock's round: each car whose turn it is. */
 export async function readDue(householdId: string): Promise<void> {

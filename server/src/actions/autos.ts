@@ -30,13 +30,7 @@ const url = z
   .string()
   .trim()
   .max(2000)
-  .refine((v) => {
-    try {
-      return ['http:', 'https:'].includes(new URL(v).protocol);
-    } catch {
-      return false;
-    }
-  }, 'Use a link that starts with http:// or https://.');
+  .pipe(z.url({ protocol: /^https?$/, error: 'Use a link that starts with http:// or https://.' }));
 
 const carFields = {
   name: name(60).describe('What the household calls it, such as RAV4.'),
@@ -380,6 +374,9 @@ async function partsOf(autoIds: string[]) {
   }));
 }
 
+const specIds = async (table: 'autoSpecCards' | 'autoSpecLines', autoId: string): Promise<string[]> =>
+  (await db().selectFrom(table).select('id').where('autoId', '=', autoId).execute()).map((x) => x.id);
+
 export const autos = {
   'autos.list': action({
     summary:
@@ -429,7 +426,6 @@ export const autos = {
           timesThisYear: Number(spent.find((s) => s.autoId === c.id)?.n ?? 0),
           papers: papers.filter((p) => p.autoId === c.id).map(({ autoId: _a, ...p }) => p),
         })),
-        homeAssistant: await elevate('system', isConnected),
       };
     },
   }),
@@ -443,89 +439,86 @@ export const autos = {
       const car = (await carsWithJobs([i.id]))[0];
       if (!car) throw notFound('car');
       const now = await today();
-      const [links, jobSpecs, kinds, parts, cards, lines, work, workJobs, workParts, readings, files] =
-        await Promise.all([
-          db()
-            .selectFrom('autoJobLinks')
-            .select(['id', 'jobId', 'title', 'url'])
-            .where('autoId', '=', car.id)
-            .orderBy('position')
-            .execute(),
-          db().selectFrom('autoJobSpecs').select(['jobId', 'lineId']).where('autoId', '=', car.id).execute(),
-          db()
-            .selectFrom('autoPartKinds')
-            .select(['id', 'name'])
-            .where('autoId', '=', car.id)
-            .orderBy(sql`lower(name)`)
-            .execute(),
-          partsOf([car.id]),
-          db()
-            .selectFrom('autoSpecCards')
-            .select(['id', 'name'])
-            .where('autoId', '=', car.id)
-            .orderBy('position')
-            .execute(),
-          db()
-            .selectFrom('autoSpecLines')
-            .select(['id', 'cardId', 'name', 'value'])
-            .where('autoId', '=', car.id)
-            .orderBy('position')
-            .execute(),
-          db()
-            .selectFrom('autoServices as s')
-            .leftJoin('contacts as c', (j) => j.onRef('c.id', '=', 's.contactId').on('c.deletedAt', 'is', null))
-            .leftJoin('members as m', 'm.id', 's.memberId')
-            .select([
-              's.id',
-              's.doneOn',
-              's.miles',
-              's.atShop',
-              'c.id as contactId',
-              's.memberId',
-              'm.name as memberName',
-              's.costCents',
-              's.other',
-              's.notes',
-              sql<string>`coalesce(c.display_name, s.shop)`.as('shop'),
-            ])
-            .where('s.autoId', '=', car.id)
-            .orderBy('s.doneOn', 'desc')
-            .orderBy('s.id', 'desc')
-            .limit(500)
-            .execute(),
-          db()
-            .selectFrom('autoServiceJobs')
-            .select(['serviceId', 'jobId', 'name'])
-            .where('autoId', '=', car.id)
-            .orderBy('id')
-            .execute(),
-          db()
-            .selectFrom('autoServiceParts')
-            .select(['serviceId', 'partId', 'name', 'quantity'])
-            .where('autoId', '=', car.id)
-            .orderBy('id')
-            .execute(),
-          db()
-            .selectFrom('autoReadings')
-            .select(['id', 'readOn', 'miles', 'source'])
-            .where('autoId', '=', car.id)
-            .where('readOn', '>=', addMonths(now, -14))
-            .orderBy('readOn', 'desc')
-            .execute(),
-          db()
-            .selectFrom('documentLinks as l')
-            .innerJoin('documents as d', 'd.id', 'l.documentId')
-            .select((eb) => ['l.autoJobId', 'l.autoServiceId', eb.fn.countAll<number>().as('n')])
-            .where('d.deletedAt', 'is', null)
-            .where((eb) =>
-              eb.or([
-                eb('l.autoJobId', 'in', eb.selectFrom('autoJobs').select('id').where('autoId', '=', car.id)),
-                eb('l.autoServiceId', 'in', eb.selectFrom('autoServices').select('id').where('autoId', '=', car.id)),
-              ]),
-            )
-            .groupBy(['l.autoJobId', 'l.autoServiceId'])
-            .execute(),
-        ]);
+      const [links, jobSpecs, kinds, parts, cards, lines, work, workJobs, workParts, readings] = await Promise.all([
+        db()
+          .selectFrom('autoJobLinks')
+          .select(['id', 'jobId', 'title', 'url'])
+          .where('autoId', '=', car.id)
+          .orderBy('position')
+          .execute(),
+        db().selectFrom('autoJobSpecs').select(['jobId', 'lineId']).where('autoId', '=', car.id).execute(),
+        db()
+          .selectFrom('autoPartKinds')
+          .select(['id', 'name'])
+          .where('autoId', '=', car.id)
+          .orderBy(sql`lower(name)`)
+          .execute(),
+        partsOf([car.id]),
+        db()
+          .selectFrom('autoSpecCards')
+          .select(['id', 'name'])
+          .where('autoId', '=', car.id)
+          .orderBy('position')
+          .execute(),
+        db()
+          .selectFrom('autoSpecLines')
+          .select(['id', 'cardId', 'name', 'value'])
+          .where('autoId', '=', car.id)
+          .orderBy('position')
+          .execute(),
+        db()
+          .selectFrom('autoServices as s')
+          .leftJoin('contacts as c', (j) => j.onRef('c.id', '=', 's.contactId').on('c.deletedAt', 'is', null))
+          .leftJoin('members as m', 'm.id', 's.memberId')
+          .select([
+            's.id',
+            's.doneOn',
+            's.miles',
+            's.atShop',
+            'c.id as contactId',
+            's.memberId',
+            'm.name as memberName',
+            's.costCents',
+            's.other',
+            's.notes',
+            sql<string>`coalesce(c.display_name, s.shop)`.as('shop'),
+          ])
+          .where('s.autoId', '=', car.id)
+          .orderBy('s.doneOn', 'desc')
+          .orderBy('s.id', 'desc')
+          .limit(500)
+          .execute(),
+        db()
+          .selectFrom('autoServiceJobs')
+          .select(['serviceId', 'jobId', 'name'])
+          .where('autoId', '=', car.id)
+          .orderBy('id')
+          .execute(),
+        db()
+          .selectFrom('autoServiceParts')
+          .select(['serviceId', 'partId', 'name', 'quantity'])
+          .where('autoId', '=', car.id)
+          .orderBy('id')
+          .execute(),
+        db()
+          .selectFrom('autoReadings')
+          .select(['id', 'readOn', 'miles', 'source'])
+          .where('autoId', '=', car.id)
+          .where('readOn', '>=', addMonths(now, -14))
+          .orderBy('readOn', 'desc')
+          .execute(),
+      ]);
+      // By id: only then can each index serve it under row-level security.
+      const files = await db()
+        .selectFrom('documentLinks as l')
+        .innerJoin('documents as d', 'd.id', 'l.documentId')
+        .select((eb) => ['l.autoJobId', 'l.autoServiceId', eb.fn.countAll<number>().as('n')])
+        .where('d.deletedAt', 'is', null)
+        .where(
+          sql<boolean>`(l.auto_job_id = any(${car.jobs.map((x) => x.id)}::uuid[]) or l.auto_service_id = any(${work.map((x) => x.id)}::uuid[]))`,
+        )
+        .groupBy(['l.autoJobId', 'l.autoServiceId'])
+        .execute();
       const purchase = car.purchaseId
         ? await db()
             .selectFrom('purchases')
@@ -704,14 +697,13 @@ export const autos = {
     run: async (_ctx, { autoId, links, parts, specs, ...i }) => {
       await getCar(autoId);
       checkRule(i);
-      const car = (await carsWithJobs([autoId]))[0]!;
       const row = await db()
         .insertInto('autoJobs')
         .values({
           ...given(i),
           autoId,
           name: i.name,
-          sinceMiles: i.sinceMiles ?? car.mileage?.miles ?? 0,
+          sinceMiles: i.sinceMiles ?? (await carsWithJobs([autoId]))[0]?.mileage?.miles ?? 0,
           sinceOn: i.sinceOn ?? (await today()),
         })
         .returning('id')
@@ -859,12 +851,8 @@ export const autos = {
       if (jobIds) {
         await setWorkJobs(autoId, serviceId, jobIds);
         await allowTasksAgain(hadJobs.filter((j) => !jobIds.includes(j)));
-        await afterWork(
-          ctx,
-          autoId,
-          serviceId,
-          jobIds.filter((j) => !hadJobs.includes(j)),
-        );
+        const more = jobIds.filter((j) => !hadJobs.includes(j));
+        if (more.length) await afterWork(ctx, autoId, serviceId, more);
       }
       if (parts) await setWorkParts(autoId, serviceId, parts);
       const named = await db()
@@ -1027,80 +1015,53 @@ export const autos = {
     }),
     consent: (ctx, i) =>
       dropsAny(ctx, [
-        [
-          i.cards.flatMap((c) => c.lines.map((l) => l.id ?? '')),
-          async () =>
-            (await db().selectFrom('autoSpecLines').select('id').where('autoId', '=', i.autoId).execute()).map(
-              (l) => l.id,
-            ),
-        ],
-        [
-          i.cards.map((c) => c.id ?? ''),
-          async () =>
-            (await db().selectFrom('autoSpecCards').select('id').where('autoId', '=', i.autoId).execute()).map(
-              (c) => c.id,
-            ),
-        ],
+        [i.cards.flatMap((c) => c.lines.map((l) => l.id ?? '')), () => specIds('autoSpecLines', i.autoId)],
+        [i.cards.map((c) => c.id ?? ''), () => specIds('autoSpecCards', i.autoId)],
       ]),
     run: async (_ctx, i) => {
       await getCar(i.autoId);
       await holdCar(i.autoId);
-      const there = {
-        cards: (await db().selectFrom('autoSpecCards').select('id').where('autoId', '=', i.autoId).execute()).map(
-          (c) => c.id,
-        ),
-        lines: (await db().selectFrom('autoSpecLines').select('id').where('autoId', '=', i.autoId).execute()).map(
-          (l) => l.id,
-        ),
-      };
-      const kept = {
+      const sent = {
         cards: i.cards.map((c) => c.id).filter((x) => x !== undefined),
         lines: i.cards.flatMap((c) => c.lines.map((l) => l.id)).filter((x) => x !== undefined),
       };
-      for (const k of ['cards', 'lines'] as const) {
-        if (new Set(kept[k]).size < kept[k].length) throw invalid('A card or line was sent twice.');
-        if (kept[k].some((x) => !there[k].includes(x)))
+      const cards = await db().selectFrom('autoSpecCards').selectAll().where('autoId', '=', i.autoId).execute(),
+        lines = await db().selectFrom('autoSpecLines').selectAll().where('autoId', '=', i.autoId).execute();
+      for (const [ids, there] of [
+        [sent.cards, cards],
+        [sent.lines, lines],
+      ] as const) {
+        if (new Set(ids).size < ids.length) throw invalid('A card or line was sent twice.');
+        if (ids.some((x) => !there.some((t) => t.id === x)))
           throw invalid('Someone changed these since you opened them. Open them again.');
       }
-      // The lines move to their cards before the cards they left are deleted, which would take them along.
+      const gone = (there: { id: string }[], ids: string[]) => there.map((t) => t.id).filter((x) => !ids.includes(x));
+      // Only what differs is written. Lines move to their cards before the cards they left are deleted, which would
+      // take them along.
       for (const [position, c] of i.cards.entries()) {
-        const cardId = c.id
-          ? (await db()
-              .updateTable('autoSpecCards')
-              .set({ name: c.name, position })
-              .where('id', '=', c.id)
-              .returning('id')
-              .executeTakeFirstOrThrow())!.id
-          : (
-              await db()
-                .insertInto('autoSpecCards')
-                .values({ autoId: i.autoId, name: c.name, position })
-                .returning('id')
-                .executeTakeFirstOrThrow()
-            ).id;
-        for (const [at, l] of c.lines.entries())
-          if (l.id)
+        const was = cards.find((x) => x.id === c.id);
+        let cardId = was?.id;
+        if (!cardId)
+          cardId = (
             await db()
-              .updateTable('autoSpecLines')
-              .set({ cardId, name: l.name, value: l.value, position: at })
-              .where('id', '=', l.id)
-              .execute();
-          else {
-            const made = await db()
-              .insertInto('autoSpecLines')
-              .values({ autoId: i.autoId, cardId, name: l.name, value: l.value, position: at })
+              .insertInto('autoSpecCards')
+              .values({ autoId: i.autoId, name: c.name, position })
               .returning('id')
-              .executeTakeFirstOrThrow();
-            kept.lines.push(made.id);
-          }
-        kept.cards.push(cardId);
+              .executeTakeFirstOrThrow()
+          ).id;
+        else if (was!.name !== c.name || was!.position !== position)
+          await db().updateTable('autoSpecCards').set({ name: c.name, position }).where('id', '=', cardId).execute();
+        const now = c.lines.map((l, at) => ({ id: l.id, cardId, name: l.name, value: l.value, position: at }));
+        for (const { id: lineId, ...l } of now) {
+          const old = lines.find((x) => x.id === lineId);
+          if (old && (Object.keys(l) as (keyof typeof l)[]).some((k) => old[k] !== l[k]))
+            await db().updateTable('autoSpecLines').set(l).where('id', '=', old.id).execute();
+        }
+        const made = now.filter((l) => !l.id).map(({ id: _i, ...l }) => ({ ...l, autoId: i.autoId }));
+        if (made.length) await db().insertInto('autoSpecLines').values(made).execute();
       }
-      await sql`delete from auto_spec_lines where auto_id = ${i.autoId} and id <> all(${kept.lines}::uuid[])`.execute(
-        db(),
-      );
-      await sql`delete from auto_spec_cards where auto_id = ${i.autoId} and id <> all(${kept.cards}::uuid[])`.execute(
-        db(),
-      );
+      await sql`delete from auto_spec_lines where id = any(${gone(lines, sent.lines)}::uuid[])`.execute(db());
+      await sql`delete from auto_spec_cards where id = any(${gone(cards, sent.cards)}::uuid[])`.execute(db());
     },
   }),
 };

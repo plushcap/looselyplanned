@@ -24,34 +24,39 @@ const TARGET = {
   purchase: 'purchases',
   auto: 'autos',
 } as const;
-/** What a file can be on: any of those, or one job of a car, or work done on it. */
-export type ItemRef = LinkRef | { type: 'auto_job' | 'auto_service'; id: string };
+/** What is part of a car: a job, or work done on it. A file can be on one, and is kept in the car's folder. */
+const CAR_PARTS = {
+  auto_job: { table: 'autoJobs', called: 'job' },
+  auto_service: { table: 'autoServices', called: 'work' },
+} as const;
+type CarPart = keyof typeof CAR_PARTS;
+/** What a file can be on: anything a task can, or a part of a car. */
+export const OWNER_TYPES = [...LINK_TYPES, ...(Object.keys(CAR_PARTS) as CarPart[])] as const;
+type CarPartRef = { type: CarPart; id: string };
+export type ItemRef = LinkRef | CarPartRef;
+export const isCarPart = (ref: ItemRef): ref is CarPartRef => ref.type in CAR_PARTS;
 /** The car a job or a service is on, when this person sees it. */
-export async function carOf(ref: { type: 'auto_job' | 'auto_service'; id: string }): Promise<string> {
+async function carOf(ref: CarPartRef): Promise<string> {
+  const { table, called } = CAR_PARTS[ref.type];
   const row = await db()
     .selectFrom('autos as a')
     .select('a.id')
     .where('a.deletedAt', 'is', null)
-    .where('a.id', '=', (eb) =>
-      eb
-        .selectFrom(ref.type === 'auto_job' ? 'autoJobs' : 'autoServices')
-        .select('autoId')
-        .where('id', '=', ref.id),
-    )
+    .where('a.id', '=', (eb) => eb.selectFrom(table).select('autoId').where('id', '=', ref.id))
     .executeTakeFirst();
-  if (!row) throw invalid(`That ${ref.type === 'auto_job' ? 'job' : 'work'} isn't here any more.`);
+  if (!row) throw invalid(`That ${called} isn't here any more.`);
   return row.id;
 }
 
 /** The item whose folder holds the files of another: a job's, and those of work done, are in their car's. */
 export const homeOf = async (ref: ItemRef): Promise<Owner> =>
-  ref.type === 'auto_job' || ref.type === 'auto_service'
-    ? { type: 'auto', id: await carOf(ref) }
-    : { type: ref.type, id: ref.id };
+  isCarPart(ref) ? { type: 'auto', id: await carOf(ref) } : ref;
+/** The item whose own folder this is about: a part of a car has none. */
+export const ownFolder = (ref: ItemRef): Owner | null => (isCarPart(ref) ? null : ref);
 
 /** The target must be there, and theirs to see: row-level security answers for both. */
 export async function assertVisible(ref: ItemRef): Promise<void> {
-  if (ref.type === 'auto_job' || ref.type === 'auto_service') {
+  if (isCarPart(ref)) {
     await carOf(ref);
     return;
   }

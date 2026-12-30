@@ -34,7 +34,7 @@ import { CARE_ROLES, VISIT_KINDS } from '@lp/shared';
 import { CareForm, ContactForm, TYPES } from '../contact-form.tsx';
 import { ItemFiles } from '../files.tsx';
 import { PhotoCrop } from '../photo-crop.tsx';
-import { errorText, useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
+import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { findContacts, findFiles, type Choice } from '../lib/choices.ts';
 import { dueIn, inDays, ordinal, plural, shortDate } from '../lib/format.ts';
 import {
@@ -1561,18 +1561,7 @@ function ContactPanel({ id }: { id: string }) {
           key={`${picked.name}:${picked.lastModified}:${picked.size}`}
           file={picked}
           onClose={() => setPicked(null)}
-          onSave={(imageBase64) =>
-            act('contacts.set_photo', { id, imageBase64 }).then(
-              () => {
-                toast('Photo saved');
-                return true;
-              },
-              (e: unknown) => {
-                toast(errorText(e), { bad: true });
-                return false;
-              },
-            )
-          }
+          onSave={(imageBase64) => act('contacts.set_photo', { id, imageBase64 })}
         />
       )}
       {open === 'delete' && (

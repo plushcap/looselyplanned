@@ -1,4 +1,5 @@
 import type { ActionInput } from '@lp/server/api';
+import { mi } from '@lp/shared';
 import {
   Check,
   CirclePlay,
@@ -13,16 +14,16 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { ItemFiles, kindOptions } from '../files.tsx';
-import { errorText, uploadFile, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { ItemFiles, kindOptions, uploadAll } from '../files.tsx';
+import { call, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import {
   byDate,
   carPath,
   isVideo,
   leftText,
-  mi,
+  partName,
   rhythm,
   siteOf,
   toUrl,
@@ -33,6 +34,7 @@ import {
 import { NEW, findContacts } from '../lib/choices.ts';
 import { fileSize, fullDate, money, plural, shortDate } from '../lib/format.ts';
 import { Bar, Fact } from '../panes.tsx';
+import { Choose } from '../picker.tsx';
 import {
   Badge,
   Confirm,
@@ -62,7 +64,6 @@ export const State = ({ j }: { j: Pick<Job, 'state'> }) =>
       {j.state === 'done' ? 'Done' : 'On track'}
     </Badge>
   );
-const partName = (p: { name: string; partNo: string }): string => `${p.name} ${p.partNo}`.trim();
 
 /** A job's name and when it comes due. The rest of it is on its page. */
 export function JobForm({ c, job, onClose }: { c: Car; job?: Job; onClose: (id?: string) => void }) {
@@ -257,59 +258,47 @@ export function Maintenance({ c, can, onGear }: { c: Car; can: boolean; onGear: 
   );
 }
 
-/** Tick what a job uses from what the car has. */
-function Ticks({
-  title,
-  intro,
-  options,
-  chosen,
-  empty,
-  onSave,
+/** The sizes and specs to have ready for a job. */
+function SpecsForm({
+  lines,
+  j,
   onClose,
 }: {
-  title: string;
-  intro: string;
-  options: { id: string; name: string; meta?: string }[];
-  /** How many of each, by id. */
-  chosen: Map<string, number>;
-  empty: ReactNode;
-  /** With `counted`, how many of each is asked too. */
-  onSave: (chosen: Map<string, number>) => Promise<unknown>;
+  lines: { id: string; name: string; value: string; card: string }[];
+  j: Job;
   onClose: () => void;
 }) {
-  const [on, setOn] = useState(chosen);
+  const act = useAct(),
+    [on, setOn] = useState(j.specs);
   return (
     <FormDialog
-      title={title}
-      intro={options.length ? intro : empty}
+      title="Have ready"
+      intro={
+        lines.length
+          ? 'Lines from Sizes and specs. Change one there, and it changes here.'
+          : 'Write down sizes and specs first, on their own tab. Then choose the ones this job needs.'
+      }
       submit="Save"
       onClose={onClose}
       fields={[]}
       more={
         <div className="picks">
-          {options.map((o) => (
-            <label key={o.id} className="tick">
+          {lines.map((l) => (
+            <label key={l.id} className="tick">
               <input
                 type="checkbox"
-                checked={on.has(o.id)}
-                onChange={(e) =>
-                  setOn((was) => {
-                    const next = new Map(was);
-                    if (e.target.checked) next.set(o.id, 1);
-                    else next.delete(o.id);
-                    return next;
-                  })
-                }
+                checked={on.includes(l.id)}
+                onChange={(e) => setOn((was) => (e.target.checked ? [...was, l.id] : was.filter((x) => x !== l.id)))}
               />
               <span>
-                {o.name}
-                {o.meta && <span className="meta">{o.meta}</span>}
+                {l.name}
+                <span className="meta">{[l.card, l.value].filter(Boolean).join(' · ')}</span>
               </span>
             </label>
           ))}
         </div>
       }
-      onSubmit={() => onSave(on)}
+      onSubmit={() => act('autos.update_job', { id: j.id, specs: on })}
     />
   );
 }
@@ -343,7 +332,7 @@ function NeedsForm({ c, j, onClose }: { c: Car; j: Job; onClose: () => void }) {
               </label>
               {r.on && (
                 <input
-                  className="input count"
+                  className="input n"
                   type="number"
                   min={1}
                   max={1000}
@@ -463,7 +452,6 @@ function JobLinks({ j, can }: { j: Job; can: boolean }) {
 }
 export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
   const { today } = useMe(),
-    act = useAct(),
     go = useDo(),
     nav = useNavigate(),
     [open, setOpen] = useState<'edit' | 'log' | 'delete' | 'specs' | 'parts' | null>(null),
@@ -546,8 +534,8 @@ export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
             </div>
             {j.needs.map((n) => {
               const fits = c.kinds.find((k) => k.id === n.kindId)?.parts ?? [],
-                // The usual one, unless only another is on the shelf.
-                p = fits.find((x) => x.isUsual && x.onHand) ?? fits.find((x) => x.onHand) ?? fits[0];
+                // The usual one comes first, unless only another is on the shelf.
+                p = fits.find((x) => x.onHand) ?? fits[0];
               return (
                 <div className="need-part" key={n.kindId}>
                   <div className="row between">
@@ -605,17 +593,7 @@ export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
       {open === 'edit' && <JobForm c={c} job={j} onClose={() => setOpen(null)} />}
       {open === 'log' && <LogForm c={c} jobIds={[j.id]} onClose={() => setOpen(null)} />}
       {open === 'parts' && <NeedsForm c={c} j={j} onClose={() => setOpen(null)} />}
-      {open === 'specs' && (
-        <Ticks
-          title="Have ready"
-          intro="Lines from Sizes and specs. Change one there, and it changes here."
-          empty="Write down sizes and specs first, on their own tab. Then choose the ones this job needs."
-          options={lines.map((l) => ({ id: l.id, name: l.name, meta: [l.card, l.value].filter(Boolean).join(' · ') }))}
-          chosen={new Map(j.specs.map((s) => [s, 1]))}
-          onSave={(on) => act('autos.update_job', { id: j.id, specs: [...on.keys()] })}
-          onClose={() => setOpen(null)}
-        />
-      )}
+      {open === 'specs' && <SpecsForm lines={lines} j={j} onClose={() => setOpen(null)} />}
       {open === 'delete' && (
         <Confirm
           title="Delete this job"
@@ -664,9 +642,8 @@ export function LogForm({
       .filter((j) => of.includes(j.id))
       .flatMap((j) =>
         j.needs.flatMap((n) => {
-          const p = all
-            .filter((x) => x.kindId === n.kindId && x.onHand > 0)
-            .toSorted((a, b) => +b.isUsual - +a.isUsual)[0];
+          // The usual one is first of its kind.
+          const p = all.find((x) => x.kindId === n.kindId && x.onHand > 0);
           return p ? [{ partId: p.id, quantity: String(n.quantity) }] : [];
         }),
       );
@@ -761,7 +738,7 @@ export function LogForm({
                       <span className="meta">{p && `${p.kind} · ${p.onHand} on the shelf`}</span>
                     </span>
                     <input
-                      className="input count"
+                      className="input n"
                       type="number"
                       min={1}
                       max={1000}
@@ -784,21 +761,19 @@ export function LogForm({
                 );
               })}
               {used.length < all.length && (
-                <select
-                  className="input"
-                  aria-label="Add a part that was used"
+                <Choose
+                  label="Add a part that was used"
                   value=""
-                  onChange={(e) => setUsed((was) => [...was, { partId: e.target.value, quantity: '1' }])}
-                >
-                  <option value="">Add a part…</option>
-                  {all
-                    .filter((p) => !used.some((u) => u.partId === p.id))
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.kind}: {partName(p)} ({p.onHand})
-                      </option>
-                    ))}
-                </select>
+                  options={[
+                    ['', 'Add a part…'],
+                    ...all
+                      .filter((p) => !used.some((u) => u.partId === p.id))
+                      .map((p) => [p.id, `${p.kind}: ${partName(p)} (${p.onHand})`] as const),
+                  ]}
+                  onChange={(partId) => {
+                    if (partId) setUsed((was) => [...was, { partId, quantity: '1' }]);
+                  }}
+                />
               )}
             </fieldset>
           )}
@@ -873,17 +848,14 @@ export function LogForm({
           await act('autos.update_work', { id: work.id, ...input });
           return;
         }
-        const { id, next } = await act('autos.log_work', {
-          autoId: c.id,
-          ...input,
-        } as unknown as ActionInput<'autos.log_work'>);
+        const log = { autoId: c.id, ...input } as unknown as ActionInput<'autos.log_work'>,
+          { id, next } = await (files.length ? call('autos.log_work', log) : act('autos.log_work', log));
         const again = next.find((n) => n.dueMiles !== null || n.dueOn);
         // It is logged: a file that can't be added is said so, and can be added on its page.
-        for (const f of files)
-          await uploadFile(f, { kind, for: { type: 'auto_service', id } }).catch((e: unknown) =>
-            toast(`${f.name}: ${errorText(e)}`, { bad: true }),
-          );
-        if (files.length) await refresh();
+        if (files.length) {
+          await uploadAll(files, { kind, for: { type: 'auto_service', id } });
+          await refresh();
+        }
         toast(
           again
             ? `Logged. ${again.name} is next due ${[again.dueMiles !== null && `at ${mi(again.dueMiles)}`, again.dueOn && `on ${fullDate(again.dueOn)}`].filter(Boolean).join(' or ')}`
