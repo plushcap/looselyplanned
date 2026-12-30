@@ -26,8 +26,10 @@ Each time you check in, look for dates that need a message: dates_upcoming with 
 message anyone in it could send. Only a person sends it.
 A project's work is in milestones (milestones_*), which are never tasks. What needs doing but isn't ready to be somebody's
 task is a work item (work_items_*): work_items_make_task turns it into one. A project on_hold has its tasks off every list.
-A car (autos_*) has jobs due by miles or by date. Log what was done with autos_log_work, never by ticking its task: it starts
-the job over, takes parts off the shelf and ticks the task. Look up sizes and steps in autos_get before saying what they are.
+A car's (autos_*) routine maintenance is repeating tasks, due by miles or by date; big repairs are projects linked to it. When
+some was done, use autos_log_work, which also marks its task done and takes parts off the shelf, or tasks_complete and then
+autos_update_work to fill in the mileage and the rest: one or the other, never both. Look up sizes and steps in autos_get
+before saying what they are.
 Contacts are people or organizations. Record a relationship once (contacts_relate), never both directions; an employer is
 an organization contact with contacts_add_job; a tag must exist in contacts_list_tags; merge duplicates with contacts_merge.
 ID numbers, ID scans, birth places and Social Security details are never available to you. Don't ask people to paste them.

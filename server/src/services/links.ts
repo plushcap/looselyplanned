@@ -24,9 +24,9 @@ const TARGET = {
   purchase: 'purchases',
   auto: 'autos',
 } as const;
-/** What is part of a car: a job, or work done on it. A file can be on one, and is kept in the car's folder. */
+/** What is part of a car: its routine maintenance, or work done on it. A file can be on one, and is kept in the car's folder. */
 const CAR_PARTS = {
-  auto_job: { table: 'autoJobs', called: 'job' },
+  auto_routine: { table: 'autoRoutines', called: 'routine maintenance' },
   auto_service: { table: 'autoServices', called: 'work' },
 } as const;
 type CarPart = keyof typeof CAR_PARTS;
@@ -35,7 +35,7 @@ export const OWNER_TYPES = [...LINK_TYPES, ...(Object.keys(CAR_PARTS) as CarPart
 type CarPartRef = { type: CarPart; id: string };
 export type ItemRef = LinkRef | CarPartRef;
 export const isCarPart = (ref: ItemRef): ref is CarPartRef => ref.type in CAR_PARTS;
-/** The car a job or a service is on, when this person sees it. */
+/** The car a routine or a service is on, when this person sees it. */
 async function carOf(ref: CarPartRef): Promise<string> {
   const { table, called } = CAR_PARTS[ref.type];
   const row = await db()
@@ -48,7 +48,7 @@ async function carOf(ref: CarPartRef): Promise<string> {
   return row.id;
 }
 
-/** The item whose folder holds the files of another: a job's, and those of work done, are in their car's. */
+/** The item whose folder holds the files of another: a routine's, and those of work done, are in their car's. */
 export const homeOf = async (ref: ItemRef): Promise<Owner> =>
   isCarPart(ref) ? { type: 'auto', id: await carOf(ref) } : ref;
 /** The item whose own folder this is about: a part of a car has none. */
@@ -109,7 +109,7 @@ export interface Chip {
   id: string;
   name: string;
   tint?: number;
-  /** The car, of a job or work on one. */
+  /** The car, of routine maintenance or work on one. */
   autoId?: string;
   /** Where a task is in this project, when it is in a milestone. */
   milestone?: { id: string; name: string } | null;

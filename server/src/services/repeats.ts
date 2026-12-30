@@ -1,0 +1,95 @@
+import { addDays, daysBetween, keepDay, nextDate, type RepeatRule } from '@lp/shared';
+import { sql, type Selectable } from 'kysely';
+import type { Ctx } from '../core/context.ts';
+import { db, elevate } from '../db/db.ts';
+import type { Tasks } from '../db/schema.generated.ts';
+import { releaseWork, tellReady } from './planning.ts';
+
+export type Task = Selectable<Tasks>;
+
+/**
+ * Mark an open task done on a day, and make its next one if it repeats. Hold the task first. One that repeats by miles
+ * gets its dates from its car afterwards (dateRoutines).
+ */
+export async function finishTask(
+  ctx: Ctx,
+  t: Task,
+  on: string,
+): Promise<{ nextId: string | null; nextDueOn: string | null }> {
+  const none = { nextId: null, nextDueOn: null };
+  await db()
+    .updateTable('tasks')
+    .set({ completedAt: new Date(), completedBy: ctx.memberId })
+    .where('id', '=', t.id)
+    .execute();
+  await tellReady(ctx, { type: 'task', id: t.id });
+  let rule = t.repeatRule as RepeatRule | null;
+  if ((!rule && !(t.repeatMiles && t.autoRoutineId)) || t.repeatLeft === 0) return none;
+  if (rule && t.repeatAnchor === 'due' && t.dueOn) rule = keepDay(rule, t.dueOn);
+  const dueOn = rule && nextDate(rule, t.repeatAnchor === 'done' ? on : (t.dueOn ?? on));
+  if (t.repeatUntil && dueOn && dueOn > t.repeatUntil) return none;
+  const nextId = await addTurn({
+    ...t,
+    repeatRule: rule,
+    // As long before it is due as this one was.
+    startOn: dueOn && t.startOn && t.dueOn ? addDays(dueOn, daysBetween(t.dueOn, t.startOn)) : null,
+    dueOn,
+    dueMiles: null,
+    repeatLeft: t.repeatLeft === null ? null : t.repeatLeft - 1,
+  });
+  return nextId ? { nextId, nextDueOn: dueOn } : none;
+}
+/** The task that comes after a done one, as it is given: an open copy, with every link and place it had. */
+export async function addTurn(t: Task): Promise<string | null> {
+  const { id: _id, createdAt: _c, updatedAt: _u, completedAt: _d, completedBy: _b, sourceKey: _s, ...copy } = t;
+  // previous_id is unique, so one completion never makes two.
+  const next = await db()
+    .insertInto('tasks')
+    .values({
+      ...copy,
+      repeatRule: t.repeatRule && JSON.stringify(t.repeatRule),
+      seriesId: t.seriesId ?? t.id,
+      previousId: t.id,
+    })
+    .onConflict((oc) => oc.column('previousId').doNothing())
+    .returning('id')
+    .executeTakeFirst();
+  if (!next) return null;
+  // Whole rows, not what this person sees of them: a Kid finishing a chore mustn't drop its other links.
+  await elevate('system', async () => {
+    // In the same milestone, unless that is complete.
+    await sql`insert into task_projects (task_id, project_id, milestone_id) select ${next.id}::uuid, l.project_id, m.id
+      from task_projects l left join milestones m on m.id = l.milestone_id and m.completed_at is null where l.task_id = ${t.id}`.execute(
+      db(),
+    );
+    for (const [table, column] of [
+      ['task_trips', 'trip_id'],
+      ['task_contacts', 'contact_id'],
+      ['task_people', 'member_id'],
+      ['task_purchases', 'purchase_id'],
+      ['task_autos', 'auto_id'],
+    ] as const)
+      await sql`insert into ${sql.table(table)} (task_id, ${sql.ref(column)}) select ${next.id}::uuid, ${sql.ref(column)} from ${sql.table(table)} where task_id = ${t.id}`.execute(
+        db(),
+      );
+    // It keeps its place in every list, each person's Mine included.
+    await sql`insert into task_ranks (task_id, member_id, rank) select ${next.id}::uuid, member_id, rank from task_ranks where task_id = ${t.id}`.execute(
+      db(),
+    );
+  });
+  return next.id;
+}
+
+/** Open a done task again, and take back the next one it made, if nobody finished that. */
+export async function reopenTask(taskId: string): Promise<void> {
+  // The next one first: routine maintenance has one open task at a time.
+  const made = await db()
+    .updateTable('tasks')
+    .set({ deletedAt: new Date(), previousId: null })
+    .where('previousId', '=', taskId)
+    .where('completedAt', 'is', null)
+    .returning('id')
+    .executeTakeFirst();
+  await db().updateTable('tasks').set({ completedAt: null, completedBy: null }).where('id', '=', taskId).execute();
+  if (made) await releaseWork(made.id);
+}

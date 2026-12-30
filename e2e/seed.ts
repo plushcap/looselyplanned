@@ -198,9 +198,8 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
       name: 'Wagon',
       description: '2022 Example Wagon Hybrid',
       purchaseId,
-      remind: false,
     }),
-    truck = await make('autos.create', { name: 'Truck', description: '2016 Example Pickup', remind: false });
+    truck = await make('autos.create', { name: 'Truck', description: '2016 Example Pickup' });
   await act(page, 'autos.set_photo', { id: car, imageBase64: await photo('#7c2d12') });
   for (const [day, miles] of [
     [-300, 31_200],
@@ -239,11 +238,11 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
   });
   const { specs } = await act(page, 'autos.get', { id: car }),
     lines = (specs as { lines: { id: string }[] }[])[0]!.lines.map((l) => l.id);
-  const oilChange = await make('autos.create_job', {
+  const { id: oilChange, taskId: oilTask } = await act(page, 'autos.create_routine', {
     autoId: car,
     name: 'Change the oil and filter',
     everyMiles: 5000,
-    everyMonths: 12,
+    repeat: { every: 12, unit: 'month' },
     steps:
       'Warm the engine, then turn it off.\nPut the pan under the drain plug and let it run until it drips.\nNew washer on the plug, then tighten it.\nOil the new gasket and turn the filter on by hand.\nPour in the oil, run it a minute and check the level.',
     notes: 'The panel under the engine has two bolts and a clip.',
@@ -280,7 +279,7 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
       onHand,
       stores: [{ name: 'Amazon', url: 'https://www.amazon.com/dp/example-2', priceCents: 1249 }],
     });
-  const airFilter = await make('autos.create_job', {
+  const airFilter = await make('autos.create_routine', {
     autoId: car,
     name: 'Replace the engine air filter',
     everyMiles: 30_000,
@@ -288,13 +287,13 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
     sinceOn: on(-900),
     parts: [{ kind: 'Engine air filter' }],
   });
-  await make('autos.create_job', { autoId: car, name: 'Replace the coolant', onceMiles: 100_000 });
-  await make('autos.create_job', { autoId: car, name: 'Rotate the tires', everyMiles: 5000, sinceMiles: 34_400 });
-  await make('autos.create_job', {
+  await make('autos.create_routine', { autoId: car, name: 'Replace the coolant', onceMiles: 100_000 });
+  await make('autos.create_routine', { autoId: car, name: 'Rotate the tires', everyMiles: 5000, sinceMiles: 34_400 });
+  await make('autos.create_routine', {
     autoId: truck,
     name: 'Change the oil and filter',
     everyMiles: 5000,
-    everyMonths: 6,
+    repeat: { every: 6, unit: 'month' },
     sinceMiles: 116_500,
     sinceOn: on(-230),
   });
@@ -302,7 +301,7 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
     autoId: car,
     doneOn: on(-200),
     miles: 32_800,
-    jobIds: [oilChange],
+    routineIds: [oilChange],
     memberId: me,
     costCents: 3895,
     parts: [{ partId: filter, quantity: 1 }],
@@ -311,7 +310,7 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
     autoId: car,
     doneOn: on(-90),
     miles: 34_900,
-    jobIds: [],
+    routineIds: [],
     other: 'Brake fluid and an inspection',
     atShop: true,
     shop: 'Lakeside Garage',
@@ -323,7 +322,9 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
     dueOn: on(40),
     links: [{ type: 'auto', id: car }],
   });
-  return { car, truck, oilChange, airFilter, shopWork };
+  const repair = await make('projects.create', { name: 'Replace the front struts', status: 'planned' });
+  await act(page, 'projects.link', { id: repair, to: { type: 'auto', id: car } });
+  return { car, truck, oilChange, oilTask, airFilter, shopWork };
 }
 async function seedJournal(page: Page, me: string, on: (days: number) => string) {
   await act(page, 'journal.start');

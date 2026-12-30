@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { addDays } from '@lp/shared';
-import { act, inDatabase, pick } from './seed.ts';
+import { act, pick } from './seed.ts';
 const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))(
   'otpauth',
 ) as typeof import('otpauth');
@@ -532,7 +532,7 @@ test('linking offers only what can be linked there', async ({ page }) => {
   await page.goto('/projects');
   await page.getByRole('link', { name: 'Finish the basement' }).click();
   await page.getByRole('main').getByRole('button', { name: 'Link something' }).click();
-  await expect.poll(headings).toEqual(['Trips', 'Purchases', 'Contacts']);
+  await expect.poll(headings).toEqual(['Trips', 'Autos', 'Purchases', 'Contacts']);
 });
 test('a doctor comes from Contacts, is archived and brought back, and shows on their contact', async ({ page }) => {
   await page.goto('/wellness/doctors');
@@ -1461,7 +1461,7 @@ test('on a phone, a caret opens the work items of a task', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Make it a task' })).toBeVisible();
 });
 
-test('a car: add it, give it a job, a video, a manual and a part, then log the work with its receipt', async ({
+test('a car: add it, give it routine maintenance, a video, a manual and a part, then log the work with its receipt', async ({
   page,
 }) => {
   const dialog = page.getByRole('dialog'),
@@ -1475,12 +1475,12 @@ test('a car: add it, give it a job, a video, a manual and a part, then log the w
   await expect(page.getByRole('heading', { name: 'Coupe', level: 1 })).toBeVisible();
   const at = page.url();
 
-  await page.getByRole('button', { name: 'Add a job' }).click();
-  await dialog.getByLabel('Job', { exact: true }).fill('Change the oil');
+  await page.getByRole('button', { name: 'Add routine maintenance' }).click();
+  await dialog.getByLabel('What to do').fill('Change the oil');
   await dialog.getByLabel('Every how many miles').fill('5000');
   await dialog.getByLabel('Last done at, in miles').fill('57500');
   await dialog.getByLabel('How to do it, a step on each line').fill('Drain it.\nFill it.');
-  await inDialog('Add job').click();
+  await inDialog('Add').click();
   await expect(page.getByRole('heading', { name: 'Change the oil' })).toBeVisible();
   await expect(page.getByText(/500 mi left/).first()).toBeVisible();
   await expect(page.locator('.steps li')).toHaveText(['Drain it.', 'Fill it.']);
@@ -1502,9 +1502,9 @@ test('a car: add it, give it a job, a video, a manual and a part, then log the w
     .setInputFiles({ name: 'manual-page.txt', mimeType: 'text/plain', buffer: Buffer.from('Oil: page 412') });
   await expect(page.getByRole('link', { name: /manual-page/ })).toBeVisible();
 
-  // Its parts: a kind the job takes, then one of that kind with two stores.
+  // Its parts: a kind it takes, then one of that kind with two stores.
   await page
-    .locator('section', { has: page.getByRole('heading', { name: 'Parts for this job' }) })
+    .locator('section', { has: page.getByRole('heading', { name: 'Parts it takes' }) })
     .getByRole('button', { name: 'Choose' })
     .click();
   await dialog.getByLabel('Another kind').fill('Oil filter');
@@ -1560,7 +1560,7 @@ test('a car: add it, give it a job, a video, a manual and a part, then log the w
 });
 test('a car’s sizes and specs are the household’s own to lay out', async ({ page }) => {
   await page.goto('/autos');
-  const { id } = (await act(page, 'autos.create', { name: 'Van', remind: false })) as { id: string };
+  const { id } = (await act(page, 'autos.create', { name: 'Van' })) as { id: string };
   await page.goto(`/autos/${id}/specs`);
   await page.getByRole('button', { name: 'Start with the usual ones' }).click();
   await page.getByLabel('Oil, value').fill('5W-30');
@@ -1577,7 +1577,7 @@ test('a car’s sizes and specs are the household’s own to lay out', async ({ 
   await expect(names).toHaveText(['Oil', 'How much', 'Drain plug', 'Drain plug torque', 'Funnel', 'Filter']);
   await expect(page.getByRole('heading', { name: 'The car', exact: true })).toBeHidden();
   // Another car's layout comes without its sizes.
-  const other = (await act(page, 'autos.create', { name: 'Trailer', remind: false })) as { id: string };
+  const other = (await act(page, 'autos.create', { name: 'Trailer' })) as { id: string };
   await page.goto(`/autos/${other.id}/specs`);
   await page.getByRole('button', { name: 'Edit', exact: true }).last().click();
   await page.getByRole('button', { name: 'Copy from another car' }).click();
@@ -1586,29 +1586,44 @@ test('a car’s sizes and specs are the household’s own to lay out', async ({ 
   await expect(page.getByLabel('Oil, value')).toHaveValue('');
   await expect(page.getByLabel('Funnel, value')).toHaveValue('');
 });
-test('ticking a car’s task asks what was done, and logs it', async ({ page }) => {
+test('a car’s routine maintenance is a task: how to do it is on it, and ticking it asks what was done', async ({
+  page,
+}) => {
   await page.goto('/autos');
-  const { id } = (await act(page, 'autos.create', { name: 'Hatchback', miles: 40_000, remind: false })) as {
-      id: string;
-    },
-    job = (await act(page, 'autos.create_job', { autoId: id, name: 'Rotate the tires', everyMiles: 5000 })) as {
-      id: string;
-    };
-  const task = (await act(page, 'tasks.create', {
-    title: 'Hatchback: rotate the tires',
-    links: [{ type: 'auto', id }],
-  })) as { id: string };
-  // What the clock does when a job comes due.
-  inDatabase(`UPDATE task_autos SET job_id = '${job.id}' WHERE task_id = '${task.id}'`);
-  await page.goto(`/tasks/${task.id}`);
-  await page.getByRole('checkbox', { name: 'Mark Hatchback: rotate the tires done' }).first().click();
-  const dialog = page.getByRole('dialog', { name: 'Log work on the Hatchback' });
+  const { id } = (await act(page, 'autos.create', { name: 'Hatchback', miles: 40_000 })) as { id: string },
+    { taskId } = (await act(page, 'autos.create_routine', {
+      autoId: id,
+      name: 'Rotate the tires',
+      everyMiles: 5000,
+      sinceMiles: 35_200,
+      steps: 'Loosen the nuts.',
+    })) as { taskId: string };
+  await act(page, 'autos.create_routine', { autoId: id, name: 'Flush the brakes', everyMiles: 30_000 });
+  // What isn't due for months is out of the way until it is asked for.
+  await page.goto('/tasks');
+  await expect(page.getByRole('link', { name: 'Rotate the tires' }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Flush the brakes' })).toBeHidden();
+  await page.getByRole('button', { name: /^Show .* not due for a while/ }).click();
+  await expect(page.getByRole('link', { name: 'Flush the brakes' }).first()).toBeVisible();
+
+  await page.goto(`/tasks/${taskId}`);
+  await expect(page.getByText('Every 5,000 mi').first()).toBeVisible();
+  await expect(page.getByText('Loosen the nuts.')).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Mark Rotate the tires done' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'What was done' });
   await expect(dialog.getByLabel('Rotate the tires')).toBeChecked();
   await dialog.getByLabel('Mileage').fill('40100');
-  await dialog.getByRole('button', { name: 'Log it', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toBeHidden();
   await page.goto(`/autos/${id}`);
   await expect(page.getByText('45,100 mi')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Start one' }).click();
+  await page.getByRole('dialog').getByLabel('Name').fill('Rebuild the engine');
+  await page.getByRole('dialog').getByRole('button', { name: 'Add project' }).click();
+  await expect(page.getByRole('heading', { name: 'Rebuild the engine', level: 1 })).toBeVisible();
+  await page.getByRole('link', { name: 'Hatchback' }).click();
+  await expect(page.getByRole('link', { name: 'Rebuild the engine' })).toBeVisible();
 });
 test('Home Assistant gives a car its mileage', async ({ page }) => {
   let miles = '12345.6';
@@ -1648,7 +1663,7 @@ test('Home Assistant gives a car its mileage', async ({ page }) => {
     await expect(setup).toBeHidden();
     await expect(page.getByText(url)).toBeVisible();
 
-    const { id } = (await act(page, 'autos.create', { name: 'Minivan', remind: false })) as { id: string };
+    const { id } = (await act(page, 'autos.create', { name: 'Minivan' })) as { id: string };
     await page.goto(`/autos/${id}`);
     await page.getByRole('button', { name: 'Mileage and reminders' }).click();
     const gear = page.getByRole('dialog', { name: 'Minivan: mileage and reminders' });

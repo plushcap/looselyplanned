@@ -1,10 +1,10 @@
 import type { ActionOutput } from '@lp/server/api';
-import { mi, type JobDue } from '@lp/shared';
+import { everyText, mi, type RoutineDue } from '@lp/shared';
 import { plural } from './format.ts';
 
 export type CarLine = ActionOutput<'autos.list'>['cars'][number];
 export type Car = ActionOutput<'autos.get'>;
-export type Job = Car['jobs'][number];
+export type Routine = Car['routines'][number];
 export type Work = Car['history'][number];
 export type Part = Car['kinds'][number]['parts'][number];
 
@@ -12,21 +12,17 @@ export type Part = Car['kinds'][number]['parts'][number];
 export const sourceText = (r: Car['readings'][number]): string =>
   r.source === 'hand' ? 'Typed in' : r.source === 'work' ? 'From work logged' : 'From Home Assistant';
 export const partName = (p: { name: string; partNo: string }): string => `${p.name} ${p.partNo}`.trim();
-const monthsText = (n: number): string => (n % 12 ? plural(n, 'month') : plural(n / 12, 'year'));
-/** How often a job comes round: "Every 5,000 mi or 6 months". */
-export const rhythm = (j: Pick<Job, 'everyMiles' | 'everyMonths' | 'onceMiles'>): string =>
-  j.onceMiles !== null
-    ? `Once, at ${mi(j.onceMiles)}`
-    : `Every ${[
-        j.everyMiles !== null && mi(j.everyMiles),
-        j.everyMonths !== null && monthsText(j.everyMonths).replace(/^1 /, ''),
-      ]
-        .filter(Boolean)
-        .join(' or ')}`;
+/** How often it comes round: "Every 5,000 mi or 6 months", "Once, at 50,000 mi". */
+export const rhythm = (r: Pick<Routine, 'everyMiles' | 'repeat' | 'onceMiles'>): string =>
+  r.onceMiles === null ? everyText(r) : `Once, at ${mi(r.onceMiles)}`;
+/** A mileage that was only worked out says so. */
+export const about = (x: { miles: number; milesGuessed: boolean }): string =>
+  `${x.milesGuessed ? 'About ' : ''}${mi(x.miles)}`;
 /** Whether its date comes before its mileage does. */
-export const byDate = (d: JobDue): boolean => d.daysLeft !== null && (d.milesLeft === null || d.dueOn === d.aboutOn);
+export const byDate = (d: RoutineDue): boolean =>
+  d.daysLeft !== null && (d.milesLeft === null || d.dueOn === d.aboutOn);
 /** What is left before it is due, by whichever comes first: "420 mi left", "12 days over". */
-export function leftText(d: JobDue): string {
+export function leftText(d: RoutineDue): string {
   if (d.state === 'done') return 'Done';
   const days = byDate(d),
     n = days ? d.daysLeft : d.milesLeft;

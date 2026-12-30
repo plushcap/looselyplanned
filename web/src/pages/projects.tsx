@@ -140,7 +140,7 @@ export function Notes({ value, save, canEdit }: { value: string; save: (notes: s
     </section>
   );
 }
-const STATUS = { active: 'Active', planned: 'Planned', on_hold: 'On hold', done: 'Done' } as const;
+export const STATUS = { active: 'Active', planned: 'Planned', on_hold: 'On hold', done: 'Done' } as const;
 type Status = keyof typeof STATUS;
 function ProjectForm({
   initial,
@@ -607,6 +607,7 @@ function Project({ id }: { id: string }) {
       ...p.contacts.map((c) => ({ type: 'contact' as const, ...c })),
       ...p.trips.map((c) => ({ type: 'trip' as const, ...c })),
       ...p.purchases.map((c) => ({ type: 'purchase' as const, ...c })),
+      ...p.autos.map((c) => ({ type: 'auto' as const, ...c })),
     ],
     late = p.milestones.filter((m) => m.late).length,
     day = (d: string | null): string => (d ? shortDate(d, me.today) : 'None');
@@ -835,7 +836,7 @@ function Project({ id }: { id: string }) {
       )}
       {dialog === 'link' && (
         <LinkPicker
-          types={['contact', 'trip', 'purchase']}
+          types={['contact', 'trip', 'purchase', 'auto']}
           onClose={() => setDialog(null)}
           onPick={(to) => go('projects.link', { id, to: to as { type: 'contact'; id: string } })}
         />

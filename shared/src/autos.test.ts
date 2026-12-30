@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { byUrgency, jobDue, mi, mileageOn, milesByMonth, type JobRule } from './autos.ts';
+import { byUrgency, everyText, mi, mileageOn, milesByMonth, routineDue, type RoutineRule } from './autos.ts';
 
-const job = (r: Partial<JobRule>): JobRule => ({
+const every = (n: number, unit: 'day' | 'month' = 'month') => ({ every: n, unit }),
+  open = { dueOn: null, done: false };
+const routine = (r: Partial<RoutineRule>): RoutineRule => ({
   everyMiles: null,
-  everyMonths: null,
+  repeat: null,
   onceMiles: null,
   sinceMiles: 40_000,
   sinceOn: '2026-01-01',
@@ -53,9 +55,11 @@ describe('a car’s mileage', () => {
     ]));
 });
 
-describe('when a job is due', () => {
+describe('when routine maintenance is due', () => {
   it('counts miles from when it was last done', () =>
-    expect(jobDue(job({ everyMiles: 5000 }), { miles: 42_000, doneOn: '2026-03-01' }, car(44_000))).toMatchObject({
+    expect(
+      routineDue(routine({ everyMiles: 5000 }), open, { miles: 42_000, doneOn: '2026-03-01' }, car(44_000)),
+    ).toMatchObject({
       state: 'ok',
       dueMiles: 47_000,
       milesLeft: 3000,
@@ -63,47 +67,72 @@ describe('when a job is due', () => {
       used: 0.4,
     }));
   it('counts from when it was added until it is first done', () =>
-    expect(jobDue(job({ everyMiles: 5000 }), null, car(44_700))).toMatchObject({ state: 'soon', dueMiles: 45_000 }));
+    expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(44_700))).toMatchObject({
+      state: 'soon',
+      dueMiles: 45_000,
+    }));
   it('goes by miles or by date, whichever comes first', () => {
-    const rule = job({ everyMiles: 5000, everyMonths: 6 });
-    expect(jobDue(rule, null, car(41_000, '2026-06-25'))).toMatchObject({ state: 'soon', aboutOn: '2026-07-01' });
-    expect(jobDue(rule, null, car(41_000, '2026-07-02'))).toMatchObject({ state: 'late', daysLeft: -1 });
-    expect(jobDue(rule, null, car(45_001, '2026-02-01'))).toMatchObject({ state: 'late', aboutOn: '2026-02-01' });
+    const rule = routine({ everyMiles: 5000, repeat: every(6) });
+    expect(routineDue(rule, open, null, car(41_000, '2026-06-25'))).toMatchObject({
+      state: 'soon',
+      aboutOn: '2026-07-01',
+    });
+    expect(routineDue(rule, open, null, car(41_000, '2026-07-02'))).toMatchObject({ state: 'late', daysLeft: -1 });
+    expect(routineDue(rule, open, null, car(45_001, '2026-02-01'))).toMatchObject({
+      state: 'late',
+      aboutOn: '2026-02-01',
+    });
   });
   it('that comes round often is quiet for half its wait', () => {
-    const often = job({ everyMiles: 400 });
-    expect(jobDue(often, { miles: 44_000, doneOn: '2026-03-01' }, car(44_000)).state).toBe('ok');
-    expect(jobDue(often, { miles: 44_000, doneOn: '2026-03-01' }, car(44_200)).state).toBe('soon');
-  });
-  it('that used to come round isn’t done once by its old work', () => {
-    const once = job({ onceMiles: 100_000, sinceOn: '2026-05-01' });
-    expect(jobDue(once, { miles: 40_000, doneOn: '2026-03-01' }, car(44_000)).state).toBe('ok');
-    expect(jobDue(once, { miles: 97_000, doneOn: '2026-03-01' }, car(98_000)).state).toBe('done');
-    expect(jobDue(once, { miles: 60_000, doneOn: '2026-05-02' }, car(60_000)).state).toBe('done');
+    const often = routine({ everyMiles: 400 });
+    expect(routineDue(often, open, { miles: 44_000, doneOn: '2026-03-01' }, car(44_000)).state).toBe('ok');
+    expect(routineDue(often, open, { miles: 44_000, doneOn: '2026-03-01' }, car(44_200)).state).toBe('soon');
   });
   it('is due, not late, on the mile itself', () =>
-    expect(jobDue(job({ everyMiles: 5000 }), null, car(45_000)).state).toBe('soon'));
+    expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(45_000)).state).toBe('soon'));
   it('comes once at a mileage, and is finished when done', () => {
-    const once = job({ onceMiles: 50_000 });
-    expect(jobDue(once, null, car(49_600))).toMatchObject({ state: 'soon', dueMiles: 50_000, dueOn: null });
-    expect(jobDue(once, { miles: 50_100, doneOn: '2026-05-01' }, car(90_000)).state).toBe('done');
+    const once = routine({ onceMiles: 50_000 });
+    expect(routineDue(once, open, null, car(49_600))).toMatchObject({ state: 'soon', dueMiles: 50_000, dueOn: null });
+    // Work of long ago, written down now, isn't it: its task says.
+    expect(routineDue(once, open, { miles: 20_000, doneOn: '2024-05-01' }, car(49_600)).state).toBe('soon');
+    expect(routineDue(once, { dueOn: null, done: true }, null, car(90_000)).state).toBe('done');
+  });
+  it('is due soon from the day the car’s notice says', () => {
+    expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(43_000)).soonOn).toBe('2026-07-21');
+    const both = routine({ everyMiles: 5000, repeat: every(6) });
+    expect(routineDue(both, open, null, car(41_000))).toMatchObject({ soonOn: '2026-06-17', aboutOn: '2026-07-01' });
+    expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(44_800)).soonOn).toBe('2026-06-01');
+    expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(41_000, '2026-06-01', null)).soonOn).toBeNull();
+  });
+  it('goes by its task’s date when only a date says, and by the miles too when both do', () => {
+    const moved = { dueOn: '2026-07-20', done: false };
+    expect(routineDue(routine({ repeat: every(6) }), moved, null, car(41_000)).dueOn).toBe('2026-07-20');
+    expect(routineDue(routine({ repeat: every(6), everyMiles: 9000 }), moved, null, car(41_000)).dueOn).toBe(
+      '2026-07-01',
+    );
+  });
+  it('says how often it comes round', () => {
+    expect(everyText({ everyMiles: 5000, repeat: null })).toBe('Every 5,000 mi');
+    expect(everyText({ everyMiles: 5000, repeat: every(6) })).toBe('Every 5,000 mi or 6 months');
+    expect(everyText({ everyMiles: 5000, repeat: { every: 1, unit: 'year' } })).toBe('Every 5,000 mi or year');
+    expect(everyText({ everyMiles: null, repeat: every(90, 'day') })).toBe('Every 90 days');
   });
   it('waits for a mileage before it judges one by miles, and still goes by the date', () => {
     const none = { ...car(0), mileage: null };
-    expect(jobDue(job({ everyMiles: 5000 }), null, none)).toMatchObject({
+    expect(routineDue(routine({ everyMiles: 5000 }), open, null, none)).toMatchObject({
       state: 'ok',
       milesLeft: null,
       aboutOn: null,
     });
-    expect(jobDue(job({ everyMiles: 5000, everyMonths: 1 }), null, none).state).toBe('late');
+    expect(routineDue(routine({ everyMiles: 5000, repeat: every(1) }), open, null, none).state).toBe('late');
   });
   it('gives no date for a car that isn’t driven', () =>
-    expect(jobDue(job({ everyMiles: 5000 }), null, car(41_000, '2026-06-01', 0)).aboutOn).toBeNull());
+    expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(41_000, '2026-06-01', 0)).aboutOn).toBeNull());
   it('puts the most pressing first', () => {
-    const late = jobDue(job({ everyMiles: 1000 }), null, car(44_000)),
-      soon = jobDue(job({ everyMiles: 4200 }), null, car(44_000)),
-      ok = jobDue(job({ everyMiles: 9000 }), null, car(44_000)),
-      done = jobDue(job({ onceMiles: 1 }), { miles: 1, doneOn: '2026-01-01' }, car(44_000));
+    const late = routineDue(routine({ everyMiles: 1000 }), open, null, car(44_000)),
+      soon = routineDue(routine({ everyMiles: 4200 }), open, null, car(44_000)),
+      ok = routineDue(routine({ everyMiles: 9000 }), open, null, car(44_000)),
+      done = routineDue(routine({ onceMiles: 1 }), { dueOn: null, done: true }, null, car(44_000));
     expect([done, ok, late, soon].toSorted(byUrgency)).toEqual([late, soon, ok, done]);
   });
 });

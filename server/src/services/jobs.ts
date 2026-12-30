@@ -9,7 +9,7 @@ import { createBackup, pruneBackups } from '../backup/service.ts';
 import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
 import { copyAtStart, halt as haltS3 } from '../backup/s3.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
-import { addDueTasks } from './autos.ts';
+import { dateRoutines, holdCar } from './autos.ts';
 import { discard } from './files.ts';
 import { addTaskFirst } from './first-task.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
@@ -220,7 +220,11 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         sourceKey: `warranty:${w.id}:${w.coveredUntil}`,
       }),
     );
-  for (const { id } of cars) await alone(householdId, `car ${id}`, () => addDueTasks(id, here, now));
+  for (const { id } of cars)
+    await alone(householdId, `car ${id}`, async () => {
+      await holdCar(id);
+      await dateRoutines(id);
+    });
 }
 
 /** Activity after 90 days; deleted things, with their files, after 30; read notices after 90. */

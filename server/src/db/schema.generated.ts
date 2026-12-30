@@ -112,50 +112,6 @@ export interface AuthChallenges {
   memberId: string | null;
 }
 
-export interface AutoJobLinks {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  jobId: string;
-  position: number;
-  title: Generated<string>;
-  url: string;
-}
-
-export interface AutoJobParts {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  jobId: string;
-  kindId: string;
-  quantity: Generated<number>;
-}
-
-export interface AutoJobs {
-  autoId: string;
-  createdAt: Generated<Timestamp>;
-  createdBy: Generated<string | null>;
-  everyMiles: number | null;
-  everyMonths: number | null;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-  notes: Generated<string>;
-  onceMiles: number | null;
-  sinceMiles: number;
-  sinceOn: string;
-  steps: Generated<string>;
-  updatedAt: Generated<Timestamp>;
-}
-
-export interface AutoJobSpecs {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  jobId: string;
-  lineId: string;
-}
-
 export interface AutoPartKinds {
   autoId: string;
   createdAt: Generated<Timestamp>;
@@ -199,6 +155,45 @@ export interface AutoReadings {
   source: string;
 }
 
+export interface AutoRoutineLinks {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  position: number;
+  routineId: string;
+  title: Generated<string>;
+  url: string;
+}
+
+export interface AutoRoutineParts {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  kindId: string;
+  quantity: Generated<number>;
+  routineId: string;
+}
+
+export interface AutoRoutines {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  sinceMiles: number;
+  sinceOn: string;
+  steps: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AutoRoutineSpecs {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  lineId: string;
+  routineId: string;
+}
+
 export interface Autos {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -213,20 +208,9 @@ export interface Autos {
   name: string;
   photoKey: string | null;
   purchaseId: string | null;
-  remind: Generated<boolean>;
   remindDays: Generated<number>;
-  remindMemberId: string | null;
   remindMiles: Generated<number>;
   updatedAt: Generated<Timestamp>;
-}
-
-export interface AutoServiceJobs {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  jobId: string | null;
-  name: string;
-  serviceId: string;
 }
 
 export interface AutoServiceParts {
@@ -238,6 +222,16 @@ export interface AutoServiceParts {
   quantity: number;
   serviceId: string;
   taken: Generated<number>;
+}
+
+export interface AutoServiceRoutines {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  routineId: string | null;
+  serviceId: string;
+  taskId: string | null;
 }
 
 export interface AutoServices {
@@ -252,6 +246,7 @@ export interface AutoServices {
   id: Generated<string>;
   memberId: string | null;
   miles: number;
+  milesGuessed: Generated<boolean>;
   notes: Generated<string>;
   other: Generated<string>;
   shop: Generated<string>;
@@ -552,7 +547,7 @@ export interface DateWishes {
 
 export interface DocumentLinks {
   autoId: string | null;
-  autoJobId: string | null;
+  autoRoutineId: string | null;
   autoServiceId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -1421,6 +1416,13 @@ export interface Passkeys {
   transports: Generated<string[]>;
 }
 
+export interface ProjectAutos {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  projectId: string;
+}
+
 export interface ProjectContacts {
   contactId: string;
   householdId: Generated<string>;
@@ -1553,7 +1555,6 @@ export interface TaskAutos {
   autoId: string;
   householdId: Generated<string>;
   id: Generated<string>;
-  jobId: string | null;
   taskId: string;
 }
 
@@ -1610,12 +1611,14 @@ export interface TaskRanks {
 
 export interface Tasks {
   assigneeId: string | null;
+  autoRoutineId: string | null;
   categoryId: string;
   completedAt: Timestamp | null;
   completedBy: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
+  dueMiles: number | null;
   dueOn: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
@@ -1626,6 +1629,7 @@ export interface Tasks {
   rank: string;
   repeatAnchor: Generated<string>;
   repeatLeft: number | null;
+  repeatMiles: number | null;
   repeatRule: Json | null;
   repeatUntil: string | null;
   seriesId: string | null;
@@ -1713,17 +1717,17 @@ export interface DB {
   approvedDevices: ApprovedDevices;
   auditLog: AuditLog;
   authChallenges: AuthChallenges;
-  autoJobLinks: AutoJobLinks;
-  autoJobParts: AutoJobParts;
-  autoJobs: AutoJobs;
-  autoJobSpecs: AutoJobSpecs;
   autoPartKinds: AutoPartKinds;
   autoParts: AutoParts;
   autoPartStores: AutoPartStores;
   autoReadings: AutoReadings;
+  autoRoutineLinks: AutoRoutineLinks;
+  autoRoutineParts: AutoRoutineParts;
+  autoRoutines: AutoRoutines;
+  autoRoutineSpecs: AutoRoutineSpecs;
   autos: Autos;
-  autoServiceJobs: AutoServiceJobs;
   autoServiceParts: AutoServiceParts;
+  autoServiceRoutines: AutoServiceRoutines;
   autoServices: AutoServices;
   autoSpecCards: AutoSpecCards;
   autoSpecLines: AutoSpecLines;
@@ -1795,6 +1799,7 @@ export interface DB {
   onedriveConnection: OnedriveConnection;
   packingItems: PackingItems;
   passkeys: Passkeys;
+  projectAutos: ProjectAutos;
   projectContacts: ProjectContacts;
   projectMembers: ProjectMembers;
   projectPurchases: ProjectPurchases;

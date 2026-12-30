@@ -327,7 +327,8 @@ export function Parts({ c, can }: { c: Car; can: boolean }) {
           onClose={() => setKind(null)}
           onConfirm={() => go('autos.delete_part_kind', { id: kind.id }, 'Deleted')}
         >
-          Every part of this kind goes with it, and jobs stop asking for it. The history keeps what was used.
+          Every part of this kind goes with it, and routine maintenance stops asking for it. The history keeps what was
+          used.
         </Confirm>
       )}
     </>

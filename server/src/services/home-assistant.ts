@@ -6,7 +6,7 @@ import { AppError, conflict, invalid, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, today, withScope } from '../db/db.ts';
 import { audit } from './audit.ts';
-import { holdCar, readingsOf, saveReading } from './autos.ts';
+import { dateRoutines, holdCar, readingsOf, saveReading } from './autos.ts';
 
 /**
  * Cars' mileage from the household's own Home Assistant. The Owner gives its address and an access token once; each car
@@ -214,7 +214,10 @@ async function keep(
       problem = `Home Assistant says ${mi(miles)}, less than the ${mi(last.miles)} of ${last.readOn}. It was left out.`;
     else if (miles > 2_000_000 || (last && miles - last.miles > MOST_A_DAY * (daysBetween(last.readOn, now) + 1)))
       problem = `Home Assistant says ${mi(miles)}, too far from the last mileage to be right. If it is, type it in once.`;
-    else await saveReading(autoId, now, miles, 'home_assistant');
+    else {
+      await saveReading(autoId, now, miles, 'home_assistant');
+      await dateRoutines(autoId);
+    }
   }
   await db()
     .updateTable('autos')

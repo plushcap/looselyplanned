@@ -5,12 +5,15 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
-- Autos is a new page for your cars. Each has its maintenance by miles, by months or both, whichever comes first, or once
-  at a mileage. A job keeps how to do it, the sizes to have ready, its parts, its documents, and links to videos. Parts
-  of one kind stand in for each other, each with how many are on the shelf and links to where you buy it. Sizes and
-  specs are cards and lines you lay out yourself. Each car can have a photo.
-- A job that comes due adds an ordinary task, and ticking it asks what was done. Log work you did or a shop did, with
-  its cost, parts and receipts, and the job starts over from there. Files go in the car's own folder in Documents.
+- Autos is a new page for your cars. Each has its routine maintenance, due by miles, by time or both, whichever comes
+  first, or once at a mileage. It keeps how to do it, the sizes to have ready, the parts it takes, its documents, and
+  links to videos. Parts of one kind stand in for each other, each with how many are on the shelf and links to where you
+  buy it. Sizes and specs are cards and lines you lay out yourself. Each car can have a photo.
+- A car's routine maintenance is ordinary repeating tasks, which can now repeat by mileage. Each shows in Tasks and on
+  Home once it is nearly due, with its steps, sizes and parts, and a button under the list shows the rest. Ticking one
+  writes it in the car's history and asks what was done. Log work you did or a shop did, with its cost, parts and
+  receipts, and its task is done too. Files go in the car's own folder in Documents.
+- A project can be linked to a car, for big repairs. The car's Maintenance tab lists its projects and can start one.
 - A car's mileage is typed in, with a guess in between, or read from Home Assistant. The Owner connects it in
   Settings › Home Assistant, and the gear on a car's Maintenance tab chooses its odometer. It is only ever read.
 - Health has a Workouts tab: each workout with its exercises, sets, reps and weight, each exercise over time with its best

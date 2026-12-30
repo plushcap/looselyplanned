@@ -127,7 +127,21 @@ const rolled = (p: { status: string; targetDate: string | null }, r: Roll, now: 
   dueOn: r.dueOn,
   late: lateness(p.targetDate, r.openDueOn, now, p.status === 'on_hold' || p.status === 'done'),
 });
-const projectLink = z.strictObject({ type: z.enum(['contact', 'trip', 'purchase']), id });
+const projectLink = z.strictObject({ type: z.enum(['contact', 'trip', 'purchase', 'auto']), id });
+const PROJECT_LINKS = {
+  contact: { table: 'projectContacts', column: 'contactId' },
+  trip: { table: 'projectTrips', column: 'tripId' },
+  purchase: { table: 'projectPurchases', column: 'purchaseId' },
+  auto: { table: 'projectAutos', column: 'autoId' },
+} as const;
+const projectCars = (ids: string[]) =>
+  db()
+    .selectFrom('projectAutos as l')
+    .innerJoin('autos as x', 'x.id', 'l.autoId')
+    .select(['l.projectId', 'x.id', 'x.name'])
+    .where('x.deletedAt', 'is', null)
+    .where('l.projectId', 'in', [...ids, sql<string>`null`])
+    .execute();
 /** n ids that sort in the order made, for rows that name each other. */
 const newIds = async (n: number): Promise<string[]> =>
   (await sql<{ id: string }>`select uuidv7() as id from generate_series(1, ${n}) order by 1`.execute(db())).rows.map(
@@ -355,9 +369,10 @@ export const projects = {
       const ids = rows.map((r) => r.id);
       const now = await today(),
         roll = await rollUp('project', ids);
-      const [owners, spent, contacts, trips] = [
+      const [owners, spent, cars, contacts, trips] = [
         await projectMembers(ids),
         await spending(ids),
+        await projectCars(ids),
         await db()
           .selectFrom('projectContacts as l')
           .innerJoin('contacts as x', 'x.id', 'l.contactId')
@@ -383,6 +398,7 @@ export const projects = {
             .filter((x) => x.projectId === r.id)
             .map((x) => ({ type: 'contact' as const, id: x.id, name: x.name })),
           ...trips.filter((x) => x.projectId === r.id).map((x) => ({ type: 'trip' as const, id: x.id, name: x.name })),
+          ...cars.filter((x) => x.projectId === r.id).map((x) => ({ type: 'auto' as const, id: x.id, name: x.name })),
         ],
       }));
     },
@@ -440,6 +456,7 @@ export const projects = {
         contacts,
         trips,
         purchases,
+        autos: (await projectCars([p.id])).map(({ projectId: _p, ...x }) => x),
         tasks: await allTasksOf(ctx, 'project', p.id, MOST),
         folder: (await findFolder({ type: 'project', id: p.id })) ?? null,
       };
@@ -519,13 +536,13 @@ export const projects = {
           db(),
         ),
       );
-      for (const t of ['taskProjects', 'projectContacts', 'projectTrips', 'projectPurchases'] as const)
+      for (const t of ['taskProjects', 'projectContacts', 'projectTrips', 'projectPurchases', 'projectAutos'] as const)
         await db().deleteFrom(t).where('projectId', '=', i.id).execute();
       await db().updateTable('projects').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
   'projects.link': action({
-    summary: 'Link a project to a contact, trip or purchase. A purchase’s price counts as spent',
+    summary: 'Link a project to a contact, trip, purchase or car. A purchase’s price counts as spent',
     area: 'projects',
     need: 'all',
     effect: 'write',
@@ -540,18 +557,6 @@ export const projects = {
       if (i.milestoneId && i.to.type !== 'purchase') throw invalid('Only a purchase goes in a milestone.');
       await assertInProject(i.id, i.milestoneId);
       await assertVisible(i.to);
-      if (i.to.type === 'contact')
-        await db()
-          .insertInto('projectContacts')
-          .values({ projectId: i.id, contactId: i.to.id })
-          .onConflict((oc) => oc.doNothing())
-          .execute();
-      if (i.to.type === 'trip')
-        await db()
-          .insertInto('projectTrips')
-          .values({ projectId: i.id, tripId: i.to.id })
-          .onConflict((oc) => oc.doNothing())
-          .execute();
       if (i.to.type === 'purchase')
         await db()
           .insertInto('projectPurchases')
@@ -562,6 +567,12 @@ export const projects = {
               : oc.columns(['projectId', 'purchaseId']).doUpdateSet({ milestoneId: i.milestoneId }),
           )
           .execute();
+      else {
+        const { table, column } = PROJECT_LINKS[i.to.type];
+        await sql`insert into ${sql.table(table)} (project_id, ${sql.ref(column)}) values (${i.id}, ${i.to.id}) on conflict do nothing`.execute(
+          db(),
+        );
+      }
     },
   }),
   'projects.unlink': action({
@@ -572,20 +583,10 @@ export const projects = {
     mcp: 'open',
     input: z.strictObject({ id, to: projectLink }),
     run: async (_ctx, i) => {
-      if (i.to.type === 'contact')
-        await db()
-          .deleteFrom('projectContacts')
-          .where('projectId', '=', i.id)
-          .where('contactId', '=', i.to.id)
-          .execute();
-      if (i.to.type === 'trip')
-        await db().deleteFrom('projectTrips').where('projectId', '=', i.id).where('tripId', '=', i.to.id).execute();
-      if (i.to.type === 'purchase')
-        await db()
-          .deleteFrom('projectPurchases')
-          .where('projectId', '=', i.id)
-          .where('purchaseId', '=', i.to.id)
-          .execute();
+      const { table, column } = PROJECT_LINKS[i.to.type];
+      await sql`delete from ${sql.table(table)} where project_id = ${i.id} and ${sql.ref(column)} = ${i.to.id}`.execute(
+        db(),
+      );
     },
   }),
   'projects.add_budget_line': action({

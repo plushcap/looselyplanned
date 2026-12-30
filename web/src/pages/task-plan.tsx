@@ -28,8 +28,8 @@ export function DayInput({
 }: {
   id: string;
   value: string | null;
-  /** What the button that empties it is called. */
-  clear: string;
+  /** What the button that empties it is called. Without one it always has a day. */
+  clear?: string;
   save: (day: string | null) => Promise<unknown>;
 }) {
   // Counts what was saved, so a day the server refused goes back to what it was.
@@ -48,7 +48,7 @@ export function DayInput({
           if (day !== value) put(day);
         }}
       />
-      {value && (
+      {value && clear && (
         <button type="button" className="icon-btn" aria-label={clear} onClick={() => put(null)}>
           <X aria-hidden />
         </button>

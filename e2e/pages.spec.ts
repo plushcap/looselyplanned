@@ -27,7 +27,8 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['autos', '/autos'],
   ['auto', `/autos/${ids['car']}`],
   ['auto-by-hand', `/autos/${ids['truck']}`],
-  ['auto-job', `/autos/${ids['car']}/maintenance/${ids['oilChange']}`],
+  ['auto-task', `/tasks/${ids['oilTask']}`],
+  ['auto-routine', `/autos/${ids['car']}/maintenance/${ids['oilChange']}`],
   ['auto-parts', `/autos/${ids['car']}/parts`],
   ['auto-specs', `/autos/${ids['car']}/specs`],
   ['auto-history', `/autos/${ids['car']}/history`],
@@ -83,62 +84,64 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['security', '/settings/security'],
   ['search', '/search?q=lake'],
 ];
-// A page is loaded once for each layout, a wide one and a phone's, and looked at in the rest: dark is the same page in
-// other colors, and a large screen the same one with more room. A person may ask for only so many things in five minutes.
-const layouts = [
-  {
-    layout: 'wide',
-    looks: [
-      { size: 'large', width: 3840, height: 2160, schemes: ['light'] },
-      { size: 'desktop', width: 1440, height: 900, schemes: ['light', 'dark'] },
-    ],
-  },
-  { layout: 'phone', looks: [{ size: 'phone', width: 390, height: 844, schemes: ['light', 'dark'] }] },
+// A page is loaded once and looked at in every size: dark is the same page in other colors, and a phone's is the wide one
+// turned narrow, which keeps what it has read. A person may ask for only so many things in five minutes.
+const looks = [
+  { size: 'large', width: 3840, height: 2160, schemes: ['light'] },
+  { size: 'desktop', width: 1440, height: 900, schemes: ['light', 'dark'] },
+  { size: 'phone', width: 390, height: 844, schemes: ['light', 'dark'] },
 ] as const;
-const PARTS = 4;
-for (const { layout, looks } of layouts)
-  for (let part = 0; part < PARTS; part++)
-    test(`every page loads and fits: ${layout}, part ${part + 1}`, async ({ page }) => {
-      const problems: string[] = [];
-      page.on('pageerror', (e) => problems.push(`${page.url()}: ${e.message}`));
-      page.on('console', (m) => {
-        if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`);
-      });
-      const look = async (name: string, fullPage: boolean) => {
-        for (const { size, width, height, schemes } of looks) {
-          await page.setViewportSize({ width, height });
-          for (const colorScheme of schemes) {
-            await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
-            await page.screenshot({ path: `e2e/shots/${name}-${size}-${colorScheme}.png`, fullPage });
-            if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
-              problems.push(`${name} scrolls sideways: ${size}, ${colorScheme}`);
-          }
-        }
-        await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
-      };
+const PARTS = 6;
+for (let part = 0; part < PARTS; part++)
+  test(`every page loads and fits: part ${part + 1}`, async ({ page }) => {
+    const problems: string[] = [],
+      asking = new Set<unknown>();
+    page.on('pageerror', (e) => problems.push(`${page.url()}: ${e.message}`));
+    page.on('console', (m) => {
+      if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`);
+    });
+    page.on('request', (r) => asking.add(r));
+    page.on('requestfinished', (r) => asking.delete(r));
+    page.on('requestfailed', (r) => asking.delete(r));
+    const widen = async () => {
       await page.setViewportSize({ width: looks[0].width, height: looks[0].height });
       await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
-      for (const [name, path] of list(
-        JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>,
-      ).filter((_, i) => i % PARTS === part)) {
-        await page.goto(path, { waitUntil: 'networkidle' });
+    };
+    const look = async (name: string, fullPage: boolean, sizes: readonly (typeof looks)[number][] = looks) => {
+      for (const { size, width, height, schemes } of sizes) {
+        await page.setViewportSize({ width, height });
+        // A narrow page can show what the wide one hadn't asked for.
+        await page.evaluate(() => new Promise((then) => requestAnimationFrame(() => requestAnimationFrame(then))));
+        await expect.poll(() => asking.size, { intervals: [20, 50, 100] }).toBe(0);
         await expect(page.locator('main h1').first()).toBeVisible();
-        await look(name, true);
-      }
-      if (part === 0 && layout === 'wide')
-        for (const [name, view] of wide) {
-          await page.goto(`/${name}`, { waitUntil: 'networkidle' });
-          await page.getByRole('button', { name: view, exact: true }).click();
-          await page.waitForLoadState('networkidle');
-          await look(`${name}-${view.toLowerCase()}`, false);
-        }
-      if (part === 1) {
-        const ids = JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>;
-        await page.goto(`/projects/${ids['project']}`, { waitUntil: 'networkidle' });
-        for (const view of ['Board', 'Timeline']) {
-          await page.getByRole('button', { name: view, exact: true }).click();
-          await look(`project-${view.toLowerCase()}`, true);
+        for (const colorScheme of schemes) {
+          await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+          await page.screenshot({ path: `e2e/shots/${name}-${size}-${colorScheme}.png`, fullPage });
+          if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
+            problems.push(`${name} scrolls sideways: ${size}, ${colorScheme}`);
         }
       }
-      expect(problems).toEqual([]);
-    });
+      await widen();
+    };
+    await widen();
+    const ids = JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>;
+    for (const [name, path] of list(ids).filter((_, i) => i % PARTS === part)) {
+      await page.goto(path, { waitUntil: 'networkidle' });
+      await look(name, true);
+    }
+    if (part === 0)
+      for (const [name, view] of wide) {
+        await page.goto(`/${name}`, { waitUntil: 'networkidle' });
+        await page.getByRole('button', { name: view, exact: true }).click();
+        await page.waitForLoadState('networkidle');
+        await look(`${name}-${view.toLowerCase()}`, false, looks.slice(0, 2));
+      }
+    if (part === 1) {
+      await page.goto(`/projects/${ids['project']}`, { waitUntil: 'networkidle' });
+      for (const view of ['Board', 'Timeline']) {
+        await page.getByRole('button', { name: view, exact: true }).click();
+        await look(`project-${view.toLowerCase()}`, true);
+      }
+    }
+    expect(problems).toEqual([]);
+  });

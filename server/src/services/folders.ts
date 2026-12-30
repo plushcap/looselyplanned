@@ -103,7 +103,7 @@ export const DOCUMENT_LINK_COLUMN = {
   purchase: 'purchaseId',
   person: 'memberId',
   auto: 'autoId',
-  auto_job: 'autoJobId',
+  auto_routine: 'autoRoutineId',
   auto_service: 'autoServiceId',
 } as const;
 /**
@@ -120,7 +120,7 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
         .where(DOCUMENT_LINK_COLUMN[o.type as keyof typeof DOCUMENT_LINK_COLUMN], '=', o.id)
         .execute();
     if (o.type === 'auto')
-      await sql`delete from document_links l where l.auto_job_id in (select id from auto_jobs where auto_id = ${o.id})
+      await sql`delete from document_links l where l.auto_routine_id in (select id from auto_routines where auto_id = ${o.id})
         or l.auto_service_id in (select id from auto_services where auto_id = ${o.id})`.execute(db());
     const folders = (
       await sql<{
@@ -138,7 +138,7 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
         exists (select 1 from document_links l
           left join projects p on p.id = l.project_id left join trips t on t.id = l.trip_id
           left join purchases u on u.id = l.purchase_id left join members m on m.id = l.member_id
-          left join auto_jobs j on j.id = l.auto_job_id left join auto_services v on v.id = l.auto_service_id
+          left join auto_routines j on j.id = l.auto_routine_id left join auto_services v on v.id = l.auto_service_id
           left join autos a on a.id = coalesce(l.auto_id, j.auto_id, v.auto_id)
           where l.document_id = d.id and coalesce(p.deleted_at, t.deleted_at, u.deleted_at, m.deleted_at, a.deleted_at) is null)
         or exists (select 1 from contact_documents x join contacts c on c.id = x.contact_id

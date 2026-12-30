@@ -1,5 +1,5 @@
 import type { ActionOutput, Chip as ChipData } from '@lp/server/api';
-import { describeRepeat } from '@lp/shared';
+import { everyText, mi, type RepeatRule } from '@lp/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowDown,
@@ -211,7 +211,7 @@ export const SectionHead = ({
   gear?: ReactNode;
   children?: ReactNode;
 }) => (
-  <div className={`row between ${gear ? '' : 'wrap'}`}>
+  <div className={`row between ${gear ? 'geared' : 'wrap'}`}>
     <div>
       <h2>{title}</h2>
       {sub && <p className="meta">{sub}</p>}
@@ -516,7 +516,7 @@ export const TYPE_ICON: Record<string, LucideIcon> = {
   person: User,
   purchase: Receipt,
   auto: Car,
-  auto_job: Wrench,
+  auto_routine: Wrench,
   auto_service: Wrench,
   document: FileText,
   folder: FolderIcon,
@@ -529,7 +529,7 @@ export const TYPE_NAME: Record<string, string> = {
   person: 'Family',
   purchase: 'Purchase',
   auto: 'Car',
-  auto_job: 'Maintenance',
+  auto_routine: 'Routine maintenance',
   auto_service: 'Work that was done',
   document: 'Document',
   folder: 'Folder',
@@ -548,7 +548,7 @@ const PATH: Record<string, string> = {
 };
 /** Where an item is. What is part of a car is on the car's page. */
 const pathOf = (type: string, id: string, autoId?: string | null): string =>
-  autoId ? `/autos/${autoId}/${type === 'auto_job' ? 'maintenance' : 'history'}/${id}` : `${PATH[type]}/${id}`;
+  autoId ? `/autos/${autoId}/${type === 'auto_routine' ? 'maintenance' : 'history'}/${id}` : `${PATH[type]}/${id}`;
 export function ItemLink({
   type,
   id,
@@ -979,8 +979,20 @@ export const PRIORITY: Record<string, { icon: LucideIcon; tint: Tint; name: stri
   medium: { icon: Equal, tint: 'amber', name: 'Medium' },
   low: { icon: ChevronDown, tint: 'quiet', name: 'Low' },
 };
-/** Asks what was done, once a task for a car's job is ticked. The shell sets it. */
-export const askToLog: { open?: (job: { autoId: string; jobId: string }) => void } = {};
+/** What ticking a car's routine maintenance wrote in its history. */
+export interface Ticked {
+  autoId: string;
+  serviceId: string;
+}
+/** Asks what was done, once a car's routine maintenance is ticked. The shell sets it. */
+export const askToLog: { open?: (work: Ticked) => void } = {};
+interface Repeats {
+  repeatRule: RepeatRule | null;
+  repeatMiles: number | null;
+}
+/** How often a task comes back, or nothing when it doesn't. */
+export const repeatsText = (t: Repeats): string | null =>
+  t.repeatRule || t.repeatMiles ? everyText({ everyMiles: t.repeatMiles, repeat: t.repeatRule }) : null;
 export function useComplete() {
   const go = useDo();
   return async (t: { id: string; completedAt: string | null }) => {
@@ -989,7 +1001,7 @@ export function useComplete() {
       return;
     }
     const r = await go('tasks.complete', { id: t.id });
-    if (r?.autoJob) askToLog.open?.(r.autoJob);
+    if (r?.work) askToLog.open?.(r.work);
     if (r)
       toast(r.nextDueOn ? `Done. The next one is due ${r.nextDueOn}` : 'Done', {
         undo: () => void go('tasks.reopen', { id: t.id }),
@@ -1078,10 +1090,11 @@ export function TaskRow({
               </>
             )}
           </span>
-          {t.repeatRule && (
+          {t.dueMiles && !t.completedAt && <span>At {mi(t.dueMiles)}</span>}
+          {repeatsText(t) && (
             <span className="rep">
               <Repeat aria-hidden />
-              {describeRepeat(t.repeatRule)}
+              {repeatsText(t)}
             </span>
           )}
           {!t.completedAt && t.startOn && t.startOn > today && <span>Starts {shortDate(t.startOn, today)}</span>}
@@ -1113,6 +1126,8 @@ export function TaskOnLine({
 }) {
   const { today, access } = useMe(),
     complete = useComplete(),
+    // Two cars can each want their oil changed.
+    car = t.autoRoutineId && t.links.find((l) => l.type === 'auto'),
     late = !t.completedAt && t.dueOn && t.dueOn < today;
   return (
     <div className={`line task-line ${on ? 'on' : ''} ${t.completedAt ? 'done' : ''} ${className}`} data-rank={t.id}>
@@ -1125,6 +1140,7 @@ export function TaskOnLine({
       />
       <Link className="title grow" to={`/tasks/${t.id}`} aria-current={on ? 'true' : undefined}>
         {t.title}
+        {car && <span className="meta"> · {car.name}</span>}
       </Link>
       {!t.completedAt && t.waitingOn.length > 0 && (
         <span title={`Waiting on ${waitsText(t.waitingOn)}`} className="waits-on">

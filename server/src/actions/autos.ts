@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { addDays, addMonths, milesByMonth } from '@lp/shared';
+import { addMonths, milesByMonth, repeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, text } from '../core/action.ts';
@@ -7,21 +7,25 @@ import type { Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
 import {
-  allowTasksAgain,
-  carsWithJobs,
+  carsWithRoutines,
   checkMiles,
-  dropTasks,
-  finishTasks,
+  dateRoutines,
+  dropRoutines,
+  finishRoutines,
   photoVersion,
   readingsOf,
   saveReading,
+  undoRoutines,
   type Car,
 } from '../services/autos.ts';
 import { discard, storePhoto } from '../services/files.ts';
 import { ensureFolder, findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import { ENTITY, isConnected } from '../services/home-assistant.ts';
-import { assertMembers, assertVisible } from '../services/links.ts';
+import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
+import { requireTasks } from '../services/planning.ts';
+import { addTurn } from '../services/repeats.ts';
 import { allTasksOf } from './plans.ts';
+import { getTask, insertTask } from './tasks.ts';
 
 const miles = z.number().int().min(0).max(2_000_000).describe('Whole miles.');
 /** A page to open, never anything a browser would run. */
@@ -35,21 +39,20 @@ const carFields = {
   name: name(60).describe('What the household calls it, such as CR-V.'),
   description: text(200).describe('Its year, make and model.'),
   purchaseId: id.nullable().describe('The purchase it was bought as.'),
-  remind: z.boolean().describe('Whether a job that comes due adds a task.'),
-  remindMemberId: id.nullable().describe('Whose tasks they are. null for whoever added the car.'),
-  remindMiles: z.number().int().min(0).max(10_000).describe('Add the task this many miles before it is due.'),
-  remindDays: z.number().int().min(0).max(365).describe('Or this many days before.'),
-};
-const jobFields = {
-  name: name().describe('Such as Change the oil and filter.'),
-  everyMiles: z.number().int().min(1).max(1_000_000).nullable().describe('Due each time it has gone this many miles.'),
-  everyMonths: z
+  remindMiles: z
     .number()
     .int()
-    .min(1)
-    .max(600)
+    .min(0)
+    .max(10_000)
+    .describe('Routine maintenance shows in Tasks this many miles before it is due.'),
+  remindDays: z.number().int().min(0).max(365).describe('Or this many days before.'),
+};
+const routineFields = {
+  name: name(200).describe('Such as Change the oil and filter. The title of its task.'),
+  everyMiles: z.number().int().min(1).max(1_000_000).nullable().describe('Due each time it has gone this many miles.'),
+  repeat: repeatRule
     .nullable()
-    .describe('Due after this many months. With everyMiles, whichever comes first.'),
+    .describe('Due this long after it was last done. With everyMiles, whichever comes first.'),
   onceMiles: z
     .number()
     .int()
@@ -57,7 +60,8 @@ const jobFields = {
     .max(2_000_000)
     .nullable()
     .describe('Due once, at this mileage, in place of the other two.'),
-  sinceMiles: miles.describe('Until it is first logged, count from this mileage: when it was last done, if known.'),
+  assigneeId: id.nullable().describe('Whose task it is. Defaults to you.'),
+  sinceMiles: miles.describe('Until it is first done, count from this mileage: when it was last done, if known.'),
   sinceOn: date.describe('And from this day.'),
   steps: text().describe('How to do it, a step on each line.'),
   notes: text(),
@@ -86,7 +90,7 @@ const partFields = {
 const workFields = {
   doneOn: date,
   miles,
-  jobIds: z.array(id).max(50).describe('The jobs that were done. Each starts over from here.'),
+  routineIds: z.array(id).max(50).describe('The routine maintenance that was done, by id. Each starts over from here.'),
   other: text(500).describe('Anything else that was done.'),
   atShop: z.boolean().describe('Whether a shop did it.'),
   shop: text(120).describe('The shop’s name, when it isn’t a contact.'),
@@ -114,15 +118,15 @@ const getCar = async (carId: string, hold = false) => {
   return car;
 };
 const holdIt = (carId: string) => getCar(carId, true);
-/** A job, part, reading or work, with its car held, and still here after waiting for whoever held it. */
+/** A routine, part, reading or work, with its car held, and still here after waiting for whoever held it. */
 async function holdOf(
-  table: 'autoJobs' | 'autoParts' | 'autoPartKinds' | 'autoReadings' | 'autoServices',
+  table: 'autoRoutines' | 'autoParts' | 'autoPartKinds' | 'autoReadings' | 'autoServices',
   rowId: string,
   what: string,
 ): Promise<{ id: string; autoId: string }> {
   const find = async () => {
     const row = await db()
-      .selectFrom(table as 'autoJobs')
+      .selectFrom(table as 'autoRoutines')
       .select(['id', 'autoId'])
       .where('id', '=', rowId)
       .executeTakeFirst();
@@ -174,9 +178,9 @@ async function kindNamed(autoId: string, kind: string): Promise<string> {
     .execute();
   return (await find())!.id;
 }
-async function setJobLists(
+async function setRoutineLists(
   autoId: string,
-  jobId: string,
+  routineId: string,
   i: {
     links?: { title: string; url: string }[] | undefined;
     parts?: { kind: string; quantity: number }[] | undefined;
@@ -184,41 +188,52 @@ async function setJobLists(
   },
 ): Promise<void> {
   if (i.links) {
-    await db().deleteFrom('autoJobLinks').where('jobId', '=', jobId).execute();
+    await db().deleteFrom('autoRoutineLinks').where('routineId', '=', routineId).execute();
     if (i.links.length)
       await db()
-        .insertInto('autoJobLinks')
-        .values(i.links.map((l, position) => ({ autoId, jobId, title: l.title.trim(), url: l.url, position })))
+        .insertInto('autoRoutineLinks')
+        .values(i.links.map((l, position) => ({ autoId, routineId, title: l.title.trim(), url: l.url, position })))
         .execute();
   }
   if (i.parts) {
-    await db().deleteFrom('autoJobParts').where('jobId', '=', jobId).execute();
+    await db().deleteFrom('autoRoutineParts').where('routineId', '=', routineId).execute();
     const rows = new Map<string, number>();
     for (const p of i.parts) rows.set(await kindNamed(autoId, p.kind), p.quantity);
     if (rows.size)
       await db()
-        .insertInto('autoJobParts')
-        .values([...rows].map(([kindId, quantity]) => ({ autoId, jobId, kindId, quantity })))
+        .insertInto('autoRoutineParts')
+        .values([...rows].map(([kindId, quantity]) => ({ autoId, routineId, kindId, quantity })))
         .execute();
   }
   if (i.specs) {
-    await db().deleteFrom('autoJobSpecs').where('jobId', '=', jobId).execute();
+    await db().deleteFrom('autoRoutineSpecs').where('routineId', '=', routineId).execute();
     if (i.specs.length)
       await db()
-        .insertInto('autoJobSpecs')
-        .values([...new Set(i.specs)].map((lineId) => ({ autoId, jobId, lineId })))
+        .insertInto('autoRoutineSpecs')
+        .values([...new Set(i.specs)].map((lineId) => ({ autoId, routineId, lineId })))
         .execute();
   }
 }
-/** A job is due at a mileage once, or again and again by miles, by months or by both. */
-function checkRule(r: { [K in 'everyMiles' | 'everyMonths' | 'onceMiles']?: number | null | undefined }): void {
-  if (r.onceMiles && (r.everyMiles || r.everyMonths))
-    throw invalid('A job is due once, at a mileage, or again and again. Choose one.');
-  if (!r.onceMiles && !r.everyMiles && !r.everyMonths) throw invalid('Say how many miles or months it is due after.');
+interface Rule {
+  everyMiles: number | null;
+  repeat: z.infer<typeof repeatRule> | null;
+  onceMiles: number | null;
 }
-/** What a job counts from when nobody says: the car's mileage today. */
+/** Due at a mileage once, or again and again by miles, by time or by both. As its task keeps it. */
+function asRepeat(r: Rule) {
+  if (r.onceMiles && (r.everyMiles || r.repeat))
+    throw invalid('It is due once, at a mileage, or again and again. Choose one.');
+  if (!r.onceMiles && !r.everyMiles && !r.repeat) throw invalid('Say how many miles, or how long, it is due after.');
+  return {
+    repeatRule: r.repeat && JSON.stringify(r.repeat),
+    repeatMiles: r.everyMiles,
+    dueMiles: r.onceMiles,
+    repeatAnchor: 'done' as const,
+  };
+}
+/** What a routine counts from when nobody says: the car's mileage today. */
 async function milesToCountFrom(autoId: string, everyMiles: number | null | undefined): Promise<number> {
-  const now = (await carsWithJobs([autoId]))[0]?.mileage?.miles;
+  const now = (await carsWithRoutines([autoId]))[0]?.mileage?.miles;
   // Counting from nothing would make it overdue by all the car has gone.
   if (now === undefined && everyMiles)
     throw invalid('Say what the odometer says first, or the mileage this was last done at.');
@@ -275,22 +290,22 @@ async function whoDid(i: Who, was?: Who): Promise<Who> {
   if (c.visibility !== 'everyone') throw invalid('Choose a contact the household shares, or type the shop’s name.');
   return { atShop: true, shop: c.displayName.slice(0, 120), contactId: i.contactId, memberId: null };
 }
-async function setWorkJobs(autoId: string, serviceId: string, jobIds: string[]): Promise<void> {
-  const ids = [...new Set(jobIds)];
-  // One that is no longer a job stays in the history by its name.
-  await db().deleteFrom('autoServiceJobs').where('serviceId', '=', serviceId).where('jobId', 'is not', null).execute();
-  if (!ids.length) return;
-  const jobs = await db()
-    .selectFrom('autoJobs')
-    .select(['id', 'name'])
-    .where('autoId', '=', autoId)
-    .where('id', 'in', ids)
-    .orderBy('id')
-    .execute();
-  if (jobs.length < ids.length) throw invalid("One of those jobs isn't here any more.");
+async function setWorkRoutines(autoId: string, serviceId: string, routineIds: string[]): Promise<void> {
+  const ids = [...new Set(routineIds)];
+  const had = await routinesOfWork(serviceId),
+    added = ids.filter((x) => !had.includes(x));
+  // Those that stay are left as they are: each knows the task it finished. One that is gone stays by its name.
   await db()
-    .insertInto('autoServiceJobs')
-    .values(jobs.map((j) => ({ autoId, serviceId, jobId: j.id, name: j.name })))
+    .deleteFrom('autoServiceRoutines')
+    .where('serviceId', '=', serviceId)
+    .where('routineId', 'in', [...had.filter((x) => !ids.includes(x)), sql<string>`null`])
+    .execute();
+  if (!added.length) return;
+  const routines = (await carsWithRoutines([autoId]))[0]!.routines.filter((r) => added.includes(r.id));
+  if (routines.length < added.length) throw invalid("Some of that routine maintenance isn't here any more.");
+  await db()
+    .insertInto('autoServiceRoutines')
+    .values(routines.map((r) => ({ autoId, serviceId, routineId: r.id, name: r.name })))
     .execute();
 }
 /** The parts work used, and the shelf with them: only what differs is taken off it or put back. */
@@ -342,15 +357,15 @@ async function setWorkParts(
         .execute();
   }
 }
-const jobsOfWork = async (serviceId: string): Promise<string[]> =>
+const routinesOfWork = async (serviceId: string): Promise<string[]> =>
   (
     await db()
-      .selectFrom('autoServiceJobs')
-      .select('jobId')
+      .selectFrom('autoServiceRoutines')
+      .select('routineId')
       .where('serviceId', '=', serviceId)
-      .where('jobId', 'is not', null)
+      .where('routineId', 'is not', null)
       .execute()
-  ).map((j) => j.jobId!);
+  ).map((r) => r.routineId!);
 const partsOfWork = async (serviceId: string): Promise<string[]> =>
   (
     await db()
@@ -363,27 +378,27 @@ const partsOfWork = async (serviceId: string): Promise<string[]> =>
 const notAhead = async (on: string): Promise<void> => {
   if (on > (await today())) throw invalid('Choose a day that has come.');
 };
-/**
- * After work is logged: tick the tasks for its jobs, and say when each is next due. Work from long ago, written down to
- * fill in the history, ticks nothing that is still to do.
- */
-async function afterWork(ctx: Ctx, autoId: string, serviceId: string, jobIds: string[]) {
-  const recent = addDays(await today(), -30),
-    jobs = (await carsWithJobs([autoId]))[0]!.jobs.filter((j) => jobIds.includes(j.id)),
-    settled = jobs.filter(
-      (j) => j.last?.serviceId === serviceId && (j.state === 'ok' || j.state === 'done' || j.last.doneOn >= recent),
-    );
+/** After work is logged: the tasks for its routines are done, and when each is next due. */
+async function afterWork(ctx: Ctx, autoId: string, serviceId: string, routineIds: string[]) {
+  const tasksDone = await finishRoutines(ctx, autoId, serviceId, routineIds);
   return {
-    tasksDone: await finishTasks(
-      ctx,
-      settled.map((j) => j.id),
-    ),
-    next: jobs.map((j) => ({ id: j.id, name: j.name, dueMiles: j.dueMiles, dueOn: j.dueOn })),
+    tasksDone,
+    next: (await carsWithRoutines([autoId]))[0]!.routines
+      .filter((r) => routineIds.includes(r.id))
+      .map((r) => ({ id: r.id, name: r.name, dueMiles: r.dueMiles, dueOn: r.dueOn })),
   };
 }
 
 /** A car as it is shown anywhere: what it is, its mileage, and where that comes from. */
-const shown = ({ jobs: _j, householdId: _h, deletedAt: _d, updatedAt: _u, createdBy: _b, photoKey, ...c }: Car) => ({
+const shown = ({
+  routines: _j,
+  householdId: _h,
+  deletedAt: _d,
+  updatedAt: _u,
+  createdBy: _b,
+  photoKey,
+  ...c
+}: Car) => ({
   ...c,
   photo: photoVersion(photoKey),
 });
@@ -428,13 +443,13 @@ const specIds = async (table: 'autoSpecCards' | 'autoSpecLines', autoId: string)
 export const autos = {
   'autos.list': action({
     summary:
-      'The cars: mileage, the jobs that are late, soon or later, what to buy for them, and what was spent this year',
+      'The cars: mileage, the routine maintenance that is late, soon or later, what to buy for it, and what was spent this year',
     area: 'autos',
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({}),
     run: async (ctx) => {
-      const cars = await carsWithJobs(),
+      const cars = await carsWithRoutines(),
         now = await today(),
         ids = cars.map((c) => c.id),
         parts = await partsOf(ids);
@@ -463,8 +478,8 @@ export const autos = {
       return {
         cars: cars.map((c) => ({
           ...shown(c),
-          jobs: c.jobs.map(({ steps: _s, notes: _n, needs, ...j }) => ({
-            ...j,
+          routines: c.routines.map(({ steps: _s, notes: _n, needs, ...r }) => ({
+            ...r,
             // Only what there isn't enough of, and where to get it.
             toBuy: needs
               .filter((n) => n.onHand < n.quantity)
@@ -478,24 +493,25 @@ export const autos = {
     },
   }),
   'autos.get': action({
-    summary: 'One car: its jobs with how to do them, parts, sizes and specs, history, mileage and tasks',
+    summary:
+      'One car: its routine maintenance with how to do it, parts, sizes and specs, history, mileage, projects and other tasks',
     area: 'autos',
     effect: 'read',
     mcp: 'open',
     input: byId,
     run: async (ctx, i) => {
-      const car = (await carsWithJobs([i.id]))[0];
+      const car = (await carsWithRoutines([i.id]))[0];
       if (!car) throw notFound('car');
       const now = await today();
-      const [links, jobSpecs, kinds, parts, cards, lines, work, workJobs, workParts, { rows: readings }] =
+      const [links, routineSpecs, kinds, parts, cards, lines, work, workRoutines, workParts, { rows: readings }] =
         await Promise.all([
           db()
-            .selectFrom('autoJobLinks')
-            .select(['id', 'jobId', 'title', 'url'])
+            .selectFrom('autoRoutineLinks')
+            .select(['id', 'routineId', 'title', 'url'])
             .where('autoId', '=', car.id)
             .orderBy('position')
             .execute(),
-          db().selectFrom('autoJobSpecs').select(['jobId', 'lineId']).where('autoId', '=', car.id).execute(),
+          db().selectFrom('autoRoutineSpecs').select(['routineId', 'lineId']).where('autoId', '=', car.id).execute(),
           db()
             .selectFrom('autoPartKinds')
             .select(['id', 'name'])
@@ -523,6 +539,7 @@ export const autos = {
               's.id',
               's.doneOn',
               's.miles',
+              's.milesGuessed',
               's.atShop',
               'c.id as contactId',
               's.memberId',
@@ -538,8 +555,8 @@ export const autos = {
             .limit(500)
             .execute(),
           db()
-            .selectFrom('autoServiceJobs')
-            .select(['serviceId', 'jobId', 'name'])
+            .selectFrom('autoServiceRoutines')
+            .select(['serviceId', 'routineId', 'name'])
             .where('autoId', '=', car.id)
             .orderBy('id')
             .execute(),
@@ -559,12 +576,12 @@ export const autos = {
       const files = await db()
         .selectFrom('documentLinks as l')
         .innerJoin('documents as d', 'd.id', 'l.documentId')
-        .select((eb) => ['l.autoJobId', 'l.autoServiceId', eb.fn.countAll<number>().as('n')])
+        .select((eb) => ['l.autoRoutineId', 'l.autoServiceId', eb.fn.countAll<number>().as('n')])
         .where('d.deletedAt', 'is', null)
         .where(
-          sql<boolean>`(l.auto_job_id = any(${car.jobs.map((x) => x.id)}::uuid[]) or l.auto_service_id = any(${work.map((x) => x.id)}::uuid[]))`,
+          sql<boolean>`(l.auto_routine_id = any(${car.routines.map((x) => x.id)}::uuid[]) or l.auto_service_id = any(${work.map((x) => x.id)}::uuid[]))`,
         )
-        .groupBy(['l.autoJobId', 'l.autoServiceId'])
+        .groupBy(['l.autoRoutineId', 'l.autoServiceId'])
         .execute();
       const purchase = car.purchaseId
         ? await db()
@@ -577,11 +594,11 @@ export const autos = {
       return {
         ...shown(car),
         purchase: purchase ?? null,
-        jobs: car.jobs.map((j) => ({
-          ...j,
-          links: links.filter((l) => l.jobId === j.id).map(({ jobId: _j, ...l }) => l),
-          specs: jobSpecs.filter((s) => s.jobId === j.id).map((s) => s.lineId),
-          files: Number(files.find((f) => f.autoJobId === j.id)?.n ?? 0),
+        routines: car.routines.map((r) => ({
+          ...r,
+          links: links.filter((l) => l.routineId === r.id).map(({ routineId: _r, ...l }) => l),
+          specs: routineSpecs.filter((s) => s.routineId === r.id).map((s) => s.lineId),
+          files: Number(files.find((f) => f.autoRoutineId === r.id)?.n ?? 0),
         })),
         kinds: kinds.map((k) => ({
           ...k,
@@ -594,7 +611,7 @@ export const autos = {
         })),
         history: work.map((s) => ({
           ...s,
-          jobs: workJobs.filter((w) => w.serviceId === s.id).map((w) => ({ id: w.jobId, name: w.name })),
+          routines: workRoutines.filter((w) => w.serviceId === s.id).map((w) => ({ id: w.routineId, name: w.name })),
           parts: workParts
             .filter((w) => w.serviceId === s.id)
             .map((w) => ({ id: w.partId, name: w.name, quantity: w.quantity })),
@@ -602,7 +619,18 @@ export const autos = {
         })),
         readings: readings.slice(0, 60),
         months: milesByMonth(readings, 12, now),
-        tasks: await allTasksOf(ctx, 'auto', car.id),
+        projects: await db()
+          .selectFrom('projectAutos as l')
+          .innerJoin('projects as p', 'p.id', 'l.projectId')
+          .select(['p.id', 'p.name', 'p.status', 'p.targetDate'])
+          .where('l.autoId', '=', car.id)
+          .where('p.deletedAt', 'is', null)
+          .orderBy(sql`p.status = 'done'`)
+          .orderBy('p.id', 'desc')
+          .limit(100)
+          .execute(),
+        // Those of its routine maintenance are above.
+        tasks: (await allTasksOf(ctx, 'auto', car.id)).filter((t) => !t.autoRoutineId),
         folder: ctx.access.documents === 'none' ? null : ((await findFolder({ type: 'auto', id: car.id })) ?? null),
         homeAssistant: await elevate('system', isConnected),
       };
@@ -621,10 +649,9 @@ export const autos = {
     }),
     run: async (ctx, { miles: read, ...i }) => {
       await checkPurchase(i.purchaseId);
-      await assertMembers([i.remindMemberId]);
       const row = await db()
         .insertInto('autos')
-        .values({ remindMemberId: ctx.memberId, ...given(i), name: i.name })
+        .values({ ...given(i), name: i.name })
         .returning('id')
         .executeTakeFirstOrThrow();
       if (read !== undefined) await saveReading(row.id, await today(), read, 'hand');
@@ -634,7 +661,7 @@ export const autos = {
     },
   }),
   'autos.update': action({
-    summary: 'Change a car, where its mileage comes from, or when its jobs add tasks',
+    summary: 'Change a car, where its mileage comes from, or how far ahead its routine maintenance shows',
     area: 'autos',
     need: 'all',
     effect: 'write',
@@ -657,7 +684,6 @@ export const autos = {
         throw forbidden('A person chooses where a car’s mileage comes from, in the app.');
       // One that has gone since stays as it was, or nothing else of the car could be changed.
       if (i.purchaseId !== car.purchaseId) await checkPurchase(i.purchaseId);
-      if (i.remindMemberId !== car.remindMemberId) await assertMembers([i.remindMemberId]);
       const source = mileageSource ?? car.mileageSource,
         entity = source === 'hand' ? null : haEntity === undefined ? car.haEntity : haEntity;
       if (source === 'home_assistant' && !entity) throw invalid('Choose its odometer in Home Assistant.');
@@ -670,10 +696,11 @@ export const autos = {
       };
       if (Object.keys(set).length) await db().updateTable('autos').set(set).where('id', '=', carId).execute();
       if (i.name) await renameFolder({ type: 'auto', id: carId });
+      if (moved || i.remindMiles !== undefined || i.remindDays !== undefined) await dateRoutines(carId);
     },
   }),
   'autos.delete': action({
-    summary: 'Delete a car, with its jobs, parts, specs and history',
+    summary: 'Delete a car, with its routine maintenance, parts, specs and history',
     area: 'autos',
     need: 'all',
     effect: 'delete',
@@ -681,8 +708,8 @@ export const autos = {
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
     run: async (_ctx, i) => {
       await holdIt(i.id);
-      const jobs = await db().selectFrom('autoJobs').select('id').where('autoId', '=', i.id).execute();
-      await dropTasks(jobs.map((j) => j.id));
+      const routines = await db().selectFrom('autoRoutines').select('id').where('autoId', '=', i.id).execute();
+      await dropRoutines(routines.map((r) => r.id));
       await settleFiles({ type: 'auto', id: i.id }, i.files);
       await db().updateTable('autos').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
@@ -719,6 +746,7 @@ export const autos = {
       await notAhead(on);
       await checkMiles(i.id, on, i.miles);
       await saveReading(i.id, on, i.miles, 'hand');
+      await dateRoutines(i.id);
     },
   }),
   'autos.delete_reading': action({
@@ -729,113 +757,171 @@ export const autos = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      await holdOf('autoReadings', i.id, 'mileage');
+      const { autoId } = await holdOf('autoReadings', i.id, 'mileage');
       await db().deleteFrom('autoReadings').where('id', '=', i.id).execute();
+      await dateRoutines(autoId);
     },
   }),
 
-  // ── Jobs ──
-  'autos.create_job': action({
-    summary: 'Add a maintenance job to a car: due every so many miles or months, or once at a mileage',
+  // ── Routine maintenance ──
+  'autos.create_routine': action({
+    summary:
+      'Add routine maintenance to a car: a repeating task, due every so many miles, every so long, or both, or once at a mileage',
     area: 'autos',
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ autoId: id, ...some(jobFields), name: jobFields.name }),
-    run: async (_ctx, { autoId, links, parts, specs, ...i }) => {
+    input: z.strictObject({ autoId: id, ...some(routineFields), name: routineFields.name }),
+    run: async (ctx, { autoId, links, parts, specs, ...i }) => {
+      requireTasks(ctx);
+      const assigneeId = i.assigneeId === undefined ? ctx.memberId : i.assigneeId;
+      if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
+        throw forbidden('You can add tasks for yourself only.');
       await holdIt(autoId);
-      checkRule(i);
+      const repeat = asRepeat({
+        everyMiles: i.everyMiles ?? null,
+        repeat: i.repeat ?? null,
+        onceMiles: i.onceMiles ?? null,
+      });
       const row = await db()
-        .insertInto('autoJobs')
+        .insertInto('autoRoutines')
         .values({
-          ...given(i),
           autoId,
-          name: i.name,
+          steps: i.steps ?? '',
           sinceMiles: i.sinceMiles ?? (await milesToCountFrom(autoId, i.everyMiles)),
           sinceOn: i.sinceOn ?? (await today()),
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      await setJobLists(autoId, row.id, { links, parts, specs });
-      return row;
+      const taskId = await insertTask(
+        { title: i.name, notes: i.notes, assigneeId },
+        { ...repeat, autoRoutineId: row.id },
+      );
+      await linkTask(taskId, { type: 'auto', id: autoId });
+      await setRoutineLists(autoId, row.id, { links, parts, specs });
+      await dateRoutines(autoId);
+      return { id: row.id, taskId };
     },
   }),
-  'autos.update_job': action({
-    summary: 'Change a maintenance job. A list that is sent replaces the whole of the one there',
+  'autos.update_routine': action({
+    summary: 'Change routine maintenance. A list that is sent replaces the whole of the one there',
     area: 'autos',
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...some(jobFields) }),
+    input: z.strictObject({ id, ...some(routineFields) }),
     consent: (ctx, i) =>
       dropsAny(ctx, [
         [
           i.links?.map((l) => l.url),
           async () =>
-            (await db().selectFrom('autoJobLinks').select('url').where('jobId', '=', i.id).execute()).map((l) => l.url),
+            (await db().selectFrom('autoRoutineLinks').select('url').where('routineId', '=', i.id).execute()).map(
+              (l) => l.url,
+            ),
         ],
         [
           i.parts?.map((p) => lower(p.kind)),
           async () =>
             (
               await db()
-                .selectFrom('autoJobParts as l')
+                .selectFrom('autoRoutineParts as l')
                 .innerJoin('autoPartKinds as k', 'k.id', 'l.kindId')
                 .select('k.name')
-                .where('l.jobId', '=', i.id)
+                .where('l.routineId', '=', i.id)
                 .execute()
             ).map((k) => lower(k.name)),
         ],
         [
           i.specs,
           async () =>
-            (await db().selectFrom('autoJobSpecs').select('lineId').where('jobId', '=', i.id).execute()).map(
+            (await db().selectFrom('autoRoutineSpecs').select('lineId').where('routineId', '=', i.id).execute()).map(
               (s) => s.lineId,
             ),
         ],
       ]),
-    run: async (_ctx, { id: jobId, links, parts, specs, ...i }) => {
-      const { autoId } = await holdOf('autoJobs', jobId, 'job');
-      const was = await db().selectFrom('autoJobs').selectAll().where('id', '=', jobId).executeTakeFirstOrThrow();
-      const set = given(i);
-      checkRule({ ...was, ...set });
-      // Work from when it used to come round isn't the once that is asked for now.
-      if (set.onceMiles && !was.onceMiles) set.sinceOn = await today();
+    run: async (ctx, { id: routineId, links, parts, specs, name: title, notes, assigneeId, ...i }) => {
+      const { autoId } = await holdOf('autoRoutines', routineId, 'routine maintenance');
+      const was = (await carsWithRoutines([autoId]))[0]!.routines.find((r) => r.id === routineId);
+      if (!was) throw notFound('routine maintenance');
+      const rule = {
+          everyMiles: i.everyMiles === undefined ? was.everyMiles : i.everyMiles,
+          repeat: i.repeat === undefined ? was.repeat : i.repeat,
+          onceMiles: i.onceMiles === undefined ? was.onceMiles : i.onceMiles,
+        },
+        moved =
+          rule.everyMiles !== was.everyMiles ||
+          rule.onceMiles !== was.onceMiles ||
+          JSON.stringify(rule.repeat) !== JSON.stringify(was.repeat),
+        repeat = asRepeat(rule),
+        task = given({ title, notes, assigneeId });
+      if (moved || Object.keys(task).length) {
+        requireTasks(ctx);
+        if (assigneeId !== undefined && assigneeId !== was.assigneeId) {
+          await assertMembers([assigneeId]);
+          if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
+            throw forbidden('You can keep tasks for yourself only.');
+        }
+        const set = { ...task, ...(moved ? repeat : {}) };
+        if (was.state !== 'done' || !moved) {
+          const { numUpdatedRows } = await db()
+            .updateTable('tasks')
+            .set(set)
+            .where('id', '=', was.taskId)
+            .executeTakeFirst();
+          if (!numUpdatedRows) throw forbidden('That task is someone else’s to change.');
+        }
+        // It came once and was done. Due again, it is another task.
+        else
+          await addTurn({
+            ...(await getTask(was.taskId)),
+            ...set,
+            repeatRule: rule.repeat,
+            dueOn: null,
+            startOn: null,
+          });
+      }
+      const kept = given({ steps: i.steps, sinceMiles: i.sinceMiles, sinceOn: i.sinceOn });
       // What it counted from while miles didn't matter to it may be nothing at all.
-      if (set.everyMiles && !was.everyMiles && !was.sinceMiles && set.sinceMiles === undefined)
-        set.sinceMiles = await milesToCountFrom(autoId, set.everyMiles);
-      if (Object.keys(set).length) await db().updateTable('autoJobs').set(set).where('id', '=', jobId).execute();
-      await setJobLists(autoId, jobId, { links, parts, specs });
+      if (rule.everyMiles && !was.everyMiles && !was.sinceMiles && i.sinceMiles === undefined)
+        kept.sinceMiles = await milesToCountFrom(autoId, rule.everyMiles);
+      if (Object.keys(kept).length)
+        await db().updateTable('autoRoutines').set(kept).where('id', '=', routineId).execute();
+      await setRoutineLists(autoId, routineId, { links, parts, specs });
+      const since =
+        (i.sinceMiles !== undefined && i.sinceMiles !== was.sinceMiles) ||
+        (i.sinceOn !== undefined && i.sinceOn !== was.sinceOn);
+      await dateRoutines(autoId, moved || since ? [routineId] : []);
     },
   }),
-  'autos.delete_job': action({
-    summary: 'Delete a maintenance job. What was done stays in the history, and its files in the car’s folder',
+  'autos.delete_routine': action({
+    summary:
+      'Delete routine maintenance, and its open task. What was done stays in the history, and its files in the car’s folder',
     area: 'autos',
     need: 'all',
     effect: 'delete',
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      await holdOf('autoJobs', i.id, 'job');
-      await dropTasks([i.id]);
-      await db().deleteFrom('autoJobs').where('id', '=', i.id).execute();
+      await holdOf('autoRoutines', i.id, 'routine maintenance');
+      await dropRoutines([i.id]);
+      await db().deleteFrom('autoRoutines').where('id', '=', i.id).execute();
     },
   }),
 
   // ── Work that was done ──
   'autos.log_work': action({
     summary:
-      'Log maintenance that was done, by someone here or by a shop. Its jobs start over, its parts come off the shelf, and the tasks for it are ticked',
+      'Log maintenance that was done, by someone here or by a shop. Its routine maintenance starts over, its parts come off the shelf, and the tasks for it are marked done',
     area: 'autos',
     need: 'all',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(workFields), miles: workFields.miles }),
-    run: async (ctx, { autoId, jobIds = [], parts = [], ...i }) => {
+    run: async (ctx, { autoId, routineIds = [], parts = [], ...i }) => {
       await holdIt(autoId);
       const doneOn = i.doneOn ?? (await today());
       await notAhead(doneOn);
-      if (!jobIds.length && !i.other?.trim()) throw invalid('Choose what was done, or type it.');
+      if (!routineIds.length && !i.other?.trim()) throw invalid('Choose what was done, or type it.');
       const atShop = i.atShop ?? !!(i.contactId || i.shop?.trim());
       const who = await whoDid({
         atShop,
@@ -857,13 +943,14 @@ export const autos = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      await setWorkJobs(autoId, serviceId, jobIds);
+      await setWorkRoutines(autoId, serviceId, routineIds);
       await setWorkParts(autoId, serviceId, parts);
-      return { id: serviceId, ...(await afterWork(ctx, autoId, serviceId, jobIds)) };
+      return { id: serviceId, ...(await afterWork(ctx, autoId, serviceId, routineIds)) };
     },
   }),
   'autos.update_work': action({
-    summary: 'Correct maintenance that was logged. A list that is sent replaces the whole of the one there',
+    summary:
+      'Correct or fill in maintenance that was logged, or that a ticked task wrote down. A list that is sent replaces the whole of the one there',
     area: 'autos',
     need: 'all',
     effect: 'write',
@@ -871,18 +958,18 @@ export const autos = {
     input: z.strictObject({ id, ...some(workFields) }),
     consent: (ctx, i) =>
       dropsAny(ctx, [
-        [i.jobIds, () => jobsOfWork(i.id)],
+        [i.routineIds, () => routinesOfWork(i.id)],
         [i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
       ]),
-    run: async (ctx, { id: serviceId, jobIds, parts, ...i }) => {
+    run: async (ctx, { id: serviceId, routineIds, parts, ...i }) => {
       const { autoId } = await holdOf('autoServices', serviceId, 'work');
       const was = await db()
         .selectFrom('autoServices')
-        .select(['doneOn', 'miles', 'atShop', 'shop', 'contactId', 'memberId', 'other'])
+        .select(['doneOn', 'miles', 'milesGuessed', 'atShop', 'shop', 'contactId', 'memberId', 'other'])
         .where('id', '=', serviceId)
         .executeTakeFirstOrThrow();
       const now = { ...was, ...given(i) },
-        hadJobs = await jobsOfWork(serviceId);
+        had = await routinesOfWork(serviceId);
       await notAhead(now.doneOn);
       const whoChanged = [i.atShop, i.shop, i.contactId, i.memberId].some((x) => x !== undefined);
       const who = whoChanged
@@ -894,20 +981,29 @@ export const autos = {
             was,
           )
         : {};
-      const set = { ...given(i), ...who };
+      // Whoever gives the mileage knows it now.
+      const set = { ...given(i), ...who, ...(i.miles === undefined ? {} : { milesGuessed: false }) };
       const moved = now.doneOn !== was.doneOn || now.miles !== was.miles,
-        jobsNow = jobIds ?? hadJobs;
-      if (moved) await checkMiles(autoId, now.doneOn, now.miles, serviceId);
+        routinesNow = routineIds ?? had;
+      if ((moved && !was.milesGuessed) || i.miles !== undefined)
+        await checkMiles(autoId, now.doneOn, now.miles, serviceId);
       if (Object.keys(set).length)
         await db().updateTable('autoServices').set(set).where('id', '=', serviceId).execute();
-      if (jobIds) await setWorkJobs(autoId, serviceId, jobIds);
-      // One it no longer settles, or not as late as it did, may be due again.
-      await allowTasksAgain(moved ? hadJobs : hadJobs.filter((j) => !jobsNow.includes(j)));
-      const settle = moved ? jobsNow : jobsNow.filter((j) => !hadJobs.includes(j));
-      if (settle.length) await afterWork(ctx, autoId, serviceId, settle);
+      if (routineIds) {
+        const again = await undoRoutines(serviceId, routineIds);
+        await setWorkRoutines(autoId, serviceId, routineIds);
+        await dateRoutines(autoId, again);
+      }
+      if (moved) await dateRoutines(autoId, had);
+      await finishRoutines(
+        ctx,
+        autoId,
+        serviceId,
+        routinesNow.filter((r) => !had.includes(r)),
+      );
       if (parts) await setWorkParts(autoId, serviceId, parts);
       const named = await db()
-        .selectFrom('autoServiceJobs')
+        .selectFrom('autoServiceRoutines')
         .select('id')
         .where('serviceId', '=', serviceId)
         .limit(1)
@@ -917,7 +1013,7 @@ export const autos = {
   }),
   'autos.delete_work': action({
     summary:
-      'Delete maintenance that was logged. Its jobs count from the time before, and its parts go back on the shelf',
+      'Delete maintenance that was logged. Its routine maintenance is due as it was before, and its parts go back on the shelf',
     area: 'autos',
     need: 'all',
     effect: 'delete',
@@ -925,10 +1021,10 @@ export const autos = {
     input: byId,
     run: async (_ctx, i) => {
       const { autoId } = await holdOf('autoServices', i.id, 'work');
-      const jobs = await jobsOfWork(i.id);
       await setWorkParts(autoId, i.id, []);
+      const again = await undoRoutines(i.id);
       await db().deleteFrom('autoServices').where('id', '=', i.id).execute();
-      await allowTasksAgain(jobs);
+      await dateRoutines(autoId, again);
     },
   }),
 
@@ -1022,7 +1118,7 @@ export const autos = {
     },
   }),
   'autos.delete_part_kind': action({
-    summary: 'Delete a kind of part, with every part of that kind. Jobs stop asking for it',
+    summary: 'Delete a kind of part, with every part of that kind. Routine maintenance stops asking for it',
     area: 'autos',
     need: 'all',
     effect: 'delete',

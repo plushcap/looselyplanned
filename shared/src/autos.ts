@@ -1,4 +1,5 @@
 import { addDays, addMonths, daysBetween } from './dates.ts';
+import { describeRepeat, nextDate, type RepeatRule } from './repeat.ts';
 
 /** Miles, as they are written everywhere: "45,120 mi". */
 export const mi = (n: number): string => `${n.toLocaleString('en-US')} mi`;
@@ -66,79 +67,99 @@ export function milesByMonth(
   return made;
 }
 
-export interface JobRule {
+export interface RoutineRule {
+  /** Every so many miles, every so often, or both, whichever comes first. */
   everyMiles: number | null;
-  everyMonths: number | null;
+  repeat: RepeatRule | null;
   /** Once, at this mileage, in place of the two above. */
   onceMiles: number | null;
   /** What it counts from until it is first done. */
   sinceMiles: number;
   sinceOn: string;
 }
-export type JobState = 'late' | 'soon' | 'ok' | 'done';
-export interface JobDue {
-  state: JobState;
+/** How often it comes round: "Every 5,000 mi or 6 months". */
+export function everyText({ everyMiles, repeat }: Pick<RoutineRule, 'everyMiles' | 'repeat'>): string {
+  if (everyMiles === null) return describeRepeat(repeat);
+  return `Every ${mi(everyMiles)}${repeat ? ` or ${repeat.every === 1 ? repeat.unit : `${repeat.every} ${repeat.unit}s`}` : ''}`;
+}
+export type RoutineState = 'late' | 'soon' | 'ok' | 'done';
+export interface RoutineDue {
+  state: RoutineState;
   dueMiles: number | null;
   dueOn: string | null;
   milesLeft: number | null;
   daysLeft: number | null;
   /** The day it comes due: by its date, or by the car's usual miles, whichever is first. */
   aboutOn: string | null;
+  /** The day it is due soon from, by the car's notice. Null when nothing says. */
+  soonOn: string | null;
   /** How much of the wait is behind it, from 0 to 1 and past it. */
   used: number;
 }
-/** When a job is next due, by miles or by date, whichever comes first. */
-export function jobDue(
-  job: JobRule,
+const first = (a: string | null, b: string | null): string | null => (a && b ? (a < b ? a : b) : (a ?? b));
+/**
+ * When routine maintenance is next due, by miles or by date, whichever comes first. `task` is the task for this turn of
+ * it: when it is due only by date, that task's own date, which a person may have moved, is the one.
+ */
+export function routineDue(
+  rule: RoutineRule,
+  task: { dueOn: string | null; done: boolean },
   last: { miles: number; doneOn: string } | null,
   car: { mileage: Pick<Mileage, 'miles' | 'perDay'> | null; today: string; remindMiles: number; remindDays: number },
-): JobDue {
-  // Done once, near that mileage or since it was asked for: a job that used to come round has older work of its own.
-  if (job.onceMiles !== null && last && (last.miles >= job.onceMiles * 0.8 || last.doneOn >= job.sinceOn))
-    return { state: 'done', dueMiles: null, dueOn: null, milesLeft: null, daysLeft: null, aboutOn: null, used: 1 };
-  const from = last ?? { miles: job.sinceMiles, doneOn: job.sinceOn },
+): RoutineDue {
+  if (task.done)
+    return {
+      state: 'done',
+      dueMiles: null,
+      dueOn: null,
+      milesLeft: null,
+      daysLeft: null,
+      aboutOn: null,
+      soonOn: null,
+      used: 1,
+    };
+  const from = last ?? { miles: rule.sinceMiles, doneOn: rule.sinceOn },
     { mileage, today } = car,
-    dueMiles = job.onceMiles ?? (job.everyMiles === null ? null : from.miles + job.everyMiles),
-    dueOn = job.everyMonths === null ? null : addMonths(from.doneOn, job.everyMonths),
+    dueMiles = rule.onceMiles ?? (rule.everyMiles === null ? null : from.miles + rule.everyMiles),
+    dueOn = rule.repeat && ((dueMiles === null && task.dueOn) || nextDate(rule.repeat, from.doneOn)),
     milesLeft = dueMiles === null || !mileage ? null : dueMiles - mileage.miles,
     daysLeft = dueOn === null ? null : daysBetween(today, dueOn);
-  const byMiles =
-    milesLeft === null
-      ? null
-      : milesLeft <= 0
-        ? today
-        : mileage!.perDay && milesLeft / mileage!.perDay < 36_500
-          ? addDays(today, Math.ceil(milesLeft / mileage!.perDay))
-          : null;
-  const start = job.onceMiles === null ? from.miles : 0;
+  /** The day the car has gone so many miles more. */
+  const after = (n: number): string | null => {
+    if (n <= 0) return today;
+    const days = mileage?.perDay ? Math.ceil(n / mileage.perDay) : Infinity;
+    return days < 36_500 ? addDays(today, days) : null;
+  };
+  const start = rule.onceMiles === null ? from.miles : 0;
   const used = Math.max(
     milesLeft === null || dueMiles === start ? 0 : (dueMiles! - milesLeft - start) / (dueMiles! - start),
     dueOn === null ? 0 : daysBetween(from.doneOn, today) / Math.max(1, daysBetween(from.doneOn, dueOn)),
     0,
   );
   // What comes round often isn't due again the moment it is done: half its wait is quiet, whatever the car's own notice.
-  const notice = (asked: number, wait: number | null) => (wait === null ? asked : Math.min(asked, wait / 2));
-  const past = (n: number | null) => n !== null && n < 0,
-    near = (n: number | null, within: number) => n !== null && n <= within;
+  const notice = (asked: number, wait: number | null): number =>
+    wait === null ? asked : Math.max(0, Math.min(asked, Math.floor(wait / 2)));
+  const miles = notice(car.remindMiles, rule.everyMiles),
+    days = notice(car.remindDays, dueOn === null ? null : daysBetween(from.doneOn, dueOn));
   return {
     state:
-      past(milesLeft) || past(daysLeft)
+      (milesLeft !== null && milesLeft < 0) || (daysLeft !== null && daysLeft < 0)
         ? 'late'
-        : near(milesLeft, notice(car.remindMiles, job.everyMiles)) ||
-            near(daysLeft, notice(car.remindDays, dueOn === null ? null : daysBetween(from.doneOn, dueOn)))
+        : (milesLeft !== null && milesLeft <= miles) || (daysLeft !== null && daysLeft <= days)
           ? 'soon'
           : 'ok',
     dueMiles,
     dueOn,
     milesLeft,
     daysLeft,
-    aboutOn: byMiles && dueOn ? (byMiles < dueOn ? byMiles : dueOn) : (byMiles ?? dueOn),
+    aboutOn: first(milesLeft === null ? null : after(milesLeft), dueOn),
+    soonOn: first(milesLeft === null ? null : after(milesLeft - miles), dueOn && addDays(dueOn, -days)),
     used,
   };
 }
-/** Miles or days, whichever is nearer to due, for putting jobs in order: the most pressing first. */
-export const byUrgency = (a: JobDue, b: JobDue): number => {
-  const order: Record<JobState, number> = { late: 0, soon: 1, ok: 2, done: 3 };
+/** Miles or days, whichever is nearer to due, for putting routines in order: the most pressing first. */
+export const byUrgency = (a: RoutineDue, b: RoutineDue): number => {
+  const order: Record<RoutineState, number> = { late: 0, soon: 1, ok: 2, done: 3 };
   return (
     order[a.state] - order[b.state] ||
     (a.aboutOn ?? '9999-12-31').localeCompare(b.aboutOn ?? '9999-12-31') ||

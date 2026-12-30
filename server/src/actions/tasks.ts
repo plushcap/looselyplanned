@@ -1,20 +1,12 @@
-import {
-  PRIORITIES,
-  addDays,
-  daysBetween,
-  keepDay,
-  nextDate,
-  previewDates,
-  repeatRule,
-  type RepeatRule,
-} from '@lp/shared';
+import { PRIORITIES, previewDates, repeatRule, type RepeatRule } from '@lp/shared';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
-import type { Ctx } from '../core/context.ts';
+import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
+import { dateRoutines, dropRoutines, holdRoutineOf, logTick, untick } from '../services/autos.ts';
 import {
   assertMembers,
   assertVisible,
@@ -33,9 +25,9 @@ import {
   lockWaits,
   releaseWork,
   tasksOnHold,
-  tellReady,
   waitsOf,
 } from '../services/planning.ts';
+import { finishTask, reopenTask } from '../services/repeats.ts';
 
 const fields = {
   title: name(200),
@@ -178,6 +170,7 @@ export async function listTasks(
     search?: string | undefined;
     sort: 'rank' | 'priority' | 'due';
     linkedTo?: z.infer<typeof linkRef> | undefined;
+    later?: boolean | undefined;
     limit: number;
     offset: number;
   },
@@ -216,6 +209,20 @@ export async function listTasks(
   if (i.search)
     q = q.where((eb) => eb.or([eb('t.title', 'ilike', like(i.search!)), eb('t.notes', 'ilike', like(i.search!))]));
   if (i.linkedTo) q = q.where(isLinkedTo(i.linkedTo));
+  // Routine maintenance is a task from the start, but one that isn't due for months isn't on anyone's mind.
+  const notYet = sql<boolean>`(t.auto_routine_id is not null and t.completed_at is null and coalesce(t.start_on > ${await today()}::date, true))`;
+  const sayLater = i.view !== 'done' && !i.linkedTo && !i.search;
+  const later = sayLater
+    ? Number(
+        (
+          await q
+            .where(notYet)
+            .select((eb) => eb.fn.countAll<number>().as('n'))
+            .executeTakeFirstOrThrow()
+        ).n,
+      )
+    : 0;
+  if (sayLater && !i.later) q = q.where((eb) => eb.not(notYet));
   const { n } = await q.select((eb) => eb.fn.countAll<number>().as('n')).executeTakeFirstOrThrow();
   let rows = q.select([
     't.id',
@@ -229,6 +236,9 @@ export async function listTasks(
     't.categoryId',
     'c.name as categoryName',
     't.repeatRule',
+    't.repeatMiles',
+    't.dueMiles',
+    't.autoRoutineId',
     't.completedAt',
   ]);
   if (i.view === 'done' && i.sort === 'rank') rows = rows.orderBy('t.completedAt', 'desc');
@@ -246,6 +256,8 @@ export async function listTasks(
     waits = await waitsOf(tasks.map((t) => t.id));
   return {
     total: Number(n),
+    /** Routine maintenance that isn't due for a while: left out, unless it was asked for. */
+    later,
     tasks: tasks.map((t) => ({
       ...t,
       repeatRule: t.repeatRule as RepeatRule | null,
@@ -269,24 +281,10 @@ export async function placeTask(taskId: string, projectId: string, milestoneId: 
   await assertNoCircle(taskId);
 }
 
-/** The car's job a task was added for, when this person may log it. */
-const autoJobOf = async (ctx: Ctx, taskId: string): Promise<{ autoId: string; jobId: string } | null> => {
-  if (ctx.access.autos !== 'all') return null;
-  const row = await db()
-    .selectFrom('taskAutos as l')
-    .innerJoin('autos as a', 'a.id', 'l.autoId')
-    .select(['l.autoId', 'l.jobId'])
-    .where('l.taskId', '=', taskId)
-    .where('l.jobId', 'is not', null)
-    .where('a.deletedAt', 'is', null)
-    .executeTakeFirst();
-  return row ? { autoId: row.autoId, jobId: row.jobId! } : null;
-};
-
 export const tasks = {
   'tasks.list': action({
     summary:
-      'List tasks. Open tasks of a project on hold are left out, except with linkedTo. waitingOn is what must be done first',
+      'List tasks. Open tasks of a project on hold are left out, except with linkedTo, and so is a car’s routine maintenance that isn’t due soon: later says how much. waitingOn is what must be done first',
     area: 'tasks',
     effect: 'read',
     mcp: 'open',
@@ -296,6 +294,7 @@ export const tasks = {
       search: text(200).optional(),
       sort: z.enum(['rank', 'priority', 'due']).default('rank'),
       linkedTo: linkRef.optional().describe('Every task linked to this item, done ones last.'),
+      later: z.boolean().default(false).describe('Also a car’s routine maintenance that isn’t due for a while.'),
       ...page,
     }),
     run: (ctx, i) => listTasks(ctx, i.linkedTo && i.view === 'mine' ? { ...i, view: 'everyone' } : i),
@@ -317,6 +316,16 @@ export const tasks = {
       return {
         ...t,
         repeatRule: rule,
+        /** The car, when this is its routine maintenance, for whoever may see it. */
+        routine: t.autoRoutineId
+          ? ((await db()
+              .selectFrom('autoRoutines as r')
+              .innerJoin('autos as a', 'a.id', 'r.autoId')
+              .select(['r.id', 'r.autoId', 'a.name as autoName'])
+              .where('r.id', '=', t.autoRoutineId)
+              .where('a.deletedAt', 'is', null)
+              .executeTakeFirst()) ?? null)
+          : null,
         links: (await chipsFor([t.id])).get(t.id) ?? [],
         assignee: people.find((p) => p.id === t.assigneeId) ?? null,
         waits: await db()
@@ -357,9 +366,11 @@ export const tasks = {
           .orderBy('w.id')
           .execute(),
         createdByName: people.find((p) => p.id === t.createdBy)?.name ?? null,
-        nextDates: rule
-          ? previewDates(rule, t.dueOn ?? (await today()), Math.min(3, t.repeatLeft ?? 3), t.repeatUntil)
-          : [],
+        // By miles, nobody knows yet.
+        nextDates:
+          rule && !t.repeatMiles
+            ? previewDates(rule, t.dueOn ?? (await today()), Math.min(3, t.repeatLeft ?? 3), t.repeatUntil)
+            : [],
       };
     },
   }),
@@ -418,11 +429,21 @@ export const tasks = {
         ? 'person'
         : own.consent(ctx, i),
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
-      const was = await getTask(taskId);
+      await getTask(taskId);
+      const routine = await holdRoutineOf(taskId),
+        was = await getTask(taskId);
+      if (routine) {
+        if ([repeat, repeatTimes, i.repeatAnchor, i.repeatUntil, i.startOn].some((x) => x !== undefined))
+          throw invalid('How often this comes round is set on the car’s page.');
+        if (i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
+        if (i.dueOn && i.dueOn !== was.dueOn && (was.repeatMiles || was.dueMiles))
+          throw invalid('This is due by mileage. Change that on the car’s page.');
+      }
       await assertMembers([i.assigneeId]);
       if (ctx.access.tasks === 'own' && i.assigneeId !== undefined && i.assigneeId !== ctx.memberId)
         throw forbidden('You can keep tasks for yourself only.');
-      inOrder(i.startOn === undefined ? was.startOn : i.startOn, i.dueOn === undefined ? was.dueOn : i.dueOn);
+      if (!routine)
+        inOrder(i.startOn === undefined ? was.startOn : i.startOn, i.dueOn === undefined ? was.dueOn : i.dueOn);
       const rule = was.repeatRule as RepeatRule | null;
       // A yearly task comes back on its due date, so moving the date moves the day with it.
       if (repeat === undefined && i.dueOn && i.dueOn !== was.dueOn && rule?.unit === 'year' && rule.day) {
@@ -434,102 +455,69 @@ export const tasks = {
         repeatRule: repeat === undefined ? undefined : repeat && JSON.stringify(repeat),
         repeatLeft: repeatTimes,
       });
-      if (Object.keys(set).length) await db().updateTable('tasks').set(set).where('id', '=', taskId).execute();
+      if (Object.keys(set).length)
+        await db()
+          .updateTable('tasks')
+          // Its start follows from when it is due.
+          .set(routine && i.dueOn ? { ...set, startOn: null } : set)
+          .where('id', '=', taskId)
+          .execute();
+      if (routine && i.dueOn) await dateRoutines(routine.autoId);
     },
   }),
   'tasks.delete': action({
-    summary: 'Delete a task',
+    summary: 'Delete a task. The open task of a car’s routine maintenance takes the routine with it',
     area: 'tasks',
     effect: 'delete',
     mcp: 'open',
     ...own,
     input: byId,
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       await getTask(i.id);
+      const routine = await holdRoutineOf(i.id),
+        t = await getTask(i.id);
+      if (routine && !t.completedAt) {
+        // It would only come back, or leave the car with maintenance nobody is told of.
+        if (ctx.access.autos !== 'all')
+          throw forbidden('This is a car’s routine maintenance. Someone who keeps the cars deletes it.');
+        requireWriteScope(ctx, 'autos');
+        await dropRoutines([routine.routineId]);
+        await db().deleteFrom('autoRoutines').where('id', '=', routine.routineId).execute();
+        return;
+      }
       await releaseWork(i.id);
       await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
   'tasks.complete': action({
     summary:
-      'Mark a task done. A repeating task gets its next one. autoJob is the car’s job it was for, which autos.log_work logs',
+      'Mark a task done. A repeating task gets its next one. A car’s routine maintenance is written in its history too: work is where, for autos.update_work to fill in',
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
     ...own,
     input: byId,
     run: async (ctx, i) => {
-      const t = await db()
-        .selectFrom('tasks')
-        .selectAll()
-        .where('id', '=', i.id)
-        .where('deletedAt', 'is', null)
+      await getTask(i.id);
+      const routine = await holdRoutineOf(i.id),
         // Not FOR UPDATE: a wait on this task holds its key while it holds the lock that telling who waits takes.
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!t) throw notFound('task');
-      const none = { nextId: null, nextDueOn: null, autoJob: null };
-      if (t.completedAt) return none;
-      await db()
-        .updateTable('tasks')
-        .set({ completedAt: new Date(), completedBy: ctx.memberId })
-        .where('id', '=', t.id)
-        .execute();
-      await tellReady(ctx, { type: 'task', id: t.id });
-      const autoJob = await autoJobOf(ctx, t.id);
-      let rule = t.repeatRule as RepeatRule | null;
-      if (!rule || t.repeatLeft === 0) return { ...none, autoJob };
-      const now = await today();
-      if (t.repeatAnchor === 'due' && t.dueOn) rule = keepDay(rule, t.dueOn);
-      const dueOn = nextDate(rule, t.repeatAnchor === 'done' ? now : (t.dueOn ?? now));
-      if (t.repeatUntil && dueOn > t.repeatUntil) return { ...none, autoJob };
-      const { id: _id, createdAt: _c, updatedAt: _u, completedAt: _d, completedBy: _b, sourceKey: _s, ...copy } = t;
-      // previous_id is unique, so one completion never makes two.
-      const next = await db()
-        .insertInto('tasks')
-        .values({
-          ...copy,
-          repeatRule: JSON.stringify(rule),
-          // As long before it is due as this one was.
-          startOn: t.startOn && t.dueOn ? addDays(dueOn, daysBetween(t.dueOn, t.startOn)) : null,
-          dueOn,
-          seriesId: t.seriesId ?? t.id,
-          previousId: t.id,
-          repeatLeft: t.repeatLeft === null ? null : t.repeatLeft - 1,
-        })
-        .onConflict((oc) => oc.column('previousId').doNothing())
-        .returning('id')
-        .executeTakeFirst();
-      if (!next) return { ...none, autoJob };
-      // Whole rows, not what this person sees of them: a Kid finishing a chore mustn't drop its other links.
-      await elevate('system', async () => {
-        // In the same milestone, unless that is complete.
-        await sql`insert into task_projects (task_id, project_id, milestone_id) select ${next.id}::uuid, l.project_id, m.id
-          from task_projects l left join milestones m on m.id = l.milestone_id and m.completed_at is null where l.task_id = ${t.id}`.execute(
-          db(),
-        );
-        for (const [table, column] of [
-          ['task_trips', 'trip_id'],
-          ['task_contacts', 'contact_id'],
-          ['task_people', 'member_id'],
-          ['task_purchases', 'purchase_id'],
-        ] as const)
-          await sql`insert into ${sql.table(table)} (task_id, ${sql.ref(column)}) select ${next.id}::uuid, ${sql.ref(column)} from ${sql.table(table)} where task_id = ${t.id}`.execute(
-            db(),
-          );
-        await sql`insert into task_autos (task_id, auto_id, job_id) select ${next.id}::uuid, auto_id, job_id from task_autos where task_id = ${t.id}`.execute(
-          db(),
-        );
-        // It keeps its place in every list, each person's Mine included.
-        await sql`insert into task_ranks (task_id, member_id, rank) select ${next.id}::uuid, member_id, rank from task_ranks where task_id = ${t.id}`.execute(
-          db(),
-        );
-      });
-      return { nextId: next.id, nextDueOn: dueOn, autoJob };
+        t = await getTask(i.id, true);
+      if (t.completedAt) return { nextId: null, nextDueOn: null, work: null };
+      const now = await today(),
+        next = await finishTask(ctx, t, now);
+      if (!routine) return { ...next, work: null };
+      const serviceId = await logTick(ctx, t, routine.autoId, now);
+      return {
+        nextId: next.nextId,
+        nextDueOn: next.nextId && ((await getTask(next.nextId).catch(() => null))?.dueOn ?? null),
+        /** What it wrote in the car's history, for whoever may fill it in. */
+        work: ctx.access.autos === 'all' ? { autoId: routine.autoId, serviceId } : null,
+      };
     },
   }),
   'tasks.reopen': action({
-    summary: 'Reopen a done task. Takes back the repeat it made, if nobody finished that',
+    summary:
+      'Reopen a done task. Takes back the repeat it made, if nobody finished that, and what ticking it wrote in a car’s history',
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
@@ -537,15 +525,11 @@ export const tasks = {
     input: byId,
     run: async (_ctx, i) => {
       await getTask(i.id);
-      await db().updateTable('tasks').set({ completedAt: null, completedBy: null }).where('id', '=', i.id).execute();
-      const made = await db()
-        .updateTable('tasks')
-        .set({ deletedAt: new Date(), previousId: null })
-        .where('previousId', '=', i.id)
-        .where('completedAt', 'is', null)
-        .returning('id')
-        .executeTakeFirst();
-      if (made) await releaseWork(made.id);
+      const routine = await holdRoutineOf(i.id),
+        t = await getTask(i.id, true);
+      if (!t.completedAt) return;
+      if (routine) await untick(t, routine.autoId);
+      else await reopenTask(t.id);
     },
   }),
   'tasks.rank': action({
@@ -623,6 +607,8 @@ export const tasks = {
         await assertVisible(i.to);
         await releaseWork(i.id, i.to.id);
       }
+      if (i.to.type === 'auto' && (await holdRoutineOf(i.id))?.autoId === i.to.id)
+        throw invalid('This is the car’s routine maintenance, so it stays with the car.');
       await unlinkTask(i.id, i.to);
     },
   }),

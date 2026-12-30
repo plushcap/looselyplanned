@@ -5,10 +5,12 @@ import {
   CirclePlay,
   Clock,
   FileText,
+  Layers,
   Link2,
   Paperclip,
   Pencil,
   Plus,
+  SquareCheck,
   Trash2,
   TriangleAlert,
   Wrench,
@@ -19,6 +21,7 @@ import { Link, useNavigate } from 'react-router';
 import { ItemFiles, kindOptions, uploadAll } from '../files.tsx';
 import { call, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import {
+  about,
   byDate,
   carPath,
   isVideo,
@@ -29,7 +32,7 @@ import {
   siteOf,
   toUrl,
   type Car,
-  type Job,
+  type Routine,
   type Work,
 } from '../lib/autos.ts';
 import { changed } from '../lib/changed.ts';
@@ -50,32 +53,42 @@ import {
   type Values,
 } from '../ui.tsx';
 import { Shelf, StoreLinks } from './auto-parts.tsx';
-import { LinkedTasks } from './tasks.tsx';
+import { STATUS } from './projects.tsx';
+import { LinkPicker, LinkedTasks } from './tasks.tsx';
 
-export const State = ({ j }: { j: Pick<Job, 'state'> }) =>
-  j.state === 'late' ? (
+export const State = ({ r }: { r: Pick<Routine, 'state'> }) =>
+  r.state === 'late' ? (
     <Badge tint="rose" icon={TriangleAlert}>
       Overdue
     </Badge>
-  ) : j.state === 'soon' ? (
+  ) : r.state === 'soon' ? (
     <Badge tint="amber" icon={Clock}>
       Due soon
     </Badge>
   ) : (
     <Badge tint="green" icon={Check}>
-      {j.state === 'done' ? 'Done' : 'On track'}
+      {r.state === 'done' ? 'Done' : 'On track'}
     </Badge>
   );
 
-/** A job's name and when it comes due. The rest of it is on its page. */
-export function JobForm({ c, job: given, onClose }: { c: Car; job?: Job; onClose: (id?: string) => void }) {
+/** What it is, when it comes due and whose it is. The rest of it is on its page. */
+export function RoutineForm({
+  c,
+  routine: given,
+  onClose,
+}: {
+  c: Car;
+  routine?: Routine;
+  onClose: (id?: string) => void;
+}) {
   const act = useAct(),
-    { today } = useMe(),
+    { today, member, access } = useMe(),
     // As it was opened, whatever is loaded meanwhile.
-    [job] = useState(given),
+    people = usePeople(),
+    [was] = useState(given),
     again = (v: Values) => v['how'] === 'again';
   const fields: FieldSpec[] = [
-    { name: 'name', label: 'Job', required: true, max: 120, placeholder: 'Change the oil and filter' },
+    { name: 'name', label: 'What to do', required: true, max: 120, placeholder: 'Change the oil and filter' },
     {
       name: 'how',
       label: 'When it is due',
@@ -86,17 +99,24 @@ export function JobForm({ c, job: given, onClose }: { c: Car; job?: Job; onClose
       ],
     },
     { name: 'everyMiles', label: 'Every how many miles', type: 'number', half: true, when: again, placeholder: '5000' },
+    { name: 'every', label: 'Or every how long', type: 'number', half: true, when: again, placeholder: '6' },
     {
-      name: 'everyMonths',
-      label: 'Or every how many months',
-      type: 'number',
+      name: 'unit',
+      label: 'Counted in',
+      type: 'select',
       half: true,
       when: again,
-      help: 'Fill in one or both. Whichever comes first counts.',
+      options: [
+        ['day', 'Days'],
+        ['week', 'Weeks'],
+        ['month', 'Months'],
+        ['year', 'Years'],
+      ],
+      help: 'Fill in miles, a time, or both. Whichever comes first counts.',
     },
     { name: 'onceMiles', label: 'At this mileage', type: 'number', required: true, when: (v) => !again(v) },
     // What was logged counts once there is any.
-    ...(job?.last
+    ...(was?.last
       ? []
       : ([
           {
@@ -109,68 +129,87 @@ export function JobForm({ c, job: given, onClose }: { c: Car; job?: Job; onClose
           },
           { name: 'sinceOn', label: 'Last done on', type: 'date', half: true, when: again },
         ] satisfies FieldSpec[])),
+    ...(access.tasks === 'own'
+      ? []
+      : [
+          {
+            name: 'assigneeId',
+            label: 'Whose task it is',
+            type: 'select',
+            options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
+          } satisfies FieldSpec,
+        ]),
     { name: 'steps', label: 'How to do it, a step on each line', type: 'textarea' },
     { name: 'notes', label: 'Notes', type: 'textarea' },
   ];
   return (
     <FormDialog
-      title={job ? 'Edit job' : 'Add a job'}
-      submit={job ? 'Save' : 'Add job'}
+      title={was ? 'Edit routine maintenance' : 'Add routine maintenance'}
+      submit={was ? 'Save' : 'Add'}
       onClose={() => onClose()}
       fields={fields}
       initial={{
         sinceMiles: c.mileage?.miles,
         sinceOn: today,
-        ...job,
+        assigneeId: member.id,
+        ...was,
+        every: was?.repeat?.every,
+        unit: was?.repeat?.unit ?? 'month',
         // One that didn't count by miles until now starts from here.
-        ...(job && !job.everyMiles && !job.sinceMiles ? { sinceMiles: c.mileage?.miles } : {}),
-        how: job?.onceMiles ? 'once' : 'again',
+        ...(was && !was.everyMiles && !was.sinceMiles ? { sinceMiles: c.mileage?.miles } : {}),
+        how: was?.onceMiles ? 'once' : 'again',
       }}
-      onSubmit={async ({ how, sinceMiles, sinceOn, ...v }) => {
-        const input = {
-          ...v,
-          ...(how === 'once' ? { everyMiles: null, everyMonths: null } : { onceMiles: null }),
-          ...(typeof sinceMiles === 'number' ? { sinceMiles } : {}),
-          ...(sinceOn ? { sinceOn } : {}),
-        };
-        if (job) await act('autos.update_job', { id: job.id, ...changed(job, input) });
-        else onClose((await act('autos.create_job', { autoId: c.id, ...input } as ActionInput<'autos.create_job'>)).id);
+      onSubmit={async ({ how, sinceMiles, sinceOn, every, unit, ...v }) => {
+        const same = was?.repeat && was.repeat.every === every && was.repeat.unit === unit,
+          input = {
+            ...v,
+            ...(how === 'once'
+              ? { everyMiles: null, repeat: null }
+              : { onceMiles: null, repeat: same ? was.repeat : every ? { every, unit } : null }),
+            ...(typeof sinceMiles === 'number' ? { sinceMiles } : {}),
+            ...(sinceOn ? { sinceOn } : {}),
+          };
+        if (was) await act('autos.update_routine', { id: was.id, ...changed(was, input) });
+        else
+          onClose(
+            (await act('autos.create_routine', { autoId: c.id, ...input } as ActionInput<'autos.create_routine'>)).id,
+          );
       }}
     />
   );
 }
 export function Maintenance({ c, can, onGear }: { c: Car; can: boolean; onGear: () => void }) {
-  const { today } = useMe(),
+  const { today, access } = useMe(),
     nav = useNavigate(),
-    [open, setOpen] = useState<'add' | Job | null>(null);
+    [open, setOpen] = useState<'add' | Routine | null>(null);
   return (
     <>
       <SectionHead
-        title="Maintenance"
-        sub="By miles or by date, whichever comes first"
+        title="Routine maintenance"
+        sub="Repeating tasks, by miles or by date. Each shows in Tasks once it is nearly due"
         {...(can ? { gear: <GearButton label="Mileage and reminders" onClick={onGear} /> } : {})}
       >
         <span className="grow" />
-        {can && (
+        {can && access.tasks !== 'none' && access.tasks !== 'view' && (
           <button type="button" className="btn" onClick={() => setOpen('add')}>
             <Plus aria-hidden />
-            Add a job
+            Add routine maintenance
           </button>
         )}
       </SectionHead>
-      {c.jobs.length === 0 ? (
+      {c.routines.length === 0 ? (
         <div className="card">
-          <Empty icon={Wrench} title="No maintenance yet">
-            Add a job, such as changing the oil every 5,000 miles or the coolant once at 100,000.
+          <Empty icon={Wrench} title="No routine maintenance yet">
+            Add what comes round, such as changing the oil every 5,000 miles, or once, such as the coolant at 100,000.
           </Empty>
         </div>
       ) : (
         <div className="card clip">
           <div className="table-wrap">
-            <table className="adapt autos jobs">
+            <table className="adapt autos routines">
               <thead>
                 <tr>
-                  <th>Job</th>
+                  <th>What to do</th>
                   <th>Last done</th>
                   <th>Next due</th>
                   <th>Used up</th>
@@ -183,60 +222,60 @@ export function Maintenance({ c, can, onGear }: { c: Car; can: boolean; onGear: 
                 </tr>
               </thead>
               <tbody>
-                {c.jobs.map((j) => (
-                  <tr key={j.id} className="go">
+                {c.routines.map((r) => (
+                  <tr key={r.id} className="go">
                     <td data-label="" className="lead">
-                      <Link className="title" to={carPath(c.id, 'maintenance', j.id)}>
-                        {j.name}
+                      <Link className="title" to={carPath(c.id, 'maintenance', r.id)}>
+                        {r.name}
                       </Link>
-                      <span className="meta">{rhythm(j)}</span>
-                      {j.links.length + j.files > 0 && (
+                      <span className="meta">{rhythm(r)}</span>
+                      {r.links.length + r.files > 0 && (
                         <span className="meta has">
                           <Paperclip aria-hidden />
-                          {[j.links.length && plural(j.links.length, 'link'), j.files && plural(j.files, 'document')]
+                          {[r.links.length && plural(r.links.length, 'link'), r.files && plural(r.files, 'document')]
                             .filter(Boolean)
                             .join(' · ')}
                         </span>
                       )}
                     </td>
                     <td data-label="Last done">
-                      {j.last ? (
+                      {r.last ? (
                         <span>
-                          {mi(j.last.miles)}
-                          <span className="meta">{fullDate(j.last.doneOn)}</span>
+                          {about(r.last)}
+                          <span className="meta">{fullDate(r.last.doneOn)}</span>
                         </span>
                       ) : (
                         <span className="muted">Not logged yet</span>
                       )}
                     </td>
                     <td data-label="Next due">
-                      {j.state === 'done' ? (
+                      {r.state === 'done' ? (
                         <span className="muted">Not again</span>
                       ) : (
                         <span>
-                          {j.dueMiles === null || byDate(j) ? fullDate(j.dueOn) : mi(j.dueMiles)}
-                          {j.dueMiles !== null && !byDate(j) && j.aboutOn && j.state !== 'late' && (
-                            <span className="meta">about {shortDate(j.aboutOn, today)}</span>
+                          {r.dueMiles === null || byDate(r) ? fullDate(r.dueOn) : mi(r.dueMiles)}
+                          {r.dueMiles !== null && !byDate(r) && r.aboutOn && r.state !== 'late' && (
+                            <span className="meta">about {shortDate(r.aboutOn, today)}</span>
                           )}
                         </span>
                       )}
                     </td>
                     <td data-label="Left">
                       <span className="used">
-                        <Bar value={j.used} of={1} tone={j.state === 'late' || j.state === 'soon' ? 'warn' : ''} />
-                        <span className="meta">{leftText(j)}</span>
+                        <Bar value={r.used} of={1} tone={r.state === 'late' || r.state === 'soon' ? 'warn' : ''} />
+                        <span className="meta">{leftText(r)}</span>
                       </span>
                     </td>
-                    <td data-label="Status" className={j.state === 'ok' ? 'calm' : ''}>
-                      <State j={j} />
+                    <td data-label="Status" className={r.state === 'ok' ? 'calm' : ''}>
+                      <State r={r} />
                     </td>
                     {can && (
                       <td data-label="">
                         <button
                           type="button"
                           className="link"
-                          aria-label={`Log ${j.name} done`}
-                          onClick={() => setOpen(j)}
+                          aria-label={`Log ${r.name} done`}
+                          onClick={() => setOpen(r)}
                         >
                           Log it done
                         </button>
@@ -249,14 +288,10 @@ export function Maintenance({ c, can, onGear }: { c: Car; can: boolean; onGear: 
           </div>
         </div>
       )}
-      <LinkedTasks
-        tasks={c.tasks}
-        link={{ type: 'auto', id: c.id }}
-        name={c.name}
-        sub="One is added when a job comes due. Ticking it asks what was done, and logs it."
-      />
+      <LinkedTasks tasks={c.tasks} link={{ type: 'auto', id: c.id }} name={c.name} title="Other tasks" />
+      <Projects c={c} />
       {open === 'add' && (
-        <JobForm
+        <RoutineForm
           c={c}
           onClose={(id) => {
             setOpen(null);
@@ -264,30 +299,30 @@ export function Maintenance({ c, can, onGear }: { c: Car; can: boolean; onGear: 
           }}
         />
       )}
-      {open && open !== 'add' && <LogForm c={c} jobIds={[open.id]} onClose={() => setOpen(null)} />}
+      {open && open !== 'add' && <LogForm c={c} routineIds={[open.id]} onClose={() => setOpen(null)} />}
     </>
   );
 }
 
-/** The sizes and specs to have ready for a job. */
+/** The sizes and specs to have ready for a routine. */
 function SpecsForm({
   lines,
-  j,
+  r,
   onClose,
 }: {
   lines: { id: string; name: string; value: string; card: string }[];
-  j: Job;
+  r: Routine;
   onClose: () => void;
 }) {
   const act = useAct(),
-    [on, setOn] = useState(j.specs);
+    [on, setOn] = useState(r.specs);
   return (
     <FormDialog
       title="Have ready"
       intro={
         lines.length
           ? 'Lines from Sizes and specs. Change one there, and it changes here.'
-          : 'Write down sizes and specs first, on their own tab. Then choose the ones this job needs.'
+          : 'Write down sizes and specs first, on their own tab. Then choose the ones this needs.'
       }
       submit="Save"
       onClose={onClose}
@@ -309,17 +344,17 @@ function SpecsForm({
           ))}
         </div>
       }
-      onSubmit={() => act('autos.update_job', { id: j.id, specs: on })}
+      onSubmit={() => act('autos.update_routine', { id: r.id, specs: on })}
     />
   );
 }
-/** The kinds of part a job takes, and how many of each. */
-function NeedsForm({ c, j, onClose }: { c: Car; j: Job; onClose: () => void }) {
+/** The kinds of part a routine takes, and how many of each. */
+function NeedsForm({ c, r, onClose }: { c: Car; r: Routine; onClose: () => void }) {
   const act = useAct(),
     [rows, setRows] = useState(() => [
-      ...j.needs.map((n) => ({ kind: n.kind, quantity: String(n.quantity), on: true })),
+      ...r.needs.map((n) => ({ kind: n.kind, quantity: String(n.quantity), on: true })),
       ...c.kinds
-        .filter((k) => !j.needs.some((n) => n.kindId === k.id))
+        .filter((k) => !r.needs.some((n) => n.kindId === k.id))
         .map((k) => ({ kind: k.name, quantity: '1', on: false })),
     ]),
     [added, setAdded] = useState('');
@@ -328,7 +363,7 @@ function NeedsForm({ c, j, onClose }: { c: Car; j: Job; onClose: () => void }) {
   return (
     <FormDialog
       narrow
-      title="Parts for this job"
+      title="Parts it takes"
       intro="The kinds of part it takes, and how many. What fits is under Parts."
       submit="Save"
       onClose={onClose}
@@ -368,8 +403,8 @@ function NeedsForm({ c, j, onClose }: { c: Car; j: Job; onClose: () => void }) {
         </div>
       }
       onSubmit={() =>
-        act('autos.update_job', {
-          id: j.id,
+        act('autos.update_routine', {
+          id: r.id,
           parts: [
             ...rows.filter((r) => r.on).map((r) => ({ kind: r.kind, quantity: Number(r.quantity) })),
             ...(added.trim() ? [{ kind: added.trim(), quantity: 1 }] : []),
@@ -379,12 +414,12 @@ function NeedsForm({ c, j, onClose }: { c: Car; j: Job; onClose: () => void }) {
     />
   );
 }
-/** Videos and pages about a job. They open where they are: nothing of theirs is loaded here. */
-function JobLinks({ j, can }: { j: Job; can: boolean }) {
+/** Videos and pages about a routine. They open where they are: nothing of theirs is loaded here. */
+function RoutineLinks({ r, can }: { r: Routine; can: boolean }) {
   const act = useAct(),
     go = useDo(),
     [open, setOpen] = useState<number | 'new' | null>(null),
-    all = j.links.map(({ title, url }) => ({ title, url })),
+    all = r.links.map(({ title, url }) => ({ title, url })),
     at = typeof open === 'number' ? all[open] : undefined;
   return (
     <section className="card pad stack sm">
@@ -397,9 +432,9 @@ function JobLinks({ j, can }: { j: Job; can: boolean }) {
           </button>
         )}
       </div>
-      {j.links.length ? (
+      {r.links.length ? (
         <div>
-          {j.links.map((l, n) => (
+          {r.links.map((l, n) => (
             <Fact
               key={l.id}
               icon={isVideo(l.url) ? CirclePlay : Link2}
@@ -420,7 +455,11 @@ function JobLinks({ j, can }: { j: Job; can: boolean }) {
                       className="icon-btn"
                       aria-label={`Remove ${l.title || siteOf(l.url)}`}
                       onClick={() =>
-                        void go('autos.update_job', { id: j.id, links: all.filter((_, x) => x !== n) }, 'Link removed')
+                        void go(
+                          'autos.update_routine',
+                          { id: r.id, links: all.filter((_, x) => x !== n) },
+                          'Link removed',
+                        )
                       }
                     >
                       <X aria-hidden />
@@ -451,8 +490,8 @@ function JobLinks({ j, can }: { j: Job; can: boolean }) {
           ]}
           onSubmit={(v) => {
             const link = { title: String(v['title']).trim(), url: toUrl(String(v['url'])) };
-            return act('autos.update_job', {
-              id: j.id,
+            return act('autos.update_routine', {
+              id: r.id,
               links: at ? all.map((l, n) => (n === open ? link : l)) : [...all, link],
             });
           }}
@@ -461,27 +500,33 @@ function JobLinks({ j, can }: { j: Job; can: boolean }) {
     </section>
   );
 }
-export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
+export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean }) {
   const { today } = useMe(),
     go = useDo(),
     nav = useNavigate(),
     [open, setOpen] = useState<'edit' | 'log' | 'delete' | 'specs' | 'parts' | null>(null),
     lines = c.specs.flatMap((s) => s.lines.map((l) => ({ ...l, card: s.name }))),
-    ready = lines.filter((l) => j.specs.includes(l.id)),
-    steps = j.steps
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean),
-    times = c.history.filter((h) => h.jobs.some((x) => x.id === j.id)),
-    due = [j.dueMiles !== null && mi(j.dueMiles), j.dueOn && shortDate(j.dueOn, today)].filter(Boolean).join(' or ');
+    ready = readyFor(c, r),
+    steps = stepsOf(r),
+    times = c.history.filter((h) => h.routines.some((x) => x.id === r.id)),
+    due = [r.dueMiles !== null && mi(r.dueMiles), r.dueOn && shortDate(r.dueOn, today)].filter(Boolean).join(' or ');
   return (
     <>
       <Link className="link to-all" to={carPath(c.id)}>
-        All maintenance
+        All routine maintenance
       </Link>
-      <SectionHead title={j.name} sub={[rhythm(j), due && `due at ${due}`, leftText(j)].filter(Boolean).join(' · ')}>
+      <SectionHead
+        title={r.name}
+        sub={[rhythm(r), due && `due at ${due}`, leftText(r), r.assigneeName].filter(Boolean).join(' · ')}
+      >
         {can && (
           <span className="row wrap">
+            {r.state !== 'done' && (
+              <Link className="btn" to={`/tasks/${r.taskId}`}>
+                <SquareCheck aria-hidden />
+                Its task
+              </Link>
+            )}
             <button type="button" className="btn" onClick={() => setOpen('edit')}>
               <Pencil aria-hidden />
               Edit
@@ -503,47 +548,31 @@ export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
           )}
         </div>
         {ready.length ? (
-          <dl className="facts-grid tight need">
-            {ready.map((l) => (
-              <div key={l.id}>
-                <dt>{l.name}</dt>
-                <dd>{l.value || 'Not added'}</dd>
-              </div>
-            ))}
-          </dl>
+          <Ready c={c} r={r} />
         ) : (
-          <p className="muted">Choose the sizes and specs this job needs, to see them here.</p>
+          <p className="muted">Choose the sizes and specs this needs, to see them here.</p>
         )}
       </section>
       <div className="split even-ish">
         <div className="stack">
           <section className="card pad stack sm">
             <h2>How to do it</h2>
-            {steps.length ? (
-              <ol className="steps roomy">
-                {steps.map((s, n) => (
-                  // oxlint-disable-next-line react/no-array-index-key -- two steps can say the same
-                  <li key={n}>{s}</li>
-                ))}
-              </ol>
-            ) : (
-              <p className="muted">No steps written down yet.</p>
-            )}
-            {j.notes && <p className="pre">{j.notes}</p>}
+            {steps.length ? <Steps r={r} /> : <p className="muted">No steps written down yet.</p>}
+            {r.notes && <p className="pre">{r.notes}</p>}
           </section>
-          <JobLinks j={j} can={can} />
+          <RoutineLinks r={r} can={can} />
         </div>
         <div className="stack">
           <section className="card pad stack sm">
             <div className="row between wrap">
-              <h2>Parts for this job</h2>
+              <h2>Parts it takes</h2>
               {can && (
                 <button type="button" className="link" onClick={() => setOpen('parts')}>
                   Choose
                 </button>
               )}
             </div>
-            {j.needs.map((n) => {
+            {r.needs.map((n) => {
               const fits = c.kinds.find((k) => k.id === n.kindId)?.parts ?? [],
                 // The usual one comes first, unless only another is on the shelf.
                 p = fits.find((x) => x.onHand) ?? fits[0];
@@ -565,7 +594,7 @@ export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
                 </div>
               );
             })}
-            {!j.needs.length && <p className="muted">Choose what it takes, to see what is on the shelf.</p>}
+            {!r.needs.length && <p className="muted">Choose what it takes, to see what is on the shelf.</p>}
           </section>
           <section className="card pad stack sm">
             <h2>Last times</h2>
@@ -573,14 +602,14 @@ export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
               <div>
                 {times.slice(0, 6).map((h) => (
                   <Fact key={h.id} meta={h.parts.map((p) => p.name).join(', ') || byWhom(h)} end={fullDate(h.doneOn)}>
-                    <Link to={carPath(c.id, 'history', h.id)}>{mi(h.miles)}</Link>
+                    <Link to={carPath(c.id, 'history', h.id)}>{about(h)}</Link>
                   </Fact>
                 ))}
               </div>
             ) : (
               <p className="muted">
-                {j.onceMiles === null
-                  ? `Not logged yet. It counts from ${mi(j.sinceMiles)} on ${fullDate(j.sinceOn)}.`
+                {r.onceMiles === null
+                  ? `Not logged yet. It counts from ${mi(r.sinceMiles)} on ${fullDate(r.sinceOn)}.`
                   : 'Not done yet.'}
               </p>
             )}
@@ -588,35 +617,35 @@ export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
           <ItemFiles
             kinds="item"
             title="Documents"
-            of={{ type: 'auto_job', id: j.id }}
+            of={{ type: 'auto_routine', id: r.id }}
             folder={c.folder}
             root="Autos"
-            hint="Drop the manual’s pages, diagrams or photos for this job"
+            hint="Drop the manual’s pages, diagrams or photos for this"
           />
           {can && (
             <button type="button" className="link danger" onClick={() => setOpen('delete')}>
               <Trash2 aria-hidden />
-              Delete job
+              Delete routine maintenance
             </button>
           )}
         </div>
       </div>
-      {open === 'edit' && <JobForm c={c} job={j} onClose={() => setOpen(null)} />}
-      {open === 'log' && <LogForm c={c} jobIds={[j.id]} onClose={() => setOpen(null)} />}
-      {open === 'parts' && <NeedsForm c={c} j={j} onClose={() => setOpen(null)} />}
-      {open === 'specs' && <SpecsForm lines={lines} j={j} onClose={() => setOpen(null)} />}
+      {open === 'edit' && <RoutineForm c={c} routine={r} onClose={() => setOpen(null)} />}
+      {open === 'log' && <LogForm c={c} routineIds={[r.id]} onClose={() => setOpen(null)} />}
+      {open === 'parts' && <NeedsForm c={c} r={r} onClose={() => setOpen(null)} />}
+      {open === 'specs' && <SpecsForm lines={lines} r={r} onClose={() => setOpen(null)} />}
       {open === 'delete' && (
         <Confirm
-          title="Delete this job"
+          title="Delete this routine maintenance"
           action="Delete"
           onClose={() => setOpen(null)}
           onConfirm={async () => {
             await nav(carPath(c.id));
-            await go('autos.delete_job', { id: j.id }, 'Job deleted');
+            await go('autos.delete_routine', { id: r.id }, 'Routine maintenance deleted');
           }}
         >
-          Its steps and links go with it, and the open task for it. What was done stays in the history, and its
-          documents in the car’s folder.
+          Its steps and links go with it, and its task. What was done stays in the history, and its documents in the
+          car’s folder.
         </Confirm>
       )}
     </>
@@ -625,19 +654,24 @@ export function JobPage({ c, j, can }: { c: Car; j: Job; can: boolean }) {
 
 // ── Work that was done ───────────────────────────────────────────────────────────────
 export const byWhom = (h: Work): string => (h.atShop ? h.shop || 'A shop' : (h.memberName ?? 'Us'));
-const whatOf = (h: Work): string => [...h.jobs.map((x) => x.name), h.other].filter(Boolean).join(', ');
+const whatOf = (h: Work): string => [...h.routines.map((x) => x.name), h.other].filter(Boolean).join(', ');
 const SHOP = 'shop',
   NOBODY = 'nobody';
-/** Log what was done, by someone here or by a shop, with its receipts. With `work`, correct what was logged. */
+/**
+ * Log what was done, by someone here or by a shop, with its receipts. With `work`, correct what was logged, or, when a
+ * task was just `ticked`, fill it in.
+ */
 export function LogForm({
   c,
-  jobIds = [],
+  routineIds = [],
   work: given,
+  ticked = false,
   onClose,
 }: {
   c: Car;
-  jobIds?: string[];
+  routineIds?: string[];
   work?: Work;
+  ticked?: boolean;
   onClose: () => void;
 }) {
   const act = useAct(),
@@ -648,37 +682,39 @@ export function LogForm({
       () =>
         given && {
           ...given,
-          jobIds: given.jobs.flatMap((x) => (x.id ? [x.id] : [])),
+          routineIds: given.routines.flatMap((x) => (x.id ? [x.id] : [])),
           parts: given.parts.flatMap((p) => (p.id ? [{ partId: p.id, quantity: p.quantity }] : [])),
         },
     ),
-    [jobs, setJobs] = useState<string[]>(work?.jobIds ?? jobIds),
+    [routines, setRoutines] = useState<string[]>(work?.routineIds ?? routineIds),
     [files, setFiles] = useState<File[]>([]),
     [kind, setKind] = useState('receipt'),
     all = c.kinds.flatMap((k) => k.parts.map((p) => ({ ...p, kind: k.name, kindId: k.id })));
-  /** What is usually used for these jobs, and is on the shelf. */
+  /** What is usually used for these, and is on the shelf. */
   const usual = (of: string[]) =>
-    c.jobs
-      .filter((j) => of.includes(j.id))
-      .flatMap((j) =>
-        j.needs.flatMap((n) => {
+    c.routines
+      .filter((r) => of.includes(r.id))
+      .flatMap((r) =>
+        r.needs.flatMap((n) => {
           // The usual one is first of its kind.
           const p = all.find((x) => x.kindId === n.kindId && x.onHand > 0);
-          return p ? [{ partId: p.id, quantity: String(n.quantity), ofJob: true }] : [];
+          return p ? [{ partId: p.id, quantity: String(n.quantity), ofRoutine: true }] : [];
         }),
       );
-  const [used, setUsed] = useState<{ partId: string; quantity: string; ofJob?: boolean }[]>(
-    () => work?.parts.map((p) => ({ ...p, quantity: String(p.quantity) })) ?? usual(jobIds),
+  const [used, setUsed] = useState<{ partId: string; quantity: string; ofRoutine?: boolean }[]>(() =>
+    ticked || !work
+      ? usual(work?.routineIds ?? routineIds)
+      : work.parts.map((p) => ({ ...p, quantity: String(p.quantity) })),
   );
   const tick = (id: string, on: boolean) => {
-    const now = on ? [...jobs, id] : jobs.filter((x) => x !== id),
+    const now = on ? [...routines, id] : routines.filter((x) => x !== id),
       its = usual(now);
-    setJobs(now);
-    // What a job takes comes and goes with it, unless another takes it too. What was chosen by hand stays.
+    setRoutines(now);
+    // What a routine takes comes and goes with it, unless another takes it too. What was chosen by hand stays.
     setUsed((was) =>
       on
         ? [...was, ...usual([id]).filter((p) => !was.some((x) => x.partId === p.partId))]
-        : was.filter((p) => !p.ofJob || its.some((x) => x.partId === p.partId)),
+        : was.filter((p) => !p.ofRoutine || its.some((x) => x.partId === p.partId)),
     );
   };
   const who = work ? (work.atShop ? SHOP : (work.memberId ?? NOBODY)) : me.member.id,
@@ -686,7 +722,8 @@ export function LogForm({
     canFile = me.access.documents === 'all' || me.access.documents === 'own';
   return (
     <FormDialog
-      title={work ? 'Correct what was done' : `Log work on the ${c.name}`}
+      title={ticked ? 'What was done' : work ? 'Correct what was done' : `Log work on the ${c.name}`}
+      intro={ticked && 'It is in the car’s history. Fill in what you know, or close this.'}
       submit={work ? 'Save' : 'Log it'}
       onClose={onClose}
       initial={{
@@ -694,6 +731,7 @@ export function LogForm({
         miles: c.mileage?.estimated ? undefined : c.mileage?.miles,
         doneOn: me.today,
         ...work,
+        ...(work?.milesGuessed ? { miles: undefined } : {}),
         by: who,
         shop: work?.contactId ?? (work?.shop ? NEW + work.shop : ''),
       }}
@@ -702,9 +740,9 @@ export function LogForm({
           name: 'miles',
           label: 'Mileage',
           type: 'number',
-          required: true,
+          required: !work?.milesGuessed,
           half: true,
-          placeholder: c.mileage ? milesOf(c.mileage) : '',
+          placeholder: work?.milesGuessed ? about(work) : c.mileage ? milesOf(c.mileage) : '',
         },
         { name: 'doneOn', label: 'Date', type: 'date', required: true, half: true },
         {
@@ -738,18 +776,18 @@ export function LogForm({
       ]}
       more={
         <>
-          {c.jobs.length > 0 && (
+          {c.routines.length > 0 && (
             <fieldset className="rows">
               <legend>What was done</legend>
               <div className="picks">
-                {c.jobs.map((j) => (
-                  <label key={j.id} className="tick">
+                {c.routines.map((r) => (
+                  <label key={r.id} className="tick">
                     <input
                       type="checkbox"
-                      checked={jobs.includes(j.id)}
-                      onChange={(e) => tick(j.id, e.target.checked)}
+                      checked={routines.includes(r.id)}
+                      onChange={(e) => tick(r.id, e.target.checked)}
                     />
-                    {j.name}
+                    {r.name}
                   </label>
                 ))}
               </div>
@@ -806,7 +844,7 @@ export function LogForm({
               )}
             </fieldset>
           )}
-          {!work && canFile && (
+          {(!work || ticked) && canFile && (
             <fieldset className="rows">
               <legend>Receipts and documents</legend>
               {files.map((f, n) => (
@@ -866,25 +904,29 @@ export function LogForm({
         const typed = String(at ?? ''),
           input = {
             ...v,
-            jobIds: jobs,
+            routineIds: routines,
             parts: used.map((u) => ({ partId: u.partId, quantity: Number(u.quantity) })),
             atShop: by === SHOP,
             shop: by === SHOP && typed.startsWith(NEW) ? typed.slice(NEW.length) : '',
             contactId: by === SHOP && typed && !typed.startsWith(NEW) ? typed : null,
             memberId: by === SHOP || by === NOBODY ? null : by,
           };
+        /** It is written down: a file that can't be added is said so, and can be added on its page. */
+        const attach = async (id: string) => {
+          if (!files.length) return;
+          await uploadAll(files, { kind, for: { type: 'auto_service', id } });
+          await refresh();
+        };
         if (work) {
-          await act('autos.update_work', { id: work.id, ...changed(work, input) });
+          const { miles, ...rest } = changed(work, input) as Record<string, unknown>;
+          await act('autos.update_work', { id: work.id, ...rest, ...(typeof miles === 'number' ? { miles } : {}) });
+          await attach(work.id);
           return;
         }
         const log = { autoId: c.id, ...input } as unknown as ActionInput<'autos.log_work'>,
           { id, next } = await (files.length ? call('autos.log_work', log) : act('autos.log_work', log));
         const again = next.find((n) => n.dueMiles !== null || n.dueOn);
-        // It is logged: a file that can't be added is said so, and can be added on its page.
-        if (files.length) {
-          await uploadAll(files, { kind, for: { type: 'auto_service', id } });
-          await refresh();
-        }
+        await attach(id);
         toast(
           again
             ? `Logged. ${again.name} is next due ${[again.dueMiles !== null && `at ${mi(again.dueMiles)}`, again.dueOn && `on ${fullDate(again.dueOn)}`].filter(Boolean).join(' or ')}`
@@ -894,10 +936,160 @@ export function LogForm({
     />
   );
 }
-/** The log form over another page, once a task for a job is ticked there. */
-export function LogAfter({ autoId, jobId, onClose }: { autoId: string; jobId: string; onClose: () => void }) {
-  const { data: c } = useAction('autos.get', { id: autoId });
-  return c ? <LogForm c={c} jobIds={[jobId]} onClose={onClose} /> : null;
+/** Over another page, once a car's routine maintenance is ticked there: what was done, to fill in. */
+export function LogAfter({ autoId, serviceId, onClose }: { autoId: string; serviceId: string; onClose: () => void }) {
+  const { data: c } = useAction('autos.get', { id: autoId }),
+    work = c?.history.find((h) => h.id === serviceId);
+  return c && work ? <LogForm c={c} work={work} ticked onClose={onClose} /> : null;
+}
+/** On a routine's task: how to do it and what it takes, from the car's page. */
+export function TaskRoutine({ autoId, id }: { autoId: string; id: string }) {
+  const { data: c } = useAction('autos.get', { id: autoId }),
+    r = c?.routines.find((x) => x.id === id);
+  if (!c || !r) return null;
+  return (
+    <>
+      <Ready c={c} r={r} />
+      {(r.steps || r.links.length > 0) && (
+        <div className="stack sm">
+          <h4>How to do it</h4>
+          <Steps r={r} />
+          {r.links.map((l) => (
+            <Fact key={l.id} icon={isVideo(l.url) ? CirclePlay : Link2} meta={l.title && siteOf(l.url)}>
+              <a href={l.url} target="_blank" rel="noreferrer">
+                {l.title || (isVideo(l.url) ? 'Video' : siteOf(l.url))}
+              </a>
+            </Fact>
+          ))}
+        </div>
+      )}
+      {r.needs.length > 0 && (
+        <div className="stack sm">
+          <h4>Parts it takes</h4>
+          {r.needs.map((n) => (
+            <div className="row between" key={n.kindId}>
+              <span>{n.quantity > 1 ? `${n.kind}, ${n.quantity}` : n.kind}</span>
+              <Shelf n={n.onHand} need={n.quantity} />
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+const readyFor = (c: Car, r: Routine) =>
+  c.specs.flatMap((s) => s.lines.filter((l) => r.specs.includes(l.id)).map((l) => ({ ...l, card: s.name })));
+/** The sizes and specs it needs, large enough to read from under a car. */
+const Ready = ({ c, r }: { c: Car; r: Routine }) => {
+  const lines = readyFor(c, r);
+  return (
+    lines.length > 0 && (
+      <dl className="facts-grid tight need">
+        {lines.map((l) => (
+          <div key={l.id}>
+            <dt>{l.name}</dt>
+            <dd>{l.value || 'Not added'}</dd>
+          </div>
+        ))}
+      </dl>
+    )
+  );
+};
+const stepsOf = (r: Routine): string[] =>
+  r.steps
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+const Steps = ({ r }: { r: Routine }) => {
+  const steps = stepsOf(r);
+  return (
+    steps.length > 0 && (
+      <ol className="steps roomy">
+        {steps.map((s, n) => (
+          // oxlint-disable-next-line react/no-array-index-key -- two steps can say the same
+          <li key={n}>{s}</li>
+        ))}
+      </ol>
+    )
+  );
+};
+/** Big repairs, each a project of its own. */
+function Projects({ c }: { c: Car }) {
+  const { access } = useMe(),
+    act = useAct(),
+    go = useDo(),
+    nav = useNavigate(),
+    [open, setOpen] = useState<'link' | 'start' | null>(null),
+    to = { type: 'auto' as const, id: c.id };
+  if (access.projects === 'none') return null;
+  return (
+    <section className="card pad stack sm">
+      <div className="row between wrap">
+        <div>
+          <h2>Projects</h2>
+          <p className="meta">For big repairs, with their own tasks and budget.</p>
+        </div>
+        {access.projects === 'all' && (
+          <span className="row wrap">
+            <button type="button" className="link" onClick={() => setOpen('link')}>
+              <Link2 aria-hidden />
+              Link one
+            </button>
+            <button type="button" className="link" onClick={() => setOpen('start')}>
+              <Plus aria-hidden />
+              Start one
+            </button>
+          </span>
+        )}
+      </div>
+      {c.projects.length > 0 && (
+        <div>
+          {c.projects.map((p) => (
+            <Fact
+              key={p.id}
+              icon={Layers}
+              meta={STATUS[p.status as keyof typeof STATUS]}
+              end={
+                access.projects === 'all' && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Unlink ${p.name}`}
+                    onClick={() => void go('projects.unlink', { id: p.id, to }, 'Project unlinked')}
+                  >
+                    <X aria-hidden />
+                  </button>
+                )
+              }
+            >
+              <Link to={`/projects/${p.id}`}>{p.name}</Link>
+            </Fact>
+          ))}
+        </div>
+      )}
+      {open === 'link' && (
+        <LinkPicker
+          types={['project']}
+          onClose={() => setOpen(null)}
+          onPick={(p) => go('projects.link', { id: p.id, to }, 'Project linked')}
+        />
+      )}
+      {open === 'start' && (
+        <FormDialog
+          narrow
+          title={`Start a project for the ${c.name}`}
+          submit="Add project"
+          onClose={() => setOpen(null)}
+          fields={[{ name: 'name', label: 'Name', required: true, max: 100, placeholder: 'Replace the head gasket' }]}
+          onSubmit={async (v) => {
+            const { id } = await act('projects.create', { name: String(v['name']) });
+            await act('projects.link', { id, to });
+            await nav(`/projects/${id}`);
+          }}
+        />
+      )}
+    </section>
+  );
 }
 export function History({ c, can }: { c: Car; can: boolean }) {
   const { today } = useMe(),
@@ -953,7 +1145,7 @@ export function History({ c, can }: { c: Car; can: boolean }) {
                           .join(' · ')}
                       </span>
                     </td>
-                    <td data-label="Mileage">{mi(h.miles)}</td>
+                    <td data-label="Mileage">{about(h)}</td>
                     <td data-label="Date">{fullDate(h.doneOn)}</td>
                     <td data-label="By">{byWhom(h)}</td>
                     <td data-label="Cost" className="num">
@@ -979,7 +1171,7 @@ export function WorkPage({ c, h, can }: { c: Car; h: Work; can: boolean }) {
       <Link className="link to-all" to={carPath(c.id, 'history')}>
         All history
       </Link>
-      <SectionHead title={whatOf(h)} sub={`${fullDate(h.doneOn)} · ${mi(h.miles)}`}>
+      <SectionHead title={whatOf(h)} sub={`${fullDate(h.doneOn)} · ${about(h)}`}>
         {can && (
           <button type="button" className="btn" onClick={() => setOpen('edit')}>
             <Pencil aria-hidden />
@@ -1007,10 +1199,10 @@ export function WorkPage({ c, h, can }: { c: Car; h: Work; can: boolean }) {
               <dd>{money(h.costCents)}</dd>
             </div>
           </dl>
-          {h.jobs.length > 0 && (
+          {h.routines.length > 0 && (
             <div>
-              <h3>Jobs</h3>
-              {h.jobs.map((x) => (
+              <h3>Routine maintenance</h3>
+              {h.routines.map((x) => (
                 <Fact key={x.id ?? x.name} icon={Wrench}>
                   {x.id ? <Link to={carPath(c.id, 'maintenance', x.id)}>{x.name}</Link> : x.name}
                 </Fact>
@@ -1057,8 +1249,8 @@ export function WorkPage({ c, h, can }: { c: Car; h: Work; can: boolean }) {
             await go('autos.delete_work', { id: h.id }, 'Deleted');
           }}
         >
-          Its jobs count from the time before, and its parts go back on the shelf. Its documents stay in the car’s
-          folder.
+          Its routine maintenance counts from the time before, and is on your list again. Its parts go back on the
+          shelf. Its documents stay in the car’s folder.
         </Confirm>
       )}
     </>

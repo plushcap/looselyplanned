@@ -42,9 +42,8 @@ import {
   Segmented,
   fileHref,
   toast,
-  usePeople,
 } from '../ui.tsx';
-import { History, JobPage, Maintenance, WorkPage } from './auto-jobs.tsx';
+import { History, Maintenance, RoutinePage, WorkPage } from './auto-routines.tsx';
 import { Parts, Specs, StoreLinks } from './auto-parts.tsx';
 
 const TABS = [
@@ -67,7 +66,7 @@ const Photo = ({ c, small, alt = '' }: { c: { id: string; photo: string | null }
     <Car aria-hidden />
   );
 function Line({ c, on }: { c: CarLine; on: boolean }) {
-  const next = c.jobs.find((j) => j.state !== 'done');
+  const next = c.routines.find((r) => r.state !== 'done');
   return (
     <Link className="line tall auto-line" to={carPath(c.id)} aria-current={on ? 'true' : undefined}>
       <span className="car-thumb">
@@ -89,33 +88,33 @@ function Line({ c, on }: { c: CarLine; on: boolean }) {
 function Overview({ cars }: { cars: CarLine[] }) {
   const { today } = useMe(),
     all = cars
-      .flatMap((c) => c.jobs.map((j) => ({ c, j })))
-      .filter((x) => x.j.state !== 'done')
-      .toSorted((a, b) => byUrgency(a.j, b.j)),
-    near = all.filter((x) => x.j.state !== 'ok'),
-    later = all.filter((x) => x.j.state === 'ok').slice(0, 6),
-    // Two jobs can want the same filter: it is bought once.
+      .flatMap((c) => c.routines.map((r) => ({ c, r })))
+      .filter((x) => x.r.state !== 'done')
+      .toSorted((a, b) => byUrgency(a.r, b.r)),
+    near = all.filter((x) => x.r.state !== 'ok'),
+    later = all.filter((x) => x.r.state === 'ok').slice(0, 6),
+    // Two can want the same filter: it is bought once.
     buy = near
-      .flatMap(({ c, j }) => j.toBuy.map((n) => ({ c, j, ...n })))
+      .flatMap(({ c, r }) => r.toBuy.map((n) => ({ c, r, ...n })))
       .filter((n, i, list) => list.findIndex((x) => x.kindId === n.kindId) === i),
     papers = cars
       .flatMap((c) => c.papers.map((p) => ({ c, ...p })))
       .toSorted((a, b) => a.expiresOn!.localeCompare(b.expiresOn!))
       .slice(0, 6),
     spent = cars.filter((c) => c.timesThisYear);
-  const row = ({ c, j }: (typeof all)[number]) => (
+  const row = ({ c, r }: (typeof all)[number]) => (
     <Fact
-      key={j.id}
+      key={r.id}
       icon={Wrench}
       meta={c.name}
       end={
         <>
-          <span className={tone(j.state)}>{leftText(j)}</span>
-          {j.aboutOn && j.state !== 'late' && <span className="meta">about {shortDate(j.aboutOn, today)}</span>}
+          <span className={tone(r.state)}>{leftText(r)}</span>
+          {r.aboutOn && r.state !== 'late' && <span className="meta">about {shortDate(r.aboutOn, today)}</span>}
         </>
       }
     >
-      <Link to={carPath(c.id, 'maintenance', j.id)}>{j.name}</Link>
+      <Link to={carPath(c.id, 'maintenance', r.id)}>{r.name}</Link>
     </Fact>
   );
   return (
@@ -135,7 +134,7 @@ function Overview({ cars }: { cars: CarLine[] }) {
               <div className="to-buy" key={n.kindId}>
                 <Fact
                   icon={ShoppingCart}
-                  meta={`${n.c.name}: ${n.j.name} · ${n.onHand ? `only ${n.onHand} of ${n.quantity}` : 'none'} on the shelf`}
+                  meta={`${n.c.name}: ${n.r.name} · ${n.onHand ? `only ${n.onHand} of ${n.quantity}` : 'none'} on the shelf`}
                 >
                   <Link to={carPath(n.c.id, 'parts')}>{n.part ? `${n.kind}: ${partName(n.part)}` : n.kind}</Link>
                 </Fact>
@@ -259,7 +258,7 @@ function CarForm({ c, onClose }: { c?: OneCar; onClose: (id?: string) => void })
           await go('autos.delete', { id: c.id, files }, `${c.name} deleted`);
         }}
       >
-        Its jobs, parts, sizes and history go with it.
+        Its routine maintenance and the tasks for it, parts, sizes and history go with it.
       </Confirm>
     );
   return (
@@ -366,7 +365,7 @@ function ByHand({ c }: { c: OneCar }) {
         <p className="meta">
           {m
             ? `Last typed in ${shortDate(m.readOn, today)}: ${mi(m.read)}.${m.estimated ? ` Due dates use a guess of ${mi(m.miles)} until you update it.` : ''}`
-            : 'Jobs by miles come due once this is known.'}
+            : 'Maintenance by miles comes due once this is known.'}
         </p>
       </div>
       <input
@@ -393,7 +392,6 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
   const act = useAct(),
     go = useDo(),
     { member, today } = useMe(),
-    people = usePeople(),
     [was] = useState(c),
     [from, setFrom] = useState<'hand' | 'home_assistant'>(
       c.mileageSource === 'home_assistant' ? 'home_assistant' : 'hand',
@@ -497,19 +495,9 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
           submit="Save"
           initial={c}
           fields={[
-            { name: 'remind', label: 'Add a task when a job comes due', type: 'check', section: 'Reminders' },
-            {
-              name: 'remindMemberId',
-              label: 'For',
-              type: 'select',
-              when: (v) => !!v['remind'],
-              options: [
-                ...(c.remindMemberId ? [] : [['', 'Nobody in particular'] as const]),
-                ...people.map((p) => [p.id, p.name] as const),
-              ],
-            },
             {
               name: 'remindMiles',
+              section: 'When routine maintenance shows in Tasks',
               label: 'Miles before it is due',
               type: 'number',
               required: true,
@@ -521,7 +509,7 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
               type: 'number',
               required: true,
               half: true,
-              help: 'A job shows as due soon from then.',
+              help: 'It shows as due soon from then.',
             },
           ]}
           onSubmit={async (v) => {
@@ -582,18 +570,18 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
     [picked, setPicked] = useState<File | null>(null),
     tab: Tab = TABS.find(([t]) => t === asked)?.[0] ?? 'maintenance',
     close = () => setOpen(null),
-    job = tab === 'maintenance' ? c.jobs.find((j) => j.id === part) : undefined,
+    routine = tab === 'maintenance' ? c.routines.find((r) => r.id === part) : undefined,
     work = tab === 'history' ? c.history.find((h) => h.id === part) : undefined,
     old = !c.mileage || daysBetween(c.mileage.readOn, today) >= STALE,
     ask = can && c.mileageSource === 'hand' && old && tab === 'maintenance' && !part;
   let body: ReactNode;
-  if (part && (tab === 'maintenance' || tab === 'history') && !job && !work)
+  if (part && (tab === 'maintenance' || tab === 'history') && !routine && !work)
     body = (
       <Empty icon={Wrench} title="That isn’t here any more">
         <Link to={carPath(c.id, tab)}>Back to {tab === 'history' ? 'the history' : 'maintenance'}</Link>
       </Empty>
     );
-  else if (job) body = <JobPage key={job.id} c={c} j={job} can={can} />;
+  else if (routine) body = <RoutinePage key={routine.id} c={c} r={routine} can={can} />;
   else if (work) body = <WorkPage key={work.id} c={c} h={work} can={can} />;
   else if (tab === 'parts') body = <Parts c={c} can={can} />;
   else if (tab === 'specs') body = <Specs c={c} can={can} />;

@@ -10,7 +10,7 @@ import { menuFor } from './lib/menu.ts';
 import { signOut } from './lib/offline.ts';
 import { Menu } from './panes.tsx';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
-import { Avatar, Empty, Loading, Modal, Problem, Toasts, askToLog, toast } from './ui.tsx';
+import { Avatar, Empty, Loading, Modal, Problem, Toasts, askToLog, toast, type Ticked } from './ui.tsx';
 import { Home } from './pages/home.tsx';
 import { Tasks } from './pages/tasks.tsx';
 
@@ -19,7 +19,7 @@ const CalendarPage = lazy(() => import('./pages/calendar.tsx')),
   Trips = lazy(() => import('./pages/trips.tsx')),
   Purchases = lazy(() => import('./pages/purchases.tsx')),
   Autos = lazy(() => import('./pages/autos.tsx')),
-  LogAfter = lazy(() => import('./pages/auto-jobs.tsx').then((m) => ({ default: m.LogAfter }))),
+  LogAfter = lazy(() => import('./pages/auto-routines.tsx').then((m) => ({ default: m.LogAfter }))),
   Health = lazy(() => import('./pages/health.tsx'));
 const Contacts = lazy(() => import('./pages/contacts.tsx')),
   Documents = lazy(() => import('./pages/documents.tsx')),
@@ -252,19 +252,19 @@ const ProfileMenu = ({ me }: { me: SignedIn }) => (
     )}
   </Menu>
 );
-/** A task for a car's job was ticked: ask what was done, over whatever page it was ticked on. */
+/** A car's routine maintenance was ticked: ask what was done, over whatever page it was ticked on. */
 function LogHost() {
-  const [job, setJob] = useState<{ autoId: string; jobId: string } | null>(null);
+  const [work, setWork] = useState<Ticked | null>(null);
   useEffect(() => {
-    askToLog.open = setJob;
+    askToLog.open = setWork;
     return () => {
       delete askToLog.open;
     };
   }, []);
   return (
-    job && (
+    work && (
       <Suspense>
-        <LogAfter {...job} onClose={() => setJob(null)} />
+        <LogAfter key={work.serviceId} {...work} onClose={() => setWork(null)} />
       </Suspense>
     )
   );

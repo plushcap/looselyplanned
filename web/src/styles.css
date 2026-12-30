@@ -115,6 +115,7 @@ body {
 h1,
 h2,
 h3,
+h4,
 p,
 ul,
 ol,
@@ -251,6 +252,24 @@ svg.lucide {
 }
 .wrap {
   flex-wrap: wrap;
+}
+/* A heading with a gear keeps it at its top right on a phone, and its buttons go under. */
+@media (width < 640px) {
+  .geared {
+    flex-wrap: wrap;
+  }
+  .geared > :first-child {
+    flex: 1 1 calc(100% - var(--tap) - 8px);
+  }
+  .geared > :last-child {
+    order: 1;
+  }
+  .geared > :not(:first-child, :last-child) {
+    order: 2;
+  }
+  .geared > .grow {
+    display: none;
+  }
 }
 .between {
   justify-content: space-between;
@@ -725,6 +744,10 @@ a.line:hover,
 .line[aria-current='true'] {
   background: var(--accent-soft);
   font-weight: 700;
+}
+/* A button that ends a column of lines, in from the edge as they are. */
+.line-end {
+  padding: 8px 16px;
 }
 .line .title {
   min-width: 45%;
@@ -3870,7 +3893,7 @@ td .link {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.jobs td .meta,
+.routines td .meta,
 .lead > .meta {
   display: block;
 }
@@ -4063,7 +4086,7 @@ td .link {
   .autos td.lead {
     display: block;
   }
-  .jobs .calm {
+  .routines .calm {
     display: none;
   }
   .store {

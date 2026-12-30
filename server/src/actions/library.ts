@@ -88,8 +88,8 @@ export async function linksOf(documentIds: string[]): Promise<Map<string, Chip[]
     union all select l.document_id, 'person', x.id, x.name, null from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
     union all select l.document_id, 'contact', x.id, x.display_name, null from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
     union all select l.document_id, 'auto', x.id, x.name, null from document_links l join autos x on x.id = l.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto_job', j.id, x.name || ' · ' || j.name, x.id from document_links l join auto_jobs j on j.id = l.auto_job_id join autos x on x.id = j.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto_service', v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_jobs w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id
+    union all select l.document_id, 'auto_routine', j.id, x.name || ' · ' || coalesce((select t.title from tasks t where t.auto_routine_id = j.id and t.deleted_at is null order by t.completed_at desc nulls first, t.id desc limit 1), 'Routine maintenance'), x.id from document_links l join auto_routines j on j.id = l.auto_routine_id join autos x on x.id = j.auto_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'auto_service', v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_routines w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id
       from document_links l join auto_services v on v.id = l.auto_service_id join autos x on x.id = v.auto_id where x.deleted_at is null and l.document_id = ${ids}
     order by 2, 4`.execute(db());
   for (const { documentId, autoId, ...chip } of rows)
@@ -338,7 +338,7 @@ export const documents = {
   }),
   'documents.of_item': action({
     summary:
-      'The files of a project, trip, purchase, contact, person or car, or of one job or work done on a car: those in its folder and those linked to it from elsewhere',
+      'The files of a project, trip, purchase, contact, person or car, or of one piece of a car’s routine maintenance or work done on it: those in its folder and those linked to it from elsewhere',
     area: 'documents',
     effect: 'read',
     mcp: 'open',
@@ -347,7 +347,7 @@ export const documents = {
       if (ctx.agent && i.for.type === 'person')
         throw forbidden('Agents can never add or open a person’s own family files.');
       await assertVisible(i.for);
-      // Those of a job or of work done are only the ones linked to it: the car's folder has everything.
+      // Those of routine maintenance or of work done are only the ones linked to it: the car's folder has everything.
       const own = ownFolder(i.for),
         folder = (own && (await findFolder(own))) ?? null;
       const linked =
@@ -389,7 +389,7 @@ export const documents = {
   }),
   'documents.link': action({
     summary:
-      'Show a file on another project, trip, purchase, contact, person, car, car job or work done as well. It stays in its folder, and still shows there',
+      'Show a file on another project, trip, purchase, contact, person, car, a car’s routine maintenance or work done as well. It stays in its folder, and still shows there',
     area: 'documents',
     effect: 'write',
     mcp: 'open',
