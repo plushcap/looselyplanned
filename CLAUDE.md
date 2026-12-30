@@ -163,16 +163,35 @@ scripts/smoke-test.sh           # the production stack, from outside
 - `.npmrc` turns install scripts off. Don't turn them on for a package.
 
 ## Before you finish a change
-1. Build, type-check, lint, and run the tests above that your change can affect.
+For all work: code, tests, settings, CI, scripts and documents.
+1. Format, build, type-check, lint, and run the tests above that your change can affect.
 2. **Verify the outcome, not just the code.** Reproduce a bug before fixing it, and show it fixed. For a page,
-   open it in light and dark, at both widths.
-3. Have an independent agent **review it adversarially**: give it the diff and the claims to disprove, not your
-   reasoning. Fix what it confirms, or say why not.
-4. Report what was verified, how, and what wasn't.
+   open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did.
+   Where it publishes, releases or touches real data, make that a dry run or a local one, unless the person asked for
+   the real one. CI skips a draft: start its workflow by hand on the branch, or run its commands locally.
+3. **Commit, then run the three review commands** on the branch, in this order. A work-in-progress commit will do.
+   Fix what each confirms, or say why not. After any fix, here or in step 4, repeat steps 1 and 2 for what it changed,
+   and commit before the next review. They compare with `origin/main` and `origin/HEAD`, which a cloud session may not
+   have: first run `git fetch origin main:refs/remotes/origin/main && git remote set-head origin main`
+   (and `git fetch --unshallow` in a shallow clone).
+   1. **`/simplify origin/main...HEAD`**: reuse, simplification, efficiency, and whether the change sits at the right
+      level. First, because it edits: the others should read the code that will merge. Name the range, here and in the
+      next: without it, this one reads from the branch's upstream, which after a push is the branch itself.
+   2. **`/code-review medium --include-nits origin/main...HEAD`** (or `high`, for access, sign-in, secrets or
+      migrations): bugs, and broken rules of this file, which `low` skips and which can count as nits.
+   3. **`/security-review`**: vulnerabilities the change adds. It leaves out denial of service, rate limits, theoretical
+      races, tests and Markdown: those stay with `/code-review` and the agent.
+4. **Then have an independent agent review it adversarially**: give it the diff and the claims to disprove, not your
+   reasoning. It should try to break the change by running it, not only read it, within step 2's limits on what may run
+   for real. Ask it to look at what `/security-review` leaves out, too.
+5. If a fix that no later review read changes what the code does or what a document asks for, repeat steps 3 and 4, and
+   tell the agent what it changed. If the third round, the first included, still needs one, stop and ask the person.
+6. Report what was verified, how, and what wasn't, what each review found or that it couldn't be run, and any fix made
+   after the last review.
 
 ## Pull requests
 - Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
-  CI runs when it is marked ready.
+  CI runs when it is marked ready, which is after the reviews above.
 - The tree cites no issue or pull request numbers, and no requirement codes: say what the change does and why.
   `scripts/check-issue-refs.mjs` fails on one.
 - A change people will notice gets an entry under Unreleased in [CHANGELOG.md](./CHANGELOG.md).
