@@ -4,8 +4,16 @@ import { AppError } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db } from '../db/db.ts';
 import { oauthDevice, type App, type Token, type Tokens } from './device-oauth.ts';
-import { BODY_WEIGHT, markerIds, saveReadings, type DeviceReading, type FedMarker } from './device-readings.ts';
 import {
+  BODY_WEIGHT,
+  markerIds,
+  saveReadings,
+  type DeviceReading,
+  type FedMarker,
+  type MarkerIds,
+} from './device-readings.ts';
+import {
+  dayIn,
   device,
   deviceClient,
   householdZone,
@@ -123,7 +131,7 @@ const body = (name: string, unit: string | null, direction: string): FedMarker =
   agg: 'point',
 });
 /** The markers Withings feeds, by the catalogue's keys: the ones a Coralbase import brings where they mean the same. */
-export const WITHINGS_MARKERS = {
+const WITHINGS_MARKERS = {
   weight: BODY_WEIGHT,
   'body-fat-percent': body('Body Fat Percentage', '%', 'in_range'),
   'fat-mass': body('Fat Mass', 'lb', 'lower_is_better'),
@@ -135,7 +143,7 @@ export const WITHINGS_MARKERS = {
   'basal-metabolic-rate': body('Basal Metabolic Rate', 'kcal', 'in_range'),
   'metabolic-age': body('Metabolic Age', 'years', 'lower_is_better'),
 } as const satisfies Record<string, FedMarker>;
-export type WithingsMarker = keyof typeof WITHINGS_MARKERS;
+type WithingsMarker = keyof typeof WITHINGS_MARKERS;
 /** Withings' number for each measure, the unit it comes in, and the most that makes sense. */
 const MEASURES: Record<number, { key: WithingsMarker; unit?: string; most: number }> = {
   1: { key: 'weight', unit: 'kg', most: 700 },
@@ -161,14 +169,6 @@ export interface Group {
   model?: string | null;
   timezone?: string;
   measures?: { type: number; value: number; unit: number }[];
-}
-/** The calendar day a moment fell on in a time zone, or null for a zone there isn't. */
-function dayIn(at: Date, timeZone: string): string | null {
-  try {
-    return new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short' }).format(at);
-  } catch {
-    return null;
-  }
 }
 const idOf = (g: Group): string | null => {
   const id = typeof g.grpid === 'number' && Number.isSafeInteger(g.grpid) ? String(g.grpid) : g.grpid;
@@ -266,7 +266,7 @@ async function drop(
   c: DeviceConnection,
   listed: string[],
   readings: readonly DeviceReading<WithingsMarker>[],
-  markers: Map<WithingsMarker, { id: string }>,
+  markers: MarkerIds<WithingsMarker>,
   { since }: { since: Date | null },
 ): Promise<number> {
   const first = readings.reduce<Date | null>((a, r) => (!a || r.measuredAt < a ? r.measuredAt : a), null),

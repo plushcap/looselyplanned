@@ -14,7 +14,7 @@ import {
   SOURCE_TYPES,
   VISIT_KINDS,
   fromUtc,
-  isFitness,
+  markerTab,
   rangeText,
   sameUnit,
   type ResultStatus,
@@ -446,7 +446,7 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
     colors = useChartColors();
   if (!g) return error ? <Problem error={error} /> : <Loading />;
   const b = g.biomarker,
-    home = b.domain === 'body_composition' ? 'body' : isFitness(b.domain) ? 'fitness' : 'blood',
+    home = markerTab(b.domain),
     fromLab = home === 'blood';
   if (tab !== home) return <Navigate replace to={healthPath(`${home}/${encodeURIComponent(id)}`, memberId)} />;
   const unit = b.canonicalUnit ?? '';

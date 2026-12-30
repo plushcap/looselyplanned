@@ -4066,10 +4066,6 @@ td .link {
   inset-block: 0;
   border-radius: 4px;
 }
-.body-ends {
-  display: flex;
-  justify-content: space-between;
-}
 .body-delta {
   margin-top: -8px;
 }

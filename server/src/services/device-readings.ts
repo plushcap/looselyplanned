@@ -24,7 +24,7 @@ export const BODY_WEIGHT = {
   direction: 'in_range',
   agg: 'point',
 } as const satisfies FedMarker;
-export interface DeviceReading<K extends string = string> {
+export interface DeviceReading<K extends string> {
   key: K;
   /** The provider's own id for the record it is from. */
   externalId: string;
@@ -144,14 +144,21 @@ export async function saveReadings<K extends string>(
           })),
         )
         .onConflict((oc) =>
-          oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet((eb) => ({
-            measuredOn: eb.ref('excluded.measuredOn'),
-            measuredAt: eb.ref('excluded.measuredAt'),
-            value: eb.ref('excluded.value'),
-            unit: eb.ref('excluded.unit'),
-            device: eb.ref('excluded.device'),
-            visibility: eb.ref('excluded.visibility'),
-          })),
+          oc
+            .columns(['memberId', 'source', 'externalId', 'biomarkerId'])
+            .doUpdateSet((eb) => ({
+              measuredOn: eb.ref('excluded.measuredOn'),
+              measuredAt: eb.ref('excluded.measuredAt'),
+              value: eb.ref('excluded.value'),
+              unit: eb.ref('excluded.unit'),
+              device: eb.ref('excluded.device'),
+              visibility: eb.ref('excluded.visibility'),
+            }))
+            // Each read lists the last days again: a row that says the same already isn't written again.
+            .where(
+              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.visibility)
+              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.visibility)`,
+            ),
         )
         .execute();
     });

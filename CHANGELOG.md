@@ -11,7 +11,7 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   from Fitness, whose old links still work.
 - It is filled from Withings. The Owner adds a Withings app in Settings › Withings, then each person connects their own
   account on the Body tab. Sync now is on the page, and the gear beside it sets when Withings is read, who sees it, and
-  disconnecting. A Withings weigh-in counts over the weight Whoop reports for the same day.
+  disconnecting. From your first weigh-in there, the weight typed into Whoop no longer counts.
 - What Withings brings in is private to the person until they choose otherwise, and no assistant can see it, whatever it
   was given access to.
 - Health has a Workouts tab: each workout with its exercises, sets, reps and weight, each exercise over time with its best

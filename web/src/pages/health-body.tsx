@@ -1,16 +1,25 @@
 import { addDays, byWeek, type DayValue } from '@lp/shared';
-import { Activity, Weight } from 'lucide-react';
+import { Weight } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ChartCard, ChartFigure } from '../charts.tsx';
 import { useAction, useActionPages, useMe, type ActionOutput } from '../lib/api.ts';
-import { fullDate, longDay, monthName, shortDate } from '../lib/format.ts';
+import { dayAndDate, fullDate, monthName, shortDate, timeOfDay } from '../lib/format.ts';
 import { change, trailingWeek, valueOf } from '../lib/health.ts';
-import { Empty, Loading, Problem, SectionHead, Segmented, ShowMore, Tile } from '../ui.tsx';
-import { Line, NotMeasured, RangeChoice, type Marker, type Range } from './health-fitness.tsx';
+import { Empty, Loading, Problem, SectionHead, Segmented, ShowMore } from '../ui.tsx';
+import {
+  AlsoRecorded,
+  Line,
+  lineSays,
+  NotMeasured,
+  RangeChoice,
+  tableOf,
+  type Marker,
+  type Range,
+} from './health-fitness.tsx';
 import { WITHINGS } from './health-withings.tsx';
 import { SignInGear, useOutcome } from './tracker-oauth.tsx';
-import { SyncNow, TrackerCard, TrackerNotice, useTracker } from './tracker.tsx';
+import { SyncNow, TrackerCard, TrackerNotice, useConnects, useTracker } from './tracker.tsx';
 
 /** The measures a scale makes, in the order they are shown, with their short names. Any other marker comes after. */
 const NAMES: Record<string, string> = {
@@ -28,9 +37,9 @@ const ORDER = Object.keys(NAMES),
   place = (key: string) => (ORDER.includes(key) ? ORDER.indexOf(key) : ORDER.length);
 /** What a weight adds up from, and the color each part keeps everywhere. */
 const PARTS = [
-  ['muscle-mass', 'Muscle', 'muscle'],
-  ['fat-mass', 'Fat', 'fat'],
-  ['bone-mass', 'Bone', 'bone'],
+  ['muscle-mass', 'Muscle'],
+  ['fat-mass', 'Fat'],
+  ['bone-mass', 'Bone'],
 ] as const;
 const signed = (by: number, unit: string | null) => {
   const n = Math.round(by * 10) / 10;
@@ -46,16 +55,14 @@ interface View {
 /** What a scale measures: the person's own Withings, or a weight from anywhere else it is kept. */
 export function BodyTab({ memberId, id, link }: View & { id: string | undefined }) {
   const navigate = useNavigate(),
-    me = useMe(),
-    own = memberId === me.member.id,
-    connects = own && (me.access.health === 'all' || me.access.health === 'own'),
+    connects = useConnects(memberId),
     connected = useTracker(WITHINGS, connects).data?.connected,
+    view = id === 'weigh-ins' ? 'weigh-ins' : 'trends',
     // All of it at once, by the day: a range is chosen from it, and the last weigh-in may be years ago.
-    { data, error } = useAction('health.daily', { memberId, domain: 'body_composition', days: 36_500 }),
-    view = id === 'weigh-ins' ? 'weigh-ins' : 'trends';
+    { data, error } = useAction('health.daily', { memberId, tab: 'body', days: 36_500 }, view === 'trends');
   useOutcome(WITHINGS);
-  if (!data) return error ? <Problem error={error} /> : <Loading />;
-  if (!data.markers.length && !data.notNumeric.length)
+  if (view === 'trends' && !data) return error ? <Problem error={error} /> : <Loading />;
+  if (view === 'trends' && data && !data.markers.length && !data.notNumeric.length)
     return (
       <div className="stack lg">
         {connects && <TrackerCard t={WITHINGS} />}
@@ -66,7 +73,7 @@ export function BodyTab({ memberId, id, link }: View & { id: string | undefined 
               ? 'Withings is connected. Your weigh-ins show here after the next read.'
               : 'Connect Withings above, and your weight, body fat and muscle show here with every weigh-in you have ever made.'}
         </Empty>
-        <NotMeasured list={data.notMeasured} tab="body" domain="body_composition" link={link} />
+        <NotMeasured list={data.notMeasured} tab="body" link={link} />
       </div>
     );
   return (
@@ -91,10 +98,10 @@ export function BodyTab({ memberId, id, link }: View & { id: string | undefined 
           </div>
         )}
       </div>
-      {view === 'trends' ? (
+      {view === 'trends' && data ? (
         <>
           <Trends markers={data.markers} words={data.notNumeric} link={link} />
-          <NotMeasured list={data.notMeasured} tab="body" domain="body_composition" link={link} />
+          <NotMeasured list={data.notMeasured} tab="body" link={link} />
         </>
       ) : (
         <WeighIns memberId={memberId} />
@@ -130,13 +137,13 @@ function Trends({
     listed = [
       ...others
         .filter((m) => m.days.length < 2)
-        .map((m) => ({ key: m.key, name: m.name, on: m.latest.on, value: valueOf(m.latest.value, m.unit) })),
-      ...words.map((w) => ({ key: w.key, name: w.name, on: w.latestOn, value: '' })),
+        .map((m) => ({ to: `body/${m.key}`, name: m.name, on: m.latest.on, value: valueOf(m.latest.value, m.unit) })),
+      ...words.map((w) => ({ to: `body/${w.key}`, name: w.name, on: w.latestOn })),
     ],
-    parts = PARTS.flatMap(([key, name, tone]) => {
+    parts = PARTS.flatMap(([key, name]) => {
       const m = shown.find((x) => x.key === key),
         c = m && change(m.all);
-      return c ? [{ name, tone, unit: m.unit, since: m.all[0]!.on, ...c }] : [];
+      return c ? [{ name, tone: name.toLowerCase(), unit: m.unit, since: m.all[0]!.on, ...c }] : [];
     }),
     // A part missing, or one kept in another unit, and they add up to nothing.
     whole = parts.length === PARTS.length && parts.every((p) => p.unit === parts[0]!.unit);
@@ -144,11 +151,7 @@ function Trends({
     <>
       <div className="row between wrap">
         <p className="meta">
-          {stale
-            ? `Up to ${fullDate(newest)}, the last time anything was measured.`
-            : weekly
-              ? 'Each point is a week’s average'
-              : 'Faint line: each day. Strong line: the average of the last 7 days.'}
+          {stale ? `Up to ${fullDate(newest)}, the last time anything was measured.` : lineSays(weekly)}
         </p>
         <RangeChoice range={range} setRange={setRange} />
       </div>
@@ -184,34 +187,14 @@ function Trends({
           </div>
         </section>
       )}
-      {listed.length > 0 && (
-        <section className="stack">
-          <SectionHead title="Also recorded" sub="The latest of each. Open one for its chart." />
-          <div className="card list many">
-            {listed.map((m) => (
-              <Link key={m.key} className="item" to={link(`body/${m.key}`)}>
-                <Tile icon={Activity} />
-                <span className="grow">
-                  <span className="title">{m.name}</span>
-                  <span className="meta">{fullDate(m.on)}</span>
-                </span>
-                <span className="strong">{m.value}</span>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
+      <AlsoRecorded list={listed} link={link} />
     </>
   );
 }
 type Shown = Marker & { all: DayValue[] };
-const tableOf = (m: Shown, weekly: boolean) => ({
-  head: [weekly ? 'Week of' : 'Day', m.name],
-  rows: m.days.toReversed().map((d) => [fullDate(d.on), valueOf(d.value, m.unit)]),
-});
 
 function WeightCard({ m, weekly, today, link }: { m: Shown; weekly: boolean; today: string; link: View['link'] }) {
-  const week = trailingWeek(m.all).at(-1)!.value,
+  const week = trailingWeek(m.all.slice(-7)).at(-1)!.value,
     c = change(m.all),
     since = fullDate(m.all[0]!.on);
   return (
@@ -293,7 +276,7 @@ function MadeOf({
             </span>
           </div>
         ))}
-        <p className="body-ends meta">
+        <p className="row between meta">
           <span>Lost</span>
           <span>Gained</span>
         </p>
@@ -304,7 +287,6 @@ function MadeOf({
 }
 
 type WeighIn = ActionOutput<'health.list_weigh_ins'>[number];
-const timeOf = (at: string) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 const measure = (w: WeighIn, key: string) => w.measures.find((m) => m.key === key);
 /** Every time on the scale, newest first, with the difference from the one before. */
 function WeighIns({ memberId }: { memberId: string }) {
@@ -315,11 +297,14 @@ function WeighIns({ memberId }: { memberId: string }) {
   if (!list.length)
     return (
       <Empty icon={Weight} title="No weigh-ins from a scale">
-        What is on Trends was typed in or came from another tracker. Each time on a Withings scale shows here.
+        Each time on a Withings scale shows here. A weight typed in or from another tracker is on Trends.
       </Empty>
     );
   // Only what this person's scale measures has a column.
-  const columns = ORDER.slice(1).filter((k) => list.some((w) => measure(w, k)));
+  const columns = ORDER.slice(1)
+    .filter((k) => list.some((w) => measure(w, k)))
+    // A phone has room for the first.
+    .map((k) => ({ k, look: k === 'body-fat-percent' ? 'num' : 'num body-more' }));
   return (
     <section className="stack">
       {[...Map.groupBy(list, (w) => w.on.slice(0, 7))].map(([month, rows]) => (
@@ -332,8 +317,8 @@ function WeighIns({ memberId }: { memberId: string }) {
                   <th>Day</th>
                   <th className="num">Weight</th>
                   <th className="num">Change</th>
-                  {columns.map((k) => (
-                    <th key={k} className={`num ${k === 'body-fat-percent' ? '' : 'body-more'}`}>
+                  {columns.map(({ k, look }) => (
+                    <th key={k} className={look}>
                       {NAMES[k]}
                     </th>
                   ))}
@@ -345,17 +330,17 @@ function WeighIns({ memberId }: { memberId: string }) {
                   return (
                     <tr key={w.id}>
                       <td title={w.scale ?? undefined}>
-                        {longDay(w.on).slice(0, 3)}, {shortDate(w.on, today)}{' '}
-                        <span className="meta">{timeOf(w.at)}</span>
+                        {dayAndDate(w.on, today)}
+                        <span className="meta">{timeOfDay(w.at)}</span>
                       </td>
                       <td className="num strong">{weight && valueOf(weight.value, weight.unit)}</td>
                       <td className="num">
                         {w.change !== null && (w.change ? signed(w.change, weight!.unit) : valueOf(0, weight!.unit))}
                       </td>
-                      {columns.map((k) => {
+                      {columns.map(({ k, look }) => {
                         const m = measure(w, k);
                         return (
-                          <td key={k} className={`num ${k === 'body-fat-percent' ? '' : 'body-more'}`}>
+                          <td key={k} className={look}>
                             {m
                               ? valueOf(m.value, m.unit)
                               : k === 'body-fat-percent' &&

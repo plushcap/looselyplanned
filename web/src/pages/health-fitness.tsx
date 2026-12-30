@@ -4,7 +4,7 @@ import { Activity, Plus, Watch } from 'lucide-react';
 import { useState, type PointerEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ChartCard, ChartFigure, useChartColors } from '../charts.tsx';
-import { useAction, useMe, type ActionOutput } from '../lib/api.ts';
+import { useAction, useMe } from '../lib/api.ts';
 import { fullDate, plural } from '../lib/format.ts';
 import {
   axisFromZero,
@@ -18,6 +18,7 @@ import {
 } from '../lib/health.ts';
 import { Empty, Loading, Problem, SectionHead, Segmented, Tile } from '../ui.tsx';
 import { WhoopCard, WhoopGear, WhoopNotice } from './health-whoop.tsx';
+import { useConnects } from './tracker.tsx';
 import { MarkerForm } from './health.tsx';
 
 export type Marker = NonNullable<ReturnType<typeof useAction<'health.daily'>>['data']>['markers'][number];
@@ -61,19 +62,14 @@ const say = (m: Marker, v: number) => valueOf(v, m.unit === 'steps' ? null : m.u
 /** The day a value is from, unless it is as new as a tracker's gets. */
 const stale = (m: Marker, today: string) => (daysBetween(m.latest.on, today) > 2 ? fullDate(m.latest.on) : null);
 
-/** What a scale measures has a tab of its own, Body. */
-function withoutBody(all: ActionOutput<'health.daily'>) {
-  const kept = <T extends { domain: string }>(list: T[]) => list.filter((m) => m.domain !== 'body_composition');
-  return {
-    ...all,
-    markers: kept(all.markers),
-    notNumeric: kept(all.notNumeric),
-    notMeasured: kept(all.notMeasured),
-  };
-}
 function useDaily(memberId: string, range: Range, key?: string) {
   const all = range === '36500';
-  return useAction('health.daily', { memberId, days: Number(range), by: all ? 'week' : 'day', ...(key && { key }) });
+  return useAction('health.daily', {
+    memberId,
+    days: Number(range),
+    by: all ? 'week' : 'day',
+    ...(key ? { key } : { tab: 'fitness' }),
+  });
 }
 export const RangeChoice = ({ range, setRange }: { range: Range; setRange: (r: Range) => void }) => (
   <Segmented label="How far back" value={range} options={RANGES} onChange={setRange} />
@@ -83,10 +79,9 @@ export const RangeChoice = ({ range, setRange }: { range: Range; setRange: (r: R
 export function Fitness({ memberId, link }: { memberId: string; link: (t: string) => string }) {
   const me = useMe(),
     own = memberId === me.member.id,
-    connects = own && (me.access.health === 'all' || me.access.health === 'own'),
+    connects = useConnects(memberId),
     [range, setRange] = useState<Range>('90'),
-    { data: all, error } = useDaily(memberId, range),
-    data = all && withoutBody(all);
+    { data, error } = useDaily(memberId, range);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   if (!data.markers.length && !data.notNumeric.length)
     return (
@@ -97,7 +92,7 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
             ? 'Connect Whoop above, and each day’s recovery, sleep and strain show here. So does what another watch or tracker measured, once it is imported.'
             : 'Nothing shared here.'}
         </Empty>
-        <NotMeasured list={data.notMeasured} link={link} />
+        <NotMeasured list={data.notMeasured} tab="fitness" link={link} />
       </div>
     );
   const of = (k: string) => data.markers.find((m) => m.key === k),
@@ -139,11 +134,7 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
         </section>
       )}
       <div className="row between wrap">
-        <p className="meta">
-          {weekly
-            ? 'Each point is a week’s average'
-            : 'Faint line: each day. Strong line: the average of the last 7 days.'}
-        </p>
+        <p className="meta">{lineSays(weekly)}</p>
         <RangeChoice range={range} setRange={setRange} />
       </div>
       {groups.every(([, charts]) => !charts.length) && <p className="muted">Nothing was measured in this time.</p>}
@@ -156,47 +147,63 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
             </section>
           ),
       )}
-      {rest.length + data.notNumeric.length > 0 && (
-        <section className="stack">
-          <SectionHead title="Also recorded" sub="The latest of each. Open one for its chart." />
-          <div className="card list many">
-            {rest.map((m) => (
-              <Link key={m.id} className="item" to={link(`fitness/${m.key}`)}>
-                <Tile icon={Activity} />
-                <span className="grow">
-                  <span className="title">{short(m)}</span>
-                  <span className="meta">{fullDate(m.latest.on)}</span>
-                </span>
-                <span className="strong">{say(m, m.latest.value)}</span>
-              </Link>
-            ))}
-            {data.notNumeric.map((m) => (
-              <Link key={m.id} className="item" to={link(`fitness/${m.key}`)}>
-                <Tile icon={Activity} />
-                <span className="grow">
-                  <span className="title">{m.name}</span>
-                  <span className="meta">{fullDate(m.latestOn)}</span>
-                </span>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
-      <NotMeasured list={data.notMeasured} link={link} />
+      <AlsoRecorded
+        link={link}
+        list={[
+          ...rest.map((m) => ({
+            to: `fitness/${m.key}`,
+            name: short(m),
+            on: m.latest.on,
+            value: say(m, m.latest.value),
+          })),
+          ...data.notNumeric.map((m) => ({ to: `fitness/${m.key}`, name: m.name, on: m.latestOn })),
+        ]}
+      />
+      <NotMeasured list={data.notMeasured} tab="fitness" link={link} />
     </div>
   );
 }
 
+/** What the two lines of a chart are. */
+export const lineSays = (weekly: boolean) =>
+  weekly ? 'Each point is a week’s average' : 'Faint line: each day. Strong line: the average of the last 7 days.';
+/** The markers of a tab that no chart of it shows, with the latest value of each. */
+export function AlsoRecorded({ list, link }: { list: Recorded[]; link: (t: string) => string }) {
+  return (
+    list.length > 0 && (
+      <section className="stack">
+        <SectionHead title="Also recorded" sub="The latest of each. Open one for its chart." />
+        <div className="card list many">
+          {list.map((m) => (
+            <Link key={m.to} className="item" to={link(m.to)}>
+              <Tile icon={Activity} />
+              <span className="grow">
+                <span className="title">{m.name}</span>
+                <span className="meta">{fullDate(m.on)}</span>
+              </span>
+              {m.value && <span className="strong">{m.value}</span>}
+            </Link>
+          ))}
+        </div>
+      </section>
+    )
+  );
+}
+interface Recorded {
+  to: string;
+  name: string;
+  on: string;
+  /** Left out where it was only ever written in words. */
+  value?: string;
+}
 /** The markers of a tab with nothing recorded yet, to open and set up, and where to add another. */
 export function NotMeasured({
   list,
-  tab = 'fitness',
-  domain = 'fitness',
+  tab,
   link,
 }: {
   list: { id: string; key: string; name: string }[];
-  tab?: string;
-  domain?: string;
+  tab: 'fitness' | 'body';
   link: (t: string) => string;
 }) {
   const me = useMe(),
@@ -222,7 +229,12 @@ export function NotMeasured({
           ))}
         </div>
       )}
-      {adding && <MarkerForm initial={{ domain }} onClose={() => setAdding(false)} />}
+      {adding && (
+        <MarkerForm
+          initial={{ domain: tab === 'body' ? 'body_composition' : 'fitness' }}
+          onClose={() => setAdding(false)}
+        />
+      )}
     </section>
   );
 }
@@ -269,8 +281,8 @@ export function FitnessHistory({
 const summaryOf = (m: Marker) =>
   `${m.days.length ? `${fullDate(m.days[0]!.on)} to ${fullDate(m.days.at(-1)!.on)}. ` : ''}Latest ${say(m, m.latest.value)} on ${fullDate(m.latest.on)}${
     m.usual !== null ? `, usually ${say(m, m.usual)}` : ''
-  }.${m.whoopFrom ? ` From Whoop since ${fullDate(m.whoopFrom)}, and from another tracker or by hand before.` : ''}`;
-const tableOf = (m: Marker, weekly: boolean) => ({
+  }.${m.takeovers.map((t) => ` From ${t.name} since ${fullDate(t.on)}.`).join('')}`;
+export const tableOf = (m: Marker, weekly: boolean) => ({
   head: [weekly ? 'Week of' : 'Day', weekly ? 'Average' : 'Value'],
   rows: m.days.toReversed().map((d) => [fullDate(d.on), say(m, d.value)]),
 });
@@ -324,7 +336,7 @@ export function Line({ m, weekly, marks, small }: { m: Marker; weekly: boolean; 
     first = days[0]!.on,
     span = daysBetween(first, days.at(-1)!.on),
     // Where another tracker or scale took over. Drawn by the week, each starts at the week of its first day.
-    swaps = [...(m.whoopFrom ? [{ name: 'Whoop', on: m.whoopFrom }] : []), ...m.scales]
+    swaps = m.takeovers
       .map((s) => ({ ...s, on: weekly ? byWeek([{ on: s.on, value: 0 }])[0]!.on : s.on }))
       .filter((s) => s.on > first && s.on <= days.at(-1)!.on),
     points = (list: { on: string; value: number | null }[]) => list.map((d) => ({ x: d.on, y: d.value })),

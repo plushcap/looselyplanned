@@ -36,7 +36,7 @@ const DAY = 86_400_000,
 
 // ── The stand-in ──
 type Kept = Group & { modified: number };
-const fresh = {
+const fresh = () => ({
   tokens: 0,
   userId: '501' as string | number,
   pageSize: 100,
@@ -51,9 +51,9 @@ const fresh = {
   before: (async () => undefined) as (action: string) => Promise<unknown>,
   calls: [] as URLSearchParams[],
   refreshedWith: [] as string[],
-};
-const fake = { ...structuredClone({ ...fresh, before: null }), before: fresh.before, groups: [] as Kept[] };
-const reset = () => Object.assign(fake, { ...fresh, calls: [], refreshedWith: [] });
+});
+const fake = { ...fresh(), groups: [] as Kept[] };
+const reset = () => Object.assign(fake, fresh());
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 setWithingsPause(async () => undefined);
@@ -354,11 +354,10 @@ describe('beside other sources', () => {
     );
     const w = await markerOf(adult, 'weight');
     expect(w.days.find((d: { on: string }) => d.on === on[0]).value).toBe(176.4);
-    // A day without a weigh-in still has Whoop's.
-    expect(w.latest).toEqual({ on: on[1], value: 200 });
-    expect(w.whoopFrom).toBeNull();
-    expect(w.scales).toEqual([{ name: 'Body Comp', on: dayOf(daysAgo(100)) }]);
-    expect((await markerOf(adult, 'fat-mass')).scales).toHaveLength(1);
+    // A day without a weigh-in has none: Whoop only repeats what was typed in there.
+    expect(w.days.some((d: { value: number }) => d.value === 200)).toBe(false);
+    expect(w.takeovers).toEqual([{ name: 'Body Comp', on: dayOf(daysAgo(100)) }]);
+    expect((await markerOf(adult, 'fat-mass')).takeovers).toHaveLength(1);
     // The agent has what Whoop brought in, and only that.
     expect((await markerOf(await agentFor(adult), 'weight')).days.map((d: { value: number }) => d.value)).toEqual([
       200, 200,
@@ -367,8 +366,8 @@ describe('beside other sources', () => {
     expect((await markerOf(adult, 'weight')).days).toHaveLength(5);
   });
   it('gives only one kind of marker where asked', async () => {
-    const { markers, notMeasured } = await run(adult, 'health.daily', { days: 90, domain: 'body_composition' });
-    expect(new Set(markers.map((m: { domain: string }) => m.domain))).toEqual(new Set(['body_composition']));
+    const { markers, notMeasured } = await run(adult, 'health.daily', { days: 90, tab: 'body' });
+    expect(new Set(markers.map((m: { category: string }) => m.category))).toEqual(new Set(['body_composition']));
     expect(notMeasured).toEqual([]);
   });
 });
@@ -499,7 +498,8 @@ describe('ending it', () => {
     expect(await weighIns(adult)).toEqual([]);
   });
   it('disconnects, keeps what was read, and starts private again with another account', async () => {
-    await connectAnew();
+    await disconnect(adult);
+    await connect(adult);
     await setVisibility(adult, 'person_and_adults');
     await disconnect(adult);
     expect(await myStatus(adult)).toMatchObject({ connected: false });
@@ -523,8 +523,4 @@ describe('ending it', () => {
       await o.end();
     }
   });
-  async function connectAnew(): Promise<void> {
-    await disconnect(adult);
-    await connect(adult);
-  }
 });

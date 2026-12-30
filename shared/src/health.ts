@@ -36,9 +36,12 @@ export const BIOMARKER_DOMAINS = {
   genetic: 'Genetic',
   other: 'Other',
 } as const;
-/** What a tracker, a scale or a cuff measures: Health's Fitness tab. Every other domain is blood work's. */
+/** What a tracker, a scale or a cuff measures: Health's Fitness and Body tabs. Every other domain is blood work's. */
 export const FITNESS_DOMAINS = ['fitness', 'vital_sign', 'body_composition'] as const;
 export const isFitness = (domain: string): boolean => (FITNESS_DOMAINS as readonly string[]).includes(domain);
+/** The tab of Health a marker is on. */
+export const markerTab = (domain: string): 'body' | 'fitness' | 'blood' =>
+  domain === 'body_composition' ? 'body' : isFitness(domain) ? 'fitness' : 'blood';
 
 /**
  * Whether two units are the same but for how they are written: "mg/dl" is "mg/dL", and a micro sign is a mu. A value

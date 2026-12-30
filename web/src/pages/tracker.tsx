@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { SyncSchedule } from '@lp/shared';
 import { RefreshCw, type LucideIcon } from 'lucide-react';
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { errorText, send, useAct, useMe } from '../lib/api.ts';
 import { VISIBILITY } from '../lib/health.ts';
 import { Confirm, GearButton, Loading, Modal, Problem, Tile, toast } from '../ui.tsx';
@@ -48,6 +48,11 @@ export interface Tracker {
   unready?: ReactNode;
 }
 
+/** Whether the page is the person's own, and they may connect a tracker to it. */
+export function useConnects(memberId: string): boolean {
+  const me = useMe();
+  return memberId === me.member.id && (me.access.health === 'all' || me.access.health === 'own');
+}
 export const useTracker = (t: Pick<Tracker, 'path'>, enabled = true) =>
   useQuery({
     enabled,
@@ -63,10 +68,17 @@ const seeNew = (client: QueryClient) =>
 export function useTrackerNews(t: Tracker) {
   const client = useQueryClient(),
     { data: w } = useTracker(t),
-    read = w && !w.syncing ? w.lastSyncedAt : null;
+    read = w && !w.syncing ? w.lastSyncedAt : undefined,
+    seen = useRef<string | null>(undefined);
   useEffect(() => {
-    if (read) void seeNew(client);
-  }, [read, client]);
+    if (!w) return;
+    // What the page shows was asked for as it opened: only a read that ends after that brings more.
+    if (seen.current === undefined) seen.current = w.syncing ? null : w.lastSyncedAt;
+    else if (read && read !== seen.current) {
+      seen.current = read;
+      void seeNew(client);
+    }
+  }, [w, read, client]);
 }
 /** Runs one change at a time, says how it went, and reads the connection again. */
 export function useRun(path: string) {

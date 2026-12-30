@@ -7,6 +7,7 @@ import { logger } from '../core/logger.ts';
 import { db } from '../db/db.ts';
 import { audit } from './audit.ts';
 import {
+  dayIn,
   device,
   deviceClient,
   householdZone,
@@ -218,7 +219,7 @@ export function toWorkout(w: HevyWorkout, timeZone: string) {
     title: text(w.title, 200) || 'Workout',
     notes: text(w.description, 10_000),
     sport: lifting ? 'weightlifting' : 'activity',
-    measuredOn: new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short' }).format(startedAt),
+    measuredOn: dayIn(startedAt, timeZone)!,
     startedAt,
     endedAt: ended < startedAt ? startedAt : ended,
     distanceM: distance ? String(distance) : null,

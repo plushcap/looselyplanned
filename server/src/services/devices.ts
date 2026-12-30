@@ -21,6 +21,14 @@ export const system = <T>(householdId: string, fn: () => Promise<T>): Promise<T>
   withScope({ kind: 'system', householdId }, fn);
 export const householdZone = async (): Promise<string> =>
   (await db().selectFrom('households').select('timeZone').executeTakeFirstOrThrow()).timeZone;
+/** The calendar day a moment fell on in a time zone, or null for a zone there isn't. */
+export function dayIn(at: Date, timeZone: string): string | null {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short' }).format(at);
+  } catch {
+    return null;
+  }
+}
 
 /** The tracker stopped taking the saved access: only the person can mend it. */
 export class NeedsReconnect extends Error {}

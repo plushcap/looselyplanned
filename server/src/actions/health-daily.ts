@@ -1,4 +1,4 @@
-import { addDays, average, byWeek, FITNESS_DOMAINS, isFitness, sameUnit } from '@lp/shared';
+import { addDays, average, byWeek, isFitness, sameUnit } from '@lp/shared';
 import { z } from 'zod';
 import { action, page } from '../core/action.ts';
 import { forbidden } from '../core/errors.ts';
@@ -22,8 +22,8 @@ const ofDay = (values: number[], how: string | null): number =>
 /**
  * What a tracker, a scale or a cuff measured, one value a marker a day, from the two places it is kept: the readings a
  * connected tracker brings in, and results, where an imported tracker's history and anything added by hand are. On a day
- * with both, the reading counts, and on a day the person stood on their Withings scale, only that: Whoop's weight is the
- * one typed into its profile. A result counts only as a number in its marker's unit: not text, a bound such as
+ * with both, the reading counts. From the first day on a Withings scale, what Whoop says of the same marker doesn't: its
+ * weight is the one typed into its profile, the same every day. A result counts only as a number in its marker's unit: not text, a bound such as
  * "<0.2", or a value in another unit that was never converted. Given two dates, only the days from one to the other.
  */
 export async function measuredDays(
@@ -42,6 +42,7 @@ export async function measuredDays(
           .where('memberId', '=', memberId)
           .where('biomarkerId', 'in', all)
           .$if(!!between, (q) => q.where('measuredOn', '>=', between!.from).where('measuredOn', '<=', between!.to))
+          .orderBy('measuredOn')
           .execute()
       : [],
     fitness.length
@@ -89,29 +90,20 @@ export async function measuredDays(
         return value === null || (r.comparator ?? 'eq') !== 'eq' ? [] : [{ on: r.on, value }];
       }),
     );
-    const weighed = new Set(mine.filter((r) => r.source === 'withings').map((r) => r.on)),
-      counted = mine.filter((r) => r.source === 'withings' || !weighed.has(r.on));
+    const weighedFrom = mine.find((r) => r.source === 'withings')?.on,
+      counted = mine.filter((r) => r.source !== 'whoop' || !weighedFrom || r.on < weighedFrom);
     fill(counted.map((r) => ({ on: r.on, value: num(r.value)! })));
     const list = [...days].map(([on, value]) => ({ on, value })).sort((a, b) => (a.on < b.on ? -1 : 1)),
-      // The first day of each source, or of each scale one names.
-      firsts = (of: (r: (typeof mine)[number]) => string | null) => {
-        const on = new Map<string, string>();
-        for (const r of counted) {
-          const name = of(r);
-          if (name && !(on.get(name)! <= r.on)) on.set(name, r.on);
-        }
-        return on;
-      },
-      whoop = weighed.size ? undefined : firsts((r) => r.source).get('whoop');
+      firsts = new Map<string, string>();
+    for (const r of counted) {
+      // A weight typed in at Withings has no scale to name.
+      const name = r.device ?? (r.source === 'whoop' ? 'Whoop' : null);
+      if (name && !firsts.has(name)) firsts.set(name, r.on);
+    }
     return {
       days: list,
-      // Where Whoop's days start, when something else measured it before: the two don't always agree.
-      whoopFrom: whoop && list[0]!.on < whoop ? whoop : null,
-      // Where each scale after the first takes over, for the same reason.
-      scales: [...firsts((r) => r.device)]
-        .map(([name, on]) => ({ name, on }))
-        .sort((a, b) => (a.on < b.on ? -1 : 1))
-        .slice(1),
+      // Where a tracker or a scale took over from what measured it before: no two quite agree.
+      takeovers: [...firsts].map(([name, on]) => ({ name, on })).filter((t) => t.on > list[0]!.on),
       latestOther: other.reduce<string | null>((last, r) => (!last || r.on > last ? r.on : last), null),
     };
   });
@@ -119,7 +111,7 @@ export async function measuredDays(
 export const healthDaily = {
   'health.daily': action({
     summary:
-      'A person’s fitness data (recovery, HRV, resting heart rate, sleep, strain, steps, weight) from every tracker and by hand: each marker’s days in the range, its latest value ever and the usual value over the 30 days before that. Check the latest value’s date: a marker nothing measures any more has an old one and no days',
+      'A person’s fitness data (recovery, HRV, resting heart rate, sleep, strain, steps, weight) from every tracker and by hand: each marker’s days in the range, its latest value ever and the usual value over the 30 days before that. Check the latest value’s date: a marker nothing measures any more has an old one and no days. Agents are never shown what Withings measured, so a weight or body measure that is old or missing here may only be hidden',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -131,7 +123,10 @@ export const healthDaily = {
         .default('day')
         .describe('week gives the average of each week, on its Monday: better for a year or more'),
       key: key.optional().describe('Only this marker'),
-      domain: z.enum(FITNESS_DOMAINS).optional().describe('Only markers of this kind'),
+      tab: z
+        .enum(['fitness', 'body'])
+        .optional()
+        .describe('body: only weight and what a body is made of. fitness: only the rest'),
     }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId),
@@ -151,12 +146,12 @@ export const healthDaily = {
           'canonicalUnit as unit',
         ])
         .$if(i.key !== undefined, (q) => q.where('key', '=', i.key!))
-        .$if(i.domain !== undefined, (q) => q.where('domain', '=', i.domain!))
+        .$if(i.tab !== undefined, (q) => q.where('domain', i.tab === 'body' ? '=' : '!=', 'body_composition'))
         .where('deletedAt', 'is', null)
         .orderBy('name')
         .execute();
       const found = (await measuredDays(memberId, markers)).map((d, n) => ({ ...d, m: markers[n]! })),
-        named = ({ m }: (typeof found)[number]) => ({ id: m.id, key: m.key, name: m.name, domain: m.domain });
+        named = ({ m }: (typeof found)[number]) => ({ id: m.id, key: m.key, name: m.name });
       return {
         memberId,
         from: start,
@@ -164,7 +159,7 @@ export const healthDaily = {
         by: i.by,
         markers: found
           .filter((f) => f.days.length)
-          .map(({ m, days: all, whoopFrom, scales }) => {
+          .map(({ m, days: all, takeovers }) => {
             const latest = all.at(-1)!,
               before = all.filter((d) => d.on < latest.on && d.on >= addDays(latest.on, -BASELINE_DAYS)),
               shown = all.filter((d) => d.on >= start);
@@ -173,13 +168,11 @@ export const healthDaily = {
               key: m.key,
               name: m.name,
               category: m.category,
-              domain: m.domain,
               direction: m.direction,
               unit: m.unit,
               latest,
               usual: before.length ? round(average(before.map((d) => d.value))) : null,
-              whoopFrom,
-              scales,
+              takeovers,
               days: i.by === 'week' ? byWeek(shown).map((d) => ({ ...d, value: round(d.value) })) : shown,
             };
           }),
