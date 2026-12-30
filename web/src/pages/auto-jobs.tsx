@@ -21,6 +21,7 @@ import { call, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import {
   byDate,
   carPath,
+  changed,
   isVideo,
   leftText,
   partName,
@@ -66,9 +67,11 @@ export const State = ({ j }: { j: Pick<Job, 'state'> }) =>
   );
 
 /** A job's name and when it comes due. The rest of it is on its page. */
-export function JobForm({ c, job, onClose }: { c: Car; job?: Job; onClose: (id?: string) => void }) {
+export function JobForm({ c, job: given, onClose }: { c: Car; job?: Job; onClose: (id?: string) => void }) {
   const act = useAct(),
     { today } = useMe(),
+    // As it was opened, whatever is loaded meanwhile.
+    [job] = useState(given),
     again = (v: Values) => v['how'] === 'again';
   const fields: FieldSpec[] = [
     { name: 'name', label: 'Job', required: true, max: 120, placeholder: 'Change the oil and filter' },
@@ -129,7 +132,7 @@ export function JobForm({ c, job, onClose }: { c: Car; job?: Job; onClose: (id?:
           ...(typeof sinceMiles === 'number' ? { sinceMiles } : {}),
           ...(sinceOn ? { sinceOn } : {}),
         };
-        if (job) await act('autos.update_job', { id: job.id, ...input });
+        if (job) await act('autos.update_job', { id: job.id, ...changed(input, job) });
         else onClose((await act('autos.create_job', { autoId: c.id, ...input } as ActionInput<'autos.create_job'>)).id);
       }}
     />
@@ -628,7 +631,7 @@ const SHOP = 'shop',
 export function LogForm({
   c,
   jobIds = [],
-  work,
+  work: given,
   onClose,
 }: {
   c: Car;
@@ -639,6 +642,8 @@ export function LogForm({
   const act = useAct(),
     me = useMe(),
     people = usePeople(),
+    // As it was opened, whatever is loaded meanwhile.
+    [work] = useState(given),
     [jobs, setJobs] = useState<string[]>(() => work?.jobs.flatMap((x) => (x.id ? [x.id] : [])) ?? jobIds),
     [files, setFiles] = useState<File[]>([]),
     [kind, setKind] = useState('receipt'),
@@ -861,7 +866,12 @@ export function LogForm({
             memberId: by === SHOP || by === NOBODY ? null : by,
           };
         if (work) {
-          await act('autos.update_work', { id: work.id, ...input });
+          const was = {
+            ...work,
+            jobIds: work.jobs.flatMap((x) => (x.id ? [x.id] : [])),
+            parts: work.parts.flatMap((p) => (p.id ? [{ partId: p.id, quantity: p.quantity }] : [])),
+          };
+          await act('autos.update_work', { id: work.id, ...changed(input, was) });
           return;
         }
         const log = { autoId: c.id, ...input } as unknown as ActionInput<'autos.log_work'>,

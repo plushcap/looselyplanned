@@ -36,6 +36,8 @@ describe('a car’s mileage', () => {
       estimated: false,
     });
   });
+  it('goes by the higher of two on one day', () =>
+    expect(mileageOn([{ readOn: '2026-03-01', miles: 11_050 }, ...readings], false, '2026-03-01')!.miles).toBe(11_050));
   it('stops guessing after half a year', () =>
     expect(mileageOn(readings, true, '2030-01-01')!.miles).toBe(11_000 + 30 * 180));
   it('knows nothing of a car with no readings, or of a day before the first', () => {
@@ -71,6 +73,12 @@ describe('when a job is due', () => {
     const often = job({ everyMiles: 400 });
     expect(jobDue(often, { miles: 44_000, doneOn: '2026-03-01' }, car(44_000)).state).toBe('ok');
     expect(jobDue(often, { miles: 44_000, doneOn: '2026-03-01' }, car(44_200)).state).toBe('soon');
+  });
+  it('that used to come round isn’t done once by its old work', () => {
+    const once = job({ onceMiles: 100_000, sinceOn: '2026-05-01' });
+    expect(jobDue(once, { miles: 40_000, doneOn: '2026-03-01' }, car(44_000)).state).toBe('ok');
+    expect(jobDue(once, { miles: 97_000, doneOn: '2026-03-01' }, car(98_000)).state).toBe('done');
+    expect(jobDue(once, { miles: 60_000, doneOn: '2026-05-02' }, car(60_000)).state).toBe('done');
   });
   it('is due, not late, on the mile itself', () =>
     expect(jobDue(job({ everyMiles: 5000 }), null, car(45_000)).state).toBe('soon'));

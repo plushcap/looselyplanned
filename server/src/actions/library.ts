@@ -182,7 +182,7 @@ export async function addDocument(
       visibility: i.kind === 'id' ? 'person_and_adults' : (i.visibility ?? 'everyone'),
     })
     .execute();
-  if (i.for && isCarPart(i.for))
+  if (i.for && isCarPart(i.for) && !i.identityDocumentId)
     await db()
       .insertInto('documentLinks')
       .values({ documentId, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })

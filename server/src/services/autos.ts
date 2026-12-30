@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
-  addDays,
   byUrgency,
   daysBetween,
+  LOOK_BACK,
   jobDue,
   mi,
   mileageOn,
@@ -43,6 +43,15 @@ export interface CarJob extends JobDue {
   needs: Need[];
 }
 
+/**
+ * All that is known of cars' mileage: what was typed in or read, and what each work was done at. Work isn't copied to a
+ * reading, so correcting or deleting it can't leave one behind, or take one that was typed.
+ */
+export const readingsOf = (autoIds: string[]) => sql<
+  Reading & { id: string; autoId: string; source: string }
+>`select id, auto_id, read_on, miles, source from auto_readings where auto_id = any(${autoIds}::uuid[])
+  union all select id, auto_id, done_on, miles, 'work' from auto_services where auto_id = any(${autoIds}::uuid[])`;
+
 /** The cars there are, or those named, each with its mileage today and its jobs, the most pressing first. */
 export async function carsWithJobs(ids?: string[]) {
   const now = await today();
@@ -55,14 +64,10 @@ export async function carsWithJobs(ids?: string[]) {
     .execute();
   if (!cars.length) return [];
   const those = cars.map((c) => c.id);
-  // A year and a bit of readings says what a car is usually driven. Its newest counts however old it is.
   const { rows: readings } = await sql<Reading & { autoId: string }>`
-    select r.auto_id, r.read_on, r.miles from auto_readings r
-      where r.auto_id = any(${those}::uuid[]) and r.read_on >= ${addDays(now, -400)}
-    union select n.auto_id, n.read_on, n.miles from unnest(${those}::uuid[]) c (id)
-      cross join lateral (select * from auto_readings r where r.auto_id = c.id order by r.read_on desc limit 1) n`.execute(
-    db(),
-  );
+    with r as (${readingsOf(those)}), newest as (select r.auto_id, max(r.read_on) as read_on from r group by r.auto_id)
+    select r.auto_id, r.read_on, r.miles from r join newest n on n.auto_id = r.auto_id
+      where r.read_on >= n.read_on - ${LOOK_BACK}::int`.execute(db());
   const jobs = await db().selectFrom('autoJobs').selectAll().where('autoId', 'in', those).orderBy('id').execute();
   const { rows: last } = await sql<{ jobId: string; serviceId: string; miles: number; doneOn: string }>`
     select distinct on (w.job_id) w.job_id, s.id as service_id, s.miles, s.done_on
@@ -121,27 +126,26 @@ export type Car = Awaited<ReturnType<typeof carsWithJobs>>[number];
 export const holdCar = async (autoId: string): Promise<void> => {
   await db().selectFrom('autos').select('id').where('id', '=', autoId).forNoKeyUpdate().execute();
 };
-/** An odometer only goes up: refuse a mileage that the ones before and after it say is wrong. */
-export async function checkMiles(autoId: string, on: string, miles: number): Promise<void> {
-  const near = (way: 'before' | 'after') =>
-    db()
-      .selectFrom('autoReadings')
-      .select(['miles', 'readOn'])
-      .where('autoId', '=', autoId)
-      .where('readOn', way === 'before' ? '<' : '>', on)
-      .orderBy('readOn', way === 'before' ? 'desc' : 'asc')
-      .limit(1)
-      .executeTakeFirst();
-  const before = await near('before'),
-    after = await near('after');
-  if (before && miles < before.miles)
+/**
+ * An odometer only goes up: refuse a mileage that the ones on days before and after it say is wrong. `but` is the work
+ * that is being corrected.
+ */
+export async function checkMiles(autoId: string, on: string, miles: number, but: string | null = null): Promise<void> {
+  const { rows } = await sql<Reading & { source: string }>`
+    with r as (${readingsOf([autoId])})
+    (select * from r where read_on < ${on} and id is distinct from ${but}::uuid order by miles desc limit 1)
+    union all (select * from r where read_on > ${on} and id is distinct from ${but}::uuid order by miles limit 1)`.execute(
+    db(),
+  );
+  for (const r of rows) {
+    const before = r.readOn < on;
+    if (before ? miles >= r.miles : miles <= r.miles) continue;
     throw invalid(
-      `The odometer already said ${mi(before.miles)} on ${before.readOn}. If that one is wrong, delete it under Mileage and reminders.`,
+      `The odometer ${before ? 'already said' : 'said only'} ${mi(r.miles)}${before ? '' : ' later,'} on ${r.readOn}. If that one is wrong, ${
+        r.source === 'work' ? 'correct that work in the History' : 'delete it under Mileage and reminders'
+      }.`,
     );
-  if (after && miles > after.miles)
-    throw invalid(
-      `The odometer said only ${mi(after.miles)} later, on ${after.readOn}. If that one is wrong, delete it under Mileage and reminders.`,
-    );
+  }
 }
 export async function saveReading(
   autoId: string,
@@ -154,31 +158,6 @@ export async function saveReading(
     .values({ autoId, readOn, miles, source })
     .onConflict((oc) => oc.columns(['autoId', 'readOn']).doUpdateSet({ miles, source }))
     .execute();
-}
-/** The mileage work was done at is a reading too, unless that day has a higher one. */
-export async function readingFromWork(autoId: string, on: string, miles: number): Promise<void> {
-  await checkMiles(autoId, on, miles);
-  const there = await db()
-    .selectFrom('autoReadings')
-    .select('miles')
-    .where('autoId', '=', autoId)
-    .where('readOn', '=', on)
-    .executeTakeFirst();
-  if (!there || there.miles < miles) await saveReading(autoId, on, miles, 'hand');
-}
-/**
- * Work that is taken back takes the reading it made with it, unless that is all that is known of the car. Work that is
- * `corrected` makes another in its place.
- */
-export async function forgetReadingOf(
-  work: { autoId: string; doneOn: string; miles: number },
-  corrected = false,
-): Promise<void> {
-  await sql`delete from auto_readings r where r.auto_id = ${work.autoId} and r.read_on = ${work.doneOn} and r.miles = ${work.miles}
-    and r.source = 'hand' and (${corrected} or exists (select 1 from auto_readings o where o.auto_id = r.auto_id and o.id <> r.id))
-    and not exists (select 1 from auto_services s where s.auto_id = r.auto_id and s.done_on = r.read_on and s.miles = r.miles)`.execute(
-    db(),
-  );
 }
 
 // ── The tasks jobs add ───────────────────────────────────────────────────────────────
@@ -197,11 +176,11 @@ export async function finishTasks(ctx: Ctx, jobIds: string[]): Promise<number> {
   for (const t of rows) await tellReady(ctx, { type: 'task', id: t.id });
   return rows.length;
 }
-/** Work taken back: a job that is due again may have a task again, though it had one for this turn. */
+/** Work taken back or moved: a job that is due again may have a task again, though it had one for this turn. */
 export const allowTasksAgain = (jobIds: string[]): Promise<void> =>
   elevate('system', async () => {
     if (jobIds.length)
-      await sql`update tasks t set source_key = null where t.completed_at is not null and ${added(jobIds)}`.execute(
+      await sql`update tasks t set source_key = 'auto:retired:' || t.id where t.completed_at is not null and ${added(jobIds)}`.execute(
         db(),
       );
   });
@@ -227,8 +206,11 @@ const dueText = (j: CarJob): string =>
  * A task for each job that is due or nearly, once for each turn of it. Run as the household, a car at a time.
  * `here` is who is still in the household.
  */
-export async function addDueTasks(car: Car, here: ReadonlySet<string>, now: string): Promise<void> {
-  if (!car.remind) return;
+export async function addDueTasks(autoId: string, here: ReadonlySet<string>, now: string): Promise<void> {
+  // Held first, so work being logged now is either counted here or finds the task to tick.
+  await holdCar(autoId);
+  const [car] = await carsWithJobs([autoId]);
+  if (!car?.remind) return;
   const open = await db()
     .selectFrom('taskAutos as l')
     .innerJoin('tasks as t', 't.id', 'l.taskId')
@@ -247,7 +229,8 @@ export async function addDueTasks(car: Car, here: ReadonlySet<string>, now: stri
       dueOn: j.aboutOn && daysBetween(now, j.aboutOn) > 0 ? j.aboutOn : now,
       assigneeId: [car.remindMemberId, car.createdBy].find((m) => m && here.has(m)) ?? null,
       createdBy: car.createdBy,
-      sourceKey: `auto:${j.id}:${j.last?.serviceId ?? 'first'}`,
+      // Another rule, or another day to count from, is another turn.
+      sourceKey: `auto:${j.id}:${j.last?.serviceId ?? 'first'}:${j.dueMiles ?? ''}:${j.dueOn ?? ''}`,
     });
     if (taskId) await db().insertInto('taskAutos').values({ taskId, autoId: car.id, jobId: j.id }).execute();
   }

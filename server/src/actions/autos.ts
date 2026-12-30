@@ -12,10 +12,9 @@ import {
   checkMiles,
   dropTasks,
   finishTasks,
-  forgetReadingOf,
   holdCar,
   photoVersion,
-  readingFromWork,
+  readingsOf,
   saveReading,
   type Car,
 } from '../services/autos.ts';
@@ -128,13 +127,31 @@ async function getOf<T extends 'autoJobs' | 'autoParts' | 'autoPartKinds' | 'aut
   await getCar(row.autoId);
   return row;
 }
+/** The same, with its car held, and still here after waiting for whoever held it. */
+async function holdOf(...[table, rowId, what]: Parameters<typeof getOf>): Promise<{ id: string; autoId: string }> {
+  await holdCar((await getOf(table, rowId, what)).autoId);
+  return getOf(table, rowId, what);
+}
+const holdIt = async (carId: string) => {
+  await holdCar(carId);
+  return getCar(carId);
+};
 /** An agent that leaves something out of a whole list deletes it, and asks its person as for any delete. */
 const dropsAny = async (
   ctx: Ctx,
   lists: [sent: readonly string[] | undefined, there: () => Promise<readonly string[]>][],
 ): Promise<'person' | null> => {
   if (!ctx.settings.agentsAskBeforeDelete) return null;
-  for (const [sent, there] of lists) if (sent && (await there()).some((x) => !sent.includes(x))) return 'person';
+  for (const [sent, there] of lists) {
+    if (!sent) continue;
+    // Each one sent stands for one that is there: two may be alike.
+    const left = [...sent];
+    for (const x of await there()) {
+      const at = left.indexOf(x);
+      if (at < 0) return 'person';
+      left.splice(at, 1);
+    }
+  }
   return null;
 };
 const lower = (s: string): string => s.trim().toLowerCase();
@@ -289,36 +306,47 @@ async function setWorkParts(
   serviceId: string,
   used: { partId: string; quantity: number }[],
 ): Promise<void> {
-  await giveBack(serviceId);
-  await db()
-    .deleteFrom('autoServiceParts')
+  const wanted = new Map(used.map((p) => [p.partId, p.quantity]));
+  const were = await db()
+    .selectFrom('autoServiceParts')
+    .select(['id', 'partId', 'quantity', 'taken'])
     .where('serviceId', '=', serviceId)
     .where('partId', 'is not', null)
     .execute();
-  const wanted = new Map(used.map((p) => [p.partId, p.quantity]));
-  if (!wanted.size) return;
+  const ids = [...new Set([...wanted.keys(), ...were.map((w) => w.partId!)])];
+  if (!ids.length) return;
   const parts = await db()
     .selectFrom('autoParts')
     .select(['id', 'name', 'partNo', 'onHand'])
     .where('autoId', '=', autoId)
-    .where('id', 'in', [...wanted.keys()])
+    .where('id', 'in', ids)
     .orderBy('id')
     .forNoKeyUpdate()
     .execute();
-  if (parts.length < wanted.size) throw invalid("One of those parts isn't here any more.");
+  if ([...wanted.keys()].some((x) => !parts.some((p) => p.id === x)))
+    throw invalid("One of those parts isn't here any more.");
   for (const p of parts) {
-    const quantity = wanted.get(p.id)!,
-      taken = Math.min(quantity, p.onHand);
-    if (taken)
+    const was = were.find((w) => w.partId === p.id),
+      quantity = wanted.get(p.id) ?? 0,
+      more = quantity - (was?.quantity ?? 0);
+    // One that is as it was is left alone: what is on the shelf now may have come since.
+    if (!more) continue;
+    const had = was?.taken ?? 0,
+      taken = more > 0 ? had + Math.min(more, p.onHand) : Math.min(had, quantity);
+    if (taken !== had)
       await db()
         .updateTable('autoParts')
-        .set({ onHand: p.onHand - taken })
+        .set({ onHand: Math.min(10_000, p.onHand + had - taken) })
         .where('id', '=', p.id)
         .execute();
-    await db()
-      .insertInto('autoServiceParts')
-      .values({ autoId, serviceId, partId: p.id, name: `${p.name} ${p.partNo}`.trim(), quantity, taken })
-      .execute();
+    if (!quantity) await db().deleteFrom('autoServiceParts').where('id', '=', was!.id).execute();
+    else if (was)
+      await db().updateTable('autoServiceParts').set({ quantity, taken }).where('id', '=', was.id).execute();
+    else
+      await db()
+        .insertInto('autoServiceParts')
+        .values({ autoId, serviceId, partId: p.id, name: `${p.name} ${p.partNo}`.trim(), quantity, taken })
+        .execute();
   }
 }
 const jobsOfWork = async (serviceId: string): Promise<string[]> =>
@@ -466,75 +494,74 @@ export const autos = {
       const car = (await carsWithJobs([i.id]))[0];
       if (!car) throw notFound('car');
       const now = await today();
-      const [links, jobSpecs, kinds, parts, cards, lines, work, workJobs, workParts, readings] = await Promise.all([
-        db()
-          .selectFrom('autoJobLinks')
-          .select(['id', 'jobId', 'title', 'url'])
-          .where('autoId', '=', car.id)
-          .orderBy('position')
-          .execute(),
-        db().selectFrom('autoJobSpecs').select(['jobId', 'lineId']).where('autoId', '=', car.id).execute(),
-        db()
-          .selectFrom('autoPartKinds')
-          .select(['id', 'name'])
-          .where('autoId', '=', car.id)
-          .orderBy(sql`lower(name)`)
-          .execute(),
-        partsOf([car.id]),
-        db()
-          .selectFrom('autoSpecCards')
-          .select(['id', 'name'])
-          .where('autoId', '=', car.id)
-          .orderBy('position')
-          .execute(),
-        db()
-          .selectFrom('autoSpecLines')
-          .select(['id', 'cardId', 'name', 'value'])
-          .where('autoId', '=', car.id)
-          .orderBy('position')
-          .execute(),
-        db()
-          .selectFrom('autoServices as s')
-          .leftJoin('contacts as c', (j) => j.onRef('c.id', '=', 's.contactId').on('c.deletedAt', 'is', null))
-          .leftJoin('members as m', 'm.id', 's.memberId')
-          .select([
-            's.id',
-            's.doneOn',
-            's.miles',
-            's.atShop',
-            'c.id as contactId',
-            's.memberId',
-            'm.name as memberName',
-            's.costCents',
-            's.other',
-            's.notes',
-            sql<string>`coalesce(c.display_name, s.shop)`.as('shop'),
-          ])
-          .where('s.autoId', '=', car.id)
-          .orderBy('s.doneOn', 'desc')
-          .orderBy('s.id', 'desc')
-          .limit(500)
-          .execute(),
-        db()
-          .selectFrom('autoServiceJobs')
-          .select(['serviceId', 'jobId', 'name'])
-          .where('autoId', '=', car.id)
-          .orderBy('id')
-          .execute(),
-        db()
-          .selectFrom('autoServiceParts')
-          .select(['serviceId', 'partId', 'name', 'quantity'])
-          .where('autoId', '=', car.id)
-          .orderBy('id')
-          .execute(),
-        db()
-          .selectFrom('autoReadings')
-          .select(['id', 'readOn', 'miles', 'source'])
-          .where('autoId', '=', car.id)
-          .where('readOn', '>=', addMonths(now, -14))
-          .orderBy('readOn', 'desc')
-          .execute(),
-      ]);
+      const [links, jobSpecs, kinds, parts, cards, lines, work, workJobs, workParts, { rows: readings }] =
+        await Promise.all([
+          db()
+            .selectFrom('autoJobLinks')
+            .select(['id', 'jobId', 'title', 'url'])
+            .where('autoId', '=', car.id)
+            .orderBy('position')
+            .execute(),
+          db().selectFrom('autoJobSpecs').select(['jobId', 'lineId']).where('autoId', '=', car.id).execute(),
+          db()
+            .selectFrom('autoPartKinds')
+            .select(['id', 'name'])
+            .where('autoId', '=', car.id)
+            .orderBy(sql`lower(name)`)
+            .execute(),
+          partsOf([car.id]),
+          db()
+            .selectFrom('autoSpecCards')
+            .select(['id', 'name'])
+            .where('autoId', '=', car.id)
+            .orderBy('position')
+            .execute(),
+          db()
+            .selectFrom('autoSpecLines')
+            .select(['id', 'cardId', 'name', 'value'])
+            .where('autoId', '=', car.id)
+            .orderBy('position')
+            .execute(),
+          db()
+            .selectFrom('autoServices as s')
+            .leftJoin('contacts as c', (j) => j.onRef('c.id', '=', 's.contactId').on('c.deletedAt', 'is', null))
+            .leftJoin('members as m', 'm.id', 's.memberId')
+            .select([
+              's.id',
+              's.doneOn',
+              's.miles',
+              's.atShop',
+              'c.id as contactId',
+              's.memberId',
+              'm.name as memberName',
+              's.costCents',
+              's.other',
+              's.notes',
+              sql<string>`coalesce(c.display_name, s.shop)`.as('shop'),
+            ])
+            .where('s.autoId', '=', car.id)
+            .orderBy('s.doneOn', 'desc')
+            .orderBy('s.id', 'desc')
+            .limit(500)
+            .execute(),
+          db()
+            .selectFrom('autoServiceJobs')
+            .select(['serviceId', 'jobId', 'name'])
+            .where('autoId', '=', car.id)
+            .orderBy('id')
+            .execute(),
+          db()
+            .selectFrom('autoServiceParts')
+            .select(['serviceId', 'partId', 'name', 'quantity'])
+            .where('autoId', '=', car.id)
+            .orderBy('id')
+            .execute(),
+          // Fourteen months of them, and the one before, which says what was driven until the first.
+          sql<{ id: string; readOn: string; miles: number; source: string }>`
+            with r as (${readingsOf([car.id])}) select id, read_on, miles, source from r
+              where read_on >= coalesce((select max(read_on) from r where read_on < ${addMonths(now, -14)}), ${addMonths(now, -14)})
+              order by read_on desc, miles desc`.execute(db()),
+        ]);
       // By id: only then can each index serve it under row-level security.
       const files = await db()
         .selectFrom('documentLinks as l')
@@ -631,7 +658,7 @@ export const autos = {
         .describe('Only a person can change this.'),
     }),
     run: async (ctx, { id: carId, mileageSource, haEntity, ...i }) => {
-      const car = await getCar(carId);
+      const car = await holdIt(carId);
       // What an entity says is read with the household's own token, so which one is never an agent's to choose.
       if (ctx.agent && (mileageSource !== undefined || haEntity !== undefined))
         throw forbidden('A person chooses where a car’s mileage comes from, in the app.');
@@ -660,7 +687,7 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
     run: async (_ctx, i) => {
-      await getCar(i.id);
+      await holdIt(i.id);
       const jobs = await db().selectFrom('autoJobs').select('id').where('autoId', '=', i.id).execute();
       await dropTasks(jobs.map((j) => j.id));
       await settleFiles({ type: 'auto', id: i.id }, i.files);
@@ -694,10 +721,9 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({ id, miles, on: date.optional().describe('Today, unless it was read on another day.') }),
     run: async (_ctx, i) => {
-      await getCar(i.id);
+      await holdIt(i.id);
       const on = i.on ?? (await today());
       await notAhead(on);
-      await holdCar(i.id);
       await checkMiles(i.id, on, i.miles);
       await saveReading(i.id, on, i.miles, 'hand');
     },
@@ -710,7 +736,7 @@ export const autos = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      await getOf('autoReadings', i.id, 'mileage');
+      await holdOf('autoReadings', i.id, 'mileage');
       await db().deleteFrom('autoReadings').where('id', '=', i.id).execute();
     },
   }),
@@ -724,7 +750,7 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(jobFields), name: jobFields.name }),
     run: async (_ctx, { autoId, links, parts, specs, ...i }) => {
-      await getCar(autoId);
+      await holdIt(autoId);
       checkRule(i);
       const row = await db()
         .insertInto('autoJobs')
@@ -776,10 +802,12 @@ export const autos = {
         ],
       ]),
     run: async (_ctx, { id: jobId, links, parts, specs, ...i }) => {
-      const { autoId } = await getOf('autoJobs', jobId, 'job');
+      const { autoId } = await holdOf('autoJobs', jobId, 'job');
       const was = await db().selectFrom('autoJobs').selectAll().where('id', '=', jobId).executeTakeFirstOrThrow();
       const set = given(i);
       checkRule({ ...was, ...set });
+      // Work from when it used to come round isn't the once that is asked for now.
+      if (set.onceMiles && !was.onceMiles) set.sinceOn = await today();
       if (Object.keys(set).length) await db().updateTable('autoJobs').set(set).where('id', '=', jobId).execute();
       await setJobLists(autoId, jobId, { links, parts, specs });
     },
@@ -792,7 +820,7 @@ export const autos = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      await getOf('autoJobs', i.id, 'job');
+      await holdOf('autoJobs', i.id, 'job');
       await dropTasks([i.id]);
       await db().deleteFrom('autoJobs').where('id', '=', i.id).execute();
     },
@@ -808,7 +836,7 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(workFields), miles: workFields.miles }),
     run: async (ctx, { autoId, jobIds = [], parts = [], ...i }) => {
-      await getCar(autoId);
+      await holdIt(autoId);
       const doneOn = i.doneOn ?? (await today());
       await notAhead(doneOn);
       if (!jobIds.length && !i.other?.trim()) throw invalid('Choose what was done, or type it.');
@@ -819,8 +847,7 @@ export const autos = {
         contactId: i.contactId ?? null,
         memberId: i.memberId === undefined ? (atShop ? null : ctx.memberId) : i.memberId,
       });
-      await holdCar(autoId);
-      await readingFromWork(autoId, doneOn, i.miles);
+      await checkMiles(autoId, doneOn, i.miles);
       const { id: serviceId } = await db()
         .insertInto('autoServices')
         .values({
@@ -852,11 +879,10 @@ export const autos = {
         [i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
       ]),
     run: async (ctx, { id: serviceId, jobIds, parts, ...i }) => {
-      const { autoId } = await getOf('autoServices', serviceId, 'work');
-      await holdCar(autoId);
+      const { autoId } = await holdOf('autoServices', serviceId, 'work');
       const was = await db()
         .selectFrom('autoServices')
-        .select(['autoId', 'doneOn', 'miles', 'atShop', 'shop', 'contactId', 'memberId', 'other'])
+        .select(['doneOn', 'miles', 'atShop', 'shop', 'contactId', 'memberId', 'other'])
         .where('id', '=', serviceId)
         .executeTakeFirstOrThrow();
       const now = { ...was, ...given(i) },
@@ -872,21 +898,15 @@ export const autos = {
             was,
           )
         : {};
-      await db()
-        .updateTable('autoServices')
-        .set({ ...given(i), ...who })
-        .where('id', '=', serviceId)
-        .execute();
+      const set = { ...given(i), ...who };
       const moved = now.doneOn !== was.doneOn || now.miles !== was.miles,
         jobsNow = jobIds ?? hadJobs;
-      if (moved) {
-        await forgetReadingOf(was, true);
-        await readingFromWork(autoId, now.doneOn, now.miles);
-      }
-      if (jobIds) {
-        await setWorkJobs(autoId, serviceId, jobIds);
-        await allowTasksAgain(hadJobs.filter((j) => !jobIds.includes(j)));
-      }
+      if (moved) await checkMiles(autoId, now.doneOn, now.miles, serviceId);
+      if (Object.keys(set).length)
+        await db().updateTable('autoServices').set(set).where('id', '=', serviceId).execute();
+      if (jobIds) await setWorkJobs(autoId, serviceId, jobIds);
+      // One it no longer settles, or not as late as it did, may be due again.
+      await allowTasksAgain(moved ? hadJobs : hadJobs.filter((j) => !jobsNow.includes(j)));
       const settle = moved ? jobsNow : jobsNow.filter((j) => !hadJobs.includes(j));
       if (settle.length) await afterWork(ctx, autoId, serviceId, settle);
       if (parts) await setWorkParts(autoId, serviceId, parts);
@@ -908,16 +928,10 @@ export const autos = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      const { autoId } = await getOf('autoServices', i.id, 'work');
-      await holdCar(autoId);
+      await holdOf('autoServices', i.id, 'work');
       const jobs = await jobsOfWork(i.id);
       await giveBack(i.id);
-      const was = await db()
-        .deleteFrom('autoServices')
-        .where('id', '=', i.id)
-        .returning(['autoId', 'doneOn', 'miles'])
-        .executeTakeFirstOrThrow();
-      await forgetReadingOf(was);
+      await db().deleteFrom('autoServices').where('id', '=', i.id).execute();
       await allowTasksAgain(jobs);
     },
   }),
@@ -931,8 +945,7 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(partFields), kind: partFields.kind, name: partFields.name }),
     run: async (_ctx, { autoId, kind, stores, ...i }) => {
-      await getCar(autoId);
-      await holdCar(autoId);
+      await holdIt(autoId);
       const kindId = await kindNamed(autoId, kind);
       const others = await db()
         .selectFrom('autoParts')
@@ -971,8 +984,7 @@ export const autos = {
         ],
       ]),
     run: async (_ctx, { id: partId, kind, stores, ...i }) => {
-      const { autoId } = await getOf('autoParts', partId, 'part');
-      await holdCar(autoId);
+      const { autoId } = await holdOf('autoParts', partId, 'part');
       const was = await db()
         .selectFrom('autoParts')
         .select(['kindId', 'isUsual'])
@@ -997,7 +1009,7 @@ export const autos = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      await getOf('autoParts', i.id, 'part');
+      await holdOf('autoParts', i.id, 'part');
       await db().deleteFrom('autoParts').where('id', '=', i.id).execute();
     },
   }),
@@ -1009,7 +1021,7 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({ id, name: name() }),
     run: async (_ctx, i) => {
-      await getOf('autoPartKinds', i.id, 'kind of part');
+      await holdOf('autoPartKinds', i.id, 'kind of part');
       await db().updateTable('autoPartKinds').set({ name: i.name }).where('id', '=', i.id).execute();
     },
   }),
@@ -1021,7 +1033,7 @@ export const autos = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      await getOf('autoPartKinds', i.id, 'kind of part');
+      await holdOf('autoPartKinds', i.id, 'kind of part');
       await db().deleteFrom('autoPartKinds').where('id', '=', i.id).execute();
     },
   }),
@@ -1055,8 +1067,7 @@ export const autos = {
         [i.cards.map((c) => c.id ?? ''), () => specIds('autoSpecCards', i.autoId)],
       ]),
     run: async (_ctx, i) => {
-      await getCar(i.autoId);
-      await holdCar(i.autoId);
+      await holdIt(i.autoId);
       const sent = {
         cards: i.cards.map((c) => c.id).filter((x) => x !== undefined),
         lines: i.cards.flatMap((c) => c.lines.map((l) => l.id)).filter((x) => x !== undefined),

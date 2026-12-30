@@ -17,17 +17,20 @@ export interface Mileage {
   perDay: number | null;
 }
 /** How far back the usual miles a day look, and the fewest days they can come from. */
-const LOOK_BACK = 365,
-  LEAST = 7,
+export const LOOK_BACK = 365;
+const LEAST = 7,
   /** A guess goes no further than this without a reading. */
   GUESS_DAYS = 180;
 
+/** Those up to a day, oldest first. Of two on one day the higher is the later: an odometer only goes up. */
+const inOrder = (readings: readonly Reading[], on: string): Reading[] =>
+  readings.filter((r) => r.readOn <= on).toSorted((a, b) => a.readOn.localeCompare(b.readOn) || a.miles - b.miles);
 /**
  * Where a car's mileage is on a day, from its readings. One typed in by hand is moved on by the car's usual miles a
  * day; one that is read for us is as it was read.
  */
 export function mileageOn(readings: readonly Reading[], byHand: boolean, on: string): Mileage | null {
-  const known = readings.filter((r) => r.readOn <= on).toSorted((a, b) => a.readOn.localeCompare(b.readOn)),
+  const known = inOrder(readings, on),
     last = known.at(-1);
   if (!last) return null;
   const first = known.find((r) => daysBetween(r.readOn, last.readOn) <= LOOK_BACK)!,
@@ -42,7 +45,7 @@ export function milesByMonth(
   months: number,
   on: string,
 ): { month: string; miles: number }[] {
-  const known = readings.filter((r) => r.readOn <= on).toSorted((a, b) => a.readOn.localeCompare(b.readOn));
+  const known = inOrder(readings, on);
   if (known.length < 2) return [];
   const at = (day: string): number | null => {
     const after = known.findIndex((r) => r.readOn >= day);
@@ -90,7 +93,8 @@ export function jobDue(
   last: { miles: number; doneOn: string } | null,
   car: { mileage: Pick<Mileage, 'miles' | 'perDay'> | null; today: string; remindMiles: number; remindDays: number },
 ): JobDue {
-  if (job.onceMiles !== null && last)
+  // Done once, near that mileage or since it was asked for: a job that used to come round has older work of its own.
+  if (job.onceMiles !== null && last && (last.miles >= job.onceMiles * 0.8 || last.doneOn >= job.sinceOn))
     return { state: 'done', dueMiles: null, dueOn: null, milesLeft: null, daysLeft: null, aboutOn: null, used: 1 };
   const from = last ?? { miles: job.sinceMiles, doneOn: job.sinceOn },
     { mileage, today } = car,

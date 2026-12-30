@@ -542,18 +542,20 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
               {c.readings.map((r) => (
                 <Fact
                   key={r.id}
-                  meta={r.source === 'hand' ? 'Typed in' : 'Home Assistant'}
+                  meta={r.source === 'hand' ? 'Typed in' : r.source === 'work' ? 'From work logged' : 'Home Assistant'}
                   end={
                     <span className="row">
                       {shortDate(r.readOn, today)}
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`Delete ${mi(r.miles)} on ${fullDate(r.readOn)}`}
-                        onClick={() => void go('autos.delete_reading', { id: r.id }, 'Mileage deleted')}
-                      >
-                        <Trash2 aria-hidden />
-                      </button>
+                      {r.source !== 'work' && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Delete ${mi(r.miles)} on ${fullDate(r.readOn)}`}
+                          onClick={() => void go('autos.delete_reading', { id: r.id }, 'Mileage deleted')}
+                        >
+                          <Trash2 aria-hidden />
+                        </button>
+                      )}
                     </span>
                   }
                 >

@@ -1,6 +1,6 @@
 import type { JobDue } from '@lp/shared';
 import { describe, expect, it } from 'vitest';
-import { carPath, isVideo, leftText, milesOf, rhythm, siteOf, toUrl } from './autos.ts';
+import { changed, carPath, isVideo, leftText, milesOf, rhythm, siteOf, toUrl } from './autos.ts';
 
 const due = (d: Partial<JobDue>): JobDue => ({
   state: 'ok',
@@ -55,4 +55,11 @@ describe('links', () => {
     expect(carPath('a')).toBe('/autos/a');
     expect(carPath('a', 'maintenance', 'b')).toBe('/autos/a/maintenance/b');
   });
+});
+
+describe('what a form sends', () => {
+  it('is only what differs from how it was opened', () =>
+    expect(changed({ name: 'B', stores: [{ url: 'x' }] }, { name: 'A', stores: [{ url: 'x' }] })).toEqual({
+      name: 'B',
+    }));
 });

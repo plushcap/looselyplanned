@@ -1,11 +1,12 @@
-import { daysBetween, mi } from '@lp/shared';
+import { daysBetween, mi, type Reading } from '@lp/shared';
+import { sql } from 'kysely';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { AppError, conflict, invalid, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, today, withScope } from '../db/db.ts';
 import { audit } from './audit.ts';
-import { holdCar, saveReading } from './autos.ts';
+import { holdCar, readingsOf, saveReading } from './autos.ts';
 
 /**
  * Cars' mileage from the household's own Home Assistant. The Owner gives its address and an access token once; each car
@@ -204,13 +205,11 @@ async function keep(
   if (!still) return null;
   const now = await today();
   if (miles !== null) {
-    const last = await db()
-      .selectFrom('autoReadings')
-      .select(['miles', 'readOn'])
-      .where('autoId', '=', autoId)
-      .orderBy('miles', 'desc')
-      .limit(1)
-      .executeTakeFirst();
+    const [last] = (
+      await sql<Reading>`select * from (${readingsOf([autoId])}) r order by miles desc, read_on desc limit 1`.execute(
+        db(),
+      )
+    ).rows;
     if (last && miles < last.miles)
       problem = `Home Assistant says ${mi(miles)}, less than the ${mi(last.miles)} of ${last.readOn}. It was left out.`;
     else if (miles > 2_000_000 || (last && miles - last.miles > MOST_A_DAY * (daysBetween(last.readOn, now) + 1)))

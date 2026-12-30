@@ -9,7 +9,7 @@ import { createBackup, pruneBackups } from '../backup/service.ts';
 import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
 import { copyAtStart, halt as haltS3 } from '../backup/s3.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
-import { addDueTasks, carsWithJobs } from './autos.ts';
+import { addDueTasks } from './autos.ts';
 import { discard } from './files.ts';
 import { addTaskFirst } from './first-task.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
@@ -89,7 +89,7 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, adults, readers, dates, ids, warranties } = await inSystem(householdId, async () => {
+  const { now, here, adults, readers, dates, ids, warranties, cars } = await inSystem(householdId, async () => {
     const now = on ?? (await today());
     const here = await db().selectFrom('members').select(['id', 'role']).where('deletedAt', 'is', null).execute();
     const levels = await db()
@@ -141,6 +141,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         .where('w.coveredUntil', '>=', now)
         .where('w.coveredUntil', '<=', addDays(now, 30))
         .execute(),
+      cars: await db().selectFrom('autos').select('id').where('deletedAt', 'is', null).orderBy('id').execute(),
     };
   });
   for (const d of dates) {
@@ -218,9 +219,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         sourceKey: `warranty:${w.id}:${w.coveredUntil}`,
       }),
     );
-  await alone(householdId, 'autos', async () => {
-    for (const car of await carsWithJobs()) await addDueTasks(car, here, now);
-  });
+  for (const { id } of cars) await alone(householdId, `car ${id}`, () => addDueTasks(id, here, now));
 }
 
 /** Activity after 90 days; deleted things, with their files, after 30; read notices after 90. */

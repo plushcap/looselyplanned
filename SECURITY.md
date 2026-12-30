@@ -46,7 +46,7 @@ for a backup, as the Owner can, which is why adding a backup key needs a fresh s
 
 **Home Assistant.** The Owner gives its address and an access token, after a fresh sign-in. The token is sealed, is never shown
 again, and goes with a changed address only when it is typed in again. The app only reads from it, follows no redirect, and
-gives nobody more than the odometers it has. An agent can't choose what is read. A token from a Home Assistant user who isn't
+gives whoever may change the cars one distance at a time, such as an odometer. An agent can't choose what is read. A token from a Home Assistant user who isn't
 an administrator can do less if it ever gets out.
 
 **Copies in S3.** The server signs in to AWS as a role, with a certificate whose private key is sealed. Only the worker does.

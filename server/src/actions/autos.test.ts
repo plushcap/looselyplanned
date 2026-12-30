@@ -295,6 +295,82 @@ describe('work that was done', () => {
   });
 });
 
+describe('work that is corrected', () => {
+  const log = (autoId: string, more: object = {}, who = owner) =>
+    run(who, 'autos.log_work', { autoId, miles: 40_000, other: 'Work', ...more });
+  const fix = (id: string, more: object, who = owner) => run(who, 'autos.update_work', { id, ...more });
+  const reads = async (id: string) => (await get(id)).mileage?.read;
+  it('takes a list alone, and leaves the shelf as it is for what didn’t change', async () => {
+    const id = await car(),
+      part = (await run(owner, 'autos.create_part', { autoId: id, kind: 'Filter', name: 'Acme' })).id,
+      shelf = async () => (await get(id)).kinds[0].parts[0].onHand,
+      w = await log(id, { parts: [{ partId: part, quantity: 3 }] });
+    await run(owner, 'autos.update_part', { id: part, onHand: 5 });
+    await fix(w.id, { parts: [{ partId: part, quantity: 3 }], notes: 'Fine' });
+    expect(await shelf()).toBe(5);
+    await fix(w.id, { parts: [{ partId: part, quantity: 4 }] });
+    expect(await shelf()).toBe(4);
+    await fix(w.id, { parts: [{ partId: part, quantity: 1 }] });
+    expect(await shelf()).toBe(4);
+    await fix(w.id, { parts: [] });
+    expect(await shelf()).toBe(5);
+    expect((await get(id)).history[0].parts).toEqual([]);
+  });
+  it('gives back only what it took', async () => {
+    const id = await car(),
+      part = (await run(owner, 'autos.create_part', { autoId: id, kind: 'Filter', name: 'Acme', onHand: 2 })).id,
+      shelf = async () => (await get(id)).kinds[0].parts[0].onHand,
+      w = await log(id, { parts: [{ partId: part, quantity: 3 }] });
+    expect(await shelf()).toBe(0);
+    await fix(w.id, { parts: [{ partId: part, quantity: 1 }] });
+    expect(await shelf()).toBe(1);
+    await run(owner, 'autos.delete_work', { id: w.id });
+    expect(await shelf()).toBe(2);
+  });
+  it('never takes a mileage it didn’t bring', async () => {
+    const id = await car({ miles: undefined });
+    await run(owner, 'autos.set_mileage', { id, miles: 39_000, on: on(-10) });
+    await run(owner, 'autos.set_mileage', { id, miles: 40_000 });
+    const same = await log(id),
+      later = await log(id, { miles: 40_010 });
+    expect(await reads(id)).toBe(40_010);
+    await fix(later.id, { doneOn: on(-5), miles: 39_500 });
+    expect(await reads(id)).toBe(40_000);
+    await run(owner, 'autos.delete_work', { id: later.id });
+    await run(owner, 'autos.delete_work', { id: same.id });
+    expect(await reads(id)).toBe(40_000);
+    await log(id, { miles: 40_050 });
+    const second = await log(id, { miles: 40_100 });
+    await run(owner, 'autos.delete_work', { id: second.id });
+    expect(await reads(id)).toBe(40_050);
+  });
+  it('is held to the work around it, but not to itself', async () => {
+    const id = await car({ miles: undefined }),
+      w = await log(id, { doneOn: on(-20), miles: 50_000 });
+    await fix(w.id, { doneOn: on(-10), miles: 45_000 });
+    await refused(log(id, { doneOn: on(-5), miles: 44_000 }), 400);
+  });
+});
+
+describe('two people at once', () => {
+  it('each replace the whole of a job’s list, and rename and delete a car without a deadlock', async () => {
+    const id = await car(),
+      j = await job(id),
+      urls = ['a', 'b', 'c'].map((x) => `https://example.com/${x}`);
+    await Promise.all(urls.map((url) => run(owner, 'autos.update_job', { id: j, links: [{ url }] })));
+    expect((await jobOf(id, j)).links).toHaveLength(1);
+    await Promise.all(
+      urls.map((_, n) => run(owner, 'autos.update_job', { id: j, parts: [{ kind: 'Filter', quantity: n + 1 }] })),
+    );
+    const done = await Promise.allSettled([
+      run(owner, 'autos.update', { id, name: 'New name' }),
+      run(owner, 'autos.delete', { id }),
+      run(owner, 'autos.set_mileage', { id, miles: 41_000 }),
+    ]);
+    for (const d of done) if (d.status === 'rejected') expect(d.reason).toMatchObject({ status: 404 });
+  });
+});
+
 describe('sizes and specs', () => {
   it('are whatever the household writes, in its order, and keep their ids', async () => {
     const id = await car();
@@ -450,6 +526,38 @@ describe('the tasks jobs add', () => {
     await run(owner, 'autos.update_work', { id: w.id, miles: 40_000, doneOn: now });
     expect((await tasksOf(id))[0].completedAt).toBeTruthy();
   });
+  it('come again when work is moved to before the time it was last due', async () => {
+    const id = await car({ miles: undefined });
+    await run(owner, 'autos.set_mileage', { id, miles: 20_000, on: on(-600) });
+    const j = await job(id, { sinceMiles: 20_000 });
+    await run(owner, 'autos.log_work', { autoId: id, miles: 30_000, doneOn: on(-300), jobIds: [j] });
+    await run(owner, 'autos.set_mileage', { id, miles: 40_000, on: on(-1) });
+    await round();
+    const w = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, jobIds: [j] });
+    expect(w.tasksDone).toBe(1);
+    await run(owner, 'autos.update_work', { id: w.id, doneOn: on(-400), miles: 25_000 });
+    await round();
+    expect((await tasksOf(id)).filter((x: any) => !x.completedAt)).toHaveLength(1);
+  });
+  it('come again when a job counts from another time, though its first was ticked and not logged', async () => {
+    const id = await car(),
+      j = await job(id, { sinceMiles: 30_000 });
+    await round();
+    await run(owner, 'tasks.complete', { id: (await tasksOf(id))[0].id });
+    await run(owner, 'autos.update_job', { id: j, sinceMiles: 34_000 });
+    await round();
+    expect((await tasksOf(id)).filter((x: any) => !x.completedAt)).toHaveLength(1);
+  });
+  it('are still the app’s when reopened after the work was taken back', async () => {
+    const id = await car(),
+      j = await job(id, { sinceMiles: 30_000 }),
+      log = () => run(owner, 'autos.log_work', { autoId: id, miles: 40_000, jobIds: [j] });
+    await round();
+    const w = await log();
+    await run(owner, 'autos.delete_work', { id: w.id });
+    await run(owner, 'tasks.reopen', { id: (await tasksOf(id))[0].id });
+    expect((await log()).tasksDone).toBe(1);
+  });
   it('are not added when turned off, and go with the job', async () => {
     const off = await car({ remind: false }),
       id = await car();
@@ -561,6 +669,15 @@ describe('a person’s agent', () => {
     expect((await jobOf(id, j)).links).toEqual([]);
     await saveSpecs(id, [{ name: 'Oil', lines: [{ name: 'Type' }] }]);
     expect((await saveSpecs(id, [], agent)).status).toBe('pending_approval');
+    // Two links to one page are still two.
+    const url = 'https://example.com/a',
+      twice = await job(id, {
+        links: [
+          { url, title: 'Part one' },
+          { url, title: 'Part two' },
+        ],
+      });
+    expect((await run(agent, 'autos.update_job', { id: twice, links: [{ url }] })).status).toBe('pending_approval');
     await refused(run(agent, 'autos.update', { id, haEntity: 'sensor.x' }), 403);
     await refused(run(await agentFor(owner, ['tasks:write']), 'autos.list'), 403);
     const reader = await agentFor(owner, ['autos:read']);
