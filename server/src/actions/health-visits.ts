@@ -582,7 +582,8 @@ export const healthVisits = {
       })
       .refine((i) => i.practiceId === undefined || i.practiceName === undefined, {
         message: 'Give the practice’s contact or its name, not both.',
-      }),
+      })
+      .refine((i) => i.main || i.keepOthers, { message: 'main: false goes with keepOthers: true.' }),
     run: async (ctx, i) => {
       const doctor = await changeable(ctx, i.contactId);
       if (doctor.kind !== 'person') throw invalid('A doctor is a person. This contact is an organization.');
@@ -610,9 +611,7 @@ export const healthVisits = {
       if (i.specialty !== undefined && !target)
         throw invalid('Choose the practice first. The specialty is kept with it.');
       const change = (jobIds: string[], set: { isCurrent?: boolean; isMainPractice?: boolean; jobTitle?: string }) =>
-        jobIds.length && Object.keys(set).length
-          ? db().updateTable('contactEmployment').set(set).where('id', 'in', jobIds).execute()
-          : null;
+        jobIds.length ? db().updateTable('contactEmployment').set(set).where('id', 'in', jobIds).execute() : null;
       // None means none, however many they work at. A change leaves only the practice shown as theirs.
       if (!i.keepOthers && now && target !== now.organizationId)
         await change(
@@ -626,19 +625,24 @@ export const healthVisits = {
           jobs.filter((j) => j.organizationId !== target).map((j) => j.id),
           { isMainPractice: false },
         );
-      // A job there may have been recorded before the place was a practice in Health, so all of theirs are looked at.
+      // Marked, so an older job at the place added never takes over.
+      else await change([now!.id], { isMainPractice: true });
+      // A job there may have been recorded before the place was a practice in Health, so all of theirs are looked at. One
+      // that ended on no known day goes on, with its dates and details: that is how a change of practice ends one.
       const there = await db()
         .selectFrom('contactEmployment')
         .select('id')
         .where('contactId', '=', doctor.id)
         .where('organizationId', '=', target)
-        .where('isCurrent', '=', true)
+        .where((eb) => eb.or([eb('isCurrent', '=', true), eb('endedOn', 'is', null)]))
+        .orderBy('isCurrent', 'desc')
         .orderBy('isMainPractice', 'desc')
         .orderBy('createdAt')
         .orderBy('id')
         .executeTakeFirst();
       if (there)
         await change([there.id], {
+          isCurrent: true,
           ...(isMain && { isMainPractice: true }),
           ...(i.specialty !== undefined && { jobTitle: i.specialty }),
         });

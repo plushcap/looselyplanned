@@ -140,6 +140,39 @@ describe('a doctor’s practice', () => {
     await set({ practiceId: null });
     expect(await now()).toEqual([null, []]);
   });
+  it('stays when another is added beside it, though their job there is older', async () => {
+    const [school, practice] = [await place('Older School'), await place('Newer Practice')];
+    const d = await person('Hand', 'Entered');
+    await run(owner, 'contacts.add_job', { contactId: d, organizationId: school, jobTitle: 'Teacher' });
+    await run(owner, 'contacts.add_job', { contactId: d, organizationId: practice, jobTitle: 'Dermatology' });
+    await run(owner, 'health.save_provider', { contactId: d, kind: 'physician' });
+    await run(owner, 'health.save_provider', { contactId: practice, kind: 'clinic' });
+    await run(owner, 'health.set_practice', { contactId: d, practiceId: school, keepOthers: true, main: false });
+    expect((await get(owner, d)).practice.id).toBe(practice);
+    await refused(run(owner, 'health.set_practice', { contactId: d, practiceId: school, main: false }), 400);
+  });
+  it('comes back with its details when a change is taken back', async () => {
+    const [a, b] = [await place('Back A'), await place('Back B')];
+    const d = await doctorAt('Back', a, 'Allergy');
+    const { jobId } = (await get(owner, d)).practice;
+    await run(owner, 'contacts.update_job', { id: jobId, department: 'Children', startedOn: '2019-01-01' });
+    for (const practiceId of [b, a]) await run(owner, 'health.set_practice', { contactId: d, practiceId });
+    const c = await get(owner, d);
+    expect(c.practice.jobId).toBe(jobId);
+    expect(c.jobs.find((j: any) => j.id === jobId)).toMatchObject({ department: 'Children', isCurrent: true });
+    // A job ended by hand is no longer the one chosen, even once it goes on again.
+    await run(owner, 'contacts.update_job', { id: jobId, isCurrent: false });
+    await run(owner, 'health.set_practice', { contactId: d, practiceId: b });
+    await run(owner, 'contacts.update_job', { id: jobId, isCurrent: true });
+    expect((await get(owner, d)).practice.id).toBe(b);
+  });
+  it('is the kept one’s when two doctors are merged', async () => {
+    const [a, b] = [await place('Merge A'), await place('Merge B')];
+    const mergeId = await doctorAt('Mergeda', b),
+      keepId = await doctorAt('Mergedb', a);
+    await run(owner, 'contacts.merge', { keepId, mergeId });
+    expect((await get(owner, keepId)).practice.id).toBe(a);
+  });
   it('ends every job at the practice before', async () => {
     const [a, b] = [await place('Double A'), await place('Double B')];
     const d = await doctorAt('Double', a);
@@ -233,7 +266,10 @@ describe('the doctors at a practice', () => {
     // Without Health, a client finds plain contacts and a job.
     const contactsOnly = await agentFor(owner, ['shared_contacts:read']);
     expect(await sees(contactsOnly)).toEqual([null]);
-    expect(await get(contactsOnly, d)).toMatchObject({ provider: null, practice: null });
+    const plain = await get(contactsOnly, d);
+    expect(plain).toMatchObject({ provider: null, practice: null });
+    expect(plain.jobs).toHaveLength(1);
+    expect(plain.jobs[0]).not.toHaveProperty('isMainPractice');
     expect(await lineOf(contactsOnly, d)).toMatchObject({ practice: null, providerKind: null });
     expect(await lineOf(contactsOnly, practice)).toMatchObject({ doctorCount: 0, providerKind: null });
   });

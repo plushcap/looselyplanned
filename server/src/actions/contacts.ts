@@ -621,7 +621,26 @@ export const contacts = {
         db()
           .selectFrom('contactEmployment as e')
           .innerJoin('contacts as o', 'o.id', 'e.organizationId')
-          .selectAll('e')
+          // All but which is their own practice: that says they are a doctor, which is Health's to tell.
+          .select([
+            'e.contactId',
+            'e.createdAt',
+            'e.department',
+            'e.description',
+            'e.employmentType',
+            'e.endedOn',
+            'e.householdId',
+            'e.id',
+            'e.isCurrent',
+            'e.jobTitle',
+            'e.location',
+            'e.notes',
+            'e.organizationId',
+            'e.source',
+            'e.sourceUrl',
+            'e.startedOn',
+            'e.updatedAt',
+          ])
           .select('o.displayName as organizationName')
           .where('e.contactId', '=', c.id)
           .where('o.deletedAt', 'is', null)
@@ -1085,8 +1104,9 @@ export const contacts = {
       const c = await parentOf('contactEmployment', jid, 'job');
       mayChange(ctx, c);
       if (i.organizationId) await assertEmployer(c.id, i.organizationId);
-      const set = given(i);
+      const set: Partial<typeof i> & { isMainPractice?: boolean } = given(i);
       if (set.endedOn && set.isCurrent === undefined) set.isCurrent = false;
+      if (set.isCurrent === false) set.isMainPractice = false;
       if (Object.keys(set).length) await db().updateTable('contactEmployment').set(set).where('id', '=', jid).execute();
     },
   }),
@@ -1802,6 +1822,21 @@ async function mergeContacts(keep: Contact, loser: Contact) {
           eb.and([eb('contactId', '=', from), eb('organizationId', '=', to)]),
           eb.and([eb('contactId', '=', to), eb('organizationId', '=', from)]),
         ]),
+      )
+      .execute();
+    // The practice chosen for the contact that is kept stays theirs.
+    await q
+      .updateTable('contactEmployment')
+      .set({ isMainPractice: false })
+      .where('contactId', '=', from)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('contactEmployment as k')
+            .select('k.id')
+            .where('k.contactId', '=', to)
+            .where('k.isMainPractice', '=', true),
+        ),
       )
       .execute();
     await q.updateTable('contactEmployment').set({ contactId: to }).where('contactId', '=', from).execute();
