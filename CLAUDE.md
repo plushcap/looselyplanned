@@ -166,22 +166,24 @@ scripts/smoke-test.sh           # the production stack, from outside
 For all work: code, tests, settings, CI, scripts and documents.
 1. Format, build, type-check, lint, and run the tests above that your change can affect.
 2. **Verify the outcome, not just the code.** Reproduce a bug before fixing it, and show it fixed. For a page,
-   open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did:
-   a dry run or a local one for what publishes, releases or touches real data, unless the person has asked for the real one.
+   open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did.
+   Where it publishes, releases or touches real data, make that a dry run or a local one, unless the person asked.
 3. **Commit, then run the three review commands** on the branch, in this order. A work-in-progress commit will do.
    Fix what each confirms, or say why not. After any fix, here or in step 4, repeat steps 1 and 2 for what it changed,
-   and commit before the next review.
+   and commit before the next review. They compare with `origin/main` and `origin/HEAD`, which a cloud session may not
+   have: first run `git fetch origin main:refs/remotes/origin/main && git remote set-head origin main`.
    1. **`/simplify origin/main...HEAD`**: reuse, simplification, efficiency, and whether the change sits at the right
-      level. First, because it edits: the others should read the code that will merge.
+      level. First, because it edits: the others should read the code that will merge. Name the range, here and in the
+      next: without it, this one reads from the branch's upstream, which after a push is the branch itself.
    2. **`/code-review medium origin/main...HEAD`** (or `high`, for access, sign-in, secrets or migrations): bugs, and
-      broken rules of this file, which `low` skips. Name the range: the default can be the pushed branch itself.
-   3. **`/security-review`**: vulnerabilities the change adds. It compares commits with `origin/HEAD`, and fails where
-      that isn't set, as in a cloud session: run `git remote set-head origin main` first. It leaves out denial of
-      service, rate limits, theoretical races, tests and Markdown: those stay with `/code-review` and the agent.
+      broken rules of this file, which `low` skips.
+   3. **`/security-review`**: vulnerabilities the change adds. It leaves out denial of service, rate limits, theoretical
+      races, tests and Markdown: those stay with `/code-review` and the agent.
 4. **Then have an independent agent review it adversarially**: give it the diff and the claims to disprove, not your
    reasoning. It should try to break the change by running it, not only read it.
-5. After a substantial fix, repeat steps 3 and 4 on what the fix changed, until a round needs no such fix.
-6. Report what was verified, how, and what wasn't, and what each review found.
+5. After a fix that changes what the code does or what a document asks for, repeat steps 3 and 4, and tell the agent
+   what the fix changed. If a third round still needs one, stop and ask the person.
+6. Report what was verified, how, and what wasn't, what each review found, and any fix made after the last review.
 
 ## Pull requests
 - Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
