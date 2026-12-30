@@ -75,7 +75,7 @@ export const DIRECTIONS = {
 export const PROVIDER_KINDS = {
   performing_lab: 'Lab',
   physician: 'Physician',
-  clinic: 'Clinic',
+  clinic: 'Practice',
   program: 'Program',
   device: 'Device',
   self: 'Self',

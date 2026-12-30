@@ -5,6 +5,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Doctors and the practices they work at are tied together. A doctor's form has their practice, which can be added on the
+  spot, and their specialty. A doctor's page shows the practice with its address, phone and booking link, and a
+  practice's page lists its doctors, with whom each one sees, and adds another. Health › Doctors groups a person's
+  doctors under each practice. A practice with no doctor named yet asks for one. Clinics are now called practices.
 - Health has a Journal tab for how your days go: mood, stress, coffees, work, travel, and any tag or number you add, in
   topics you make your own, with notes. A new day suggests the numbers you usually have, one button fills them all in,
   and nothing suggested counts until you press Looks right. Worked out is suggested when your tracker recorded a

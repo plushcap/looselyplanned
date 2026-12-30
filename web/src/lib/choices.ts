@@ -20,6 +20,8 @@ export interface Finder {
   /** Changes what was found, or leaves it out. Its answers are shared between fields, so this is no part of `find`. */
   as?: ((c: Choice) => Choice | null) | undefined;
 }
+/** The start of the id of something typed that isn't in the list, to be added. The rest of it is its name. */
+export const NEW = 'new:';
 /** From this many on, a list is searched rather than scrolled. */
 export const LONG = 13;
 export const toChoices = (options: readonly (readonly [string, string])[]): Choice[] =>

@@ -16,6 +16,7 @@ import {
   renameProviders,
   retireProviders,
 } from '../services/providers.ts';
+import { doctorCounts, practicesOf, whomTheySee } from '../services/practices.ts';
 import { allTasksOf, files } from './plans.ts';
 
 // The address book: a contact is a person or an organization, and everything else hangs off it. What a contact's
@@ -448,7 +449,8 @@ const parentOf = async (table: ChildTable, rowId: string, what: string) => {
 
 export const contacts = {
   'contacts.list': action({
-    summary: 'List contacts, with their current employer, first phone and email, city and next important date',
+    summary:
+      'List contacts, with their current employer, first phone and email, city and next important date. A doctor has their practice, and a practice how many doctors work there',
     area: null,
     effect: 'read',
     mcp: 'open',
@@ -553,10 +555,19 @@ export const contacts = {
         .orderBy('sortOrder')
         .orderBy('label')
         .execute();
+      const counts = await doctorCounts(
+        list.filter((c) => c.providerKind && c.kind === 'organization').map((c) => c.id),
+      );
+      const practices = await practicesOf(list.filter((c) => c.providerKind === 'physician').map((c) => c.id));
       return {
         total: Number(n),
         tags,
-        contacts: list.map((c) => ({ ...c, nextDate: dates.find((d) => d.contactId === c.id) ?? null })),
+        contacts: list.map((c) => ({
+          ...c,
+          practice: practices.get(c.id)?.name ?? null,
+          doctorCount: counts.get(c.id) ?? 0,
+          nextDate: dates.find((d) => d.contactId === c.id) ?? null,
+        })),
       };
     },
   }),
@@ -621,7 +632,7 @@ export const contacts = {
           ? db()
               .selectFrom('contactEmployment as e')
               .innerJoin('contacts as p', 'p.id', 'e.contactId')
-              .select(['e.id', 'e.contactId', 'p.displayName as contactName', 'e.jobTitle', 'e.isCurrent'])
+              .select(['e.id', 'e.contactId', 'p.displayName as contactName', 'p.status', 'e.jobTitle', 'e.isCurrent'])
               .where('e.organizationId', '=', c.id)
               .where('p.deletedAt', 'is', null)
               .orderBy('e.isCurrent', 'desc')
@@ -723,14 +734,17 @@ export const contacts = {
         .orderBy('active', 'desc')
         .orderBy('createdAt')
         .executeTakeFirst();
+      const sees = await whomTheySee([...new Set(employees.map((e) => e.contactId))], await today());
       return {
         ...c,
         provider: provider ?? null,
+        practice: (provider?.kind === 'physician' && (await practicesOf([c.id])).get(c.id)) || null,
         hasPhoto: !!photoKey,
         methods,
         addresses: addresses.map((a) => ({ ...a, fromHousehold: a.contactId === null })),
         jobs,
-        employees,
+        // Whom a doctor sees is null for someone who isn't one.
+        employees: employees.map((e) => ({ ...e, sees: sees.get(e.contactId) ?? null })),
         household: household && { ...household, members: householdMembers },
         member,
         mergedInto,

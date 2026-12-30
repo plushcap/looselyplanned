@@ -24,7 +24,7 @@ export async function pick(page: Page, label: string, typed: string, own = false
   await page.getByRole('button', { name: `${label}: ` }).click();
   const window = page.getByRole('dialog', { name: label, exact: true });
   await window.getByRole('combobox').fill(typed);
-  await window.getByRole('option', { name: own ? `Use “${typed}”` : typed }).click();
+  await window.getByRole('option', { name: own ? new RegExp(`^(Use|Add) “${typed}”`) : typed }).click();
   await expect(window).toBeHidden();
 }
 /**
@@ -500,6 +500,28 @@ export async function seed(page: Page, today: string) {
     booking: 'https://hale.example.com/book',
   });
   const harbor = await contact({ displayName: 'Harbor Dental', kind: 'organization', tags: ['medical'] });
+  // Where Hale works, with a second doctor there and someone at the desk; and a doctor whose practice nobody has set.
+  const practice = await contact({
+    displayName: 'Marlow Family Practice',
+    kind: 'organization',
+    phone: '+1 555 0150',
+    booking: 'https://marlow.example.com/book',
+    tags: ['medical'],
+  });
+  await act(page, 'contacts.add_address', {
+    contactId: practice,
+    street: '12 Harbor St',
+    city: 'Charleston',
+    region: 'SC',
+    postalCode: '29401',
+  });
+  await act(page, 'health.set_practice', { contactId: hale, practiceId: practice, specialty: 'Family medicine' });
+  const quill = await contact({ firstName: 'Marta', lastName: 'Quill', tags: ['medical'] });
+  await act(page, 'health.set_practice', { contactId: quill, practiceId: practice, specialty: 'Pediatrics' });
+  const desk = await contact({ firstName: 'Devon', lastName: 'Shaw' });
+  await act(page, 'contacts.add_job', { contactId: desk, organizationId: practice, jobTitle: 'Office manager' });
+  const eyes = await contact({ firstName: 'Kenji', lastName: 'Arden', tags: ['medical'] });
+  await act(page, 'health.save_care_team', { contactId: eyes, role: 'eye_care' });
   const oldDoc = await contact({ firstName: 'Ines', lastName: 'Marsh', tags: ['medical'] });
   await act(page, 'health.save_care_team', { contactId: hale, role: 'primary_care', isPrimary: true });
   await act(page, 'health.save_care_team', { contactId: harbor, role: 'dentist' });
@@ -589,5 +611,6 @@ export async function seed(page: Page, today: string) {
     visit,
     past,
     hale,
+    practice,
   };
 }

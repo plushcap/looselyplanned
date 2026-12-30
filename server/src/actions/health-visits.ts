@@ -1,7 +1,7 @@
 import { CARE_ROLES, VISIT_KINDS, VISIT_STATUSES } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, date, id, page } from '../core/action.ts';
+import { action, byId, date, id, name, page, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
@@ -20,6 +20,7 @@ import {
   ownRecord,
   partial,
   person,
+  medicalContact,
   narrower,
   personOf,
   providerForContact,
@@ -36,6 +37,9 @@ import {
 } from './health.ts';
 import { dosesOf } from './health-vaccines.ts';
 import { insertTask } from './tasks.ts';
+import { changeable } from './contacts.ts';
+import { holdContacts } from '../services/providers.ts';
+import { practiceDetails, practiceJobs, practicesOf, type Practice } from '../services/practices.ts';
 
 // Visits, the care team, and the reports a family hands to a doctor, a school or a sitter.
 
@@ -523,7 +527,7 @@ export const healthVisits = {
   // ── Care team ──
   'health.list_care_team': action({
     summary:
-      'A person’s doctors: their doctor, dentist, eye doctor and others, with phone, email, website, booking link, city and their last and next visit. Archived ones, whose time with the person ended, come last',
+      'A person’s doctors: their doctor, dentist, eye doctor and others, with phone, email, website, booking link, city, the practice they work at and their last and next visit. Archived ones, whose time with the person ended, come last',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -531,7 +535,79 @@ export const healthVisits = {
       ...person,
       show: z.enum(['current', 'past', 'all']).default('all').describe('past: only the archived ones'),
     }),
-    run: async (ctx, i) => careTeamOf(await personOf(ctx, i.memberId), await today(), i.show),
+    run: async (ctx, i) => {
+      const team = await careTeamOf(await personOf(ctx, i.memberId), await today(), i.show);
+      const at = (doctor: boolean) =>
+        team.flatMap((t) => (t.contactId && (t.providerKind === 'physician') === doctor ? [t.contactId] : []));
+      const practices = await practicesOf(at(true)),
+        itself = await practiceDetails(at(false));
+      // A practice on the team is its own.
+      const practiceOf = (cid: string | null): (Practice & { specialty?: string }) | null =>
+        (cid && (practices.get(cid) ?? itself.get(cid))) || null;
+      return team.map((t) => ({ ...t, practice: practiceOf(t.contactId) }));
+    },
+  }),
+  'health.set_practice': action({
+    summary:
+      'Set the practice where a doctor sees patients, and their specialty there. The job at the practice before ends and stays in their history',
+    area: 'health',
+    effect: 'write',
+    mcp: 'open',
+    input: z
+      .strictObject({
+        contactId: id.describe('The doctor’s contact. Someone who isn’t a doctor in Health yet becomes one.'),
+        practiceId: id.nullable().optional().describe('The practice’s contact, an organization. null for none.'),
+        practiceName: name()
+          .optional()
+          .describe('In place of practiceId: the practice by name. One not in shared Contacts yet is added.'),
+        specialty: text(120).optional().describe('Such as "Family medicine". Left as it is when left out.'),
+        keepOthers: z
+          .boolean()
+          .default(false)
+          .describe('true adds this practice beside the ones they have, and ends none.'),
+      })
+      .refine((i) => i.practiceId === undefined || i.practiceName === undefined, {
+        message: 'Give the practice’s contact or its name, not both.',
+      }),
+    run: async (ctx, i) => {
+      const doctor = await changeable(ctx, i.contactId);
+      if (doctor.kind !== 'person') throw invalid('A doctor is a person. This contact is an organization.');
+      // One change of a doctor's practice at a time, so two never make the same job twice.
+      await holdContacts([doctor.id], 'change');
+      await providerForContact(doctor.id);
+      const jobs = await practiceJobs([doctor.id]),
+        now = jobs[0];
+      const to = i.practiceName ? await medicalContact(ctx, i.practiceName, 'organization') : i.practiceId;
+      if (to) {
+        const practice = await db().selectFrom('contacts').select('kind').where('id', '=', to).executeTakeFirst();
+        if (!practice) throw notFound('practice');
+        if (practice.kind !== 'organization') throw invalid('A practice is an organization. This contact is a person.');
+        await providerForContact(to);
+      }
+      const target = to === undefined ? now?.organizationId : to;
+      if (i.specialty !== undefined && !target)
+        throw invalid('Choose the practice first. The specialty is kept with it.');
+      if (now && target !== now.organizationId && !i.keepOthers)
+        await db().updateTable('contactEmployment').set({ isCurrent: false }).where('id', '=', now.id).execute();
+      if (!target) return;
+      // A job there may have been recorded before the place was a practice in Health, so all of theirs are looked at.
+      const there = await db()
+        .selectFrom('contactEmployment')
+        .select('id')
+        .where('contactId', '=', doctor.id)
+        .where('organizationId', '=', target)
+        .where('isCurrent', '=', true)
+        .orderBy('createdAt')
+        .orderBy('id')
+        .executeTakeFirst();
+      if (!there)
+        await db()
+          .insertInto('contactEmployment')
+          .values({ contactId: doctor.id, organizationId: target, jobTitle: i.specialty ?? now?.jobTitle ?? '' })
+          .execute();
+      else if (i.specialty !== undefined)
+        await db().updateTable('contactEmployment').set({ jobTitle: i.specialty }).where('id', '=', there.id).execute();
+    },
   }),
   'health.save_care_team': action({
     summary:

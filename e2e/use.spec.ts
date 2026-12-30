@@ -548,6 +548,69 @@ test('a new doctor is a shared contact, with its links, changed from both pages 
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(main.getByRole('heading', { name: 'Tessa Bloom' })).toBeVisible();
 });
+test('a doctor and their practice are linked from the form, the practice’s page and the Doctors tab', async ({
+  page,
+}) => {
+  await page.goto('/wellness/doctors');
+  const main = page.getByRole('main'),
+    dialog = page.getByRole('dialog'),
+    at = (practice: string) => main.getByRole('region', { name: practice, exact: true });
+  // A new doctor, with a practice that isn't in Contacts yet.
+  await main.getByRole('button', { name: 'Add a doctor' }).click();
+  await dialog.getByLabel('First name').fill('Ivo');
+  await dialog.getByLabel('Last name').fill('Tarn');
+  await expect(dialog.getByLabel('Specialty')).toBeHidden();
+  await pick(page, 'Practice', 'Tarn Skin Care', true);
+  await dialog.getByLabel('Specialty').fill('Dermatology');
+  await dialog.getByLabel('Role').selectOption({ label: 'Specialist' });
+  await dialog.getByRole('button', { name: 'Add doctor' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(at('Tarn Skin Care')).toContainText('Ivo Tarn');
+  await expect(at('Tarn Skin Care')).toContainText('Specialist · Dermatology');
+  // The practice lists its doctors, says whom each sees, and takes another.
+  await at('Tarn Skin Care').getByRole('link', { name: 'Tarn Skin Care' }).click();
+  const here = main.getByRole('region', { name: 'Doctors here' });
+  await expect(here).toContainText('Dermatology · Sees Alex');
+  await here.getByRole('button', { name: 'Add a doctor' }).click();
+  await expect(dialog.getByRole('button', { name: 'Practice: Tarn Skin Care' })).toBeVisible();
+  await dialog.getByLabel('First name').fill('Una');
+  await dialog.getByLabel('Last name').fill('Tarn');
+  await dialog.getByRole('button', { name: 'Add doctor' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(here).toContainText('Una Tarn');
+  await expect(main.getByText('Practice · 2 doctors').first()).toBeVisible();
+  // The doctor's page leads back to it, and their practice is cleared from there.
+  await here.getByRole('link', { name: 'Una Tarn' }).click();
+  await expect(main.getByRole('link', { name: 'Tarn Skin Care', exact: true })).toBeVisible();
+  await main.getByRole('button', { name: 'Change', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Practice: Tarn Skin Care' }).click();
+  await page.getByRole('dialog', { name: 'Practice', exact: true }).getByRole('option', { name: 'None' }).click();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(main.getByRole('button', { name: 'Change', exact: true })).toBeHidden();
+  // A practice on the team gives its place to the doctor named for it.
+  const lake = (
+    (await act(page, 'contacts.create', { displayName: 'Lakeview Heart', kind: 'organization' })) as { id: string }
+  ).id;
+  await act(page, 'health.save_care_team', { contactId: lake, role: 'specialist', notes: 'Every spring' });
+  await page.goto('/wellness/doctors');
+  await expect(at('Lakeview Heart')).toContainText('No doctor named yet');
+  await at('Lakeview Heart').getByRole('button', { name: 'Name their doctor' }).click();
+  await dialog.getByLabel('First name').fill('Bea');
+  await dialog.getByLabel('Last name').fill('Lake');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(at('Lakeview Heart')).toContainText('Bea Lake');
+  await expect(at('Lakeview Heart')).toContainText('Every spring');
+  await expect(at('Lakeview Heart')).not.toContainText('No doctor named yet');
+  // Someone with no practice gets one.
+  const arden = at('No practice set').locator('.list > div', { hasText: 'Kenji Arden' });
+  await arden.getByRole('button', { name: 'Set their practice' }).click();
+  await pick(page, 'Practice', 'Lakeview Heart');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(at('Lakeview Heart')).toContainText('Kenji Arden');
+});
 test('a vaccine is recorded with what, where and when, then corrected and deleted', async ({ page }) => {
   await page.goto('/wellness/vaccines');
   const main = page.getByRole('main'),
