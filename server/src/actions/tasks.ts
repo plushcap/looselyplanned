@@ -1,20 +1,52 @@
-import { PRIORITIES, keepDay, nextDate, previewDates, repeatRule, type RepeatRule } from '@lp/shared';
-import { generateKeyBetween } from 'fractional-indexing';
+import {
+  PRIORITIES,
+  addDays,
+  daysBetween,
+  keepDay,
+  nextDate,
+  previewDates,
+  repeatRule,
+  type RepeatRule,
+} from '@lp/shared';
+import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { assertMembers, chipsFor, linkRef, linkTask, unlinkTask, TASK_LINKS } from '../services/links.ts';
+import {
+  assertMembers,
+  assertVisible,
+  chipsFor,
+  linkRef,
+  linkTask,
+  unlinkTask,
+  TASK_LINKS,
+} from '../services/links.ts';
+import {
+  assertInProject,
+  assertNoCircle,
+  getMilestone,
+  hiddenTask,
+  lockRanks,
+  lockWaits,
+  releaseWork,
+  tasksOnHold,
+  tellReady,
+  waitsOf,
+} from '../services/planning.ts';
 
 const fields = {
   title: name(200),
   notes: text(),
   categoryId: id,
   priority: z.enum(PRIORITIES),
+  startOn: date.nullable().describe('When to start on it. No later than dueOn.'),
   dueOn: date.nullable(),
-  assigneeId: id.nullable().describe('The one person who does it. Defaults to you.'),
+  assigneeId: id
+    .nullable()
+    .describe('The one person who does it. Defaults to you, or to nobody in a project set up that way.'),
   repeat: repeatRule.nullable().describe('null for a task that does not repeat.'),
   repeatAnchor: z
     .enum(['due', 'done'])
@@ -22,17 +54,18 @@ const fields = {
   repeatUntil: date.nullable(),
   repeatTimes: z.number().int().min(1).max(1000).nullable().describe('How many more times it repeats.'),
 };
-export async function getTask(taskId: string) {
+export async function getTask(taskId: string, hold = false) {
   const t = await db()
     .selectFrom('tasks')
     .selectAll()
     .where('id', '=', taskId)
     .where('deletedAt', 'is', null)
+    .$if(hold, (q) => q.forNoKeyUpdate())
     .executeTakeFirst();
   if (!t) throw notFound('task');
   return t;
 }
-const isOwn = async (ctx: Ctx, taskId: string): Promise<boolean> => {
+export const isOwn = async (ctx: Ctx, taskId: string): Promise<boolean> => {
   const t = await db()
     .selectFrom('tasks')
     .select(['createdBy', 'assigneeId'])
@@ -44,22 +77,30 @@ const isHidden = async (categoryId: string | undefined): Promise<boolean> =>
   !!categoryId &&
   (await db().selectFrom('taskCategories').select('visibility').where('id', '=', categoryId).executeTakeFirst())
     ?.visibility === 'owner';
-const hiddenTask = async (taskId: string): Promise<boolean> => {
-  const t = await db()
-    .selectFrom('tasks')
-    .select(['private', 'categoryId'])
-    .where('id', '=', taskId)
-    .executeTakeFirst();
-  return !!t && (t.private || (await isHidden(t.categoryId)));
-};
 // A hidden task can't be put to the adults to approve: they would read what it hides.
 const own = {
   ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id),
   consent: async (ctx: Ctx, i: { id: string }) =>
     ctx.access.agent === 'asks' && !(await isOwn(ctx, i.id)) && (await hiddenTask(i.id)) ? ('person' as const) : null,
 };
-const endRank = async (): Promise<string> => {
-  await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
+const waitRef = z.strictObject({ type: z.enum(['task', 'milestone']), id });
+const inOrder = (startOn: string | null | undefined, dueOn: string | null | undefined): void => {
+  if (startOn && dueOn && startOn > dueOn) throw invalid('A task can’t start after it is due.');
+};
+/** Who gets a task that names nobody: whoever adds it, unless one of its projects says nobody. */
+export async function usualAssignee(ctx: Ctx, projectIds: string[]): Promise<string | null> {
+  if (!projectIds.length || ctx.access.tasks === 'own') return ctx.memberId;
+  const nobody = await db()
+    .selectFrom('projects')
+    .select('id')
+    .where('id', 'in', projectIds)
+    .where('defaultAssignee', '=', 'nobody')
+    .executeTakeFirst();
+  return nobody ? null : ctx.memberId;
+}
+/** Places after everything, in order. */
+export const endRanks = async (n: number): Promise<string[]> => {
+  await lockRanks();
   // After every task and every place in every list, the ones this person can't see included, so a new task comes last in
   // each and never ties with a place. Only the key is used.
   const last = await elevate('system', async () => {
@@ -80,19 +121,21 @@ const endRank = async (): Promise<string> => {
         .at(-1) ?? null
     );
   });
-  return generateKeyBetween(last, null);
+  return generateNKeysBetween(last, null, n);
 };
 export interface NewTask {
   title: string;
   notes?: string | undefined;
   categoryId?: string | undefined;
   priority?: (typeof PRIORITIES)[number] | undefined;
+  startOn?: string | null | undefined;
   dueOn?: string | null | undefined;
   assigneeId?: string | null | undefined;
   sourceKey?: string;
 }
 export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}): Promise<string> {
   await assertMembers([t.assigneeId]);
+  inOrder(t.startOn, t.dueOn);
   const category = await db()
     .selectFrom('taskCategories')
     .select(['id', 'defaultPriority'])
@@ -109,10 +152,11 @@ export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}
       notes: t.notes ?? '',
       categoryId: category.id,
       priority: t.priority ?? category.defaultPriority,
+      startOn: t.startOn ?? null,
       dueOn: t.dueOn ?? null,
       assigneeId: t.assigneeId ?? null,
       sourceKey: t.sourceKey ?? null,
-      rank: await endRank(),
+      rank: (await endRanks(1))[0]!,
       ...extra,
     })
     .returning('id')
@@ -144,12 +188,28 @@ export async function listTasks(
     .leftJoin('members as a', 'a.id', 't.assigneeId')
     .where('t.deletedAt', 'is', null);
   if (i.view === 'done') q = q.where('t.completedAt', 'is not', null);
-  else if (!i.linkedTo) q = q.where('t.completedAt', 'is', null);
+  else if (!i.linkedTo)
+    q = q.where('t.completedAt', 'is', null).where(sql<boolean>`t.id <> all(${await tasksOnHold()}::uuid[])`);
   if (i.view === 'mine')
     q = q.where((eb) =>
       eb.or([
         eb('t.assigneeId', '=', ctx.memberId),
-        eb.and([eb('t.assigneeId', 'is', null), eb('t.createdBy', '=', ctx.memberId)]),
+        // One nobody has yet is its maker's to remember, unless its project keeps those for whoever takes them.
+        eb.and([
+          eb('t.assigneeId', 'is', null),
+          eb('t.createdBy', '=', ctx.memberId),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('taskProjects as l')
+                .innerJoin('projects as p', 'p.id', 'l.projectId')
+                .select('l.id')
+                .whereRef('l.taskId', '=', 't.id')
+                .where('p.defaultAssignee', '=', 'nobody')
+                .where('p.deletedAt', 'is', null),
+            ),
+          ),
+        ]),
       ]),
     );
   if (i.categoryId) q = q.where('t.categoryId', '=', i.categoryId);
@@ -161,6 +221,7 @@ export async function listTasks(
     't.id',
     't.title',
     't.priority',
+    't.startOn',
     't.dueOn',
     't.assigneeId',
     'a.name as assigneeName',
@@ -181,16 +242,37 @@ export async function listTasks(
     .limit(i.limit)
     .offset(i.offset)
     .execute();
-  const chips = await chipsFor(tasks.map((t) => t.id));
+  const chips = await chipsFor(tasks.map((t) => t.id)),
+    waits = await waitsOf(tasks.map((t) => t.id));
   return {
     total: Number(n),
-    tasks: tasks.map((t) => ({ ...t, repeatRule: t.repeatRule as RepeatRule | null, links: chips.get(t.id) ?? [] })),
+    tasks: tasks.map((t) => ({
+      ...t,
+      repeatRule: t.repeatRule as RepeatRule | null,
+      links: chips.get(t.id) ?? [],
+      waitingOn: waits.get(t.id) ?? [],
+    })),
   };
+}
+
+/** Put a task in a project, in one of its milestones or in none. */
+export async function placeTask(taskId: string, projectId: string, milestoneId: string | null): Promise<void> {
+  await linkTask(taskId, { type: 'project', id: projectId });
+  await assertInProject(projectId, milestoneId);
+  await lockWaits();
+  await db()
+    .updateTable('taskProjects')
+    .set({ milestoneId })
+    .where('taskId', '=', taskId)
+    .where('projectId', '=', projectId)
+    .execute();
+  await assertNoCircle(taskId);
 }
 
 export const tasks = {
   'tasks.list': action({
-    summary: 'List tasks',
+    summary:
+      'List tasks. Open tasks of a project on hold are left out, except with linkedTo. waitingOn is what must be done first',
     area: 'tasks',
     effect: 'read',
     mcp: 'open',
@@ -223,6 +305,43 @@ export const tasks = {
         repeatRule: rule,
         links: (await chipsFor([t.id])).get(t.id) ?? [],
         assignee: people.find((p) => p.id === t.assigneeId) ?? null,
+        waits: await db()
+          .selectFrom('taskWaits as w')
+          .leftJoin('tasks as x', 'x.id', 'w.onTaskId')
+          .leftJoin('milestones as m', 'm.id', 'w.onMilestoneId')
+          .leftJoin('projects as p', 'p.id', 'm.projectId')
+          .leftJoin('members as a', 'a.id', 'x.assigneeId')
+          .select([
+            sql<'task' | 'milestone'>`case when x.id is null then 'milestone' else 'task' end`.as('type'),
+            sql<string>`coalesce(x.id, m.id)`.as('id'),
+            sql<string>`coalesce(x.title, m.name)`.as('name'),
+            sql<string | null>`coalesce(x.due_on, m.target_date)`.as('on'),
+            sql<boolean>`coalesce(x.completed_at, m.completed_at) is not null`.as('done'),
+            'm.projectId',
+            'a.name as assigneeName',
+          ])
+          .where('w.taskId', '=', t.id)
+          .where('x.deletedAt', 'is', null)
+          .where('p.deletedAt', 'is', null)
+          .orderBy('w.id')
+          .execute(),
+        holdsUp: await db()
+          .selectFrom('taskWaits as w')
+          .innerJoin('tasks as x', 'x.id', 'w.taskId')
+          .select(['x.id', 'x.title'])
+          .where('w.onTaskId', '=', t.id)
+          .where('x.deletedAt', 'is', null)
+          .where('x.completedAt', 'is', null)
+          .orderBy('w.id')
+          .execute(),
+        workItems: await db()
+          .selectFrom('workItems as w')
+          .innerJoin('projects as p', 'p.id', 'w.projectId')
+          .select(['w.id', 'w.title', 'w.details', 'w.doneAt', 'w.projectId'])
+          .where('w.taskId', '=', t.id)
+          .where('p.deletedAt', 'is', null)
+          .orderBy('w.id')
+          .execute(),
         createdByName: people.find((p) => p.id === t.createdBy)?.name ?? null,
         nextDates: rule
           ? previewDates(rule, t.dueOn ?? (await today()), Math.min(3, t.repeatLeft ?? 3), t.repeatUntil)
@@ -236,7 +355,11 @@ export const tasks = {
     effect: 'write',
     mcp: 'open',
     input: z
-      .strictObject({ ...fields, links: z.array(linkRef).max(50) })
+      .strictObject({
+        ...fields,
+        links: z.array(linkRef).max(50),
+        milestoneId: id.describe('Put it in this milestone, and so in its project.'),
+      })
       .partial()
       .required({ title: true }),
     ownOnly: (ctx, i) => !i.assigneeId || i.assigneeId === ctx.memberId,
@@ -245,7 +368,14 @@ export const tasks = {
         ? 'person'
         : null,
     run: async (ctx, i) => {
-      const assigneeId = i.assigneeId === undefined ? ctx.memberId : i.assigneeId;
+      const milestone = i.milestoneId ? await getMilestone(i.milestoneId) : null;
+      const assigneeId =
+        i.assigneeId === undefined
+          ? await usualAssignee(ctx, [
+              ...(i.links ?? []).filter((l) => l.type === 'project').map((l) => l.id),
+              ...(milestone ? [milestone.projectId] : []),
+            ])
+          : i.assigneeId;
       if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
         throw forbidden('You can add tasks for yourself only.');
       const taskId = await insertTask(
@@ -258,6 +388,7 @@ export const tasks = {
         },
       );
       for (const l of i.links ?? []) await linkTask(taskId, l);
+      if (milestone) await placeTask(taskId, milestone.projectId, milestone.id);
       return { id: taskId };
     },
   }),
@@ -277,6 +408,7 @@ export const tasks = {
       await assertMembers([i.assigneeId]);
       if (ctx.access.tasks === 'own' && i.assigneeId !== undefined && i.assigneeId !== ctx.memberId)
         throw forbidden('You can keep tasks for yourself only.');
+      inOrder(i.startOn === undefined ? was.startOn : i.startOn, i.dueOn === undefined ? was.dueOn : i.dueOn);
       const rule = was.repeatRule as RepeatRule | null;
       // A yearly task comes back on its due date, so moving the date moves the day with it.
       if (repeat === undefined && i.dueOn && i.dueOn !== was.dueOn && rule?.unit === 'year' && rule.day) {
@@ -300,6 +432,7 @@ export const tasks = {
     input: byId,
     run: async (_ctx, i) => {
       await getTask(i.id);
+      await releaseWork(i.id);
       await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
@@ -316,7 +449,8 @@ export const tasks = {
         .selectAll()
         .where('id', '=', i.id)
         .where('deletedAt', 'is', null)
-        .forUpdate()
+        // Not FOR UPDATE: a wait on this task holds its key while it holds the lock that telling who waits takes.
+        .forNoKeyUpdate()
         .executeTakeFirst();
       if (!t) throw notFound('task');
       if (t.completedAt) return { nextId: null, nextDueOn: null };
@@ -325,6 +459,7 @@ export const tasks = {
         .set({ completedAt: new Date(), completedBy: ctx.memberId })
         .where('id', '=', t.id)
         .execute();
+      await tellReady(ctx, { type: 'task', id: t.id });
       let rule = t.repeatRule as RepeatRule | null;
       if (!rule || t.repeatLeft === 0) return { nextId: null, nextDueOn: null };
       const now = await today();
@@ -338,6 +473,8 @@ export const tasks = {
         .values({
           ...copy,
           repeatRule: JSON.stringify(rule),
+          // As long before it is due as this one was.
+          startOn: t.startOn && t.dueOn ? addDays(dueOn, daysBetween(t.dueOn, t.startOn)) : null,
           dueOn,
           seriesId: t.seriesId ?? t.id,
           previousId: t.id,
@@ -349,8 +486,12 @@ export const tasks = {
       if (!next) return { nextId: null, nextDueOn: null };
       // Whole rows, not what this person sees of them: a Kid finishing a chore mustn't drop its other links.
       await elevate('system', async () => {
+        // In the same milestone, unless that is complete.
+        await sql`insert into task_projects (task_id, project_id, milestone_id) select ${next.id}::uuid, l.project_id, m.id
+          from task_projects l left join milestones m on m.id = l.milestone_id and m.completed_at is null where l.task_id = ${t.id}`.execute(
+          db(),
+        );
         for (const [table, column] of [
-          ['task_projects', 'project_id'],
           ['task_trips', 'trip_id'],
           ['task_contacts', 'contact_id'],
           ['task_people', 'member_id'],
@@ -377,12 +518,14 @@ export const tasks = {
     run: async (_ctx, i) => {
       await getTask(i.id);
       await db().updateTable('tasks').set({ completedAt: null, completedBy: null }).where('id', '=', i.id).execute();
-      await db()
+      const made = await db()
         .updateTable('tasks')
         .set({ deletedAt: new Date(), previousId: null })
         .where('previousId', '=', i.id)
         .where('completedAt', 'is', null)
-        .execute();
+        .returning('id')
+        .executeTakeFirst();
+      if (made) await releaseWork(made.id);
     },
   }),
   'tasks.rank': action({
@@ -401,7 +544,7 @@ export const tasks = {
     run: async (ctx, i) => {
       if (!i.after === !i.before) throw invalid('Give the task it goes after, or the one it goes before.');
       await getTask(i.id);
-      await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
+      await lockRanks();
       await getTask((i.after ?? i.before)!);
       const memberId = i.list === 'mine' ? ctx.memberId : null;
       const places = db()
@@ -456,7 +599,60 @@ export const tasks = {
     input: z.strictObject({ id, to: linkRef }),
     run: async (_ctx, i) => {
       await getTask(i.id);
+      if (i.to.type === 'project') {
+        await assertVisible(i.to);
+        await releaseWork(i.id, i.to.id);
+      }
       await unlinkTask(i.id, i.to);
+    },
+  }),
+  'tasks.set_milestone': action({
+    summary: 'Put a task in a milestone of a project, or in none. Links it to the project if it wasn’t',
+    area: 'tasks',
+    effect: 'write',
+    mcp: 'open',
+    ...own,
+    input: z.strictObject({ id, projectId: id, milestoneId: id.nullable() }),
+    run: async (_ctx, i) => {
+      await getTask(i.id);
+      await placeTask(i.id, i.projectId, i.milestoneId);
+    },
+  }),
+  'tasks.wait_for': action({
+    summary: 'Have a task wait until another task, or a milestone, is done',
+    area: 'tasks',
+    effect: 'write',
+    mcp: 'open',
+    ...own,
+    input: z.strictObject({ id, on: waitRef }),
+    run: async (_ctx, i) => {
+      await getTask(i.id);
+      if (i.on.type === 'task') await getTask(i.on.id);
+      else await getMilestone(i.on.id);
+      if (i.on.id === i.id) throw invalid('Then this task would be waiting for itself.');
+      await lockWaits();
+      await db()
+        .insertInto('taskWaits')
+        .values({ taskId: i.id, ...(i.on.type === 'task' ? { onTaskId: i.on.id } : { onMilestoneId: i.on.id }) })
+        .onConflict((oc) => oc.doNothing())
+        .execute();
+      await assertNoCircle(i.id);
+    },
+  }),
+  'tasks.stop_waiting': action({
+    summary: 'Have a task no longer wait for another task or a milestone',
+    area: 'tasks',
+    effect: 'write',
+    mcp: 'open',
+    ...own,
+    input: z.strictObject({ id, on: waitRef }),
+    run: async (_ctx, i) => {
+      await getTask(i.id);
+      await db()
+        .deleteFrom('taskWaits')
+        .where('taskId', '=', i.id)
+        .where(i.on.type === 'task' ? 'onTaskId' : 'onMilestoneId', '=', i.on.id)
+        .execute();
     },
   }),
 };

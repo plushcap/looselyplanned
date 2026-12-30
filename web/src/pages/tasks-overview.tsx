@@ -1,6 +1,7 @@
 import type { ActionOutput } from '@lp/server/api';
 import { addDays, toUtc } from '@lp/shared';
-import { Calendar, Check, Layers, Mail, Phone, Target, Wallet } from 'lucide-react';
+import { Calendar, Check, Flag, Layers, Mail, Phone, Target, Wallet } from 'lucide-react';
+import { Link } from 'react-router';
 import { useAction, useMe } from '../lib/api.ts';
 import { dueGroup, endOfWeek } from '../lib/days.ts';
 import { dueText, longDay, money, plural, shortDate } from '../lib/format.ts';
@@ -177,12 +178,13 @@ export function TasksOverview() {
   );
 }
 
-function ProjectBrief({ id, task }: { id: string; task: string }) {
+function ProjectBrief({ id, task, milestone }: { id: string; task: string; milestone: string | undefined }) {
   const { data: p } = useAction('projects.get', { id }),
     { today } = useMe();
   if (!p) return null;
   const done = p.tasks.filter((t) => t.completedAt).length,
-    others = p.tasks.filter((t) => t.id !== task).slice(0, 5);
+    others = p.tasks.filter((t) => t.id !== task).slice(0, 5),
+    m = p.milestones.find((x) => x.id === milestone);
   return (
     <Related
       title={
@@ -192,6 +194,11 @@ function ProjectBrief({ id, task }: { id: string; task: string }) {
       }
     >
       <Bar value={done} of={p.tasks.length} />
+      {m && (
+        <Fact icon={Flag} end={m.targetDate && shortDate(m.targetDate, today)}>
+          <Link to={`/projects/${id}?milestone=${m.id}`}>{m.name}</Link>
+        </Fact>
+      )}
       <Fact icon={Check} end={`${done} of ${p.tasks.length}`}>
         Tasks done
       </Fact>
@@ -274,7 +281,7 @@ export function TaskSide({ id }: { id: string }) {
       {t.links
         .filter((l) => l.type === 'project')
         .map((l) => (
-          <ProjectBrief key={l.id} id={l.id} task={id} />
+          <ProjectBrief key={l.id} id={l.id} task={id} milestone={l.milestone?.id} />
         ))}
       {t.links
         .filter((l) => l.type === 'contact')

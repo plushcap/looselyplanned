@@ -73,6 +73,8 @@ export interface Chip {
   id: string;
   name: string;
   tint?: number;
+  /** Where a task is in this project, when it is in a milestone. */
+  milestone?: { id: string; name: string } | null;
 }
 /** The chips of each task: only links whose other end this person may see. */
 export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> {
@@ -82,7 +84,8 @@ export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> 
     db()
       .selectFrom('taskProjects as l')
       .innerJoin('projects as x', 'x.id', 'l.projectId')
-      .select(['l.taskId', 'x.id', 'x.name'])
+      .leftJoin('milestones as s', 's.id', 'l.milestoneId')
+      .select(['l.taskId', 'x.id', 'x.name', 's.id as milestoneId', 's.name as milestoneName'])
       .where('x.deletedAt', 'is', null)
       .where('l.taskId', 'in', taskIds)
       .execute(),
@@ -115,9 +118,15 @@ export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> 
       .where('l.taskId', 'in', taskIds)
       .execute(),
   ]);
-  const add = (type: LinkType, rows: { taskId: string; id: string; name: string; tint?: number }[]) =>
+  const add = (type: LinkType, rows: ({ taskId: string } & Omit<Chip, 'type'>)[]) =>
     rows.forEach(({ taskId, ...r }) => map.get(taskId)?.push({ type, ...r }));
-  add('project', p);
+  add(
+    'project',
+    p.map(({ milestoneId, milestoneName, ...r }) => ({
+      ...r,
+      milestone: milestoneId ? { id: milestoneId, name: milestoneName! } : null,
+    })),
+  );
   add('trip', t);
   add('contact', c);
   add('person', m);

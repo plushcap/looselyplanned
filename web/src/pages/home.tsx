@@ -5,6 +5,7 @@ import { BirthdayCard, DateRow } from '../dates.tsx';
 import { useAction, useMe } from '../lib/api.ts';
 import { ago, dateRange, inDays, longDay, plural, shortDate } from '../lib/format.ts';
 import { useWide } from '../lib/layout.ts';
+import { lateText } from '../lib/plan.ts';
 import { Bar, Block, Fact, Panes } from '../panes.tsx';
 import {
   Avatars,
@@ -69,6 +70,7 @@ function Projects() {
           end={
             <>
               {p.targetDate && shortDate(p.targetDate, today)}
+              {p.late && <span className="meta warning">{lateText(p.late)}</span>}
               <span className="meta">
                 {p.progress.done} of {plural(p.progress.total, 'task')}
               </span>

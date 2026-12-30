@@ -236,9 +236,7 @@ function TripPage({ id }: { id: string }) {
   const days = [...new Set(t.itinerary.map((p) => p.day))],
     booked = t.itinerary.filter((p) => p.confirmationCode),
     edit = (p: Plan) => (can ? () => setOpen(p) : undefined);
-  const budget = (
-      <Budget kind="trips" id={id} planned={t.budgetCents} spent={t.spentCents} lines={t.budgetLines} canEdit={can} />
-    ),
+  const budget = <Budget id={id} planned={t.budgetCents} spent={t.spentCents} lines={t.budgetLines} canEdit={can} />,
     tasks = <LinkedTasks tasks={t.tasks} link={{ type: 'trip', id }} name={t.name} />;
   return (
     <>

@@ -1169,3 +1169,114 @@ test('Fitness with nothing in it says once that Whoop’s state can’t be read'
   await page.waitForTimeout(1000);
   expect(asked).toBeLessThan(4);
 });
+
+test('a project is laid out in milestones, and what isn’t a task yet becomes one and goes back', async ({ page }) => {
+  await page.goto('/projects');
+  await act(page, 'projects.create', { name: 'Build a shed', startedOn: '2026-05-01', ownerIds: [] });
+  await page.reload();
+  await page.getByRole('link', { name: 'Build a shed' }).click();
+  const dialog = page.getByRole('dialog'),
+    region = (name: string) => page.getByRole('region', { name, exact: true });
+  for (const [name, target] of [
+    ['Foundation', '2031-05-20'],
+    ['Walls', '2031-06-20'],
+  ] as const) {
+    await page.getByRole('button', { name: 'Add milestone' }).click();
+    await dialog.getByLabel('Name').fill(name);
+    await dialog.getByLabel('Completed when').fill('It passes the level');
+    await dialog.getByLabel('Target date').fill(target);
+    await dialog.getByRole('button', { name: 'Add milestone' }).click();
+    await expect(dialog).toBeHidden();
+  }
+  // The gear says who gets a task that names nobody.
+  await page.getByRole('button', { name: 'Project settings' }).click();
+  await dialog.getByLabel('New tasks without an owner go to').selectOption('nobody');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole('button', { name: 'Work item in Foundation' }).click();
+  await dialog.getByLabel('What needs doing').fill('Something about drainage');
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+  await region('Foundation').getByRole('link', { name: 'Something about drainage' }).click();
+  await expect(region('Something about drainage')).toBeVisible();
+  // Off Home and every list until it is a task.
+  expect(JSON.stringify(await act(page, 'tasks.list', { view: 'everyone' }))).not.toContain('drainage');
+  await page.getByRole('button', { name: 'Make it a task' }).click();
+  await expect(dialog.getByLabel('Assigned to')).toHaveValue('');
+  await dialog.getByLabel('Start').fill('2031-05-10');
+  await dialog.getByLabel('Due').fill('2031-05-25');
+  await dialog.getByRole('button', { name: 'Make it a task' }).click();
+  await expect(page).toHaveURL(/\?task=/);
+  // Its dates roll up, and it runs past the milestone's target.
+  await expect(region('Foundation').getByText('Runs 5 days past its target')).toBeVisible();
+  await expect(region('Where it stands')).toContainText('1 running late');
+
+  // The board moves it by the arrow keys, and by dragging.
+  await page.getByRole('button', { name: 'Board' }).click();
+  await page.getByRole('button', { name: /^Move Something about drainage\. In Foundation/ }).press('ArrowRight');
+  await expect(region('Walls').getByRole('link', { name: 'Something about drainage' })).toBeVisible();
+  // It keeps the focus in its new column, and two quick presses are two moves.
+  const grip = page.getByRole('button', { name: /^Move Something about drainage/ });
+  await expect(grip).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expect(region('Not in a milestone').getByRole('link', { name: 'Something about drainage' })).toBeVisible();
+  await expect(grip).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(region('Walls').getByRole('link', { name: 'Something about drainage' })).toBeVisible();
+  await grip.scrollIntoViewIfNeeded();
+  const from = (await grip.boundingBox())!,
+    to = (await region('Foundation').boundingBox())!;
+  // Escape, or letting go outside the board, leaves it where it was.
+  for (const cancel of ['Escape', 'outside']) {
+    await page.mouse.move(from.x + 5, from.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width - 20, from.y + 8, { steps: 6 });
+    await expect(region('Foundation')).toHaveClass('over');
+    if (cancel === 'Escape') await page.keyboard.press('Escape');
+    else await page.mouse.move(to.x + to.width - 20, 20, { steps: 3 });
+    await expect(region('Foundation')).not.toHaveClass('over');
+    await page.mouse.up();
+  }
+  await expect(grip).toHaveAccessibleName(/In Walls/);
+  await page.mouse.move(from.x + 5, from.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width - 20, from.y + 8, { steps: 6 });
+  await page.mouse.up();
+  await expect(region('Foundation').getByRole('link', { name: 'Something about drainage' })).toBeVisible();
+
+  // It waits for a milestone, then goes back to being a work item.
+  await page.getByRole('button', { name: 'Wait for a task or milestone' }).click();
+  await dialog.getByRole('option', { name: /Walls/ }).click();
+  await expect(region('Foundation').getByText('Waiting on Walls')).toBeVisible();
+  await page.getByRole('button', { name: 'Make it a work item' }).click();
+  await dialog.getByRole('button', { name: 'Make it a work item' }).click();
+  await expect(page).toHaveURL(/\?work=/);
+  await expect(page.getByRole('button', { name: 'Make it a task' })).toBeVisible();
+
+  await page.getByRole('combobox', { name: 'Status' }).selectOption('on_hold');
+  await expect(page.getByText(/^On hold since/)).toBeVisible();
+  await page.getByRole('button', { name: 'Pick it up again' }).click();
+  await expect(page.getByText(/^On hold since/)).toBeHidden();
+  await page.getByRole('button', { name: 'Copy this project' }).click();
+  await dialog.getByLabel('Name').fill('Build another shed');
+  await dialog.getByLabel('Starts').fill('2026-05-11');
+  await expect(dialog.getByText('May 30, 2031')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Copy project' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build another shed' })).toBeVisible();
+  await expect(region('Foundation')).toContainText('Target May 30, 2031');
+  await expect(region('Foundation').getByRole('link', { name: 'Something about drainage' })).toBeVisible();
+});
+test('on a phone, a caret opens the work items of a task', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/projects');
+  await page.getByRole('link', { name: 'Finish the basement' }).click();
+  const item = page.getByRole('link', { name: 'Four outlets along the desk wall' });
+  await expect(page.getByText('0 of 1 work item done')).toBeVisible();
+  await expect(item).toBeHidden();
+  await page.getByRole('button', { name: 'Work items of Run the electrical circuits' }).click();
+  await item.click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Four outlets along the desk wall' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Make it a task' })).toBeVisible();
+});

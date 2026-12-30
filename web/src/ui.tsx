@@ -14,6 +14,7 @@ import {
   FileText,
   Folder as FolderIcon,
   GripVertical,
+  Hourglass,
   Layers,
   Map as MapIcon,
   Receipt,
@@ -823,6 +824,7 @@ export function Form({
   onSubmit,
   children,
   full,
+  preview,
 }: {
   fields: FieldSpec[];
   initial?: Values;
@@ -830,6 +832,8 @@ export function Form({
   onSubmit: (v: Values) => Promise<unknown>;
   children?: ReactNode;
   full?: boolean;
+  /** What the form would do, as it is filled in. It gets what is typed, before it is checked. */
+  preview?: (v: Values) => ReactNode;
 }) {
   const [raw, setRaw] = useState<Values>(() =>
     Object.fromEntries(fields.map((f) => [f.name, toForm(f, initial[f.name])])),
@@ -864,6 +868,7 @@ export function Form({
           </Fragment>
         ))}
       </div>
+      {preview?.(raw)}
       {error !== null && <Problem error={error} />}
       <div className="dlg-foot">
         {children}
@@ -993,6 +998,15 @@ export const CheckCircle = ({
     <i>{done && <Check aria-hidden />}</i>
   </button>
 );
+const waitsText = (on: TaskLine['waitingOn']): string => (on.length === 1 ? on[0]!.name : `${on.length} things`);
+/** What must be done before a task can start. */
+export const WaitsOn = ({ on }: { on: TaskLine['waitingOn'] }) =>
+  on.length > 0 && (
+    <span className="waits-on">
+      <Hourglass aria-hidden />
+      Waiting on {waitsText(on)}
+    </span>
+  );
 export function TaskRow({
   task: t,
   on,
@@ -1049,6 +1063,8 @@ export function TaskRow({
               {describeRepeat(t.repeatRule)}
             </span>
           )}
+          {!t.completedAt && t.startOn && t.startOn > today && <span>Starts {shortDate(t.startOn, today)}</span>}
+          {!t.completedAt && <WaitsOn on={t.waitingOn} />}
         </div>
         {!plain && t.links.length > 0 && (
           <div className="chips">
@@ -1089,6 +1105,12 @@ export function TaskOnLine({
       <Link className="title grow" to={`/tasks/${t.id}`} aria-current={on ? 'true' : undefined}>
         {t.title}
       </Link>
+      {!t.completedAt && t.waitingOn.length > 0 && (
+        <span title={`Waiting on ${waitsText(t.waitingOn)}`} className="waits-on">
+          <Hourglass aria-hidden />
+          <span className="sr">Waiting on {waitsText(t.waitingOn)}</span>
+        </span>
+      )}
       {t.priority === 'high' && <ChevronsUp className="high" aria-label="High priority" />}
       {t.dueOn && (
         <span className={`meta ${late ? 'danger' : ''}`}>

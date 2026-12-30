@@ -91,6 +91,25 @@ export const findPurchases: Finder = {
     };
   },
 };
+/** Every open task the person can see. */
+export const findTasks: Finder = {
+  key: ['tasks'],
+  find: async (search, page) => {
+    const { tasks } = await call(
+      'tasks.list',
+      { view: 'everyone', sort: 'due', ...(search && { search }), limit: PAGE, offset: page * PAGE },
+      true,
+    );
+    return {
+      choices: tasks.map((t) => ({
+        id: t.id,
+        name: t.title,
+        meta: [t.categoryName, t.dueOn && `due ${fullDate(t.dueOn)}`].filter(Boolean).join(' · '),
+      })),
+      more: tasks.length === PAGE,
+    };
+  },
+};
 /** Files in Documents, newest first. */
 export const findFiles: Finder = {
   key: ['files'],
