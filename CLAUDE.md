@@ -175,8 +175,8 @@ For all work: code, tests, settings, CI, scripts and documents.
    1. **`/simplify origin/main...HEAD`**: reuse, simplification, efficiency, and whether the change sits at the right
       level. First, because it edits: the others should read the code that will merge. Name the range, here and in the
       next: without it, this one reads from the branch's upstream, which after a push is the branch itself.
-   2. **`/code-review medium origin/main...HEAD`** (or `high`, for access, sign-in, secrets or migrations): bugs, and
-      broken rules of this file, which `low` skips.
+   2. **`/code-review medium --include-nits origin/main...HEAD`** (or `high`, for access, sign-in, secrets or
+      migrations): bugs, and broken rules of this file, which `low` skips and which can count as nits.
    3. **`/security-review`**: vulnerabilities the change adds. It leaves out denial of service, rate limits, theoretical
       races, tests and Markdown: those stay with `/code-review` and the agent.
 4. **Then have an independent agent review it adversarially**: give it the diff and the claims to disprove, not your
