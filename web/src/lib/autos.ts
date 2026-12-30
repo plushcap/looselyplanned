@@ -8,11 +8,9 @@ export type Job = Car['jobs'][number];
 export type Work = Car['history'][number];
 export type Part = Car['kinds'][number]['parts'][number];
 
-/** What differs from what a form was opened with: only that is sent, so what someone else changed meanwhile stays. */
-export const changed = <T extends object>(now: T, was: object): Partial<T> =>
-  Object.fromEntries(
-    Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify((was as Record<string, unknown>)[k])),
-  ) as Partial<T>;
+/** Where a mileage came from. */
+export const sourceText = (r: Car['readings'][number]): string =>
+  r.source === 'hand' ? 'Typed in' : r.source === 'work' ? 'From work logged' : 'From Home Assistant';
 export const partName = (p: { name: string; partNo: string }): string => `${p.name} ${p.partNo}`.trim();
 const monthsText = (n: number): string => (n % 12 ? plural(n, 'month') : plural(n / 12, 'year'));
 /** How often a job comes round: "Every 5,000 mi or 6 months". */

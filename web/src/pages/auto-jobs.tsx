@@ -21,9 +21,9 @@ import { call, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import {
   byDate,
   carPath,
-  changed,
   isVideo,
   leftText,
+  milesOf,
   partName,
   rhythm,
   siteOf,
@@ -32,6 +32,7 @@ import {
   type Job,
   type Work,
 } from '../lib/autos.ts';
+import { changed } from '../lib/changed.ts';
 import { NEW, findContacts } from '../lib/choices.ts';
 import { fileSize, fullDate, money, plural, shortDate } from '../lib/format.ts';
 import { Bar, Fact } from '../panes.tsx';
@@ -132,7 +133,7 @@ export function JobForm({ c, job: given, onClose }: { c: Car; job?: Job; onClose
           ...(typeof sinceMiles === 'number' ? { sinceMiles } : {}),
           ...(sinceOn ? { sinceOn } : {}),
         };
-        if (job) await act('autos.update_job', { id: job.id, ...changed(input, job) });
+        if (job) await act('autos.update_job', { id: job.id, ...changed(job, input) });
         else onClose((await act('autos.create_job', { autoId: c.id, ...input } as ActionInput<'autos.create_job'>)).id);
       }}
     />
@@ -642,9 +643,16 @@ export function LogForm({
   const act = useAct(),
     me = useMe(),
     people = usePeople(),
-    // As it was opened, whatever is loaded meanwhile.
-    [work] = useState(given),
-    [jobs, setJobs] = useState<string[]>(() => work?.jobs.flatMap((x) => (x.id ? [x.id] : [])) ?? jobIds),
+    // As it was opened, whatever is loaded meanwhile. One since deleted is in the history by its name alone.
+    [work] = useState(
+      () =>
+        given && {
+          ...given,
+          jobIds: given.jobs.flatMap((x) => (x.id ? [x.id] : [])),
+          parts: given.parts.flatMap((p) => (p.id ? [{ partId: p.id, quantity: p.quantity }] : [])),
+        },
+    ),
+    [jobs, setJobs] = useState<string[]>(work?.jobIds ?? jobIds),
     [files, setFiles] = useState<File[]>([]),
     [kind, setKind] = useState('receipt'),
     all = c.kinds.flatMap((k) => k.parts.map((p) => ({ ...p, kind: k.name, kindId: k.id })));
@@ -660,7 +668,7 @@ export function LogForm({
         }),
       );
   const [used, setUsed] = useState<{ partId: string; quantity: string; ofJob?: boolean }[]>(
-    () => work?.parts.flatMap((p) => (p.id ? [{ partId: p.id, quantity: String(p.quantity) }] : [])) ?? usual(jobIds),
+    () => work?.parts.map((p) => ({ ...p, quantity: String(p.quantity) })) ?? usual(jobIds),
   );
   const tick = (id: string, on: boolean) => {
     const now = on ? [...jobs, id] : jobs.filter((x) => x !== id),
@@ -696,7 +704,7 @@ export function LogForm({
           type: 'number',
           required: true,
           half: true,
-          placeholder: c.mileage ? `About ${c.mileage.miles.toLocaleString('en-US')}` : '',
+          placeholder: c.mileage ? milesOf(c.mileage) : '',
         },
         { name: 'doneOn', label: 'Date', type: 'date', required: true, half: true },
         {
@@ -866,12 +874,7 @@ export function LogForm({
             memberId: by === SHOP || by === NOBODY ? null : by,
           };
         if (work) {
-          const was = {
-            ...work,
-            jobIds: work.jobs.flatMap((x) => (x.id ? [x.id] : [])),
-            parts: work.parts.flatMap((p) => (p.id ? [{ partId: p.id, quantity: p.quantity }] : [])),
-          };
-          await act('autos.update_work', { id: work.id, ...changed(input, was) });
+          await act('autos.update_work', { id: work.id, ...changed(work, input) });
           return;
         }
         const log = { autoId: c.id, ...input } as unknown as ActionInput<'autos.log_work'>,

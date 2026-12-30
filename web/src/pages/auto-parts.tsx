@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { call, useAct, useAction, useDo } from '../lib/api.ts';
-import { changed, siteOf, toUrl, type Car, type Part } from '../lib/autos.ts';
+import { changed } from '../lib/changed.ts';
+import { siteOf, toUrl, type Car, type Part } from '../lib/autos.ts';
 import { NEW } from '../lib/choices.ts';
 import { fromCents, money, toCents } from '../lib/format.ts';
 import { Badge, Confirm, Empty, FormDialog, Problem, Ranked, SectionHead, toast } from '../ui.tsx';
@@ -172,7 +173,7 @@ export function PartForm({ c, part, kindId, onClose }: { c: Car; part?: Part; ki
           stores: part?.stores.map(({ id: _i, ...x }) => x),
         };
         await (part
-          ? act('autos.update_part', { id: part.id, ...changed(input, was) })
+          ? act('autos.update_part', { id: part.id, ...changed(was, input) })
           : act('autos.create_part', { autoId: c.id, ...input } as unknown as ActionInput<'autos.create_part'>));
       }}
     />

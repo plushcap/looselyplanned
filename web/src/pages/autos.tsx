@@ -20,7 +20,8 @@ import { Link, useNavigate, useParams } from 'react-router';
 import type { ActionInput } from '@lp/server/api';
 import { ItemFiles } from '../files.tsx';
 import { errorText, refresh, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
-import { carPath, leftText, milesOf, partName, type Car as OneCar, type CarLine } from '../lib/autos.ts';
+import { carPath, leftText, milesOf, partName, sourceText, type Car as OneCar, type CarLine } from '../lib/autos.ts';
+import { changed } from '../lib/changed.ts';
 import { findPurchases } from '../lib/choices.ts';
 import { ago, fullDate, money, plural, shortDate } from '../lib/format.ts';
 import { useWide } from '../lib/layout.ts';
@@ -210,7 +211,7 @@ function Side({ c, papers }: { c: OneCar; papers: CarLine['papers'] }) {
             <p className="meta">
               {m.estimated
                 ? `Worked out from ${mi(m.read)} on ${shortDate(m.readOn, today)}`
-                : `${last?.source === 'home_assistant' ? 'From Home Assistant' : 'Typed in'} · ${shortDate(m.readOn, today)}`}
+                : `${last ? `${sourceText(last)} · ` : ''}${shortDate(m.readOn, today)}`}
             </p>
             {c.months.length > 1 && <Months months={c.months} />}
             {m.perDay !== null && m.perDay > 0 && (
@@ -243,6 +244,8 @@ function CarForm({ c, onClose }: { c?: OneCar; onClose: (id?: string) => void })
     go = useDo(),
     nav = useNavigate(),
     { access } = useMe(),
+    // As it was opened, whatever is loaded meanwhile.
+    [was] = useState(c),
     [deleting, setDeleting] = useState(false);
   if (deleting && c)
     return (
@@ -309,7 +312,7 @@ function CarForm({ c, onClose }: { c?: OneCar; onClose: (id?: string) => void })
             ]),
       ]}
       onSubmit={async ({ miles, ...v }) => {
-        if (c) await act('autos.update', { id: c.id, ...v });
+        if (was) await act('autos.update', { id: was.id, ...changed(was, v) });
         else
           onClose(
             (
@@ -391,6 +394,7 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
     go = useDo(),
     { member, today } = useMe(),
     people = usePeople(),
+    [was] = useState(c),
     [from, setFrom] = useState<'hand' | 'home_assistant'>(
       c.mileageSource === 'home_assistant' ? 'home_assistant' : 'hand',
     ),
@@ -524,7 +528,7 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
             const moved = from !== c.mileageSource || (from === 'home_assistant' && entity !== (c.haEntity ?? ''));
             await act('autos.update', {
               id: c.id,
-              ...v,
+              ...changed(was, v),
               ...(moved ? { mileageSource: from, haEntity: from === 'home_assistant' ? entity || null : null } : {}),
             });
             onClose();
@@ -542,7 +546,7 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
               {c.readings.map((r) => (
                 <Fact
                   key={r.id}
-                  meta={r.source === 'hand' ? 'Typed in' : r.source === 'work' ? 'From work logged' : 'Home Assistant'}
+                  meta={sourceText(r)}
                   end={
                     <span className="row">
                       {shortDate(r.readOn, today)}

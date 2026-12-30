@@ -130,6 +130,7 @@ export async function addDocument(
   },
 ): Promise<{ id: string }> {
   if ((i.kind === 'id') !== !!i.identityDocumentId) throw invalid('An ID scan is added to the ID it belongs to.');
+  if (i.identityDocumentId && i.for) throw invalid('An ID scan stays with its ID.');
   if (i.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     await getId(i.identityDocumentId!);
@@ -182,7 +183,7 @@ export async function addDocument(
       visibility: i.kind === 'id' ? 'person_and_adults' : (i.visibility ?? 'everyone'),
     })
     .execute();
-  if (i.for && isCarPart(i.for) && !i.identityDocumentId)
+  if (i.for && isCarPart(i.for))
     await db()
       .insertInto('documentLinks')
       .values({ documentId, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })

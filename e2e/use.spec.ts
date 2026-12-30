@@ -1224,9 +1224,15 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(zone.getByRole('button', { name: '+10:30' })).toHaveAttribute('aria-pressed', 'true');
   // One tapped and taken off again was turned down: it is neither offered nor saved.
   await page.goto(`/wellness/journal?on=${addDays(day, 2)}`);
+  // Both are saved before the next one is made to fail: they are sent one at a time, so one still waiting would fail instead.
+  let saves = 0;
+  page.on('response', (r) => {
+    if (r.url().endsWith('/journal.log')) saves++;
+  });
   await coffees.getByRole('button', { name: '4+, suggested' }).click();
   await coffees.getByRole('button', { name: '4+', exact: true }).click();
   await expect(coffees.locator('.offered')).toHaveCount(0);
+  await expect.poll(() => saves).toBe(2);
   // A tap that isn't saved keeps the day from being called right without it.
   await page.route(
     '**/api/actions/journal.log',
@@ -1263,11 +1269,13 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await page.goto('/wellness/journal');
   const workout = page.getByRole('button', { name: 'Worked out Running 42 min' });
   await expect(workout).toHaveClass(/offered/);
+  saves = 0;
   await workout.click();
   await expect(workout).toHaveAttribute('aria-pressed', 'true');
   await workout.click();
   await expect(workout).toHaveAttribute('aria-pressed', 'false');
   await expect(workout).not.toHaveClass(/offered/);
+  await expect.poll(() => saves).toBe(2);
   await page.reload();
   await expect(workout).toHaveAttribute('aria-pressed', 'false');
   await expect(workout).not.toHaveClass(/offered/);

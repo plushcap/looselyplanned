@@ -12,7 +12,6 @@ import {
   checkMiles,
   dropTasks,
   finishTasks,
-  holdCar,
   photoVersion,
   readingsOf,
   saveReading,
@@ -102,40 +101,37 @@ const workFields = {
 };
 const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
 
-const getCar = async (carId: string) => {
+/** A car that is still here. To `hold` it keeps others from changing it, or anything of it, until this is done. */
+const getCar = async (carId: string, hold = false) => {
   const car = await db()
     .selectFrom('autos')
     .selectAll()
     .where('id', '=', carId)
     .where('deletedAt', 'is', null)
+    .$if(hold, (q) => q.forNoKeyUpdate())
     .executeTakeFirst();
   if (!car) throw notFound('car');
   return car;
 };
-/** A job, part, reading or work of a car that is still here. */
-async function getOf<T extends 'autoJobs' | 'autoParts' | 'autoPartKinds' | 'autoReadings' | 'autoServices'>(
-  table: T,
+const holdIt = (carId: string) => getCar(carId, true);
+/** A job, part, reading or work, with its car held, and still here after waiting for whoever held it. */
+async function holdOf(
+  table: 'autoJobs' | 'autoParts' | 'autoPartKinds' | 'autoReadings' | 'autoServices',
   rowId: string,
   what: string,
 ): Promise<{ id: string; autoId: string }> {
-  const row = (await db()
-    .selectFrom(table as 'autoJobs')
-    .select(['id', 'autoId'])
-    .where('id', '=', rowId)
-    .executeTakeFirst()) as { id: string; autoId: string } | undefined;
-  if (!row) throw notFound(what);
-  await getCar(row.autoId);
-  return row;
+  const find = async () => {
+    const row = await db()
+      .selectFrom(table as 'autoJobs')
+      .select(['id', 'autoId'])
+      .where('id', '=', rowId)
+      .executeTakeFirst();
+    if (!row) throw notFound(what);
+    return row;
+  };
+  await holdIt((await find()).autoId);
+  return find();
 }
-/** The same, with its car held, and still here after waiting for whoever held it. */
-async function holdOf(...[table, rowId, what]: Parameters<typeof getOf>): Promise<{ id: string; autoId: string }> {
-  await holdCar((await getOf(table, rowId, what)).autoId);
-  return getOf(table, rowId, what);
-}
-const holdIt = async (carId: string) => {
-  await holdCar(carId);
-  return getCar(carId);
-};
 /** An agent that leaves something out of a whole list deletes it, and asks its person as for any delete. */
 const dropsAny = async (
   ctx: Ctx,
@@ -297,10 +293,7 @@ async function setWorkJobs(autoId: string, serviceId: string, jobIds: string[]):
     .values(jobs.map((j) => ({ autoId, serviceId, jobId: j.id, name: j.name })))
     .execute();
 }
-/** Put back what work took off the shelf. */
-const giveBack = (serviceId: string) =>
-  sql`update auto_parts p set on_hand = least(10000, p.on_hand + w.taken) from auto_service_parts w
-    where w.service_id = ${serviceId} and w.part_id = p.id and w.taken > 0`.execute(db());
+/** The parts work used, and the shelf with them: only what differs is taken off it or put back. */
 async function setWorkParts(
   autoId: string,
   serviceId: string,
@@ -808,6 +801,9 @@ export const autos = {
       checkRule({ ...was, ...set });
       // Work from when it used to come round isn't the once that is asked for now.
       if (set.onceMiles && !was.onceMiles) set.sinceOn = await today();
+      // What it counted from while miles didn't matter to it may be nothing at all.
+      if (set.everyMiles && !was.everyMiles && !was.sinceMiles && set.sinceMiles === undefined)
+        set.sinceMiles = await milesToCountFrom(autoId, set.everyMiles);
       if (Object.keys(set).length) await db().updateTable('autoJobs').set(set).where('id', '=', jobId).execute();
       await setJobLists(autoId, jobId, { links, parts, specs });
     },
@@ -845,7 +841,7 @@ export const autos = {
         atShop,
         shop: i.shop ?? '',
         contactId: i.contactId ?? null,
-        memberId: i.memberId === undefined ? (atShop ? null : ctx.memberId) : i.memberId,
+        memberId: i.memberId === undefined ? ctx.memberId : i.memberId,
       });
       await checkMiles(autoId, doneOn, i.miles);
       const { id: serviceId } = await db()
@@ -893,7 +889,7 @@ export const autos = {
         ? await whoDid(
             now.atShop
               ? // A shop that is only named takes the place of the contact it was.
-                { ...now, memberId: null, contactId: i.shop && i.contactId === undefined ? null : now.contactId }
+                { ...now, contactId: i.shop && i.contactId === undefined ? null : now.contactId }
               : { ...now, shop: i.shop ?? '', contactId: i.contactId ?? null },
             was,
           )
@@ -928,9 +924,9 @@ export const autos = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      await holdOf('autoServices', i.id, 'work');
+      const { autoId } = await holdOf('autoServices', i.id, 'work');
       const jobs = await jobsOfWork(i.id);
-      await giveBack(i.id);
+      await setWorkParts(autoId, i.id, []);
       await db().deleteFrom('autoServices').where('id', '=', i.id).execute();
       await allowTasksAgain(jobs);
     },

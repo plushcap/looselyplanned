@@ -1,6 +1,7 @@
 import type { JobDue } from '@lp/shared';
 import { describe, expect, it } from 'vitest';
-import { changed, carPath, isVideo, leftText, milesOf, rhythm, siteOf, toUrl } from './autos.ts';
+import { carPath, isVideo, leftText, milesOf, rhythm, siteOf, toUrl } from './autos.ts';
+import { changed } from './changed.ts';
 
 const due = (d: Partial<JobDue>): JobDue => ({
   state: 'ok',
@@ -59,7 +60,9 @@ describe('links', () => {
 
 describe('what a form sends', () => {
   it('is only what differs from how it was opened', () =>
-    expect(changed({ name: 'B', stores: [{ url: 'x' }] }, { name: 'A', stores: [{ url: 'x' }] })).toEqual({
+    expect(
+      changed({ name: 'A', notes: null, stores: [{ url: 'x' }] }, { name: 'B', notes: '', stores: [{ url: 'x' }] }),
+    ).toEqual({
       name: 'B',
     }));
 });

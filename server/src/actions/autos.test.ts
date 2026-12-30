@@ -17,6 +17,7 @@ import {
 import { dailyRound, retention } from '../services/jobs.ts';
 import { decideApproval } from '../services/approvals.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
+import { addDocument } from './library.ts';
 import { registry } from './registry.ts';
 
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, now: string;
@@ -99,6 +100,14 @@ describe('cars', () => {
 });
 
 describe('a car', () => {
+  it('that starts to count by miles counts from what the car has gone, not from nothing', async () => {
+    const { id } = await run(owner, 'autos.create', { name: 'Van' }),
+      { id: j } = await run(owner, 'autos.create_job', { autoId: id, name: 'Wipers', everyMonths: 12 });
+    await refused(run(owner, 'autos.update_job', { id: j, everyMiles: 5000 }), 400);
+    await run(owner, 'autos.set_mileage', { id, miles: 60_000 });
+    await run(owner, 'autos.update_job', { id: j, everyMiles: 5000 });
+    expect(await jobOf(id, j)).toMatchObject({ dueMiles: 65_000, state: 'ok' });
+  });
   it('can still be changed once its purchase, or who its tasks are for, has gone', async () => {
     const purchaseId = (await run(owner, 'purchases.create', { item: 'The wagon' })).id,
       gone = await addMember(owner, 'Jo', 'adult'),
@@ -598,6 +607,20 @@ describe('its files', () => {
     expect(names(await of('auto', id))).toEqual(['How to', 'Invoice', 'Manual']);
     await run(owner, 'autos.update', { id, name: 'Renamed' });
     expect((await get(id)).folder.name).toBe('Renamed');
+  });
+  it('are never an ID scan’s', async () => {
+    const id = await car();
+    await expect(
+      as(owner, () =>
+        addDocument(owner, {
+          name: 'scan.pdf',
+          bytes: Buffer.from('%PDF-1.4'),
+          kind: 'id',
+          identityDocumentId: id,
+          for: { type: 'auto', id },
+        }),
+      ),
+    ).rejects.toThrow('An ID scan stays with its ID.');
   });
   it('are nobody’s who can’t see the car', async () => {
     const id = await car(),
