@@ -779,7 +779,7 @@ a.line:hover,
 }
 /* Close together, so the whole menu fits a phone and a page can be dragged from one end to the other. */
 .list > .menu-page {
-  min-height: 48px;
+  min-height: calc(var(--tap) + 4px);
   padding: 2px 0;
 }
 .line .meta.warning {

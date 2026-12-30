@@ -1178,14 +1178,16 @@ function MenuOrder({ onClose }: { onClose: () => void }) {
     go = useDo(),
     [order, setOrder] = useState<string[]>(() => menuOrder(me.member.menuOrder)),
     [busy, setBusy] = useState(false),
-    usual = menuOrder([]).join() === order.join();
+    items = menuFor(me, order),
+    // By what they see: a page they can't open may be left between two they moved and moved back.
+    usual = menuFor(me, []).every((p, i) => p.id === items[i]?.id);
   return (
     <Modal title="Menu order" narrow onClose={onClose}>
       <p className="muted">
         Drag a page by its handle<span className="only-wide">, or use the arrow keys on it</span>.
       </p>
       <Ranked
-        items={menuFor(me, order)}
+        items={items}
         name={(p) => p.name}
         move={(id, to) =>
           // The whole order moves on, so a page this person can't open keeps its place for when they can.
