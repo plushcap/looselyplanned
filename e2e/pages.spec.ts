@@ -77,40 +77,49 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['security', '/settings/security'],
   ['search', '/search?q=lake'],
 ];
-for (const [size, width, height] of [
-  ['large', 3840, 2160],
-  ['desktop', 1440, 900],
-  ['phone', 390, 844],
-] as const)
-  for (const part of [0, 1, 2]) {
-    // Dark is the same page in other colors, so it is looked at without loading it again: a person may ask for only so
-    // many things in five minutes. Once is enough on a large screen.
-    const schemes = size === 'large' ? (['light'] as const) : (['light', 'dark'] as const);
-    test(`every page loads and fits: ${size}, part ${part + 1}`, async ({ page }) => {
+// A page is loaded once for each layout, a wide one and a phone's, and looked at in the rest: dark is the same page in
+// other colors, and a large screen the same one with more room. A person may ask for only so many things in five minutes.
+const layouts = [
+  {
+    layout: 'wide',
+    looks: [
+      { size: 'large', width: 3840, height: 2160, schemes: ['light'] },
+      { size: 'desktop', width: 1440, height: 900, schemes: ['light', 'dark'] },
+    ],
+  },
+  { layout: 'phone', looks: [{ size: 'phone', width: 390, height: 844, schemes: ['light', 'dark'] }] },
+] as const;
+const PARTS = 4;
+for (const { layout, looks } of layouts)
+  for (let part = 0; part < PARTS; part++)
+    test(`every page loads and fits: ${layout}, part ${part + 1}`, async ({ page }) => {
       const problems: string[] = [];
       page.on('pageerror', (e) => problems.push(`${page.url()}: ${e.message}`));
       page.on('console', (m) => {
         if (m.type() === 'error') problems.push(`${page.url()}: ${m.text()}`);
       });
-      await page.setViewportSize({ width, height });
       const look = async (name: string, fullPage: boolean) => {
-        for (const colorScheme of schemes) {
-          await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
-          await page.screenshot({ path: `e2e/shots/${name}-${size}-${colorScheme}.png`, fullPage });
-          if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
-            problems.push(`${name} scrolls sideways in ${colorScheme}`);
+        for (const { size, width, height, schemes } of looks) {
+          await page.setViewportSize({ width, height });
+          for (const colorScheme of schemes) {
+            await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+            await page.screenshot({ path: `e2e/shots/${name}-${size}-${colorScheme}.png`, fullPage });
+            if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
+              problems.push(`${name} scrolls sideways: ${size}, ${colorScheme}`);
+          }
         }
         await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
       };
+      await page.setViewportSize({ width: looks[0].width, height: looks[0].height });
       await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
       for (const [name, path] of list(
         JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>,
-      ).filter((_, i) => i % 3 === part)) {
+      ).filter((_, i) => i % PARTS === part)) {
         await page.goto(path, { waitUntil: 'networkidle' });
         await expect(page.locator('main h1').first()).toBeVisible();
         await look(name, true);
       }
-      if (part === 0 && width >= 1024)
+      if (part === 0 && layout === 'wide')
         for (const [name, view] of wide) {
           await page.goto(`/${name}`, { waitUntil: 'networkidle' });
           await page.getByRole('button', { name: view, exact: true }).click();
@@ -127,4 +136,3 @@ for (const [size, width, height] of [
       }
       expect(problems).toEqual([]);
     });
-  }
