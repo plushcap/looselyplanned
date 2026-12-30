@@ -13,7 +13,8 @@ import { db, today, withAuth, withScope } from '../db/db.ts';
 import { discard } from './files.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
-import { halt as haltWhoop, syncDue as whoopDue } from './whoop.ts';
+import * as hevy from './hevy.ts';
+import * as whoop from './whoop.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'system', householdId }, fn);
@@ -396,8 +397,20 @@ export interface JobKinds {
   household: boolean;
   backups: boolean;
 }
-/** Whoop reads take minutes the first time: they run beside the clock, never in its way, one round at a time. */
-let whoopRound: Promise<void> | null = null;
+/** Reads of a tracker take minutes the first time: they run beside the clock, never in its way, one round of each at a time. */
+const trackers = { whoop, hevy },
+  rounds = new Map<string, Promise<void>>();
+function readTrackers(householdId: string): void {
+  for (const [job, t] of Object.entries(trackers))
+    if (!rounds.has(job))
+      rounds.set(
+        job,
+        t
+          .syncDue(householdId)
+          .catch((err: unknown) => logger.error({ err, job }, 'A job failed'))
+          .finally(() => rounds.delete(job)),
+      );
+}
 async function tick(kinds: JobKinds): Promise<void> {
   const h = await withAuth(() => db().selectFrom('households').select(['id', 'timeZone']).executeTakeFirst());
   if (!h) return;
@@ -406,11 +419,7 @@ async function tick(kinds: JobKinds): Promise<void> {
   if (kinds.household) {
     await run('approvals', () => expireApprovals(h.id));
     await run('push', () => sendPushes(h.id));
-    whoopRound ??= whoopDue(h.id)
-      .catch((err: unknown) => logger.error({ err, job: 'whoop' }, 'A job failed'))
-      .finally(() => {
-        whoopRound = null;
-      });
+    readTrackers(h.id);
   }
   const [day, hour] = new Intl.DateTimeFormat('sv-SE', { timeZone: h.timeZone, dateStyle: 'short', timeStyle: 'short' })
     .format()
@@ -462,7 +471,7 @@ export function startJobs(kinds: JobKinds = { household: true, backups: true }):
     clearInterval(timer);
     await running;
     await haltS3();
-    await haltWhoop();
-    await whoopRound;
+    await Promise.all(Object.values(trackers).map((t) => t.halt()));
+    await Promise.all(rounds.values());
   };
 }

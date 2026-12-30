@@ -552,11 +552,11 @@ export interface HealthDeviceConnections {
   lastSyncedAt: Timestamp | null;
   memberId: string;
   provider: string;
-  refreshTokenSealed: string;
+  refreshTokenSealed: string | null;
   status: Generated<string>;
   syncEveryMinutes: Generated<number | null>;
   syncTimes: Generated<string[]>;
-  tokenExpiresAt: Timestamp;
+  tokenExpiresAt: Timestamp | null;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
 }
@@ -587,6 +587,22 @@ export interface HealthDocuments {
   panelName: string | null;
   sourceDocument: string | null;
   title: string | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+}
+
+export interface HealthExercises {
+  createdAt: Generated<Timestamp>;
+  equipment: string | null;
+  externalId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  measure: string;
+  memberId: string;
+  muscle: string | null;
+  name: string;
+  otherMuscles: Generated<string[]>;
+  source: string;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
 }
@@ -914,6 +930,21 @@ export interface HealthVisits {
   visitTime: string | null;
 }
 
+export interface HealthWorkoutExercises {
+  createdAt: Generated<Timestamp>;
+  exerciseId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string;
+  notes: Generated<string>;
+  position: number;
+  sets: Json;
+  superset: number | null;
+  updatedAt: Generated<Timestamp>;
+  visibility: Generated<ItemVisibility>;
+  workoutId: string;
+}
+
 export interface HealthWorkouts {
   altitudeGainM: Numeric | null;
   averageHeartRate: number | null;
@@ -927,13 +958,16 @@ export interface HealthWorkouts {
   maxHeartRate: number | null;
   measuredOn: string;
   memberId: string;
+  notes: Generated<string>;
   percentRecorded: Numeric | null;
   source: string;
   sport: string;
   startedAt: Timestamp;
   strain: Numeric | null;
+  title: string | null;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
+  weightUnit: string | null;
   zoneSeconds: number[] | null;
 }
 
@@ -1532,6 +1566,7 @@ export interface DB {
   healthDeviceConnections: HealthDeviceConnections;
   healthDocumentLinks: HealthDocumentLinks;
   healthDocuments: HealthDocuments;
+  healthExercises: HealthExercises;
   healthInsurance: HealthInsurance;
   healthLoinc: HealthLoinc;
   healthMedicationCourses: HealthMedicationCourses;
@@ -1544,6 +1579,7 @@ export interface DB {
   healthTests: HealthTests;
   healthVisionPrescriptions: HealthVisionPrescriptions;
   healthVisits: HealthVisits;
+  healthWorkoutExercises: HealthWorkoutExercises;
   healthWorkouts: HealthWorkouts;
   households: Households;
   identityDocuments: IdentityDocuments;

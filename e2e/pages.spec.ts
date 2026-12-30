@@ -33,6 +33,12 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['health', '/wellness'],
   ['health-fitness', '/wellness/fitness'],
   ['health-fitness-marker', '/wellness/fitness/resting-heart-rate'],
+  ['health-workouts', '/wellness/workouts'],
+  ['health-workout', `/wellness/workouts/${ids['lifted']}`],
+  ['health-workout-tracked', `/wellness/workouts/${ids['walked']}`],
+  ['health-exercises', '/wellness/workouts/exercises'],
+  ['health-exercise', `/wellness/workouts/x-${ids['bench']}`],
+  ['health-workout-trends', '/wellness/workouts/trends'],
   ['health-journal', '/wellness/journal'],
   ['health-journal-trends', '/wellness/journal/trends'],
   ['health-journal-topics', '/wellness/journal/topics'],
@@ -72,7 +78,7 @@ for (const [size, width, height] of [
   ['desktop', 1440, 900],
   ['phone', 390, 844],
 ] as const)
-  for (const part of [0, 1, 2]) {
+  for (const part of [0, 1, 2, 3]) {
     // Dark is the same page in other colors, so it is looked at without loading it again: a person may ask for only so
     // many things in five minutes. Once is enough on a large screen.
     const schemes = size === 'large' ? (['light'] as const) : (['light', 'dark'] as const);
@@ -95,7 +101,7 @@ for (const [size, width, height] of [
       await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
       for (const [name, path] of list(
         JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>,
-      ).filter((_, i) => i % 3 === part)) {
+      ).filter((_, i) => i % 4 === part)) {
         await page.goto(path, { waitUntil: 'networkidle' });
         await expect(page.locator('main h1').first()).toBeVisible();
         await look(name, true);

@@ -8,10 +8,12 @@ import {
   compareDays,
   daysBetween,
   moreFrom,
+  sessionsOf,
   stepOf,
   usual,
   type JournalKind,
   type JournalMeasure,
+  type WorkoutSource,
 } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -21,6 +23,7 @@ import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { STARTER_TOPICS } from '../services/journal-topics.ts';
 import { measuredDays } from './health-daily.ts';
+import { headOf } from './health-workouts.ts';
 import { keys, num, person, personOf } from './health.ts';
 
 // A person's journal: topics they make their own, each with numbers and tags, and what a day had of them. Only they and
@@ -239,16 +242,26 @@ async function measures(memberId: string, only: readonly JournalMeasure[], betwe
   );
 }
 
-/** What a tracker recorded, as far as the reader may see it, with when it came in. */
-const workoutsOf = (memberId: string, between: { from: string; to: string }) =>
-  db()
+/**
+ * What a person's trackers recorded, as far as the reader may see it, a session once however many of them did, with when
+ * the first of them brought it in: another one adding its part later is no news.
+ */
+async function workoutsOf(memberId: string, between: { from: string; to: string }) {
+  const rows = await db()
     .selectFrom('healthWorkouts')
-    .select(['measuredOn as on', 'sport', 'startedAt', 'endedAt', 'createdAt as at'])
+    .select(['source', 'title', 'sport', 'measuredOn', 'startedAt', 'endedAt', 'createdAt'])
     .where('memberId', '=', memberId)
-    .where('measuredOn', '>=', between.from)
-    .where('measuredOn', '<=', between.to)
-    .orderBy('startedAt')
+    // A day either side, for a session two trackers put on different days.
+    .where('measuredOn', '>=', addDays(between.from, -1))
+    .where('measuredOn', '<=', addDays(between.to, 1))
     .execute();
+  return sessionsOf(rows.map((r) => ({ ...r, source: r.source as WorkoutSource })))
+    .map((records) => ({
+      ...headOf(records),
+      at: new Date(Math.min(...records.map((r) => r.createdAt.getTime()))),
+    }))
+    .filter((w) => w.on >= between.from && w.on <= between.to);
+}
 
 /** What a day not looked over yet is offered, for the numbers that are offered anything and aren't on it. */
 async function suggestions(on: string, items: Item[], there: ReadonlySet<string>) {
@@ -319,7 +332,7 @@ function sides(
   return { days: known.map((d) => ({ on: d.on, had: d.value >= from })), from };
 }
 /** The items, the looked-over days and what they had, for comparing. */
-async function compared(memberId: string, days: number) {
+async function compared(ctx: Ctx, memberId: string, days: number) {
   const now = await today(),
     start = addDays(now, -days);
   const [items, reviews, entries, workouts, declined] = await Promise.all([
@@ -354,7 +367,10 @@ async function compared(memberId: string, days: number) {
     reviews,
     items,
     declined: new Set(declined.map((d) => d.itemId + d.entryDate)),
-    unsettled: new Set(workouts.filter((w) => w.at > (looked.get(w.on) ?? w.at)).map((w) => w.on)),
+    // The person's alone, as in get_day: another reader may see only the later record of a workout.
+    unsettled: new Set(
+      memberId === ctx.memberId ? workouts.filter((w) => w.at > (looked.get(w.on) ?? w.at)).map((w) => w.on) : [],
+    ),
     entriesOf: (itemId: string) => new Map((by.get(itemId) ?? []).map((e) => [e.entryDate, num(e.value)])),
   };
 }
@@ -466,8 +482,9 @@ export const journal = {
       const no = new Set(declined.map((d) => d.itemId));
       const offered = reviewed.has(on) ? new Map() : await suggestions(on, items, new Set([...has.keys(), ...no]));
       const lookedAt = reviews.find((r) => r.entryDate === on)?.createdAt;
-      // Still offered on a day looked over before the workout came in, which nothing changes but the person.
-      const news = workouts.some((w) => !lookedAt || w.at > lookedAt);
+      // Still offered on a day looked over before the workout came in, which nothing changes but the person. Another reader
+      // may see only the later record of one the person already knew of, so it is no news to them.
+      const news = workouts.some((w) => !lookedAt || (memberId === ctx.memberId && w.at > lookedAt));
       return {
         ...base,
         // Sent back when the person calls the day right, so it is right as of what they saw.
@@ -488,7 +505,7 @@ export const journal = {
               recorded:
                 x.suggest === 'workout'
                   ? workouts.map((w) => ({
-                      sport: w.sport,
+                      sport: w.name,
                       minutes: Math.round((w.endedAt.getTime() - w.startedAt.getTime()) / 60_000),
                     }))
                   : [],
@@ -958,7 +975,7 @@ export const journal = {
     }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId),
-        c = await compared(memberId, i.days),
+        c = await compared(ctx, memberId, i.days),
         measured = (await measures(memberId, [i.measure], { from: c.start, to: c.now })).get(i.measure),
         topics = new Map((await topicsOf(memberId)).map((t) => [t.id, t.name]));
       return {
@@ -996,10 +1013,10 @@ export const journal = {
       id,
       days: z.number().int().min(14).max(3650).default(90).describe('How many days back. 90 if left out.'),
     }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       const row = await db().selectFrom('journalItems').select('memberId').where('id', '=', i.id).executeTakeFirst();
       if (!row) throw notFound('tag or number');
-      const c = await compared(row.memberId, i.days),
+      const c = await compared(ctx, row.memberId, i.days),
         measured = await measures(row.memberId, MEASURES, { from: c.start, to: c.now }),
         item = c.items.find((x) => x.id === i.id)!,
         entries = c.entriesOf(item.id),

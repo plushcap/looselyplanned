@@ -15,13 +15,18 @@ export function scheduleText({ everyMinutes, times }: SyncSchedule): string {
   return at ? `${every(everyMinutes)}, and ${at}` : every(everyMinutes);
 }
 
-/** When a person's Whoop is read by itself: every so often, at set times, or both. */
+/** When a person's tracker is read by itself: every so often, at set times, or both. */
 export function ScheduleDialog({
+  name,
+  hint,
   schedule,
   timeZone,
   onSave,
   onClose,
 }: {
+  name: string;
+  /** What helps to choose a time, after the time zone. */
+  hint?: string | undefined;
   schedule: SyncSchedule;
   timeZone: string;
   onSave: (s: SyncSchedule) => Promise<unknown>;
@@ -35,7 +40,7 @@ export function ScheduleDialog({
     [error, setError] = useState<unknown>(null),
     [busy, setBusy] = useState(false);
   return (
-    <Modal title="When Whoop is read" narrow onClose={onClose}>
+    <Modal title={`When ${name} is read`} narrow onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -96,8 +101,7 @@ export function ScheduleDialog({
               )}
             </div>
             <p className="help" id={`${id}-h`}>
-              In the household’s time zone, {timeZone.replaceAll('_', ' ')}. Whoop scores a night some time after you
-              wake, so a morning time works best a little later than that.
+              In the household’s time zone, {timeZone.replaceAll('_', ' ')}.{hint && ` ${hint}`}
             </p>
           </fieldset>
         </div>

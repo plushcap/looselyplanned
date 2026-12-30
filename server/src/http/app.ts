@@ -14,6 +14,7 @@ import { setCardPhoto } from '../actions/health-insurance.ts';
 import { addHealthDocument, healthDocumentInput, readHealthDocument, type FileRecord } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
+import * as hevy from '../services/hevy.ts';
 import * as whoop from '../services/whoop.ts';
 import { readAgeHeader } from '../backup/format.ts';
 import { s3Commands } from '../backup/s3.ts';
@@ -835,6 +836,51 @@ export function createApp(): express.Express {
   );
   api.use('/email', m);
 
+  /** What a person does with a tracker of theirs once it is connected, the same for each. */
+  function connectionRoutes(
+    r: express.Router,
+    t: Pick<typeof whoop, 'syncNow' | 'setVisibility' | 'setSchedule' | 'disconnect'>,
+  ): void {
+    r.post(
+      '/sync',
+      ok((q) => t.syncNow(ctxOf(q))),
+    );
+    r.put(
+      '/visibility',
+      small,
+      ok((q) =>
+        t.setVisibility(
+          ctxOf(q),
+          parse(z.strictObject({ visibility: z.enum(['only_me', 'person_and_adults', 'adults', 'everyone']) }), q.body)
+            .visibility,
+        ),
+      ),
+    );
+    r.put(
+      '/schedule',
+      small,
+      ok((q) =>
+        t.setSchedule(
+          ctxOf(q),
+          parse(
+            z.strictObject({
+              everyMinutes: z.literal([...SYNC_EVERY]).nullable(),
+              times: z
+                .array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a time such as 07:00.'))
+                .max(SYNC_TIMES_MAX),
+            }),
+            q.body,
+          ),
+        ),
+      ),
+    );
+    r.delete(
+      '/',
+      recent,
+      ok((q) => t.disconnect(ctxOf(q))),
+    );
+  }
+
   // ── Whoop: the Owner's app registration, and each person's own connection ─────────────
   const w = express.Router();
   w.get(
@@ -885,45 +931,36 @@ export function createApp(): express.Express {
       );
     res.redirect(`/wellness/fitness?whoop=${outcome}`);
   });
-  w.post(
-    '/sync',
-    ok((r) => whoop.syncNow(ctxOf(r))),
+  connectionRoutes(w, whoop);
+  api.use('/whoop', w);
+
+  // ── Hevy: each person's own connection, with the key Hevy gives them ───────────────────
+  const hv = express.Router();
+  hv.get(
+    '/',
+    ok((r) => hevy.myStatus(ctxOf(r))),
   );
-  w.put(
-    '/visibility',
+  hv.post(
+    '/connect',
+    recent,
     small,
     ok((r) =>
-      whoop.setVisibility(
-        ctxOf(r),
-        parse(z.strictObject({ visibility: z.enum(['only_me', 'person_and_adults', 'adults', 'everyone']) }), r.body)
-          .visibility,
-      ),
-    ),
-  );
-  w.put(
-    '/schedule',
-    small,
-    ok((r) =>
-      whoop.setSchedule(
+      hevy.connect(
         ctxOf(r),
         parse(
           z.strictObject({
-            everyMinutes: z.literal([...SYNC_EVERY]).nullable(),
-            times: z
-              .array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a time such as 07:00.'))
-              .max(SYNC_TIMES_MAX),
+            key: z
+              .string()
+              .trim()
+              .regex(/^[A-Za-z0-9._-]{8,200}$/, 'Paste the API key from Hevy’s developer settings.'),
           }),
           r.body,
-        ),
+        ).key,
       ),
     ),
   );
-  w.delete(
-    '/',
-    recent,
-    ok((r) => whoop.disconnect(ctxOf(r))),
-  );
-  api.use('/whoop', w);
+  connectionRoutes(hv, hevy);
+  api.use('/hevy', hv);
   api.use(() => {
     throw new AppError(404, 'NOT_FOUND', 'There is nothing here.');
   });

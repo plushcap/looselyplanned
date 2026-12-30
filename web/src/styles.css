@@ -3794,3 +3794,214 @@ td .link {
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* Workouts */
+.wk-side {
+  display: grid;
+  gap: var(--gap);
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (width >= 1024px) {
+  .wk-side {
+    grid-template-columns: clamp(300px, 26%, 400px) minmax(0, 1fr);
+  }
+  /* The list stays beside what is open, however long either is. */
+  .workouts .wk-list {
+    position: sticky;
+    top: calc(var(--top) + var(--gap));
+    max-height: calc(100dvh - var(--top) - 2 * var(--gap));
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+.wk-list {
+  overflow: hidden;
+}
+.wk-filter {
+  padding: 12px 14px 4px;
+}
+.wk-month {
+  padding: 14px 14px 4px;
+  font-size: var(--small);
+  color: var(--muted);
+  font-weight: 600;
+}
+.wk-list .item[aria-current] {
+  background: var(--accent-soft);
+}
+.wk-best {
+  width: 16px;
+  height: 16px;
+  color: var(--warning);
+}
+.wk-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wk-figures {
+  display: grid;
+  gap: 12px 20px;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+}
+.wk-figures > div {
+  display: grid;
+  align-content: start;
+}
+.wk-figures strong {
+  font-size: 20px;
+  line-height: 26px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wk-zones {
+  display: flex;
+  gap: 2px;
+  height: 12px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.wk-zones i {
+  flex-basis: 0;
+}
+.workouts .z0 {
+  background: var(--hairline);
+}
+.workouts .z1 {
+  background: var(--light);
+}
+.workouts .z2 {
+  background: var(--rem);
+}
+.workouts .z3 {
+  background: var(--amber);
+}
+.workouts .z4 {
+  background: var(--coral);
+}
+.workouts .z5 {
+  background: var(--rose);
+}
+.wk-row {
+  display: grid;
+  gap: 4px 16px;
+  align-items: center;
+  padding: 8px 16px;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.6fr) 90px minmax(110px, 0.7fr);
+}
+.wk-row + .wk-row {
+  border-top: 1px solid var(--hairline);
+}
+.wk-sets.history .wk-row {
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 2fr) 90px;
+}
+.wk-row > span:first-child {
+  display: grid;
+}
+.wk-row a.title:hover {
+  text-decoration: underline;
+}
+.wk-row.head {
+  color: var(--muted);
+  font-size: var(--small);
+}
+.wk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wk-chips > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 74px;
+  justify-content: center;
+  padding: 3px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.wk-chips > .best {
+  border-color: var(--warning);
+  font-weight: 700;
+}
+.wk-chips svg {
+  width: 13px;
+  height: 13px;
+  color: var(--warning);
+}
+.wk-chips > .warm {
+  color: var(--muted);
+}
+.wk-chips abbr {
+  color: var(--muted);
+  font-size: var(--fine);
+  text-decoration: none;
+}
+.wk-notes {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.wk-none {
+  padding: 12px 14px;
+}
+.wk-source {
+  margin-inline-start: auto;
+}
+.workouts section > .seg {
+  justify-self: start;
+}
+.wk-muscles {
+  display: grid;
+  gap: 8px;
+}
+.wk-muscles > div {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr) 32px;
+  gap: 10px;
+  align-items: center;
+}
+.wk-muscles .wk-num {
+  text-align: end;
+}
+.wk-muscles .bar i {
+  display: block;
+  height: 14px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.wk-top {
+  padding-top: 16px;
+}
+.only-narrow {
+  display: none;
+}
+@media (width < 760px) {
+  .wk-row.head {
+    display: none;
+  }
+  .wk-row.head + .wk-row {
+    border-top: 0;
+  }
+  .wk-row,
+  .wk-sets.history .wk-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .wk-row > .wk-chips {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .wk-chips > span {
+    min-width: 0;
+  }
+  .wk-last {
+    grid-column: 1 / -1;
+  }
+  .only-narrow {
+    display: inline;
+  }
+  .wk-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
