@@ -1,7 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { Check, CornerDownLeft, Search } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { LONG, grouped, matches, toChoices, type Choice, type Finder } from './lib/choices.ts';
+import { LONG, NEW, grouped, matches, toChoices, type Choice, type Finder } from './lib/choices.ts';
 import { Loading, Modal, Problem, ShowMore, useSettled } from './ui.tsx';
 
 // The one way to choose from a list that can grow long: a search, and what it finds under it.
@@ -22,6 +22,8 @@ export interface PickFrom {
   current?: string | null | undefined;
   /** Whether something not listed can be typed. A choice's id is then its name. */
   free?: boolean | undefined;
+  /** Whether something not listed can be added by its name. A new one's id is `NEW` and that name. */
+  add?: boolean | undefined;
 }
 
 /** The search window by itself. `Picker` is a field that opens it. */
@@ -32,6 +34,7 @@ export function FindWindow({
   find,
   none,
   free,
+  add,
   max = 200,
   chosen,
   onPick,
@@ -72,7 +75,7 @@ export function FindWindow({
   }
   const rows = grouped(here);
   const listed = rows.flatMap(([, g]) => g),
-    own = free && text && !listed.some((c) => same(c.name, text)) ? { id: FREE, name: text } : null,
+    own = (free || add) && text && !listed.some((c) => same(c.name, text)) ? { id: FREE, name: text } : null,
     all = own ? [own, ...listed] : listed,
     // Before anything is typed, only what is chosen now or was moved to: Enter then never changes a field by itself.
     active = all.find((c) => c.id === on) ?? (text ? (listed.find((c) => c.id !== '') ?? all[0]) : undefined);
@@ -108,7 +111,9 @@ export function FindWindow({
       onClick={() => onPick(c)}
     >
       <span className="grow">
-        <span className={c.id === '' ? 'muted' : 'title'}>{c === own ? `Use “${c.name}”` : c.name}</span>
+        <span className={c.id === '' ? 'muted' : 'title'}>
+          {c === own ? `${add ? 'Add' : 'Use'} “${c.name}”` : c.name}
+        </span>
         {c.meta && <span className="meta">{c.meta}</span>}
       </span>
       {c === own ? <CornerDownLeft aria-hidden /> : c.id === chosen && <Check aria-label="Chosen now" />}
@@ -129,7 +134,7 @@ export function FindWindow({
           aria-activedescendant={active && `${id}-${active.id}`}
           aria-autocomplete="list"
           autoComplete="off"
-          placeholder={free ? 'Search, or type a new one' : label}
+          placeholder={free || add ? 'Search, or type a new one' : label}
           maxLength={max}
           value={typed}
           onChange={(e) => {
@@ -235,10 +240,10 @@ export function Picker({
           chosen={value}
           onClose={() => setOpen(false)}
           onPick={(c) => {
-            setPicked(c);
+            const next = free && c.id !== '' ? c.name : c.id === FREE ? NEW + c.name : c.id;
+            setPicked({ ...c, id: next });
             // Closed first, so the focus is back on this field before the page changes.
             setOpen(false);
-            const next = free && c.id !== '' ? c.name : c.id;
             if (next !== value) onChange(next);
           }}
         />

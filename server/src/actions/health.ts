@@ -260,12 +260,13 @@ export async function providerForContact(contactId: string): Promise<string> {
 }
 
 /**
- * Whether the caller may add a shared contact on the way, by the rules contacts.create goes by. A Teen's agent asks first
- * there, so it adds none here.
+ * Whether the caller may add a shared contact on the way, by the rules contacts.create goes by. A Teen's agent adds one
+ * only in a call an adult has approved.
  */
 const addsContacts = (ctx: Ctx) =>
   ctx.access.shared_contacts === 'all' &&
-  (!ctx.agent || (ctx.role !== 'teen' && ctx.agent.scopes.includes('shared_contacts:write')));
+  (!ctx.agent ||
+    ((ctx.role !== 'teen' || ctx.approved?.adult === true) && ctx.agent.scopes.includes('shared_contacts:write')));
 /** "Dr. Jo Rivera, MD" as a contact keeps a name. */
 function personParts(called: string) {
   const [main = '', ...after] = called.trim().split(',');
@@ -282,6 +283,8 @@ function personParts(called: string) {
 }
 /** The shared contact of a doctor, clinic or lab known only by name, or a new one, for those who may add one. */
 export async function medicalContact(ctx: Ctx, called: string, kind: 'person' | 'organization'): Promise<string> {
+  // Two people adding the same new place at once make it once.
+  await sql`select pg_advisory_xact_lock(hashtext('lp-medical-contact'))`.execute(db());
   const bare = kind === 'person' ? called.replace(/^dr\.?\s+/i, '') : called;
   const had = await db()
     .selectFrom('contacts')

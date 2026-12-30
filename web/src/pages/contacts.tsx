@@ -1083,6 +1083,7 @@ type Open =
   | 'address'
   | 'householdAddress'
   | 'job'
+  | 'doctor'
   | 'note'
   | 'document'
   | 'relationship'
@@ -1095,6 +1096,15 @@ type Open =
   | { note: Note }
   | { document: Doc }
   | { relationship: Relationship };
+const jobDetails = (j: Job) =>
+  [
+    yearsOf(j.startedOn, j.endedOn),
+    j.department,
+    nameOf(EMPLOYMENT_TYPES, j.employmentType),
+    j.source === 'google-contacts' ? 'Unconfirmed, from an import' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 /** Whom the contact looks after in the household, from Health: shown only to someone with Health. */
 function DoctorTo({ contactId, name, isDoctor }: { contactId: string; name: string; isDoctor: boolean }) {
   const { data } = useAction('health.doctor_to', { contactId }),
@@ -1187,6 +1197,15 @@ function ContactPanel({ id }: { id: string }) {
     website = webLink(primary('url')),
     booking = webLink(primary('booking')),
     current = c.jobs.find((j) => j.isCurrent),
+    practice = c.practice,
+    // The doctors who work there now. The rest, and the ones who left, are listed with everyone else.
+    doctors = c.provider ? c.employees.filter((e) => e.sees && e.isCurrent && e.status === 'active') : [],
+    isPractice = c.kind === 'organization' && (c.provider?.kind === 'clinic' || doctors.length > 0),
+    others = c.employees.filter((e) => !doctors.includes(e)),
+    // A practice is Health's to know of, so only someone who may add to Health adds a doctor to one.
+    addsDoctors = can && (me.access.health === 'all' || me.access.health === 'own'),
+    practiceJob = c.jobs.find((j) => j.id === practice?.jobId),
+    jobs = c.jobs.filter((j) => j !== practiceJob),
     links = [
       ...c.trips.map((x) => ({ type: 'trip', ...x })),
       ...c.projects.map((x) => ({ type: 'project', ...x })),
@@ -1194,7 +1213,12 @@ function ContactPanel({ id }: { id: string }) {
     ];
   const subtitle = [
     c.provider ? TYPES[c.provider.kind] : c.kind === 'organization' ? 'Organization' : '',
-    current ? [current.jobTitle, current.organizationName].filter(Boolean).join(' at ') : '',
+    practice
+      ? practice.specialty
+      : current
+        ? [current.jobTitle, current.organizationName].filter(Boolean).join(' at ')
+        : '',
+    doctors.length ? plural(new Set(doctors.map((e) => e.contactId)).size, 'doctor') : '',
     c.nickname ? `Goes by ${c.nickname}` : '',
     c.status === 'archived' ? 'Archived' : '',
   ]
@@ -1307,6 +1331,51 @@ function ContactPanel({ id }: { id: string }) {
             )}
           </div>
         </div>
+        {practice && (
+          <>
+            <hr className="hr" />
+            <div className="list">
+              <div className="top" style={{ padding: '14px 20px' }}>
+                <Tile icon={Building2} tint="green" />
+                <div className="grow stack sm" style={{ gap: 2, minWidth: 0 }}>
+                  <span className="meta">Practice</span>
+                  <Link className="strong" to={`/contacts/${practice.id}`}>
+                    {practice.name}
+                  </Link>
+                  {practice.address && <span className="meta">{practice.address}</span>}
+                  {practiceJob && jobDetails(practiceJob) && <span className="meta">{jobDetails(practiceJob)}</span>}
+                  {practiceJob?.description && <span className="small">{practiceJob.description}</span>}
+                  <span className="row wrap small" style={{ marginTop: 4 }}>
+                    {practice.phone && (
+                      <a className="link" href={`tel:${practice.phone}`}>
+                        <Phone aria-hidden />
+                        {practice.phone}
+                      </a>
+                    )}
+                    {practice.booking && /^https?:\/\//i.test(practice.booking) && (
+                      <a className="link" href={practice.booking} target="_blank" rel="noreferrer noopener">
+                        <CalendarPlus aria-hidden />
+                        Book at the practice
+                      </a>
+                    )}
+                    {can && practiceJob && (
+                      <button type="button" className="link" onClick={() => setOpen({ job: practiceJob })}>
+                        <Pencil aria-hidden />
+                        Dates and details
+                      </button>
+                    )}
+                  </span>
+                </div>
+                {addsDoctors && (
+                  <button type="button" className="link" onClick={() => setOpen('edit')}>
+                    Change
+                  </button>
+                )}
+              </div>
+            </div>
+            <hr className="hr" />
+          </>
+        )}
         <dl className="kv lines">
           {fullName && fullName !== c.displayName && (
             <div>
@@ -1366,6 +1435,31 @@ function ContactPanel({ id }: { id: string }) {
           </>
         )}
       </section>
+      {isPractice && (
+        <Part
+          title="Doctors here"
+          icon={Stethoscope}
+          onAdd={addsDoctors ? () => setOpen('doctor') : undefined}
+          add="Add a doctor"
+          empty={!doctors.length}
+        >
+          {doctors.map((e) => (
+            <div key={e.id} className="top" style={{ padding: '12px 20px', alignItems: 'center' }}>
+              <Avatar name={e.contactName} />
+              <span className="grow">
+                <Link className="title" to={`/contacts/${e.contactId}`}>
+                  {e.contactName}
+                </Link>
+                <span className="meta">
+                  {[e.jobTitle, e.sees?.length ? `Sees ${new Intl.ListFormat('en-US').format(e.sees)}` : '']
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </span>
+            </div>
+          ))}
+        </Part>
+      )}
       <div className="tiles">
         <section className="card clip" aria-label="Important dates">
           <div style={{ padding: '20px 0 0' }}>
@@ -1438,13 +1532,21 @@ function ContactPanel({ id }: { id: string }) {
           ))}
         </Part>
         <Part
-          title={c.kind === 'organization' ? 'People who work here' : 'Work'}
+          title={
+            isPractice
+              ? 'Other people here'
+              : c.kind === 'organization'
+                ? 'People who work here'
+                : practice
+                  ? 'Other work'
+                  : 'Work'
+          }
           icon={c.kind === 'organization' ? Building2 : Briefcase}
           onAdd={c.kind === 'person' ? edit('job') : undefined}
           add="Add a job"
-          empty={!c.jobs.length && !c.employees.length}
+          empty={!jobs.length && !others.length}
         >
-          {c.jobs.map((j) => (
+          {jobs.map((j) => (
             <Line
               key={j.id}
               icon={Briefcase}
@@ -1455,21 +1557,13 @@ function ContactPanel({ id }: { id: string }) {
                   <Link to={`/contacts/${j.organizationId}`}>{j.organizationName}</Link>
                 </>
               }
-              meta={[
-                j.isCurrent ? 'Now' : 'Before',
-                yearsOf(j.startedOn, j.endedOn),
-                j.department,
-                nameOf(EMPLOYMENT_TYPES, j.employmentType),
-                j.source === 'google-contacts' ? 'Unconfirmed, from an import' : '',
-              ]
-                .filter(Boolean)
-                .join(' · ')}
+              meta={[j.isCurrent ? 'Now' : 'Before', jobDetails(j)].filter(Boolean).join(' · ')}
               edit={edit({ job: j })}
             >
               {j.description && <span className="small">{j.description}</span>}
             </Line>
           ))}
-          {c.employees.map((e) => (
+          {others.map((e) => (
             <ItemRow
               key={e.id}
               type="contact"
@@ -1614,6 +1708,12 @@ function ContactPanel({ id }: { id: string }) {
       {open === 'address' && <AddressForm contact={c} onClose={close} />}
       {open === 'householdAddress' && <AddressForm contact={c} household onClose={close} />}
       {open === 'job' && <JobForm contact={c} onClose={close} />}
+      {open === 'doctor' && (
+        <ContactForm
+          practice={{ id: c.id, name: c.displayName, doctors: doctors.map((e) => e.contactId) }}
+          onClose={close}
+        />
+      )}
       {open === 'note' && <NoteForm contact={c} onClose={close} />}
       {open === 'document' && <DocumentForm contact={c} onClose={close} />}
       {open === 'relationship' && <RelationshipForm contact={c} onClose={close} />}
@@ -1845,7 +1945,11 @@ export default function Contacts() {
       <span className="grow">
         <span className="title">{c.displayName}</span>
         <span className="meta">
-          {[c.kind === 'person' && !c.providerKind ? '' : kindOf(c), workOf(c) || (c.phone ?? c.email ?? '')]
+          {[
+            c.kind === 'person' && !c.providerKind ? '' : kindOf(c),
+            c.doctorCount ? plural(c.doctorCount, 'doctor') : '',
+            c.practice ?? (workOf(c) || (c.phone ?? c.email ?? '')),
+          ]
             .filter(Boolean)
             .join(' · ')}
         </span>
@@ -1874,7 +1978,8 @@ export default function Contacts() {
             <span className="meta">
               {[
                 c.providerKind ? TYPES[c.providerKind] : c.kind === 'organization' ? 'Organization' : '',
-                c.jobTitle && c.employer ? `${c.jobTitle} at ${c.employer}` : (c.employer ?? ''),
+                c.doctorCount ? plural(c.doctorCount, 'doctor') : '',
+                c.practice ?? workOf(c),
                 c.phone ?? c.email ?? '',
                 c.city ?? '',
               ]

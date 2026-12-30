@@ -10,6 +10,7 @@ import {
 import {
   Archive,
   ArchiveRestore,
+  Building2,
   CalendarCheck,
   CalendarClock,
   CalendarPlus,
@@ -218,6 +219,9 @@ export function Doctors({ memberId, can }: { memberId: string; can: boolean }) {
     run = useDo(),
     act = useAct(),
     [open, setOpen] = useState<Doctor | 'new' | null>(null),
+    { access } = useMe(),
+    // The practice whose doctor is being named.
+    [naming, setNaming] = useState<Doctor | null>(null),
     [removing, setRemoving] = useState<Doctor | null>(null);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   const current = data.filter((t) => t.current),
@@ -271,15 +275,14 @@ export function Doctors({ memberId, can }: { memberId: string; can: boolean }) {
           </button>
         )}
       </SectionHead>
-      <section className="card">
+      <section className="card clip">
         {current.length ? (
-          <div className="list flush">
-            {current.map((t) => (
-              <DoctorRow key={t.id} t={t} wide>
-                {actions(t)}
-              </DoctorRow>
-            ))}
-          </div>
+          <PracticeGroups
+            rows={current}
+            actions={actions}
+            onName={can ? setNaming : undefined}
+            onSet={can && access.shared_contacts === 'all' ? setOpen : undefined}
+          />
         ) : (
           <Empty icon={Stethoscope} title="No doctors yet">
             Add their doctor, dentist and eye doctor. Each is a shared contact.
@@ -302,6 +305,13 @@ export function Doctors({ memberId, can }: { memberId: string; can: boolean }) {
       )}
       {open === 'new' && <ContactForm care={{ memberId }} onClose={() => setOpen(null)} />}
       {open && open !== 'new' && <EditDoctor memberId={memberId} t={open} onClose={() => setOpen(null)} />}
+      {naming && (
+        <ContactForm
+          care={{ memberId, entry: naming }}
+          practice={{ id: naming.contactId!, name: naming.provider }}
+          onClose={() => setNaming(null)}
+        />
+      )}
       {removing && (
         <Confirm
           title={`Delete ${removing.provider}?`}
@@ -316,14 +326,122 @@ export function Doctors({ memberId, can }: { memberId: string; can: boolean }) {
   );
 }
 
-function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?: ReactNode }) {
+/** The person's doctors under the practice each one works at, with what the practice's doctors share said once. */
+function PracticeGroups({
+  rows,
+  actions,
+  onName,
+  onSet,
+}: {
+  rows: Doctor[];
+  actions: (t: Doctor) => ReactNode;
+  onName: ((t: Doctor) => void) | undefined;
+  onSet: ((t: Doctor) => void) | undefined;
+}) {
+  // Those with no practice come last, and need no heading when nobody has one.
+  const groups = [...Map.groupBy(rows, (t) => t.practice?.id ?? '')].sort(([a], [b]) => Number(!a) - Number(!b));
+  return groups.map(([id, own], i) => {
+    const p = own[0]!.practice,
+      // Visits with nobody in particular there. The practice's own row says so itself, when it has one.
+      seen =
+        !own.some((t) => t.contactId === id) &&
+        [
+          p?.lastVisitOn && `Last visit to the practice ${fullDate(p.lastVisitOn)}`,
+          p?.nextVisitOn && `Next visit ${fullDate(p.nextVisitOn)}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      booking = p?.booking && /^https?:\/\//i.test(p.booking) ? p.booking : null;
+    return (
+      <section key={id} aria-label={p?.name ?? 'No practice set'}>
+        {i > 0 && <hr className="hr" />}
+        {(p || groups.length > 1) && (
+          <div className="row" style={{ padding: '10px 12px 10px 16px', background: 'var(--folder)' }}>
+            {p && <Tile icon={Building2} tint="green" />}
+            <span className="grow">
+              {p ? (
+                <Link className="title" to={`/contacts/${p.id}`}>
+                  <strong>{p.name}</strong>
+                </Link>
+              ) : (
+                <span className="title">No practice set</span>
+              )}
+              {p && <span className="meta">{[p.address, p.phone].filter(Boolean).join(' · ')}</span>}
+              {seen && <span className="meta">{seen}</span>}
+            </span>
+            {p?.phone && (
+              <a className="icon-btn" href={`tel:${p.phone}`} aria-label={`Call ${p.name}`}>
+                <Phone aria-hidden />
+              </a>
+            )}
+            {booking && (
+              <a
+                className="icon-btn"
+                href={booking}
+                target="_blank"
+                rel="noreferrer noopener"
+                aria-label={`Book a visit with ${p!.name}`}
+              >
+                <CalendarPlus aria-hidden />
+              </a>
+            )}
+          </div>
+        )}
+        <div className="list flush">
+          {own.map((t) => (
+            <DoctorRow
+              key={t.id}
+              t={t}
+              wide
+              place={!p ? 'none' : t.contactId === p.id ? 'practice' : 'doctor'}
+              onName={onName}
+              onSet={onSet}
+            >
+              {actions(t)}
+            </DoctorRow>
+          ))}
+        </div>
+      </section>
+    );
+  });
+}
+
+/**
+ * One of a person's doctors. `place` is where it stands under a practice's heading: a doctor there, the practice itself,
+ * which the heading already names and says how to reach, or a doctor whose practice isn't known.
+ */
+function DoctorRow({
+  t,
+  wide,
+  place,
+  onName,
+  onSet,
+  children,
+}: {
+  t: Doctor;
+  wide?: boolean;
+  place?: 'doctor' | 'practice' | 'none';
+  onName?: ((t: Doctor) => void) | undefined;
+  onSet?: ((t: Doctor) => void) | undefined;
+  children?: ReactNode;
+}) {
+  const role = label(CARE_ROLES, t.role),
+    itself = place === 'practice',
+    unnamed = itself && t.providerKind === 'clinic' && t.role !== 'pharmacy',
+    specialty = t.practice?.specialty;
   const what = [
-    label(CARE_ROLES, t.role),
+    !itself && role,
+    unnamed && 'No doctor named yet',
     t.isPrimary && t.current && 'Primary',
-    wide && (t.jobTitle || t.employer) && [t.jobTitle, t.employer].filter(Boolean).join(', '),
-    wide && t.city,
+    place === 'doctor'
+      ? // "Dentist · Dentist" says nothing more.
+        specialty?.toLowerCase() !== role.toLowerCase() && specialty
+      : wide && [t.jobTitle, t.employer].filter(Boolean).join(', '),
+    wide && place !== 'practice' && t.city,
   ];
-  const [website, booking] = [t.website, t.booking].map((v) => (v && /^https?:\/\//i.test(v) ? v : null));
+  const [website, booking] = [t.website, itself ? null : t.booking].map((v) =>
+    v && /^https?:\/\//i.test(v) ? v : null,
+  );
   const when = [
     t.endedOn && `Until ${fullDate(t.endedOn)}`,
     wide && t.startedOn && `Since ${fullDate(t.startedOn)}`,
@@ -334,7 +452,9 @@ function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?
     <div>
       <Tile icon={Stethoscope} tint={!t.current ? 'quiet' : t.isPrimary ? 'green' : 'quiet'} />
       <span className="grow">
-        {t.contactId ? (
+        {itself ? (
+          <span className="title">{role}</span>
+        ) : t.contactId ? (
           <Link className="title" to={`/contacts/${t.contactId}`}>
             {t.provider}
           </Link>
@@ -342,6 +462,18 @@ function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?
           <span className="title">{t.provider}</span>
         )}
         <span className="meta">{[...what, ...when].filter(Boolean).join(' · ')}</span>
+        {unnamed && onName && (
+          <button type="button" className="link small" onClick={() => onName(t)}>
+            <Plus aria-hidden />
+            Name their doctor
+          </button>
+        )}
+        {place === 'none' && onSet && t.contactId && t.providerKind === 'physician' && (
+          <button type="button" className="link small" onClick={() => onSet(t)}>
+            <Plus aria-hidden />
+            Set their practice
+          </button>
+        )}
         {wide && t.notes && <span className="meta">{t.notes}</span>}
         {(website || booking) && (
           <span className="row wrap small">
@@ -372,7 +504,7 @@ function DoctorRow({ t, wide, children }: { t: Doctor; wide?: boolean; children?
           </span>
         )}
       </span>
-      {t.phone && (
+      {t.phone && !itself && (
         <a className="icon-btn" href={`tel:${t.phone}`} aria-label={`Call ${t.provider}`}>
           <Phone aria-hidden />
         </a>

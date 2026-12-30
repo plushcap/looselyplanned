@@ -2,7 +2,7 @@ import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { CARE_ROLES, PROVIDER_KINDS } from '@lp/shared';
 import { useRef, useState } from 'react';
 import { useAct, useAction, useMe } from './lib/api.ts';
-import { contactChoice, findContacts } from './lib/choices.ts';
+import { NEW, contactChoice, findContacts } from './lib/choices.ts';
 import { VISIBILITY, opts } from './lib/health.ts';
 import { FormDialog, type FieldSpec, type Values } from './ui.tsx';
 
@@ -23,9 +23,10 @@ export const TYPES: Record<string, string> = {
   performing_lab: PROVIDER_KINDS.performing_lab,
   program: PROVIDER_KINDS.program,
 };
-// The three parts share one form, so what belongs to Health and to the care team is named apart from the contact's own.
+// The parts share one form, so what belongs to Health, the practice and the care team is named apart from the contact's own.
 const HEALTH = 'health.',
-  CARE = 'care.';
+  CARE = 'care.',
+  PRACTICE = 'practice.';
 const named = (prefix: string, v: object): Values =>
   Object.fromEntries(Object.entries(v).map(([k, x]) => [prefix + k, x]));
 const part = (prefix: string, v: Values): Values =>
@@ -101,15 +102,19 @@ export function CareForm({
 
 /**
  * Add or change a contact. With `care`, they are also that person's doctor: a new one starts as a Doctor, and can be
- * chosen from the contacts already there.
+ * chosen from the contacts already there. An `entry` given without its contact is a practice's place on the team, which
+ * goes to the doctor named here. With `practice`, they are a doctor who works there.
  */
 export function ContactForm({
   contact: live,
   care,
+  practice,
   onClose,
 }: {
   contact?: Contact;
   care?: { memberId: string; entry?: Care };
+  /** Where a new doctor works, and who works there already. */
+  practice?: { id: string; name: string; doctors?: string[] } | undefined;
   onClose: (id?: string) => void;
 }) {
   const act = useAct(),
@@ -119,13 +124,14 @@ export function ContactForm({
     households = useAction('contacts.list_households', {}).data ?? [],
     // Adding a doctor picks from whoever is there: shared contacts not among the person's doctors yet, archived ones
     // too. Those in Health come first, then the medical ones.
-    adding = !!care && !contact,
+    adding = (!!care || !!practice) && !contact,
     listing = adding && access.shared_contacts !== 'none',
     inHealth = useAction('contacts.list', { view: 'shared', doctors: true, limit: 200 }, listing).data?.contacts ?? [],
     medical = useAction('contacts.list', { view: 'shared', tag: 'medical', limit: 200 }, listing).data?.contacts ?? [],
-    team = useAction('health.list_care_team', { memberId: care?.memberId ?? '' }, adding).data ?? [],
+    team = useAction('health.list_care_team', { memberId: care?.memberId ?? '' }, adding && !!care).data ?? [],
     // What an earlier try already made, so sending the form again after a problem never makes a second one.
-    made = useRef<string>(undefined);
+    made = useRef<string>(undefined),
+    placed = useRef<{ id: string | null; specialty: string }>(undefined);
   const provider = contact?.provider ?? null;
   // Only the person who added a contact can change who sees it, and a family member's card is always shared.
   const mine = !contact || contact.ownerId === member.id,
@@ -139,15 +145,22 @@ export function ContactForm({
   const canHealth =
     canShare &&
     (access.health === 'all' || (access.health === 'own' && (!provider || provider.createdBy === member.id)));
-  const taken = new Set(team.map((t) => t.contactId));
+  // Anyone who may add to Health can say where a doctor works, whoever added the doctor.
+  const canPractice = canShare && (access.health === 'all' || access.health === 'own'),
+    practices =
+      useAction('contacts.list', { view: 'shared', doctors: true, kind: 'organization', limit: 200 }, canPractice).data
+        ?.contacts ?? [];
+  const taken = new Set([...team.map((t) => t.contactId), ...(practice?.doctors ?? [])]);
   const likely = [...inHealth, ...medical.filter((c) => !c.providerKind)]
-    .filter((c) => !taken.has(c.id))
+    .filter((c) => !taken.has(c.id) && (!practice || c.kind === 'person'))
     .map((c) => ({ ...contactChoice(c), group: 'Doctors and medical contacts' }));
 
   const typed = (v: Values) => canHealth && !!v['health.kind'];
   // A new doctor is a person, and a new clinic, lab or program an organization.
   const person = (v: Values) =>
     !contact && typed(v) ? v['health.kind'] === 'physician' : v['kind'] !== 'organization';
+  const isDoctor = (v: Values) =>
+    person(v) && (canHealth ? v['health.kind'] === 'physician' : provider?.kind === 'physician');
   const someoneNew = (v: Values) => !v['contactId'];
   const contactPart: FieldSpec[] = !canContact
     ? []
@@ -159,12 +172,12 @@ export function ContactForm({
                 label: 'Type',
                 type: 'select',
                 options: [
-                  ...(care || (provider && access.health !== 'all')
+                  ...(care || practice || (provider && access.health !== 'all')
                     ? []
-                    : [['', 'Not a doctor, clinic or lab'] as const]),
+                    : [['', 'Not a doctor, practice or lab'] as const]),
                   ...Object.entries(TYPES),
                 ],
-                help: 'Doctors, clinics and labs are shared with the household.',
+                help: 'Doctors, practices and labs are shared with the household.',
               },
             ] satisfies FieldSpec[])
           : []),
@@ -178,6 +191,37 @@ export function ContactForm({
           ],
           when: (v) => !!contact || !typed(v),
         },
+        ...(canPractice
+          ? ([
+              {
+                name: 'practice.id',
+                label: 'Practice',
+                type: 'pick',
+                half: true,
+                max: 120,
+                pick: {
+                  none: 'None',
+                  options: practices.map((c) => ({ ...contactChoice(c), group: 'Practices' })),
+                  find: findContacts({ view: 'shared', kind: 'organization' }, (c) => ({
+                    ...c,
+                    group: 'Other organizations',
+                  })),
+                  current: contact?.practice?.name ?? practice?.name,
+                  add: true,
+                },
+                help: 'Where they see patients. One that isn’t listed can be added.',
+                when: isDoctor,
+              },
+              {
+                name: 'practice.specialty',
+                label: 'Specialty',
+                half: true,
+                max: 120,
+                placeholder: 'Family medicine',
+                when: (v) => isDoctor(v) && !!v['practice.id'],
+              },
+            ] satisfies FieldSpec[])
+          : []),
         { name: 'displayName', label: 'Name', required: true, max: 120, when: (v) => !person(v) },
         { name: 'prefix', label: 'Prefix', max: 20, half: true, placeholder: 'Dr., Rev.', when: person },
         { name: 'firstName', label: 'First name', max: 80, half: true, when: person },
@@ -214,7 +258,7 @@ export function ContactForm({
             ...(canShare ? [['everyone', 'Everyone in the household'] as const] : []),
             ...(canHide ? [['only_me', 'Only me'] as const] : []),
           ],
-          when: (v) => !care && !provider && !typed(v),
+          when: (v) => !care && !practice && !provider && !typed(v),
         },
         ...(contact
           ? ([
@@ -279,7 +323,7 @@ export function ContactForm({
               find:
                 access.shared_contacts === 'none'
                   ? undefined
-                  : findContacts({ view: 'shared' }, (c) =>
+                  : findContacts({ view: 'shared', ...(practice && { kind: 'person' }) }, (c) =>
                       taken.has(c.id) ? null : { ...c, group: 'Shared contacts' },
                     ),
             },
@@ -299,16 +343,20 @@ export function ContactForm({
     email: first('email'),
     website: first('url'),
     booking: first('booking'),
+    ...named(PRACTICE, {
+      id: contact ? contact.practice?.id : practice?.id,
+      specialty: contact?.practice?.specialty,
+    }),
     ...named(
       HEALTH,
-      provider ? { ...provider, aliases: provider.aliases.join('\n') } : { kind: care ? 'physician' : '' },
+      provider ? { ...provider, aliases: provider.aliases.join('\n') } : { kind: care || practice ? 'physician' : '' },
     ),
     ...(care && named(CARE, care.entry ?? NEW_CARE)),
   };
 
   const saveContact = async (v: Values): Promise<string> => {
     const own: Values = Object.fromEntries(
-      Object.entries(v).filter(([k]) => !k.startsWith(HEALTH) && !k.startsWith(CARE) && k !== 'contactId'),
+      Object.entries(v).filter(([k]) => ![HEALTH, CARE, PRACTICE].some((p) => k.startsWith(p)) && k !== 'contactId'),
     );
     for (const k of [
       'prefix',
@@ -360,11 +408,32 @@ export function ContactForm({
         } as ActionInput<'health.save_provider'>);
     } else if (provider) await act('health.delete_provider', { id: provider.id });
   };
-  const doctor = !!care || !!provider;
+  const savePractice = async (contactId: string, v: Values) => {
+    if (!canPractice || !isDoctor(v)) return;
+    const { id, specialty = '' } = part(PRACTICE, v) as { id: string | null; specialty?: string },
+      was = placed.current ?? contact?.practice;
+    const set = {
+      ...(id !== (was?.id ?? null) &&
+        (id?.startsWith(NEW) ? { practiceName: id.slice(NEW.length) } : { practiceId: id })),
+      ...(id && specialty !== (was?.specialty ?? '') && { specialty }),
+    };
+    if (Object.keys(set).length) await act('health.set_practice', { contactId, ...set });
+    placed.current = { id, specialty };
+  };
+  const doctor = !!care || !!provider,
+    naming = !!care?.entry && !contact;
   return (
     <FormDialog
-      title={contact ? `Edit ${doctor ? contact.displayName : 'contact'}` : care ? 'Add a doctor' : 'Add a contact'}
-      submit={contact ? 'Save' : care ? 'Add doctor' : 'Add contact'}
+      title={
+        contact
+          ? `Edit ${doctor ? contact.displayName : 'contact'}`
+          : naming
+            ? 'Name their doctor'
+            : adding
+              ? 'Add a doctor'
+              : 'Add a contact'
+      }
+      submit={contact || naming ? 'Save' : adding ? 'Add doctor' : 'Add contact'}
       onClose={() => onClose()}
       fields={fields}
       initial={initial}
@@ -373,10 +442,14 @@ export function ContactForm({
         if (!contactId && canContact) {
           contactId = await saveContact(v);
           await saveHealth(contactId, v);
-        }
+          await savePractice(contactId, v);
+        } else if (contactId && practice && canPractice)
+          // Someone already there keeps the other places they work. Named as someone's doctor here, this is where they are.
+          await act('health.set_practice', { contactId, practiceId: practice.id, keepOthers: true, main: naming });
         if (care)
           await act('health.save_care_team', {
-            ...(care.entry ? { id: care.entry.id } : { memberId: care.memberId, contactId }),
+            ...(care.entry ? { id: care.entry.id } : { memberId: care.memberId }),
+            ...(!contact && { contactId }),
             ...part(CARE, v),
           } as ActionInput<'health.save_care_team'>);
         if (!contact) onClose(contactId ?? undefined);

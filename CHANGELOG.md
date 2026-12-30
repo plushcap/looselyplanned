@@ -5,6 +5,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Doctors and the practices they work at are tied together. A doctor's form has their practice, which can be added on the
+  spot, and their specialty. A doctor's page shows the practice with its address, phone and booking link, and a
+  practice's page lists its doctors, with whom each one sees, and adds another. Health › Doctors groups a person's
+  doctors under each practice. A practice with no doctor named yet asks for one. Clinics are now called practices.
 - A project's work can be put in milestones. A milestone has owners, a target date, a description, a budget and what has
   to be true for it to be complete. It is never a task, so it isn't on Home or in anyone's list. It shows when its first
   task starts and its last one is due, the project shows the same for all of them, and both say when they are past their
