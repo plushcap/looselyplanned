@@ -5,6 +5,7 @@ import { action, date, like, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
+import { tasksOnHold } from '../services/planning.ts';
 import { listIds } from './library.ts';
 import { trips } from './plans.ts';
 import { upcomingDates } from './contacts.ts';
@@ -29,10 +30,12 @@ export async function calendarItems(
   to: string,
   kinds: readonly string[] = CALENDAR_KINDS,
 ): Promise<CalendarItem[]> {
+  // What is on hold waits: its open tasks, and its own target, aren't coming up.
+  const held = await tasksOnHold();
   const { rows } = await sql<CalendarItem>`
     with range as (select ${from}::date as a, ${to}::date as b)
     select * from (
-      select t.due_on as "on", 'task' as kind, t.title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until, t.assignee_id as member_id from tasks t, range where t.deleted_at is null and t.due_on between a and b
+      select t.due_on as "on", 'task' as kind, t.title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until, t.assignee_id as member_id from tasks t, range where t.deleted_at is null and t.due_on between a and b and t.id <> all(${held}::uuid[])
       union all select greatest(t.start_date, a), 'trip', t.name, false, 'trip', t.id, null, coalesce(t.end_date, t.start_date), null from trips t, range where t.deleted_at is null and t.start_date <= b and coalesce(t.end_date, t.start_date) >= a
       union all select i.day, 'trip', i.title, false, 'trip', i.trip_id, i.starts_at, null, null from itinerary_items i join trips t on t.id = i.trip_id, range where t.deleted_at is null and i.day between a and b
       union all select d.on_day, 'date', d.title, false, 'contact', d.contact_id, null, null, null from (
@@ -43,7 +46,7 @@ export async function calendarItems(
       union all select w.covered_until, 'expiry', p.item || ' · ' || w.name || ' ends', false, 'purchase', p.id, null, null, null from warranties w join purchases p on p.id = w.purchase_id, range where p.deleted_at is null and w.covered_until between a and b
       union all select d.expires_on, 'expiry', d.name || ' expires', false, 'document', d.id, null, null, null from documents d, range where d.deleted_at is null and d.identity_document_id is null and d.expires_on between a and b
       union all select v.visit_on, 'health', m.name || ' · ' || replace(v.kind, '_', ' ') || coalesce(' with ' || p.name, ''), v.status = 'done', 'visit', v.id, v.visit_time, null, v.member_id from health_visits v join members m on m.id = v.member_id left join health_providers p on p.id = v.provider_id, range where v.deleted_at is null and v.status in ('planned', 'done') and v.visit_on between a and b
-      union all select p.target_date, 'project', p.name || ' · target', p.status = 'done', 'project', p.id, null, null, null from projects p, range where p.deleted_at is null and p.target_date between a and b
+      union all select p.target_date, 'project', p.name || ' · target', p.status = 'done', 'project', p.id, null, null, null from projects p, range where p.deleted_at is null and p.status <> 'on_hold' and p.target_date between a and b
     ) items where kind = any(${kinds}::text[]) order by 1, 7 nulls first, 3`.execute(db());
   return rows;
 }

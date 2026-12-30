@@ -3343,3 +3343,449 @@ td .link {
     text-align: right;
   }
 }
+
+/* A project's milestones: outline, board and timeline, with a card for what is open */
+.ms-name {
+  font-size: var(--title);
+  line-height: inherit;
+  letter-spacing: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.ms-name a:hover,
+.ms-tl a:hover,
+.ms-tile a:hover {
+  text-decoration: underline;
+}
+.ms-title {
+  font-size: 24px;
+  line-height: 30px;
+}
+.ms-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ms-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 10px 8px;
+}
+.ms-head.loose {
+  padding-left: 16px;
+}
+.ms-head .meta {
+  display: block;
+}
+.ms-end {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.ms-bar {
+  display: grid;
+  grid-template-columns: 90px auto;
+  gap: 10px;
+  align-items: center;
+}
+.ms.on {
+  border-color: var(--accent);
+}
+.ms .line {
+  border-top: 1px solid var(--hairline);
+}
+.ms .line.ms-row,
+.ms .line.ms-work {
+  padding-left: 6px;
+}
+.ms .line .check {
+  margin-left: 0;
+}
+.ms .line .ms-count {
+  display: block;
+  text-align: left;
+}
+.ms-row > .meta {
+  flex: none;
+}
+.ms-work .title {
+  color: var(--muted);
+}
+.ms-work > svg.lucide {
+  margin: 0 5px 0 4px;
+}
+.ms-work .ms-caret + svg.lucide {
+  margin: 0 3px 0 9px;
+}
+.ms-caret {
+  flex: none;
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  width: 28px;
+  margin-right: -6px;
+  color: var(--ink);
+}
+.ms-caret svg {
+  width: 18px;
+  height: 18px;
+}
+.ms-kids {
+  margin: 0 12px 10px 45px;
+  border-left: 2px solid var(--control);
+}
+.ms .ms-kids .line {
+  min-height: 34px;
+  border-top: 0;
+  padding: 0 0 0 10px;
+}
+.ms .ms-add {
+  gap: 20px;
+  padding-left: 42px;
+}
+.ms-board .ms-add {
+  padding: 0 8px;
+  gap: 20px;
+}
+.ms-nobody {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1.5px dashed var(--control);
+  border-radius: 50%;
+}
+.ms-struck {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.ms-warn {
+  display: block;
+  color: var(--warning);
+  font-size: var(--fine);
+}
+.waits-on {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warning);
+  font-size: var(--fine);
+  line-height: var(--fine-line);
+}
+.waits-on svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.ms-to {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+.ms-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px 20px;
+  padding: 12px 20px;
+}
+.ms-facts .meta {
+  display: block;
+}
+.ms-panel,
+.ms-panel > *,
+.ms-panel fieldset > * {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ms-panel .kv > div {
+  min-height: calc(var(--tap) + 6px);
+}
+.ms-panel dl.kv > div {
+  min-height: 36px;
+}
+.ms-panel .top > .row {
+  flex: none;
+}
+.fact .link.plain {
+  min-height: 0;
+  color: inherit;
+  font-weight: inherit;
+}
+.ms-panel h2,
+.ms-panel h1 {
+  overflow-wrap: anywhere;
+}
+/* What is open is beside the work, and the rest goes under it. With one column, it comes first. */
+.ms-split.open > .ms-open {
+  order: -1;
+}
+.ms-split.open > .ms-rest,
+.ms-split.full > .ms-rest {
+  display: block;
+  columns: 3 320px;
+  column-gap: 16px;
+}
+.ms-split.open > .ms-rest > *,
+.ms-split.full > .ms-rest > * {
+  break-inside: avoid;
+  margin-bottom: 16px;
+}
+.pane-main .ms-split.full {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container (width >= 860px) {
+  .ms-split.open > .ms-open {
+    order: 0;
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    position: sticky;
+    top: calc(var(--top) + 16px);
+    max-height: calc(100dvh - var(--top) - 32px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .ms-split.open > .ms-rest {
+    grid-column: 1;
+  }
+}
+.ms-board {
+  /* So that text for screen readers scrolls with it, and never widens the page. */
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(250px, 1fr);
+  gap: var(--gap);
+  align-items: stretch;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+.ms-board > section {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 12px;
+  border: 2px solid transparent;
+  border-radius: 16px;
+  background: var(--sunken);
+}
+.ms-board > section.over {
+  border-color: var(--accent);
+}
+.ms-col {
+  display: grid;
+  gap: 6px;
+  padding: 4px;
+}
+.ms-col .badge {
+  justify-self: start;
+}
+.ms-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 4px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.ms-tile .title {
+  overflow-wrap: anywhere;
+}
+.ms-tile .title::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.ms-tile > button {
+  z-index: 1;
+}
+.ms-tile .handle {
+  flex: none;
+  width: 28px;
+  margin-right: -8px;
+}
+.ms-tile .meta {
+  display: block;
+}
+.ms-tile.on {
+  border-color: var(--accent);
+}
+.ms-tile.dragging {
+  opacity: 0.5;
+}
+.ms-tile.dashed {
+  padding: 10px 10px 10px 12px;
+  border: 1.5px dashed var(--control);
+  background: none;
+}
+.ms-tile > svg.lucide {
+  flex: none;
+  width: 18px;
+  color: var(--muted);
+}
+.ms-time {
+  position: relative;
+  padding-bottom: 8px;
+}
+.ms-tl,
+.ms-today {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: center;
+  min-height: 32px;
+  padding: 0 20px;
+}
+.ms-tl.on {
+  background: var(--accent-soft);
+}
+.ms-tl > span {
+  padding: 4px 12px;
+  overflow-wrap: anywhere;
+}
+.ms-tl > div,
+.ms-today > div {
+  position: relative;
+  height: 100%;
+}
+.ms-tl > div > .meta {
+  line-height: 32px;
+}
+.ms-tl.head {
+  min-height: 36px;
+  background: var(--sunken);
+}
+.ms-tl.head > div span {
+  position: absolute;
+  top: 8px;
+  font-size: var(--small);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ms-tl.group {
+  margin-top: 4px;
+  border-top: 1px solid var(--hairline);
+  font-weight: 700;
+  min-height: 38px;
+}
+.ms-tl.group > span {
+  padding-left: 0;
+}
+.ms-tl .title {
+  font-weight: inherit;
+}
+.ms-tl i {
+  position: absolute;
+  top: 50%;
+  height: 16px;
+  min-width: 6px;
+  margin-top: -8px;
+  border-radius: 6px;
+  background: var(--accent);
+}
+.ms-tl i.done {
+  background: var(--control);
+  opacity: 0.5;
+}
+.ms-tl i.waits {
+  background: var(--accent-soft);
+  border: 1.5px dashed var(--accent);
+}
+.ms-tl i.span {
+  height: 4px;
+  margin-top: -2px;
+  background: var(--ink);
+}
+.ms-tl b {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -12px 0 0 -4px;
+  padding: 2px 6px 2px 2px;
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: var(--fine);
+  white-space: nowrap;
+}
+.ms-tl b.before {
+  flex-direction: row-reverse;
+  margin: -12px -4px 0 0;
+  padding: 2px 2px 2px 6px;
+}
+.ms-tl b.late {
+  background: var(--tint);
+  color: var(--on-tint);
+}
+.ms-tl b svg {
+  width: 15px;
+  height: 15px;
+}
+.ms-today {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  align-items: stretch;
+}
+.ms-today u {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 2px solid var(--success);
+  color: var(--success);
+  font-size: var(--fine);
+  font-weight: 700;
+  text-decoration: none;
+}
+.ms-today u > span {
+  white-space: nowrap;
+  position: absolute;
+  top: 8px;
+  left: 5px;
+}
+.ms-today u.before > span {
+  left: auto;
+  right: 7px;
+}
+@media (width < 700px) {
+  .ms-work .ms-caret + svg.lucide {
+    margin: 0 6px 0 13px;
+  }
+  .ms-tl,
+  .ms-today {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 16px;
+  }
+  .ms-today > span,
+  .ms-tl.head > span {
+    display: none;
+  }
+  .ms-tl > div {
+    height: 24px;
+  }
+  .ms-tl > div > .meta {
+    line-height: 24px;
+  }
+  .ms-tl > span {
+    position: relative;
+    z-index: 1;
+    padding: 6px 0 0;
+    font-size: var(--small);
+  }
+  .ms-head {
+    flex-wrap: wrap;
+  }
+  .ms-end {
+    width: 100%;
+    flex-wrap: wrap;
+    padding-left: 44px;
+    gap: 8px 16px;
+  }
+  .ms-head > .grow {
+    flex-basis: 60%;
+  }
+  .ms-facts {
+    grid-template-columns: 1fr 1fr;
+  }
+}

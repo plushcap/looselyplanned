@@ -9,6 +9,22 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   spot, and their specialty. A doctor's page shows the practice with its address, phone and booking link, and a
   practice's page lists its doctors, with whom each one sees, and adds another. Health › Doctors groups a person's
   doctors under each practice. A practice with no doctor named yet asks for one. Clinics are now called practices.
+- A project's work can be put in milestones. A milestone has owners, a target date, a description, a budget and what has
+  to be true for it to be complete. It is never a task, so it isn't on Home or in anyone's list. It shows when its first
+  task starts and its last one is due, the project shows the same for all of them, and both say when they are past their
+  target or will run past it.
+- A project can hold work items: what needs doing that isn't a task yet. One can be in a milestone or part of a task, is
+  on nobody's list, and becomes a task when you say so. A task can go back to being one.
+- A project shows as an outline, a board to drag work between milestones, or a timeline. On a phone, a caret opens the
+  work items of a task.
+- A project's settings, behind the gear, choose who gets a new task that names nobody: whoever adds it, or nobody yet.
+- Tasks can have a start date, and can wait for another task or a milestone. The person who has a waiting task is told
+  when it is ready to start.
+- A project can be planned or on hold, as well as active or done. The open tasks of a project on hold leave Home,
+  the calendar and everyone's lists until it is picked up again.
+- A project can be copied, with every date moved by as much as its start.
+- **A purchase linked to a project now counts in the project's spending**, in the milestone you choose. If you had also
+  typed one in as spending, it counts twice until you remove the line you typed.
 - Health has a Journal tab for how your days go: mood, stress, coffees, work, travel, and any tag or number you add, in
   topics you make your own, with notes. A new day suggests the numbers you usually have, one button fills them all in,
   and nothing suggested counts until you press Looks right. Worked out is suggested when your tracker recorded a

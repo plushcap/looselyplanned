@@ -36,6 +36,7 @@ import {
   type Visibility,
 } from './health.ts';
 import { dosesOf } from './health-vaccines.ts';
+import { releaseWork } from '../services/planning.ts';
 import { insertTask } from './tasks.ts';
 import { changeable } from './contacts.ts';
 import { holdContacts } from '../services/providers.ts';
@@ -111,12 +112,21 @@ async function followUpTask(
   if (v.taskId && (v.followUpOn || !ctx.agent)) {
     const moved = await db()
       .updateTable('tasks')
-      .set(v.followUpOn ? { dueOn: v.followUpOn } : { deletedAt: sql`now()` })
+      .set(
+        v.followUpOn
+          ? {
+              dueOn: v.followUpOn,
+              // A start someone gave it can't stay after a day moved to before it.
+              startOn: sql<string | null>`case when start_on <= ${v.followUpOn}::date then start_on end`,
+            }
+          : { deletedAt: sql`now()` },
+      )
       .where('id', '=', v.taskId)
       .where('completedAt', 'is', null)
       .where('deletedAt', 'is', null)
       .executeTakeFirst();
     if (moved.numUpdatedRows > 0n && v.followUpOn) return;
+    if (moved.numUpdatedRows > 0n) await releaseWork(v.taskId);
   }
   if (!v.followUpOn) {
     if (v.taskId) await db().updateTable('healthVisits').set({ taskId: null }).where('id', '=', v.id).execute();

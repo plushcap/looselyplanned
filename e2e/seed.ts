@@ -364,6 +364,59 @@ export async function seed(page: Page, today: string) {
     links: [{ type: 'project', id: project }],
   });
   await act(page, 'tasks.complete', { id: done });
+  // The project's milestones: one complete, one that runs late, and one that waits for it.
+  const milestone = async (input: object) =>
+    (await act(page, 'milestones.create', { projectId: project, ...input })).id as string;
+  const permit = await milestone({ name: 'Plans and permit', targetDate: on(-12), ownerIds: [me] }),
+    wiring = await milestone({
+      name: 'Wiring and plumbing in',
+      description: 'Everything that goes inside the walls, before they close.',
+      completedWhen: 'The county inspector signs off on the rough-in.',
+      targetDate: on(20),
+      budgetPlannedCents: 180000,
+      ownerIds: [sam],
+    }),
+    walls = await milestone({ name: 'Walls and floor', targetDate: on(45), budgetPlannedCents: 400000 });
+  await act(page, 'tasks.set_milestone', { id: done, projectId: project, milestoneId: permit });
+  await act(page, 'milestones.complete', { id: permit });
+  const circuits = await task({
+    title: 'Run the electrical circuits',
+    categoryId: category(0),
+    startOn: on(12),
+    dueOn: on(24),
+    assigneeId: sam,
+    milestoneId: wiring,
+  });
+  const drywall = await task({
+    title: 'Hang the drywall',
+    categoryId: category(0),
+    startOn: on(26),
+    dueOn: on(34),
+    assigneeId: null,
+    milestoneId: walls,
+  });
+  await act(page, 'tasks.wait_for', { id: drywall, on: { type: 'milestone', id: wiring } });
+  await act(page, 'projects.add_budget_line', {
+    id: project,
+    name: 'Wire and boxes',
+    amountCents: 191500,
+    milestoneId: wiring,
+  });
+  const workItem = async (input: object) =>
+    (await act(page, 'work_items.create', { projectId: project, ...input })).id as string;
+  await workItem({ title: 'Four outlets along the desk wall', taskId: circuits });
+  const work = await workItem({
+    title: 'Quieter sump pump',
+    details: 'Look at a pump with a check valve, and whether the lid can be sealed.',
+    milestoneId: wiring,
+  });
+  await workItem({ title: 'A window well cover' });
+  await act(page, 'projects.create', {
+    name: 'Finish the attic',
+    status: 'on_hold',
+    startedOn: on(-90),
+    ownerIds: [me],
+  });
   await act(page, 'ids.create', {
     memberId: me,
     type: 'passport',
@@ -604,6 +657,9 @@ export async function seed(page: Page, today: string) {
     plumber,
     trip,
     project,
+    wiring,
+    circuits,
+    work,
     purchase,
     home,
     first,

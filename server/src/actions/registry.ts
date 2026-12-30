@@ -7,6 +7,7 @@ import { healthInsurance } from './health-insurance.ts';
 import { healthVaccines } from './health-vaccines.ts';
 import { healthVisits } from './health-visits.ts';
 import { journal } from './journal.ts';
+import { milestones, workItems } from './milestones.ts';
 import { overview } from './overview.ts';
 import { projects, trips } from './plans.ts';
 import { contacts } from './contacts.ts';
@@ -19,6 +20,8 @@ export const actions = {
   ...overview,
   ...tasks,
   ...projects,
+  ...milestones,
+  ...workItems,
   ...trips,
   ...purchases,
   ...contacts,

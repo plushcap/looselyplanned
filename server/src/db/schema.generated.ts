@@ -143,6 +143,7 @@ export interface BudgetLines {
   createdBy: Generated<string | null>;
   householdId: Generated<string>;
   id: Generated<string>;
+  milestoneId: string | null;
   name: string;
   projectId: string | null;
   tripId: string | null;
@@ -1116,6 +1117,30 @@ export interface Members {
   updatedAt: Generated<Timestamp>;
 }
 
+export interface MilestoneMembers {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string;
+  milestoneId: string;
+}
+
+export interface Milestones {
+  budgetPlannedCents: Int8 | null;
+  completedAt: Timestamp | null;
+  completedBy: string | null;
+  completedWhen: Generated<string>;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  description: Generated<string>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  projectId: string;
+  rank: string;
+  targetDate: string | null;
+  updatedAt: Generated<Timestamp>;
+}
+
 export interface Notifications {
   area: string | null;
   body: Generated<string>;
@@ -1210,6 +1235,7 @@ export interface ProjectMembers {
 export interface ProjectPurchases {
   householdId: Generated<string>;
   id: Generated<string>;
+  milestoneId: string | null;
   projectId: string;
   purchaseId: string;
 }
@@ -1219,6 +1245,7 @@ export interface Projects {
   categoryId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
+  defaultAssignee: Generated<string>;
   deletedAt: Timestamp | null;
   householdId: Generated<string>;
   id: Generated<string>;
@@ -1226,6 +1253,7 @@ export interface Projects {
   notes: Generated<string>;
   startedOn: string;
   status: Generated<string>;
+  statusSince: string | null;
   targetDate: string | null;
   updatedAt: Generated<Timestamp>;
 }
@@ -1349,6 +1377,7 @@ export interface TaskPeople {
 export interface TaskProjects {
   householdId: Generated<string>;
   id: Generated<string>;
+  milestoneId: string | null;
   projectId: string;
   taskId: string;
 }
@@ -1390,6 +1419,7 @@ export interface Tasks {
   repeatUntil: string | null;
   seriesId: string | null;
   sourceKey: string | null;
+  startOn: string | null;
   title: string;
   updatedAt: Generated<Timestamp>;
 }
@@ -1399,6 +1429,15 @@ export interface TaskTrips {
   id: Generated<string>;
   taskId: string;
   tripId: string;
+}
+
+export interface TaskWaits {
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  onMilestoneId: string | null;
+  onTaskId: string | null;
+  taskId: string;
 }
 
 export interface TripContacts {
@@ -1440,6 +1479,20 @@ export interface Warranties {
   planNo: Generated<string>;
   provider: Generated<string>;
   purchaseId: string;
+}
+
+export interface WorkItems {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  details: Generated<string>;
+  doneAt: Timestamp | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  milestoneId: string | null;
+  projectId: string;
+  taskId: string | null;
+  title: string;
+  updatedAt: Generated<Timestamp>;
 }
 
 export interface DB {
@@ -1506,6 +1559,8 @@ export interface DB {
   memberHealthAccess: MemberHealthAccess;
   memberProfiles: MemberProfiles;
   members: Members;
+  milestoneMembers: MilestoneMembers;
+  milestones: Milestones;
   notifications: Notifications;
   oauthClients: OauthClients;
   oauthCodes: OauthCodes;
@@ -1534,8 +1589,10 @@ export interface DB {
   taskRanks: TaskRanks;
   tasks: Tasks;
   taskTrips: TaskTrips;
+  taskWaits: TaskWaits;
   tripContacts: TripContacts;
   tripMembers: TripMembers;
   trips: Trips;
   warranties: Warranties;
+  workItems: WorkItems;
 }

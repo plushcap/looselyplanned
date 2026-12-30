@@ -130,6 +130,12 @@ export function useActionPages<
 // These change what the session answers: a name, the household's day, what a role may do.
 const CHANGES_SESSION = /^(family\.update_profile|settings\.|members\.)/;
 /** Make a change, then refresh what is on screen. Throws, for a form to show. */
+/** Get everything shown again. For what changes the address as well: that goes first, so what is gone isn't asked for. */
+export const refresh = (gone?: string): Promise<void> =>
+  queryClient.invalidateQueries({
+    predicate: (q) =>
+      q.queryKey[0] !== 'session' && (!gone || (q.queryKey[1] as { id?: string } | undefined)?.id !== gone),
+  });
 export function useAct() {
   const client = useQueryClient();
   return useCallback(

@@ -38,6 +38,7 @@ import {
   type FieldSpec,
   type TaskLine,
 } from '../ui.tsx';
+import { AssigneeSelect, DayInput, MilestoneRows, TaskPlan } from './task-plan.tsx';
 import { TaskSide, TasksOverview } from './tasks-overview.tsx';
 
 type LinkType = OwnerRef['type'];
@@ -95,12 +96,24 @@ export function LinkPicker({
     />
   );
 }
-export function AddTask({ onClose, link }: { onClose: () => void; link?: OwnerRef }) {
+export function AddTask({
+  onClose,
+  link,
+  milestoneId,
+}: {
+  onClose: () => void;
+  link?: OwnerRef;
+  /** Of the project it is linked to. */
+  milestoneId?: string | null;
+}) {
   const act = useAct(),
     me = useMe(),
     people = usePeople(),
-    categories = useAction('categories.list', {}).data;
-  if (!categories) return null;
+    categories = useAction('categories.list', {}).data,
+    inProject = link?.type === 'project',
+    { data: project, error } = useAction('projects.get', { id: link?.id ?? '' }, inProject);
+  // Who has it, and which milestones there are, come from the project. Without them it can still be added.
+  if (!categories || (inProject && !project && !error)) return null;
   const fields: FieldSpec[] = [
     { name: 'title', label: 'Task', required: true, max: 200 },
     {
@@ -117,7 +130,19 @@ export function AddTask({ onClose, link }: { onClose: () => void; link?: OwnerRe
       half: true,
       options: [['', 'The category’s usual'], ...PRIORITIES.map((p) => [p, PRIORITY[p]!.name] as const)],
     },
+    ...(inProject ? [{ name: 'startOn', label: 'Start', type: 'date', half: true } satisfies FieldSpec] : []),
     { name: 'dueOn', label: 'Due', type: 'date', half: true },
+    ...(project?.milestones.length
+      ? [
+          {
+            name: 'milestoneId',
+            label: 'Milestone',
+            type: 'select',
+            half: true,
+            options: [['', 'None'], ...project.milestones.map((m) => [m.id, m.name] as const)],
+          } satisfies FieldSpec,
+        ]
+      : []),
     ...(me.access.tasks === 'own'
       ? []
       : [
@@ -126,7 +151,7 @@ export function AddTask({ onClose, link }: { onClose: () => void; link?: OwnerRe
             label: 'Assigned to',
             type: 'select',
             half: true,
-            options: people.map((p) => [p.id, p.name]),
+            options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
           } satisfies FieldSpec,
         ]),
     { name: 'notes', label: 'Notes', type: 'textarea' },
@@ -137,11 +162,12 @@ export function AddTask({ onClose, link }: { onClose: () => void; link?: OwnerRe
       submit="Add task"
       onClose={onClose}
       fields={fields}
-      initial={{ assigneeId: me.member.id }}
-      onSubmit={({ priority, ...v }) =>
+      initial={{ assigneeId: project?.defaultAssignee === 'nobody' ? '' : me.member.id, milestoneId }}
+      onSubmit={({ priority, milestoneId: stone, ...v }) =>
         act('tasks.create', {
           ...v,
           ...(priority ? { priority } : {}),
+          ...(stone ? { milestoneId: stone } : {}),
           ...(link ? { links: [link] } : {}),
         } as ActionInput<'tasks.create'>)
       }
@@ -327,7 +353,6 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
     go = useDo(),
     nav = useNavigate(),
     complete = useComplete(),
-    people = usePeople(),
     categories = useAction('categories.list', {}).data ?? [];
   const mine = t?.id === id ? t : undefined,
     [title, setTitle] = useDraft(mine?.title),
@@ -342,7 +367,8 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
     ) : (
       <Loading />
     );
-  const save = (i: Omit<ActionInput<'tasks.update'>, 'id'>) => void go('tasks.update', { id, ...i }),
+  const change = (i: Omit<ActionInput<'tasks.update'>, 'id'>) => go('tasks.update', { id, ...i }),
+    save = (i: Omit<ActionInput<'tasks.update'>, 'id'>) => void change(i),
     at = order.indexOf(id),
     readOnly = me.access.tasks === 'view';
   const move = (by: -1 | 1) =>
@@ -441,57 +467,37 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
               />
             </div>
             <div>
+              <label htmlFor="t-start" className="muted">
+                Start
+              </label>
+              <DayInput
+                id="t-start"
+                value={t.startOn}
+                clear="Remove the start date"
+                save={(startOn) => change({ startOn })}
+              />
+            </div>
+            <div>
               <label htmlFor="t-due" className="muted">
                 Due
               </label>
-              <span className="row">
-                <input
-                  id="t-due"
-                  key={t.dueOn}
-                  className="input slim"
-                  type="date"
-                  defaultValue={t.dueOn ?? ''}
-                  onBlur={(e) => {
-                    const v = e.target.value || null;
-                    if (v !== t.dueOn) save({ dueOn: v });
-                  }}
-                />
-                {t.dueOn && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label="Remove the due date"
-                    onClick={() => save({ dueOn: null })}
-                  >
-                    <X aria-hidden />
-                  </button>
-                )}
-              </span>
+              <DayInput id="t-due" value={t.dueOn} clear="Remove the due date" save={(dueOn) => change({ dueOn })} />
             </div>
             {me.access.tasks !== 'own' && (
               <div>
                 <label htmlFor="t-who" className="muted">
                   Assigned to
                 </label>
-                <select
-                  id="t-who"
-                  className="input slim"
-                  value={t.assigneeId ?? ''}
-                  onChange={(e) => save({ assigneeId: e.target.value || null })}
-                >
-                  <option value="">Nobody yet</option>
-                  {people.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                <AssigneeSelect id="t-who" t={t} />
               </div>
             )}
+            <MilestoneRows t={t} />
           </div>
           <hr className="hr" />
           <div className="task-more">
             <RepeatEditor t={t} save={save} />
+            <hr className="hr" />
+            <TaskPlan t={t} readOnly={readOnly} />
             <hr className="hr" />
             <div className="stack">
               <h3 className="overline">Linked to</h3>
@@ -500,7 +506,13 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                   {t.links.map((l) => (
                     <div key={l.type + l.id} style={{ padding: 0 }}>
                       <div className="grow list">
-                        <ItemRow type={l.type} id={l.id} title={l.name} meta={TYPE_NAME[l.type]} end={<span />} />
+                        <ItemRow
+                          type={l.type}
+                          id={l.id}
+                          title={l.name}
+                          meta={l.milestone ? `${TYPE_NAME[l.type]} · ${l.milestone.name}` : TYPE_NAME[l.type]}
+                          end={<span />}
+                        />
                       </div>
                       {!readOnly && (
                         <button

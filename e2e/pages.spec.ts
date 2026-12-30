@@ -16,6 +16,9 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['task', `/tasks/${ids['first']}`],
   ['projects', '/projects'],
   ['project', `/projects/${ids['project']}`],
+  ['project-milestone', `/projects/${ids['project']}?milestone=${ids['wiring']}`],
+  ['project-task', `/projects/${ids['project']}?task=${ids['circuits']}`],
+  ['project-work', `/projects/${ids['project']}?work=${ids['work']}`],
   ['trips', '/trips'],
   ['trip', `/trips/${ids['trip']}`],
   ['purchases', '/purchases'],
@@ -104,6 +107,14 @@ for (const [size, width, height] of [
           await page.waitForLoadState('networkidle');
           await look(`${name}-${view.toLowerCase()}`, false);
         }
+      if (part === 1) {
+        const ids = JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>;
+        await page.goto(`/projects/${ids['project']}`, { waitUntil: 'networkidle' });
+        for (const view of ['Board', 'Timeline']) {
+          await page.getByRole('button', { name: view, exact: true }).click();
+          await look(`project-${view.toLowerCase()}`, true);
+        }
+      }
       expect(problems).toEqual([]);
     });
   }
