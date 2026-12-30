@@ -5,6 +5,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- When an agent's change waits for your approval, the agent is now told to send you to Notifications, behind the bell,
+  where the request is.
 - Doctors and the practices they work at are tied together. A doctor's form has their practice, which can be added on the
   spot, and their specialty. A doctor's page shows the practice with its address, phone and booking link, and a
   practice's page lists its doctors, with whom each one sees, and adds another. Health › Doctors groups a person's

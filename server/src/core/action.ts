@@ -228,7 +228,7 @@ async function requestApproval(
   return {
     status: 'pending_approval',
     approvalId: id,
-    message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this in the app within 24 hours. Nothing has changed yet. Don't send it again.`,
+    message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this within 24 hours: in Loosely Planned, open Notifications (the bell at the top) and look under “Waiting for you”. Nothing has changed yet. Don't send it again.`,
   };
 }
 

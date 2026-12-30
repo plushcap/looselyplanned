@@ -1065,6 +1065,7 @@ describe('approvals', () => {
     expect((await run(agent, 'tasks.create', { title: 'Homework' })).id).toBeTruthy();
     const asked = await run(agent, 'trips.update', { id, name: 'Beach' });
     expect(asked.status).toBe('pending_approval');
+    expect(asked.message).toMatch(/^An adult has to approve this .*Notifications \(the bell/);
     expect((await run(owner, 'trips.get', { id })).name).toBe('Lake');
     await expect(decideApproval(teen, asked.approvalId, true)).rejects.toMatchObject({ status: 404 });
     const both = await Promise.allSettled([

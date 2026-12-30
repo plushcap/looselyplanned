@@ -688,7 +688,7 @@ function Mcp({ s }: { s: Settings }) {
           {rule(
             'agentsAskBeforeDelete',
             'Ask the person before an agent deletes anything',
-            'They get a notification and approve it in the app',
+            'They approve it in Notifications, behind the bell',
           )}
           {rule(
             'agentsAskBeforeSharing',
