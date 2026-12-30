@@ -164,27 +164,26 @@ scripts/smoke-test.sh           # the production stack, from outside
 
 ## Before you finish a change
 For all work: code, tests, settings, CI, scripts and documents.
-1. Build, type-check, lint, and run the tests above that your change can affect.
+1. Format, build, type-check, lint, and run the tests above that your change can affect.
 2. **Verify the outcome, not just the code.** Reproduce a bug before fixing it, and show it fixed. For a page,
-   open it in light and dark, at both widths. For CI or a script, run it and read what it did.
-3. **Commit, then run the three review commands** on the branch's changes, in this order. A work-in-progress commit
-   will do: `/security-review` reads only commits. Fix what each confirms, or say why not, and commit before the next.
+   open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did.
+3. **Commit, then run the three review commands** on the branch, in this order. A work-in-progress commit will do.
+   Fix what each confirms, or say why not. After any fix, here or in step 4, repeat steps 1 and 2 for what it changed,
+   and commit before the next review.
    1. **`/simplify origin/main...HEAD`**: reuse, simplification, efficiency, and whether the change sits at the right
-      level. It applies its own fixes, so it goes first. Repeat steps 1 and 2 for what it changed, so that the other two
-      read the code that will merge.
-   2. **`/code-review medium origin/main...HEAD`** (or `high`): bugs, and broken rules of this file, which `low` skips.
-      Name the range: without one it can read from the branch's upstream, which after a push is the branch itself.
-   3. **`/security-review`**: vulnerabilities the change adds, such as a way around access or row-level security, an
-      injection, or data shown to an agent. It leaves out denial of service, rate limits, theoretical races, tests and
-      Markdown: those stay with `/code-review` and the agent.
+      level. First, because it edits: the others should read the code that will merge.
+   2. **`/code-review medium origin/main...HEAD`** (or `high`, for access, sign-in, secrets or migrations): bugs, and
+      broken rules of this file, which `low` skips. Name the range: the default can be the pushed branch itself.
+   3. **`/security-review`**: vulnerabilities the change adds. It reads only commits, and leaves out denial of service,
+      rate limits, theoretical races, tests and Markdown: those stay with `/code-review` and the agent.
 4. **Then have an independent agent review it adversarially**: give it the diff and the claims to disprove, not your
-   reasoning. It should try to break the change by running it, not only read it. Fix what it confirms, or say why not.
-5. Send a substantial fix back for another round: the commands again, and the agent.
+   reasoning. It should try to break the change by running it, not only read it.
+5. After a substantial fix, repeat steps 3 and 4 on what the fix changed, until a round needs no such fix.
 6. Report what was verified, how, and what wasn't, and what each review found.
 
 ## Pull requests
 - Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
-  CI runs when it is marked ready.
+  CI runs when it is marked ready, which is after the reviews above.
 - The tree cites no issue or pull request numbers, and no requirement codes: say what the change does and why.
   `scripts/check-issue-refs.mjs` fails on one.
 - A change people will notice gets an entry under Unreleased in [CHANGELOG.md](./CHANGELOG.md).
