@@ -8,10 +8,12 @@ import {
   compareDays,
   daysBetween,
   moreFrom,
+  sessionsOf,
   stepOf,
   usual,
   type JournalKind,
   type JournalMeasure,
+  type WorkoutSource,
 } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -21,6 +23,7 @@ import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { STARTER_TOPICS } from '../services/journal-topics.ts';
 import { measuredDays } from './health-daily.ts';
+import { headOf } from './health-workouts.ts';
 import { keys, num, person, personOf } from './health.ts';
 
 // A person's journal: topics they make their own, each with numbers and tags, and what a day had of them. Only they and
@@ -239,16 +242,26 @@ async function measures(memberId: string, only: readonly JournalMeasure[], betwe
   );
 }
 
-/** What a tracker recorded, as far as the reader may see it, with when it came in. */
-const workoutsOf = (memberId: string, between: { from: string; to: string }) =>
-  db()
+/**
+ * What a person's trackers recorded, as far as the reader may see it, a session once however many of them did, with when
+ * the first of them brought it in: another one adding its part later is no news.
+ */
+async function workoutsOf(memberId: string, between: { from: string; to: string }) {
+  const rows = await db()
     .selectFrom('healthWorkouts')
-    .select(['measuredOn as on', 'sport', 'startedAt', 'endedAt', 'createdAt as at'])
+    .select(['source', 'title', 'sport', 'measuredOn', 'startedAt', 'endedAt', 'createdAt'])
     .where('memberId', '=', memberId)
-    .where('measuredOn', '>=', between.from)
-    .where('measuredOn', '<=', between.to)
-    .orderBy('startedAt')
+    // A day either side, for a session two trackers put on different days.
+    .where('measuredOn', '>=', addDays(between.from, -1))
+    .where('measuredOn', '<=', addDays(between.to, 1))
     .execute();
+  return sessionsOf(rows.map((r) => ({ ...r, source: r.source as WorkoutSource })))
+    .map((records) => ({
+      ...headOf(records),
+      at: new Date(Math.min(...records.map((r) => r.createdAt.getTime()))),
+    }))
+    .filter((w) => w.on >= between.from && w.on <= between.to);
+}
 
 /** What a day not looked over yet is offered, for the numbers that are offered anything and aren't on it. */
 async function suggestions(on: string, items: Item[], there: ReadonlySet<string>) {
@@ -488,7 +501,7 @@ export const journal = {
               recorded:
                 x.suggest === 'workout'
                   ? workouts.map((w) => ({
-                      sport: w.sport,
+                      sport: w.name,
                       minutes: Math.round((w.endedAt.getTime() - w.startedAt.getTime()) / 60_000),
                     }))
                   : [],

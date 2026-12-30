@@ -299,13 +299,19 @@ describe('connecting', () => {
     expect(recovery.usual).toBe(74.5);
     const skin = daily.markers.find((m: { key: string }) => m.key === 'skin-temperature');
     expect(skin.unit).toBe('C');
-    const workouts = await run(adult, 'health.list_workouts');
+    const { workouts } = await run(adult, 'health.list_workouts');
     expect(workouts).toHaveLength(1);
-    expect(workouts[0]).toMatchObject({ sport: 'functional fitness', strain: 12.5, energyKcal: 500 });
+    expect(workouts[0]).toMatchObject({
+      name: 'Functional fitness',
+      kind: 'lifting',
+      sources: ['whoop'],
+      strain: 12.5,
+      energyKcal: 500,
+    });
   });
   it('shows nobody else what is private, not even the Owner', async () => {
     expect((await run(owner, 'health.daily', { memberId: adult.memberId, days: 3650 })).markers).toEqual([]);
-    expect(await run(owner, 'health.list_workouts', { memberId: adult.memberId })).toEqual([]);
+    expect((await run(owner, 'health.list_workouts', { memberId: adult.memberId })).workouts).toEqual([]);
     await expect(run(teen, 'health.daily', { memberId: adult.memberId })).rejects.toMatchObject({ status: 403 });
   });
   it('shows the person’s own agent, but never the tokens', async () => {
@@ -371,7 +377,7 @@ describe('the hourly read', () => {
     expect(recovery.days.find((d: { on: string }) => d.on === '2026-12-08')).toBeUndefined();
     // Before the window, nothing was touched.
     expect(recovery.days.find((d: { on: string }) => d.on === '2026-12-05').value).toBe(85);
-    expect(await run(adult, 'health.list_workouts')).toEqual([]);
+    expect((await run(adult, 'health.list_workouts')).workouts).toEqual([]);
   });
   it('deletes nothing when Whoop answers with no records at all', async () => {
     await system(() =>
@@ -415,7 +421,7 @@ describe('the hourly read', () => {
     await syncNow(adult);
     await settled();
     expect(fake.calls[0]).toBe('POST /oauth/oauth2/token');
-    expect((await connection(adult.memberId))!.tokenExpiresAt.getTime()).toBeGreaterThan(Date.now() + 3_000_000);
+    expect((await connection(adult.memberId))!.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 3_000_000);
   });
   it('asks the person to connect again when Whoop ends the access, once', async () => {
     fake.refuseRefresh = true;

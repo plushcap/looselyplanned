@@ -244,7 +244,7 @@ describe('a day', () => {
     expect(await seen(on)).toMatchObject({
       on: false,
       offered: true,
-      recorded: [{ sport: 'running', minutes: 42 }],
+      recorded: [{ sport: 'Running', minutes: 42 }],
     });
     await run(who, 'journal.confirm_day', { date: on, add: [tag] });
     expect(await seen(on)).toMatchObject({ on: true, offered: false });

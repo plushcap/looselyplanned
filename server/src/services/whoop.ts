@@ -1,14 +1,22 @@
 import { randomBytes } from 'node:crypto';
-import { fromUtc, syncIsDue, type SyncSchedule } from '@lp/shared';
+import { fromUtc } from '@lp/shared';
 import { sql } from 'kysely';
 import { config } from '../core/config.ts';
-import { isAdult, type Ctx } from '../core/context.ts';
+import type { Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
-import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
+import { AppError, conflict, invalid } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
-import { db, today, withScope } from '../db/db.ts';
+import { db, today } from '../db/db.ts';
 import { audit } from './audit.ts';
-import { notify } from './notify.ts';
+import {
+  device,
+  deviceClient,
+  mayConnect,
+  NeedsReconnect,
+  system,
+  visibilityNow,
+  type DeviceConnection,
+} from './devices.ts';
 
 /**
  * Whoop, through its official API (v2). The Owner saves one app registration for the household; each person who wears
@@ -20,68 +28,29 @@ const AUTH = 'https://api.prod.whoop.com/oauth/oauth2';
 const API = 'https://api.prod.whoop.com/developer';
 // offline is what makes Whoop give a refresh token: without it a connection ends after an hour.
 const SCOPES = 'offline read:recovery read:cycles read:sleep read:workout read:profile read:body_measurement';
-/** How long a read that failed waits at most to be tried again, however rare the schedule. */
-const RETRY_MS = 60 * 60_000;
 /** How far back each read looks again. */
 const LOOK_BACK_DAYS = 3;
 const PAGE = 25;
 
-const system = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
-  withScope({ kind: 'system', householdId }, fn);
 export const redirectUri = (): string => new URL('/api/whoop/callback', config().APP_URL).href;
 
-let send: typeof fetch = (...args) => fetch(...args);
-/** For tests: a stand-in for Whoop. */
-export const setWhoopFetch = (f: typeof fetch): void => {
-  send = f;
-};
-/** Ends every wait and call to Whoop at once, for a clean stop. */
-const stopping = new AbortController();
-let pause = (ms: number): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    stopping.signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(t);
-        reject(new AppError(503, 'WHOOP_STOPPED', 'The server is stopping.'));
-      },
-      { once: true },
-    );
-  });
-/** For tests: no waiting between calls. */
-export const setWhoopPause = (f: (ms: number) => Promise<void>): void => {
-  pause = f;
-};
-
 /** Whoop allows 100 calls a minute: a call at most every 700 ms keeps well under it, whatever else is running. */
-let nextSlot = 0;
-async function paced(): Promise<void> {
-  if (stopping.signal.aborted) throw new AppError(503, 'WHOOP_STOPPED', 'The server is stopping.');
-  const now = Date.now(),
-    at = Math.max(now, nextSlot);
-  nextSlot = at + 700;
-  if (at > now) await pause(at - now);
-}
-async function request(url: string, init: RequestInit, attempts = 4): Promise<Response> {
-  for (let attempt = 1; ; attempt++) {
-    await paced();
-    const wait = 1000 * 2 ** (attempt - 1);
-    try {
-      const response = await send(url, {
-        ...init,
-        signal: AbortSignal.any([stopping.signal, AbortSignal.timeout(60_000)]),
-        redirect: 'error',
-      });
-      if ((response.status !== 429 && response.status < 500) || attempt >= attempts) return response;
-      const after = Number(response.headers.get('retry-after'));
-      await pause(Math.min(after > 0 ? after * 1000 : wait, 60_000));
-    } catch (error) {
-      if (attempt >= attempts) throw error;
-      await pause(wait);
-    }
-  }
-}
+const client = deviceClient('Whoop', 700),
+  { request } = client;
+export const { setFetch: setWhoopFetch, setPause: setWhoopPause } = client;
+const whoop = device({
+  provider: 'whoop',
+  name: 'Whoop',
+  client,
+  tables: ['healthReadings', 'healthWorkouts'],
+  reconnect: {
+    body: 'Whoop stopped accepting this server’s access, so new readings aren’t coming in.',
+    link: '/wellness/fitness',
+  },
+  read: (householdId, c) => readAndWrite(householdId, c),
+});
+export const { setVisibility, setSchedule, syncNow, syncDue, settled, forgetTries, halt } = whoop;
+const { running, syncConnection } = whoop;
 
 // ── App registration ─────────────────────────────────────────────────────────────────
 interface App {
@@ -122,56 +91,13 @@ export const appStatus = (householdId: string) =>
   });
 
 // ── A person's connection ────────────────────────────────────────────────────────────
-/** Whether this person may bring their own health in: anyone with Health who may change it. */
-function mayConnect(ctx: Ctx): void {
-  if (ctx.agent) throw forbidden('An agent can’t connect a Whoop account.');
-  if (ctx.access.health !== 'all' && ctx.access.health !== 'own') throw forbidden('Your role doesn’t include Health.');
-}
-const scheduleOf = (c: { syncEveryMinutes: number | null; syncTimes: string[] }): SyncSchedule => ({
-  everyMinutes: c.syncEveryMinutes,
-  times: c.syncTimes.map((t) => t.slice(0, 5)),
-});
-const householdZone = async (): Promise<string> =>
-  (await db().selectFrom('households').select('timeZone').executeTakeFirstOrThrow()).timeZone;
-const running = new Map<string, Promise<void>>();
 export const myStatus = (ctx: Ctx) =>
-  system(ctx.householdId, async () => {
-    const app = await readApp();
-    const c = await db()
-      .selectFrom('healthDeviceConnections')
-      .select([
-        'id',
-        'status',
-        'visibility',
-        'lastSyncedAt',
-        'backfilledAt',
-        'lastErrorCode',
-        'createdAt',
-        'syncEveryMinutes',
-        'syncTimes',
-      ])
-      .where('memberId', '=', ctx.memberId)
-      .where('provider', '=', 'whoop')
-      .executeTakeFirst();
-    return {
-      configured: !!app,
-      connected: !!c,
-      status: c?.status ?? null,
-      visibility: c?.visibility ?? 'only_me',
-      lastSyncedAt: c?.lastSyncedAt ?? null,
-      backfilled: !!c?.backfilledAt,
-      lastErrorCode: c?.lastErrorCode ?? null,
-      connectedAt: c?.createdAt ?? null,
-      syncing: !!c && running.has(c.id),
-      schedule: c ? scheduleOf(c) : null,
-      timeZone: await householdZone(),
-    };
-  });
+  system(ctx.householdId, async () => ({ configured: !!(await readApp()), ...(await whoop.status(ctx)) }));
 
 /** Each state works once, for ten minutes, for the person it was given to. */
 const states = new Map<string, { memberId: string; expires: number }>();
 export async function authorizationUrl(ctx: Ctx): Promise<string> {
-  mayConnect(ctx);
+  mayConnect(ctx, 'Whoop');
   const app = await system(ctx.householdId, readApp);
   if (!app) throw conflict('The Owner hasn’t set up Whoop yet.', 'WHOOP_NOT_SET_UP');
   for (const [k, v] of states) if (v.expires < Date.now()) states.delete(k);
@@ -219,7 +145,7 @@ export async function finishConnecting(ctx: Ctx, code: string, state: string): P
   states.delete(state);
   if (!known || known.expires < Date.now() || known.memberId !== ctx.memberId)
     throw invalid('That sign-in took too long or was already used. Connect again.', 'WHOOP_STATE');
-  mayConnect(ctx);
+  mayConnect(ctx, 'Whoop');
   const app = await system(ctx.householdId, readApp);
   if (!app) throw conflict('The Owner hasn’t set up Whoop yet.', 'WHOOP_NOT_SET_UP');
   const tokens = await tokenRequest(app, { code, redirect_uri: redirectUri(), grant_type: 'authorization_code' });
@@ -285,29 +211,11 @@ export async function finishConnecting(ctx: Ctx, code: string, state: string): P
 }
 
 /** Ends the connection: Whoop is told first, where it still answers, and the readings stay unless deleted apart. */
-export async function disconnect(ctx: Ctx): Promise<void> {
-  const c = await system(ctx.householdId, () =>
-    db()
-      .selectFrom('healthDeviceConnections')
-      .selectAll()
-      .where('memberId', '=', ctx.memberId)
-      .where('provider', '=', 'whoop')
-      .executeTakeFirst(),
-  );
-  if (!c) return;
-  while (running.has(c.id)) await running.get(c.id);
-  // It takes the place of a read until it is over, so none starts and spends the refresh token at the same time.
-  const work = endConnection(ctx, c.id).finally(() => running.delete(c.id));
-  running.set(
-    c.id,
-    work.catch(() => undefined),
-  );
-  await work;
-}
-async function endConnection(ctx: Ctx, id: string): Promise<void> {
+export const disconnect = (ctx: Ctx): Promise<void> => whoop.disconnect(ctx, (id) => tellWhoop(ctx.householdId, id));
+async function tellWhoop(householdId: string, id: string): Promise<void> {
   try {
     // Refreshed first only where it ran out: between reads hours apart, it usually has.
-    const token = await accessToken(ctx.householdId, id, false, 0);
+    const token = await accessToken(householdId, id, false, 0);
     const r = await request(
       `${API}/v2/user/access`,
       { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
@@ -317,81 +225,20 @@ async function endConnection(ctx: Ctx, id: string): Promise<void> {
   } catch (err) {
     logger.warn({ err }, 'Whoop was not told about the disconnect');
   }
-  await system(ctx.householdId, async () => {
-    await db().deleteFrom('healthDeviceConnections').where('id', '=', id).execute();
-    await audit('whoop.disconnected', ctx);
-  });
-}
-
-/** Who sees what Whoop brings in: the person's to choose, and it applies to everything already there. */
-export const setVisibility = (ctx: Ctx, visibility: 'only_me' | 'person_and_adults' | 'adults' | 'everyone') =>
-  system(ctx.householdId, async () => {
-    mayConnect(ctx);
-    if (visibility === 'adults' && !isAdult(ctx))
-      throw invalid('“Adults only” would hide your readings from you. Choose another.');
-    const c = await db()
-      .updateTable('healthDeviceConnections')
-      .set({ visibility })
-      .where('memberId', '=', ctx.memberId)
-      .where('provider', '=', 'whoop')
-      .returning('id')
-      .executeTakeFirst();
-    if (!c) throw conflict('Whoop isn’t connected.', 'WHOOP_NOT_CONNECTED');
-    for (const t of ['healthReadings', 'healthWorkouts'] as const)
-      await db()
-        .updateTable(t)
-        .set({ visibility })
-        .where('memberId', '=', ctx.memberId)
-        .where('source', '=', 'whoop')
-        .execute();
-    await audit('whoop.visibility', ctx, { visibility });
-  });
-
-/** When the person's Whoop is read by itself: every so often, at set times of the household's day, or both. */
-export const setSchedule = (ctx: Ctx, s: SyncSchedule) =>
-  system(ctx.householdId, async () => {
-    mayConnect(ctx);
-    if (s.everyMinutes === null && !s.times.length) throw invalid('Choose how often, or add a time.');
-    const c = await db()
-      .updateTable('healthDeviceConnections')
-      .set({ syncEveryMinutes: s.everyMinutes, syncTimes: [...new Set(s.times)].sort() })
-      .where('memberId', '=', ctx.memberId)
-      .where('provider', '=', 'whoop')
-      .returning('id')
-      .executeTakeFirst();
-    if (!c) throw conflict('Whoop isn’t connected.', 'WHOOP_NOT_CONNECTED');
-    await audit('whoop.schedule', ctx, { everyMinutes: s.everyMinutes, times: s.times.length });
-  });
-
-/** Read one person's Whoop now, from the Sync now button: answers at once, as a first read can take minutes. */
-export async function syncNow(ctx: Ctx): Promise<void> {
-  mayConnect(ctx);
-  const c = await system(ctx.householdId, () =>
-    db()
-      .selectFrom('healthDeviceConnections')
-      .select(['id', 'status'])
-      .where('memberId', '=', ctx.memberId)
-      .where('provider', '=', 'whoop')
-      .executeTakeFirst(),
-  );
-  if (!c) throw conflict('Whoop isn’t connected.', 'WHOOP_NOT_CONNECTED');
-  if (c.status !== 'active') throw conflict('Connect Whoop again first.', 'WHOOP_RECONNECT');
-  void syncConnection(ctx.householdId, c.id);
 }
 
 // ── Reading ──────────────────────────────────────────────────────────────────────────
-class NeedsReconnect extends Error {}
 /** The saved access token, or a new one where it has less than `spare` left or `fresh` asks for it. */
 async function accessToken(householdId: string, id: string, fresh = false, spare = 5 * 60_000): Promise<string> {
   const c = await system(householdId, () =>
     db().selectFrom('healthDeviceConnections').selectAll().where('id', '=', id).executeTakeFirst(),
   );
   if (!c) throw new NeedsReconnect('gone');
-  if (!fresh && c.tokenExpiresAt.getTime() - Date.now() > spare)
+  if (!fresh && c.tokenExpiresAt!.getTime() - Date.now() > spare)
     return openSealed(c.accessTokenSealed, `health_device_connections:${id}:access`).toString();
   const app = await system(householdId, readApp);
   if (!app) throw new NeedsReconnect('no app');
-  const old = openSealed(c.refreshTokenSealed, `health_device_connections:${id}:refresh`).toString();
+  const old = openSealed(c.refreshTokenSealed!, `health_device_connections:${id}:refresh`).toString();
   let t: Tokens;
   try {
     // A refresh replaces the refresh token too: the new pair is saved before it is used.
@@ -842,19 +689,6 @@ interface Batch {
   /** Rows from here on that Whoop no longer has are deleted; null for the whole history. */
   since: Date | null;
 }
-/**
- * Who sees what is written, read in the writing transaction under a share lock: a change of it (which updates the row)
- * waits for the write, or the write for it, so nothing comes in under the choice it replaced.
- */
-async function visibilityNow(id: string): Promise<'only_me' | 'person_and_adults' | 'adults' | 'everyone' | null> {
-  const row = await db()
-    .selectFrom('healthDeviceConnections')
-    .select('visibility')
-    .where('id', '=', id)
-    .forShare()
-    .executeTakeFirst();
-  return (row?.visibility as 'only_me' | undefined) ?? null;
-}
 async function write(householdId: string, c: { id: string; memberId: string }, b: Batch) {
   const markers = await system(householdId, markerIds);
   // A marker the household keeps in a unit Whoop's can't be turned into is left alone rather than mislabelled.
@@ -1002,130 +836,34 @@ async function write(householdId: string, c: { id: string; memberId: string }, b
   });
 }
 
-/** Read one connection now: the whole history the first time, the last few days after. One read of a person at a time. */
-export function syncConnection(householdId: string, id: string): Promise<void> {
-  const already = running.get(id);
-  if (already) return already;
-  const work = readAndWrite(householdId, id)
-    .catch((err: unknown) => logger.error({ err }, 'Whoop sync failed'))
-    .finally(() => running.delete(id));
-  running.set(id, work);
-  return work;
-}
-async function readAndWrite(householdId: string, id: string): Promise<void> {
-  const c = await system(householdId, () =>
-    db()
-      .selectFrom('healthDeviceConnections')
-      .select(['id', 'memberId', 'visibility', 'lastSyncedAt', 'backfilledAt', 'status'])
-      .where('id', '=', id)
-      .executeTakeFirst(),
-  );
-  if (!c || c.status !== 'active') return;
-  const startedAt = new Date();
-  const since =
-    c.backfilledAt && c.lastSyncedAt ? new Date(c.lastSyncedAt.getTime() - LOOK_BACK_DAYS * 86_400_000) : null;
-  try {
-    let current: string | undefined;
-    const token: Token = async (fresh = false) =>
-      (current = !fresh && current ? current : await accessToken(householdId, id, fresh));
-    const cycles = await list<Cycle>(token, '/v2/cycle', since);
-    const sleeps = await list<Sleep>(token, '/v2/activity/sleep', since);
-    const recoveries = await list<Recovery>(token, '/v2/recovery', since);
-    const workouts = await list<Workout>(token, '/v2/activity/workout', since);
-    const body = await request(`${API}/v2/user/measurement/body`, {
-      headers: { authorization: `Bearer ${await token()}` },
-    });
-    const weight = body.ok ? ((await body.json()) as { weight_kilogram?: number }).weight_kilogram : undefined;
-    const readings = toReadings(cycles, sleeps, recoveries);
-    await write(householdId, c, {
-      readings,
-      workouts: toWorkouts(workouts),
-      weightKg: typeof weight === 'number' && weight > 0 && weight < 700 ? weight : null,
-      seen: {
-        readings: {
-          cycle: new Set(cycles.map((x) => `cycle:${x.id}`)),
-          sleep: new Set(sleeps.map((x) => `sleep:${x.id}`)),
-          recovery: new Set(recoveries.map((x) => `recovery:${x.cycle_id}`)),
-        },
-        workouts: new Set(workouts.map((w) => w.id)),
+async function readAndWrite(householdId: string, c: DeviceConnection): Promise<Record<string, number>> {
+  const since = c.readUpTo && new Date(c.readUpTo.getTime() - LOOK_BACK_DAYS * 86_400_000);
+  let current: string | undefined;
+  const token: Token = async (fresh = false) =>
+    (current = !fresh && current ? current : await accessToken(householdId, c.id, fresh));
+  const cycles = await list<Cycle>(token, '/v2/cycle', since);
+  const sleeps = await list<Sleep>(token, '/v2/activity/sleep', since);
+  const recoveries = await list<Recovery>(token, '/v2/recovery', since);
+  const workouts = await list<Workout>(token, '/v2/activity/workout', since);
+  const body = await request(`${API}/v2/user/measurement/body`, {
+    headers: { authorization: `Bearer ${await token()}` },
+  });
+  const weight = body.ok ? ((await body.json()) as { weight_kilogram?: number }).weight_kilogram : undefined;
+  const readings = toReadings(cycles, sleeps, recoveries);
+  await write(householdId, c, {
+    readings,
+    workouts: toWorkouts(workouts),
+    weightKg: typeof weight === 'number' && weight > 0 && weight < 700 ? weight : null,
+    seen: {
+      readings: {
+        cycle: new Set(cycles.map((x) => `cycle:${x.id}`)),
+        sleep: new Set(sleeps.map((x) => `sleep:${x.id}`)),
+        recovery: new Set(recoveries.map((x) => `recovery:${x.cycle_id}`)),
       },
-      firstCycleAt: cycles.length ? new Date(Math.min(...cycles.map((x) => Date.parse(x.start)))) : null,
-      since,
-    });
-    await system(householdId, () =>
-      db()
-        .updateTable('healthDeviceConnections')
-        .set({ lastSyncedAt: startedAt, lastErrorCode: null, ...(c.backfilledAt ? {} : { backfilledAt: startedAt }) })
-        .where('id', '=', id)
-        .execute(),
-    );
-    lastFailed.delete(id);
-    logger.info({ connectionId: id, readings: readings.length, workouts: workouts.length }, 'Whoop synced');
-  } catch (error) {
-    // Stopping isn't a failure: the next start reads on from what was kept.
-    if (stopping.signal.aborted) return;
-    lastFailed.set(id, new Date());
-    const reconnect = error instanceof NeedsReconnect;
-    await system(householdId, async () => {
-      const row = await db()
-        .updateTable('healthDeviceConnections')
-        .set({
-          lastErrorCode: reconnect ? 'WHOOP_RECONNECT' : error instanceof AppError ? error.code : 'WHOOP_FAILED',
-          ...(reconnect ? { status: 'needs_reconnect' as const } : {}),
-        })
-        .where('id', '=', id)
-        .returning('memberId')
-        .executeTakeFirst();
-      if (row && reconnect)
-        await notify([row.memberId], {
-          kind: 'whoop',
-          title: 'Connect Whoop again',
-          body: 'Whoop stopped accepting this server’s access, so new readings aren’t coming in.',
-          link: '/wellness/fitness',
-          sourceKey: `whoop:reconnect:${await today()}`,
-          area: 'health',
-        });
-    });
-    if (!reconnect) throw error;
-  }
-}
-
-/** When each connection's last read failed in this process, so it isn't tried again every minute. */
-const lastFailed = new Map<string, Date>();
-/** From the job clock: reads every active connection whose own schedule says it is time. */
-export async function syncDue(householdId: string): Promise<void> {
-  const active = () =>
-    db()
-      .selectFrom('healthDeviceConnections as c')
-      .innerJoin('members as m', 'm.id', 'c.memberId')
-      .select(['c.id', 'c.lastSyncedAt', 'c.syncEveryMinutes', 'c.syncTimes'])
-      .where('c.status', '=', 'active')
-      .where('m.deletedAt', 'is', null);
-  for (const { id } of await system(householdId, () => active().execute())) {
-    if (stopping.signal.aborted) return;
-    // Looked at again in its turn: the read before it can take minutes, and Sync now or a new schedule come meanwhile.
-    const { zone, c } = await system(householdId, async () => ({
-      zone: await householdZone(),
-      c: await active().where('c.id', '=', id).executeTakeFirst(),
-    }));
-    if (!c) continue;
-    const now = new Date(),
-      failed = lastFailed.get(id),
-      due = (last: Date | null) => syncIsDue(scheduleOf(c), last, now, zone);
-    if (!due(c.lastSyncedAt)) continue;
-    // After a failure: at the schedule's next time, or in an hour where that is sooner.
-    if (failed && !due(failed) && now.getTime() - failed.getTime() < RETRY_MS) continue;
-    await syncConnection(householdId, id);
-  }
-}
-/** For tests: forget which connections failed, and when. */
-export const forgetTries = (): void => lastFailed.clear();
-/** Waits for every read under way: for tests. */
-export const settled = async (): Promise<void> => {
-  await Promise.all(running.values());
-};
-/** For a clean stop: reads under way end at their next call to Whoop, keeping what they wrote, and the next start reads on. */
-export async function halt(): Promise<void> {
-  stopping.abort();
-  await settled();
+      workouts: new Set(workouts.map((w) => w.id)),
+    },
+    firstCycleAt: cycles.length ? new Date(Math.min(...cycles.map((x) => Date.parse(x.start)))) : null,
+    since,
+  });
+  return { readings: readings.length, workouts: workouts.length };
 }
