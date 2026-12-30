@@ -285,8 +285,8 @@ function CarForm({ c, onClose }: { c?: OneCar; onClose: (id?: string) => void })
         )
       }
       fields={[
-        { name: 'name', label: 'What you call it', required: true, max: 60, placeholder: 'RAV4' },
-        { name: 'description', label: 'Year, make and model', max: 200, placeholder: '2021 Toyota RAV4 Hybrid' },
+        { name: 'name', label: 'What you call it', required: true, max: 60, placeholder: 'CR-V' },
+        { name: 'description', label: 'Year, make and model', max: 200, placeholder: '2022 Honda CR-V Hybrid' },
         ...(c
           ? []
           : [

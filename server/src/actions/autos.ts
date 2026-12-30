@@ -33,7 +33,7 @@ const url = z
   .pipe(z.url({ protocol: /^https?$/, error: 'Use a link that starts with http:// or https://.' }));
 
 const carFields = {
-  name: name(60).describe('What the household calls it, such as RAV4.'),
+  name: name(60).describe('What the household calls it, such as CR-V.'),
   description: text(200).describe('Its year, make and model.'),
   purchaseId: id.nullable().describe('The purchase it was bought as.'),
   remind: z.boolean().describe('Whether a job that comes due adds a task.'),
