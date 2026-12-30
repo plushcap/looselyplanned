@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { addDays, addMonths, milesByMonth } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { forbidden, invalid, notFound } from '../core/errors.ts';
+import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
 import {
   allowTasksAgain,
@@ -202,6 +203,14 @@ function checkRule(r: { [K in 'everyMiles' | 'everyMonths' | 'onceMiles']?: numb
     throw invalid('A job is due once, at a mileage, or again and again. Choose one.');
   if (!r.onceMiles && !r.everyMiles && !r.everyMonths) throw invalid('Say how many miles or months it is due after.');
 }
+/** What a job counts from when nobody says: the car's mileage today. */
+async function milesToCountFrom(autoId: string, everyMiles: number | null | undefined): Promise<number> {
+  const now = (await carsWithJobs([autoId]))[0]?.mileage?.miles;
+  // Counting from nothing would make it overdue by all the car has gone.
+  if (now === undefined && everyMiles)
+    throw invalid('Say what the odometer says first, or the mileage this was last done at.');
+  return now ?? 0;
+}
 async function setStores(
   autoId: string,
   partId: string,
@@ -224,19 +233,24 @@ const clearUsual = (kindId: string, but: string | null) =>
     .$if(!!but, (q) => q.where('id', '!=', but!))
     .execute();
 
-/** Who did the work, as it is kept: a shop with its name, or a person here. */
-async function whoDid(i: {
+interface Who {
   atShop: boolean;
   shop: string;
   contactId: string | null;
   memberId: string | null;
-}): Promise<{ atShop: boolean; shop: string; contactId: string | null; memberId: string | null }> {
+}
+/**
+ * Who did the work, as it is kept: a shop with its name, or a person here. Whoever it `was` may stay, though they have
+ * left the household or Contacts since.
+ */
+async function whoDid(i: Who, was?: Who): Promise<Who> {
   if (!i.atShop) {
     if (i.contactId || i.shop.trim()) throw invalid('Say that a shop did it, or leave the shop out.');
-    await assertMembers([i.memberId]);
+    if (i.memberId !== was?.memberId) await assertMembers([i.memberId]);
     return { atShop: false, shop: '', contactId: null, memberId: i.memberId };
   }
   if (!i.contactId) return { atShop: true, shop: i.shop.trim(), contactId: null, memberId: null };
+  if (i.contactId === was?.contactId) return { atShop: true, shop: was.shop, contactId: i.contactId, memberId: null };
   const c = await db()
     .selectFrom('contacts')
     .select(['displayName', 'visibility'])
@@ -374,6 +388,19 @@ async function partsOf(autoIds: string[]) {
   }));
 }
 
+/** The sizes and specs as they are, so two who change them at once are told. */
+const versionOf = (
+  cards: { id: string; name: string }[],
+  lines: { id: string; cardId: string; name: string; value: string }[],
+): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify(
+        cards.map((c) => [c.id, c.name, lines.filter((l) => l.cardId === c.id).map((l) => [l.id, l.name, l.value])]),
+      ),
+    )
+    .digest('base64url')
+    .slice(0, 16);
 const specIds = async (table: 'autoSpecCards' | 'autoSpecLines', autoId: string): Promise<string[]> =>
   (await db().selectFrom(table).select('id').where('autoId', '=', autoId).execute()).map((x) => x.id);
 
@@ -540,6 +567,7 @@ export const autos = {
           ...k,
           parts: parts.filter((p) => p.kindId === k.id).map(({ autoId: _a, kindId: _k, ...p }) => p),
         })),
+        specsVersion: versionOf(cards, lines),
         specs: cards.map((c) => ({
           ...c,
           lines: lines.filter((l) => l.cardId === c.id).map(({ cardId: _c, ...l }) => l),
@@ -607,8 +635,9 @@ export const autos = {
       // What an entity says is read with the household's own token, so which one is never an agent's to choose.
       if (ctx.agent && (mileageSource !== undefined || haEntity !== undefined))
         throw forbidden('A person chooses where a car’s mileage comes from, in the app.');
-      await checkPurchase(i.purchaseId);
-      await assertMembers([i.remindMemberId]);
+      // One that has gone since stays as it was, or nothing else of the car could be changed.
+      if (i.purchaseId !== car.purchaseId) await checkPurchase(i.purchaseId);
+      if (i.remindMemberId !== car.remindMemberId) await assertMembers([i.remindMemberId]);
       const source = mileageSource ?? car.mileageSource,
         entity = source === 'hand' ? null : haEntity === undefined ? car.haEntity : haEntity;
       if (source === 'home_assistant' && !entity) throw invalid('Choose its odometer in Home Assistant.');
@@ -703,7 +732,7 @@ export const autos = {
           ...given(i),
           autoId,
           name: i.name,
-          sinceMiles: i.sinceMiles ?? (await carsWithJobs([autoId]))[0]?.mileage?.miles ?? 0,
+          sinceMiles: i.sinceMiles ?? (await milesToCountFrom(autoId, i.everyMiles)),
           sinceOn: i.sinceOn ?? (await today()),
         })
         .returning('id')
@@ -836,7 +865,11 @@ export const autos = {
       const whoChanged = [i.atShop, i.shop, i.contactId, i.memberId].some((x) => x !== undefined);
       const who = whoChanged
         ? await whoDid(
-            now.atShop ? { ...now, memberId: null } : { ...now, shop: i.shop ?? '', contactId: i.contactId ?? null },
+            now.atShop
+              ? // A shop that is only named takes the place of the contact it was.
+                { ...now, memberId: null, contactId: i.shop && i.contactId === undefined ? null : now.contactId }
+              : { ...now, shop: i.shop ?? '', contactId: i.contactId ?? null },
+            was,
           )
         : {};
       await db()
@@ -844,16 +877,18 @@ export const autos = {
         .set({ ...given(i), ...who })
         .where('id', '=', serviceId)
         .execute();
-      if (now.doneOn !== was.doneOn || now.miles !== was.miles) {
+      const moved = now.doneOn !== was.doneOn || now.miles !== was.miles,
+        jobsNow = jobIds ?? hadJobs;
+      if (moved) {
         await forgetReadingOf(was, true);
         await readingFromWork(autoId, now.doneOn, now.miles);
       }
       if (jobIds) {
         await setWorkJobs(autoId, serviceId, jobIds);
         await allowTasksAgain(hadJobs.filter((j) => !jobIds.includes(j)));
-        const more = jobIds.filter((j) => !hadJobs.includes(j));
-        if (more.length) await afterWork(ctx, autoId, serviceId, more);
       }
+      const settle = moved ? jobsNow : jobsNow.filter((j) => !hadJobs.includes(j));
+      if (settle.length) await afterWork(ctx, autoId, serviceId, settle);
       if (parts) await setWorkParts(autoId, serviceId, parts);
       const named = await db()
         .selectFrom('autoServiceJobs')
@@ -1001,6 +1036,7 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({
       autoId: id,
+      version: z.string().max(50).describe('The specsVersion of the car these were changed from.'),
       cards: z
         .array(
           z.strictObject({
@@ -1025,15 +1061,26 @@ export const autos = {
         cards: i.cards.map((c) => c.id).filter((x) => x !== undefined),
         lines: i.cards.flatMap((c) => c.lines.map((l) => l.id)).filter((x) => x !== undefined),
       };
-      const cards = await db().selectFrom('autoSpecCards').selectAll().where('autoId', '=', i.autoId).execute(),
-        lines = await db().selectFrom('autoSpecLines').selectAll().where('autoId', '=', i.autoId).execute();
+      const cards = await db()
+          .selectFrom('autoSpecCards')
+          .selectAll()
+          .where('autoId', '=', i.autoId)
+          .orderBy('position')
+          .execute(),
+        lines = await db()
+          .selectFrom('autoSpecLines')
+          .selectAll()
+          .where('autoId', '=', i.autoId)
+          .orderBy('position')
+          .execute();
+      if (i.version !== versionOf(cards, lines))
+        throw conflict('Someone changed these since you opened them. Open them again.');
       for (const [ids, there] of [
         [sent.cards, cards],
         [sent.lines, lines],
       ] as const) {
         if (new Set(ids).size < ids.length) throw invalid('A card or line was sent twice.');
-        if (ids.some((x) => !there.some((t) => t.id === x)))
-          throw invalid('Someone changed these since you opened them. Open them again.');
+        if (ids.some((x) => !there.some((t) => t.id === x))) throw invalid("One of those cards or lines isn't here.");
       }
       const gone = (there: { id: string }[], ids: string[]) => there.map((t) => t.id).filter((x) => !ids.includes(x));
       // Only what differs is written. Lines move to their cards before the cards they left are deleted, which would

@@ -112,13 +112,16 @@ export function jobDue(
     dueOn === null ? 0 : daysBetween(from.doneOn, today) / Math.max(1, daysBetween(from.doneOn, dueOn)),
     0,
   );
+  // What comes round often isn't due again the moment it is done: half its wait is quiet, whatever the car's own notice.
+  const notice = (asked: number, wait: number | null) => (wait === null ? asked : Math.min(asked, wait / 2));
   const past = (n: number | null) => n !== null && n < 0,
     near = (n: number | null, within: number) => n !== null && n <= within;
   return {
     state:
       past(milesLeft) || past(daysLeft)
         ? 'late'
-        : near(milesLeft, car.remindMiles) || near(daysLeft, car.remindDays)
+        : near(milesLeft, notice(car.remindMiles, job.everyMiles)) ||
+            near(daysLeft, notice(car.remindDays, dueOn === null ? null : daysBetween(from.doneOn, dueOn)))
           ? 'soon'
           : 'ok',
     dueMiles,

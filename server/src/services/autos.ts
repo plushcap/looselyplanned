@@ -185,12 +185,14 @@ export async function forgetReadingOf(
 /** The tasks the app itself added for these jobs. One a person made or repeats is theirs. */
 const added = (jobIds: string[]) =>
   sql<boolean>`t.source_key like 'auto:%' and exists (select 1 from task_autos l where l.task_id = t.id and l.job_id = any(${jobIds}::uuid[]))`;
-/** Done with the work: the tasks for these jobs are ticked. The person may change the car, whoever's tasks they are. */
+/** Done with the work: the tasks for these jobs are ticked, but one a person made repeat, which is theirs. The person may change the car, whoever's tasks they are. */
 export async function finishTasks(ctx: Ctx, jobIds: string[]): Promise<number> {
   if (!jobIds.length) return 0;
   const { rows } = await elevate('system', () =>
     sql<{ id: string }>`update tasks t set completed_at = now(), completed_by = ${ctx.memberId}
-      where t.completed_at is null and t.deleted_at is null and ${added(jobIds)} returning t.id`.execute(db()),
+      where t.completed_at is null and t.deleted_at is null and t.repeat_rule is null and ${added(jobIds)} returning t.id`.execute(
+      db(),
+    ),
   );
   for (const t of rows) await tellReady(ctx, { type: 'task', id: t.id });
   return rows.length;
@@ -208,7 +210,9 @@ export async function dropTasks(jobIds: string[]): Promise<void> {
   if (!jobIds.length) return;
   const { rows } = await elevate('system', () =>
     sql<{ id: string }>`update tasks t set deleted_at = now()
-      where t.completed_at is null and t.deleted_at is null and ${added(jobIds)} returning t.id`.execute(db()),
+      where t.completed_at is null and t.deleted_at is null and t.repeat_rule is null and ${added(jobIds)} returning t.id`.execute(
+      db(),
+    ),
   );
   for (const t of rows) await releaseWork(t.id);
 }
@@ -225,8 +229,18 @@ const dueText = (j: CarJob): string =>
  */
 export async function addDueTasks(car: Car, here: ReadonlySet<string>, now: string): Promise<void> {
   if (!car.remind) return;
+  const open = await db()
+    .selectFrom('taskAutos as l')
+    .innerJoin('tasks as t', 't.id', 'l.taskId')
+    .select('l.jobId')
+    .where('l.autoId', '=', car.id)
+    .where('t.completedAt', 'is', null)
+    .where('t.deletedAt', 'is', null)
+    .execute();
   for (const j of car.jobs) {
     if (j.state !== 'late' && j.state !== 'soon') continue;
+    // History written down later starts another turn, while the task for this one is still to do.
+    if (open.some((t) => t.jobId === j.id)) continue;
     const taskId = await addTaskFirst({
       title: `${car.name}: ${j.name}`.slice(0, 200),
       notes: dueText(j),

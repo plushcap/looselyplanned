@@ -67,6 +67,11 @@ describe('when a job is due', () => {
     expect(jobDue(rule, null, car(41_000, '2026-07-02'))).toMatchObject({ state: 'late', daysLeft: -1 });
     expect(jobDue(rule, null, car(45_001, '2026-02-01'))).toMatchObject({ state: 'late', aboutOn: '2026-02-01' });
   });
+  it('that comes round often is quiet for half its wait', () => {
+    const often = job({ everyMiles: 400 });
+    expect(jobDue(often, { miles: 44_000, doneOn: '2026-03-01' }, car(44_000)).state).toBe('ok');
+    expect(jobDue(often, { miles: 44_000, doneOn: '2026-03-01' }, car(44_200)).state).toBe('soon');
+  });
   it('is due, not late, on the mile itself', () =>
     expect(jobDue(job({ everyMiles: 5000 }), null, car(45_000)).state).toBe('soon'));
   it('comes once at a mileage, and is finished when done', () => {

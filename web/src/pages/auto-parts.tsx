@@ -405,6 +405,8 @@ export function Specs({ c, can }: { c: Car; can: boolean }) {
 function SpecsEdit({ c, start, onDone }: { c: Car; start: CardDraft[]; onDone: () => void }) {
   const act = useAct(),
     others = (useAction('autos.list', {}).data?.cars ?? []).filter((x) => x.id !== c.id),
+    // The one these were opened from: what someone else saves meanwhile is never written over.
+    [version] = useState(c.specsVersion),
     [cards, setCards] = useState(start),
     [copying, setCopying] = useState(false),
     [error, setError] = useState<unknown>(null),
@@ -427,6 +429,7 @@ function SpecsEdit({ c, start, onDone }: { c: Car; start: CardDraft[]; onDone: (
       if (nameless) throw new Error('Every card, and every line with something in it, needs a name.');
       await act('autos.save_specs', {
         autoId: c.id,
+        version,
         cards: cards.map((x) => ({
           ...(x.id ? { id: x.id } : {}),
           name: x.name.trim(),

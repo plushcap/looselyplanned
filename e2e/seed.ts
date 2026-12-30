@@ -154,6 +154,7 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
   await act(page, 'autos.set_mileage', { id: truck, miles: 121_000, on: on(-40) });
   await act(page, 'autos.save_specs', {
     autoId: car,
+    version: (await act(page, 'autos.get', { id: car })).specsVersion,
     cards: [
       {
         name: 'Engine oil',

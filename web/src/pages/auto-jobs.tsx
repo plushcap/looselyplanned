@@ -114,7 +114,14 @@ export function JobForm({ c, job, onClose }: { c: Car; job?: Job; onClose: (id?:
       submit={job ? 'Save' : 'Add job'}
       onClose={() => onClose()}
       fields={fields}
-      initial={{ sinceMiles: c.mileage?.miles, sinceOn: today, ...job, how: job?.onceMiles ? 'once' : 'again' }}
+      initial={{
+        sinceMiles: c.mileage?.miles,
+        sinceOn: today,
+        ...job,
+        // One that didn't count by miles until now starts from here.
+        ...(job && !job.everyMiles && !job.sinceMiles ? { sinceMiles: c.mileage?.miles } : {}),
+        how: job?.onceMiles ? 'once' : 'again',
+      }}
       onSubmit={async ({ how, sinceMiles, sinceOn, ...v }) => {
         const input = {
           ...v,
@@ -644,20 +651,21 @@ export function LogForm({
         j.needs.flatMap((n) => {
           // The usual one is first of its kind.
           const p = all.find((x) => x.kindId === n.kindId && x.onHand > 0);
-          return p ? [{ partId: p.id, quantity: String(n.quantity) }] : [];
+          return p ? [{ partId: p.id, quantity: String(n.quantity), ofJob: true }] : [];
         }),
       );
-  const [used, setUsed] = useState<{ partId: string; quantity: string }[]>(
+  const [used, setUsed] = useState<{ partId: string; quantity: string; ofJob?: boolean }[]>(
     () => work?.parts.flatMap((p) => (p.id ? [{ partId: p.id, quantity: String(p.quantity) }] : [])) ?? usual(jobIds),
   );
   const tick = (id: string, on: boolean) => {
-    setJobs((was) => (on ? [...was, id] : was.filter((x) => x !== id)));
-    // What a job takes comes and goes with it. What was chosen by hand stays.
-    const its = usual([id]);
+    const now = on ? [...jobs, id] : jobs.filter((x) => x !== id),
+      its = usual(now);
+    setJobs(now);
+    // What a job takes comes and goes with it, unless another takes it too. What was chosen by hand stays.
     setUsed((was) =>
       on
-        ? [...was, ...its.filter((p) => !was.some((x) => x.partId === p.partId))]
-        : was.filter((p) => !its.some((x) => x.partId === p.partId)),
+        ? [...was, ...usual([id]).filter((p) => !was.some((x) => x.partId === p.partId))]
+        : was.filter((p) => !p.ofJob || its.some((x) => x.partId === p.partId)),
     );
   };
   const who = work ? (work.atShop ? SHOP : (work.memberId ?? NOBODY)) : me.member.id,
@@ -669,14 +677,22 @@ export function LogForm({
       submit={work ? 'Save' : 'Log it'}
       onClose={onClose}
       initial={{
-        miles: c.mileage?.miles,
+        // A guess is only shown: saved, it would be a reading that the real one may be refused by.
+        miles: c.mileage?.estimated ? undefined : c.mileage?.miles,
         doneOn: me.today,
         ...work,
         by: who,
         shop: work?.contactId ?? (work?.shop ? NEW + work.shop : ''),
       }}
       fields={[
-        { name: 'miles', label: 'Mileage', type: 'number', required: true, half: true },
+        {
+          name: 'miles',
+          label: 'Mileage',
+          type: 'number',
+          required: true,
+          half: true,
+          placeholder: c.mileage ? `About ${c.mileage.miles.toLocaleString('en-US')}` : '',
+        },
         { name: 'doneOn', label: 'Date', type: 'date', required: true, half: true },
         {
           name: 'by',
