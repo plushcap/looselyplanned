@@ -106,12 +106,12 @@ describe('fitness data from two trackers', () => {
     const cuff = await marker('Cuff', 'vital_sign');
     await draw(ago(12), [[cuff, { valueText: '120/80' }]]);
     const d = await run(owner, 'health.daily');
-    expect(d.notNumeric).toEqual([{ id: cuff, key: 'cuff', name: 'Cuff', latestOn: ago(12) }]);
+    expect(d.notNumeric).toEqual([{ id: cuff, key: 'cuff', name: 'Cuff', domain: 'vital_sign', latestOn: ago(12) }]);
   });
   it('names what nothing has measured yet, and never a lab marker', async () => {
     const grip = await marker('Grip strength', 'fitness');
     const d = await run(owner, 'health.daily');
-    expect(d.notMeasured).toEqual([{ id: grip, key: 'grip-strength', name: 'Grip strength' }]);
+    expect(d.notMeasured).toEqual([{ id: grip, key: 'grip-strength', name: 'Grip strength', domain: 'fitness' }]);
   });
   it('goes back as far as anything was measured', async () => {
     const height = await marker('Height', 'body_composition', { canonicalUnit: 'in' });

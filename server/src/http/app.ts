@@ -16,6 +16,7 @@ import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
 import * as hevy from '../services/hevy.ts';
 import * as whoop from '../services/whoop.ts';
+import * as withings from '../services/withings.ts';
 import { readAgeHeader } from '../backup/format.ts';
 import { s3Commands } from '../backup/s3.ts';
 import { askS3, checkBackup, makeBackup } from '../backup/worker-client.ts';
@@ -881,58 +882,63 @@ export function createApp(): express.Express {
     );
   }
 
-  // ── Whoop: the Owner's app registration, and each person's own connection ─────────────
-  const w = express.Router();
-  w.get(
-    '/app',
-    ownerOnly,
-    ok((r) => whoop.appStatus(ctxOf(r).householdId)),
-  );
-  w.put(
-    '/app',
-    ownerOnly,
-    recent,
-    small,
-    ok((r) =>
-      whoop.saveApp(
-        ctxOf(r),
-        parse(
-          z.strictObject({
-            clientId: z
-              .string()
-              .trim()
-              .regex(/^[A-Za-z0-9._-]{1,200}$/, 'Use the client ID from the Whoop app.'),
-            clientSecret: z.string().trim().min(1).max(500).optional(),
-          }),
-          r.body,
+  // ── Trackers a person signs in to: the Owner's app registration, and each person's own connection ──
+  for (const { path, name, t, page } of [
+    { path: 'whoop', name: 'Whoop', t: whoop, page: '/wellness/fitness' },
+    { path: 'withings', name: 'Withings', t: withings, page: '/wellness/body' },
+  ]) {
+    const w = express.Router();
+    w.get(
+      '/app',
+      ownerOnly,
+      ok((r) => t.appStatus(ctxOf(r).householdId)),
+    );
+    w.put(
+      '/app',
+      ownerOnly,
+      recent,
+      small,
+      ok((r) =>
+        t.saveApp(
+          ctxOf(r),
+          parse(
+            z.strictObject({
+              clientId: z
+                .string()
+                .trim()
+                .regex(/^[A-Za-z0-9._-]{1,200}$/, `Use the client ID from the ${name} app.`),
+              clientSecret: z.string().trim().min(1).max(500).optional(),
+            }),
+            r.body,
+          ),
         ),
       ),
-    ),
-  );
-  w.get(
-    '/',
-    ok((r) => whoop.myStatus(ctxOf(r))),
-  );
-  w.post(
-    '/connect',
-    recent,
-    ok(async (r) => ({ url: await whoop.authorizationUrl(ctxOf(r)) })),
-  );
-  w.get('/callback', async (req, res) => {
-    const q = z.object({ code: z.string().max(4000), state: z.string().max(200) }).safeParse(req.query);
-    let outcome = req.ctx ? 'declined' : 'failed';
-    if (q.success && req.ctx)
-      outcome = await whoop.finishConnecting(req.ctx, q.data.code, q.data.state).then(
-        () => 'connected',
-        (err: unknown) => {
-          logger.warn({ err }, 'Whoop did not connect');
-          return err instanceof AppError && err.code === 'WHOOP_TAKEN' ? 'taken' : 'failed';
-        },
-      );
-    res.redirect(`/wellness/fitness?whoop=${outcome}`);
-  });
-  connectionRoutes(w, whoop);
-  api.use('/whoop', w);
+    );
+    w.get(
+      '/',
+      ok((r) => t.myStatus(ctxOf(r))),
+    );
+    w.post(
+      '/connect',
+      recent,
+      ok(async (r) => ({ url: await t.authorizationUrl(ctxOf(r)) })),
+    );
+    w.get('/callback', async (req, res) => {
+      const q = z.object({ code: z.string().max(4000), state: z.string().max(200) }).safeParse(req.query);
+      let outcome = req.ctx ? 'declined' : 'failed';
+      if (q.success && req.ctx)
+        outcome = await t.finishConnecting(req.ctx, q.data.code, q.data.state).then(
+          () => 'connected',
+          (err: unknown) => {
+            logger.warn({ err }, `${name} did not connect`);
+            return err instanceof AppError && err.code === `${path.toUpperCase()}_TAKEN` ? 'taken' : 'failed';
+          },
+        );
+      res.redirect(`${page}?${path}=${outcome}`);
+    });
+    connectionRoutes(w, t);
+    api.use(`/${path}`, w);
+  }
 
   // ── Hevy: each person's own connection, with the key Hevy gives them ───────────────────
   const hv = express.Router();

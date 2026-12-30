@@ -1,4 +1,5 @@
 import type { ActionInput, ActionName, ActionOutput } from '@lp/server/api';
+export type { ActionOutput };
 import type { AccessLevel, Area, Role } from '@lp/shared';
 import { QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect } from 'react';
@@ -98,7 +99,13 @@ const PAGE = 100;
  */
 export function useActionPages<
   K extends
-    'tasks.list' | 'purchases.list' | 'contacts.list' | 'projects.list' | 'health.list_tests' | 'health.list_workouts',
+    | 'tasks.list'
+    | 'purchases.list'
+    | 'contacts.list'
+    | 'projects.list'
+    | 'health.list_tests'
+    | 'health.list_workouts'
+    | 'health.list_weigh_ins',
 >(
   name: K,
   input: Omit<ActionInput<K>, 'limit' | 'offset'>,

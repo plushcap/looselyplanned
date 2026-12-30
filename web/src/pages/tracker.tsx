@@ -27,7 +27,7 @@ interface TrackerStatus {
   timeZone: string;
 }
 export interface Tracker {
-  path: 'whoop' | 'hevy';
+  path: 'whoop' | 'hevy' | 'withings';
   name: string;
   icon: LucideIcon;
   /** What it brings in, to follow "Reads". */
@@ -38,6 +38,10 @@ export interface Tracker {
   errors: Record<string, string>;
   /** Helps to choose when it is read. */
   hint?: string;
+  /** Said under who sees it. */
+  seenBy?: string;
+  /** What disconnecting here leaves to do there. */
+  leaves?: string;
   /** The button that connects it, or connects it again. */
   Connect: ComponentType<{ text: string }>;
   /** Shown in place of the connection where the household has yet to set the service up. */
@@ -237,6 +241,7 @@ function Connection({ t }: { t: Tracker }) {
                 ),
               )}
             </select>
+            {t.seenBy && <span className="meta">{t.seenBy}</span>}
           </label>
           <hr className="hr" />
           <div className="row between wrap">
@@ -285,7 +290,7 @@ function Connection({ t }: { t: Tracker }) {
             await refresh();
           }}
         >
-          Nothing new comes in. What was already read stays here until you delete it.
+          Nothing new comes in. What was already read stays here until you delete it. {t.leaves}
         </Confirm>
       )}
     </div>

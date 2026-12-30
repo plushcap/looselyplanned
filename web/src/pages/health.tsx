@@ -37,6 +37,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
+import { BodyTab } from './health-body.tsx';
 import { BloodWork } from './health-blood.tsx';
 import { Fitness, FitnessHistory } from './health-fitness.tsx';
 import { WorkoutsTab } from './health-workouts.tsx';
@@ -82,6 +83,7 @@ const TABS = [
   ['', 'Overview'],
   ['journal', 'Journal'],
   ['fitness', 'Fitness'],
+  ['body', 'Body'],
   ['workouts', 'Workouts'],
   ['blood', 'Blood work'],
   ['visits', 'Visits'],
@@ -192,6 +194,12 @@ export default function Health() {
             <Marker memberId={memberId} id={id} can={can} tab={tab} />
           ) : (
             <Fitness memberId={memberId} link={link} />
+          ))}
+        {tab === 'body' &&
+          (id && id !== 'weigh-ins' ? (
+            <Marker memberId={memberId} id={id} can={can} tab={tab} />
+          ) : (
+            <BodyTab key={memberId} memberId={memberId} id={id} link={link} />
           ))}
         {tab === 'workouts' && <WorkoutsTab key={memberId} memberId={memberId} id={id} link={link} />}
         {tab === 'blood' &&
@@ -438,7 +446,8 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
     colors = useChartColors();
   if (!g) return error ? <Problem error={error} /> : <Loading />;
   const b = g.biomarker,
-    home = isFitness(b.domain) ? 'fitness' : 'blood';
+    home = b.domain === 'body_composition' ? 'body' : isFitness(b.domain) ? 'fitness' : 'blood',
+    fromLab = home === 'blood';
   if (tab !== home) return <Navigate replace to={healthPath(`${home}/${encodeURIComponent(id)}`, memberId)} />;
   const unit = b.canonicalUnit ?? '';
   // One axis, one unit: a value printed in another unit shows only once it has been converted.
@@ -448,9 +457,7 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
     .filter((p): p is { x: string; y: number; r: (typeof g.results)[number] } => p.y !== null);
   const bound = (r: { comparator: string | null }) => (r.comparator ?? 'eq') !== 'eq';
   // Fitness draws no limits, such as under 5. Here they are points that say so.
-  const undrawn = g.results
-    .filter((r) => (home === 'fitness' && bound(r)) || !points.some((p) => p.r === r))
-    .toReversed();
+  const undrawn = g.results.filter((r) => (!fromLab && bound(r)) || !points.some((p) => p.r === r)).toReversed();
   const latest = g.results.at(-1),
     printed = latest && inUnit(latest) ? latest : undefined;
   const current = g.targets.find((t) => t.startsOn <= me.today && (!t.endsOn || t.endsOn >= me.today));
@@ -473,7 +480,7 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
     <section className="card pad stack">
       <SectionHead
         title={undrawn.length < g.results.length ? 'Not on the chart' : 'Results'}
-        sub={`Words${home === 'fitness' ? ', limits such as under 5,' : ''} and values in another unit`}
+        sub={`Words${!fromLab ? ', limits such as under 5,' : ''} and values in another unit`}
       />
       <ul className="stack sm">
         {undrawn.map((r) => (
@@ -497,7 +504,7 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
     <div className="stack lg">
       <div className="page-head">
         <div>
-          <Back to={healthPath(home, memberId)}>{home === 'fitness' ? 'Fitness' : 'Blood work'}</Back>
+          <Back to={healthPath(home, memberId)}>{TABS.find(([t]) => t === home)![1]}</Back>
           <h2>{b.name}</h2>
           <p className="meta">
             {[label(BIOMARKER_CATEGORIES, b.category), unit, b.loincCode && `LOINC ${b.loincCode}`]
@@ -517,7 +524,7 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
           )}
         </div>
       </div>
-      {home === 'fitness' ? (
+      {!fromLab ? (
         <FitnessHistory memberId={memberId} id={id} marks={marks} undrawn={rest} />
       ) : points.length > 0 ? (
         <section className="card pad">

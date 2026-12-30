@@ -805,6 +805,7 @@ export interface HealthProviders {
 export interface HealthReadings {
   biomarkerId: string;
   createdAt: Generated<Timestamp>;
+  device: string | null;
   externalId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;

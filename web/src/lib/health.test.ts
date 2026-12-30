@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   axisFromZero,
+  change,
   contactLine,
   dayTicks,
   isSparse,
@@ -40,11 +41,19 @@ describe('fitness charts', () => {
     expect(valueOf(91, 'score')).toBe('91');
     expect(valueOf(60, '%')).toBe('60%');
     expect(valueOf(33.52, 'C')).toBe('33.5 °C');
+    expect(valueOf(172, 'lb')).toBe('172.0 lb');
   });
   it('averages the week that ends on each day, by date and not by count', () => {
     expect(trailingWeek(at(['2026-12-01', 10], ['2026-12-07', 20], ['2026-12-08', 40])).map((d) => d.value)).toEqual([
       10, 15, 30,
     ]);
+  });
+  it('says how much something changed, a week against a week', () => {
+    // Two days of the first week, one that neither week has, and two of the last.
+    const days = at(['2026-01-01', 10], ['2026-01-07', 20], ['2026-01-10', 99], ['2026-01-24', 30], ['2026-01-30', 40]);
+    expect(change(days)).toEqual({ to: 35, by: 20 });
+    expect(change(days.slice(0, 2))).toBeNull();
+    expect(change([])).toBeNull();
   });
   it('breaks the line only after more than two weeks of nothing', () => {
     expect(withBreaks(at(['2026-01-01', 1], ['2026-01-15', 2], ['2026-01-30', 3]))).toEqual([

@@ -9,10 +9,10 @@ import { notify } from './notify.ts';
 /**
  * What every tracker a person can connect has in common: one connection a person, read by the job on the schedule they
  * choose or by Sync now, one read at a time, and who sees what it brings in. What each one is asked, and how its
- * answers are written, is its own (whoop.ts, hevy.ts).
+ * answers are written, is its own (whoop.ts, hevy.ts, withings.ts).
  */
 export type DeviceVisibility = 'only_me' | 'person_and_adults' | 'adults' | 'everyone';
-export type Provider = 'whoop' | 'hevy';
+export type Provider = 'whoop' | 'hevy' | 'withings';
 
 /** How long a read that failed waits at most to be tried again, however rare the schedule. */
 const RETRY_MS = 60 * 60_000;

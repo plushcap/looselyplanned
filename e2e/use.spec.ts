@@ -1272,6 +1272,80 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(workout).not.toHaveClass(/offered/);
 });
 
+test('Body shows what a scale measures, and says when nothing new has come', async ({ page }) => {
+  const main = page.getByRole('main');
+  // Not connected yet, though the Owner has saved an app: the readings are there, and the gear offers to connect.
+  let connected = false;
+  await page.route('**/api/withings', (route) =>
+    route.fulfill({
+      json: connected
+        ? {
+            configured: true,
+            connected,
+            status: 'active',
+            visibility: 'only_me',
+            lastSyncedAt: new Date().toISOString(),
+            backfilled: true,
+            lastErrorCode: null,
+            connectedAt: '2026-12-01T12:00:00.000Z',
+            syncing: false,
+            schedule: { everyMinutes: 60, times: [] },
+            timeZone: 'America/New_York',
+          }
+        : { configured: true, connected },
+    }),
+  );
+  await page.goto('/wellness/body?withings=failed');
+  await expect(page).toHaveURL(/\/wellness\/body$/);
+  await expect(page.getByText(/^Withings could not be connected/)).toBeVisible();
+  const weight = main.getByRole('figure', { name: 'Weight', exact: true });
+  await expect(weight).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'What it is made of' })).toBeVisible();
+  await expect(weight.getByText('Body Comp from here')).toHaveCount(0);
+  await tipMatchesTable(weight);
+  await main.getByRole('button', { name: 'A year', exact: true }).click();
+  await expect(weight.getByText('Body Comp from here')).toBeVisible();
+  // One measure opens on its own, and comes back here.
+  await main.getByRole('figure', { name: 'Muscle mass' }).getByRole('link', { name: 'Muscle mass' }).click();
+  await expect(main.getByRole('heading', { name: 'Muscle Mass', level: 2 })).toBeVisible();
+  await main.getByRole('link', { name: 'Body', exact: true }).last().click();
+  // Each time on the scale, with a page more when asked for.
+  await main.getByRole('button', { name: 'Weigh-ins' }).click();
+  await expect(page).toHaveURL(/\/wellness\/body\/weigh-ins/);
+  const rows = main.locator('tbody tr');
+  await expect(rows.nth(0)).toContainText(/lb.*[+−\d].*lb.*%/);
+  await expect(rows.nth(1)).toContainText('Weight only');
+  const before = await rows.count();
+  await main.getByRole('button', { name: 'Show more' }).click();
+  await expect.poll(() => rows.count()).toBeGreaterThan(before);
+  // Weight has left Fitness, and its old address leads here.
+  await page.goto('/wellness/fitness');
+  await expect(main.getByRole('figure', { name: 'Steps' })).toBeVisible();
+  await expect(main.getByRole('figure', { name: 'Weight' })).toHaveCount(0);
+  await page.goto('/wellness/fitness/weight');
+  await expect(page).toHaveURL(/\/wellness\/body\/weight/);
+  // Connected, its settings are behind the gear, which says that no assistant sees any of it.
+  connected = true;
+  await page.goto('/wellness/body');
+  await expect(main.getByRole('button', { name: 'Sync now' })).toBeVisible();
+  await main.getByRole('button', { name: 'Withings settings' }).click();
+  await expect(page.getByText('Assistants never see it, whatever you choose here.')).toBeVisible();
+});
+test('Body counts back from the last weigh-in when that was long ago', async ({ page }) => {
+  const main = page.getByRole('main');
+  await page.route('**/api/actions/health.daily', async (route) => {
+    const response = await route.fetch(),
+      body = (await response.json()) as { markers: { days: { on: string }[]; latest: { on: string } }[] };
+    for (const m of body.markers) {
+      m.days = m.days.filter((d) => d.on < '2026-06-01');
+      if (m.days.length) m.latest = { ...m.latest, ...m.days.at(-1) };
+    }
+    await route.fulfill({ response, json: { ...body, markers: body.markers.filter((m) => m.days.length) } });
+  });
+  await page.goto('/wellness/body');
+  await expect(main.getByText(/^Up to \w+ \d+, \d{4}, the last time anything was measured\.$/)).toBeVisible();
+  await expect(main.getByRole('figure', { name: 'Weight', exact: true })).toBeVisible();
+});
 test('when Whoop is read: how often, and at set times', async ({ page }) => {
   // A stand-in for a connected Whoop: connecting one needs Whoop itself.
   let schedule: unknown = { everyMinutes: 60, times: [] },

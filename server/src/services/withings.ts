@@ -1,0 +1,288 @@
+import { sql } from 'kysely';
+import type { Ctx } from '../core/context.ts';
+import { AppError } from '../core/errors.ts';
+import { logger } from '../core/logger.ts';
+import { db } from '../db/db.ts';
+import { oauthDevice, type App, type Token, type Tokens } from './device-oauth.ts';
+import { BODY_WEIGHT, markerIds, saveReadings, type DeviceReading, type FedMarker } from './device-readings.ts';
+import {
+  device,
+  deviceClient,
+  householdZone,
+  NeedsReconnect,
+  system,
+  visibilityNow,
+  type DeviceConnection,
+} from './devices.ts';
+
+/**
+ * Withings, through its public API: every time a person stood on their scale, with what it made of them. The Owner saves
+ * one app registration for the household, and each person signs in with their own account. Withings can call a public
+ * server when there is something new; this one isn't, so it asks on the schedule the person chose.
+ *
+ * No agent sees any of it (the policy on health_readings says so): Withings' terms have rules of their own for AI.
+ */
+const API = 'https://wbsapi.withings.net';
+/** What changed is asked for from this long before the last read, so what Withings was still saving then isn't missed. */
+const LOOK_BACK_MS = 86_400_000;
+/** Withings doesn't say what was deleted there, so each read lists these last days in full, and what is gone goes here. */
+const RECHECK_MS = 30 * 86_400_000;
+/** Far more than anyone has: an answer that never ends must not keep a read, and a disconnect waiting on it, for good. */
+const MOST_PAGES = 500;
+
+/** Withings allows 120 calls a minute. */
+const client = deviceClient('Withings', 600);
+export const { setFetch: setWithingsFetch, setPause: setWithingsPause } = client;
+const withings = device({
+  provider: 'withings',
+  name: 'Withings',
+  client,
+  tables: ['healthReadings'],
+  reconnect: {
+    body: 'Withings stopped accepting this server’s access, so new weigh-ins aren’t coming in.',
+    link: '/wellness/body',
+  },
+  read: (householdId, c) => readAndWrite(householdId, c),
+});
+export const { setVisibility, setSchedule, syncNow, syncDue, settled, forgetTries, halt } = withings;
+/** Withings keeps the app in the person's list of connected apps, to remove there: ending it from here needs nothing of it. */
+export const disconnect = (ctx: Ctx): Promise<void> => withings.disconnect(ctx);
+
+// ── Asking ───────────────────────────────────────────────────────────────────────────
+/** Withings answers everything with 200, and says how it went in the body. These say that access has ended. */
+const ENDED = new Set([100, 101, 102, 200, 214, 277, 401, 2553, 2554, 2555]);
+/** What a token call answers to a code, a refresh token or an app it doesn't take: "Invalid Params: invalid code". */
+const BAD_PARAMS = 503;
+interface Answer {
+  status: number;
+  body: Record<string, unknown>;
+  invalid: boolean;
+}
+const unavailable = (what: string) => new AppError(502, 'WITHINGS_UNAVAILABLE', what);
+async function ask(path: string, params: Record<string, string>, token?: string, attempts?: number): Promise<Answer> {
+  const r = await client.request(
+    `${API}${path}`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        ...(token && { authorization: `Bearer ${token}` }),
+      },
+      body: new URLSearchParams(params),
+    },
+    attempts,
+  );
+  if (!r.ok) throw unavailable(`Withings didn’t answer (${r.status}).`);
+  const a = (await r.json().catch(() => null)) as { status?: unknown; body?: unknown; error?: unknown } | null;
+  if (typeof a?.status !== 'number') throw unavailable('Withings’ answer wasn’t understood.');
+  return {
+    status: a.status,
+    body: typeof a.body === 'object' && a.body !== null ? (a.body as Record<string, unknown>) : {},
+    // The text itself isn't logged or shown: it can repeat parts of the request.
+    invalid: typeof a.error === 'string' && /invalid/i.test(a.error),
+  };
+}
+async function tokenRequest(app: App, params: Record<string, string>): Promise<Tokens> {
+  // Sent once, as a code works once. A failure that isn't a refusal leaves the saved tokens as they were, to try again.
+  const { status, body, invalid } = await ask(
+    '/v2/oauth2',
+    { action: 'requesttoken', client_id: app.clientId, client_secret: app.clientSecret, ...params },
+    undefined,
+    1,
+  );
+  if (ENDED.has(status) || (status === BAD_PARAMS && invalid))
+    throw new AppError(409, 'WITHINGS_REFUSED', `Withings refused the connection (${status}).`);
+  if (status !== 0) throw unavailable(`Withings didn’t answer (${status}).`);
+  const { access_token: accessToken, refresh_token: refreshToken, expires_in: seconds, userid } = body;
+  if (typeof accessToken !== 'string' || !accessToken || typeof seconds !== 'number')
+    throw unavailable('Withings answered with no access token.');
+  return {
+    accessToken,
+    refreshToken: typeof refreshToken === 'string' && refreshToken ? refreshToken : null,
+    expiresInSeconds: seconds,
+    userId: (typeof userid === 'string' && userid) || typeof userid === 'number' ? String(userid) : null,
+  };
+}
+const oauth = oauthDevice({
+  provider: 'withings',
+  name: 'Withings',
+  tracker: withings,
+  authorize: 'https://account.withings.com/oauth2_user/authorize2',
+  scope: 'user.metrics',
+  tokens: tokenRequest,
+});
+export const { saveApp, appStatus, myStatus, authorizationUrl, finishConnecting } = oauth;
+
+// ── What a scale measures ────────────────────────────────────────────────────────────
+const body = (name: string, unit: string | null, direction: string): FedMarker => ({
+  name,
+  unit,
+  category: 'body_composition',
+  domain: 'body_composition',
+  direction,
+  agg: 'point',
+});
+/** The markers Withings feeds, by the catalogue's keys: the ones a Coralbase import brings where they mean the same. */
+export const WITHINGS_MARKERS = {
+  weight: BODY_WEIGHT,
+  'body-fat-percent': body('Body Fat Percentage', '%', 'in_range'),
+  'fat-mass': body('Fat Mass', 'lb', 'lower_is_better'),
+  'muscle-mass': body('Muscle Mass', 'lb', 'higher_is_better'),
+  'bone-mass': body('Bone Mass', 'lb', 'in_range'),
+  'body-water': body('Body Water', 'lb', 'in_range'),
+  // An index of the scale's own, not the fat's weight, which the catalogue's "Visceral Fat" is.
+  'visceral-fat-index': body('Visceral Fat Index', null, 'lower_is_better'),
+  'basal-metabolic-rate': body('Basal Metabolic Rate', 'kcal', 'in_range'),
+  'metabolic-age': body('Metabolic Age', 'years', 'lower_is_better'),
+} as const satisfies Record<string, FedMarker>;
+export type WithingsMarker = keyof typeof WITHINGS_MARKERS;
+/** Withings' number for each measure, the unit it comes in, and the most that makes sense. */
+const MEASURES: Record<number, { key: WithingsMarker; unit?: string; most: number }> = {
+  1: { key: 'weight', unit: 'kg', most: 700 },
+  6: { key: 'body-fat-percent', most: 100 },
+  8: { key: 'fat-mass', unit: 'kg', most: 700 },
+  76: { key: 'muscle-mass', unit: 'kg', most: 700 },
+  88: { key: 'bone-mass', unit: 'kg', most: 100 },
+  77: { key: 'body-water', unit: 'kg', most: 700 },
+  170: { key: 'visceral-fat-index', most: 100 },
+  226: { key: 'basal-metabolic-rate', most: 20_000 },
+  227: { key: 'metabolic-age', most: 150 },
+};
+/** A weigh-in the scale couldn't tell whose it was. */
+const UNSURE_WHOSE = 1;
+/** Where a person typed in a target rather than stood on the scale. */
+const REAL = 1;
+export interface Group {
+  grpid: number | string;
+  attrib?: number;
+  category?: number;
+  /** Seconds since 1970. */
+  date: number;
+  model?: string | null;
+  timezone?: string;
+  measures?: { type: number; value: number; unit: number }[];
+}
+/** The calendar day a moment fell on in a time zone, or null for a zone there isn't. */
+function dayIn(at: Date, timeZone: string): string | null {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short' }).format(at);
+  } catch {
+    return null;
+  }
+}
+const idOf = (g: Group): string | null => {
+  const id = typeof g.grpid === 'number' && Number.isSafeInteger(g.grpid) ? String(g.grpid) : g.grpid;
+  return typeof id === 'string' && /^[\w-]{1,100}$/.test(id) ? id : null;
+};
+/** The readings of one weigh-in, on its day where the person was: none for one that isn't surely theirs. */
+export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker>[] {
+  const externalId = idOf(g),
+    measuredAt = new Date(typeof g.date === 'number' ? g.date * 1000 : NaN),
+    year = measuredAt.getUTCFullYear();
+  if (!externalId || !(year >= 1970 && year < 2100)) return [];
+  if (g.attrib === UNSURE_WHOSE || (g.category ?? REAL) !== REAL) return [];
+  const measuredOn = (typeof g.timezone === 'string' && dayIn(measuredAt, g.timezone)) || dayIn(measuredAt, zone)!,
+    device = typeof g.model === 'string' && /^[\p{L}\p{N} .+()-]{1,100}$/u.test(g.model.trim()) ? g.model.trim() : null,
+    out = new Map<WithingsMarker, DeviceReading<WithingsMarker>>();
+  for (const m of Array.isArray(g.measures) ? g.measures : []) {
+    const is = MEASURES[m?.type];
+    if (!is || typeof m.value !== 'number' || !Number.isInteger(m.unit)) continue;
+    // 72500 and -3 are 72.5. To a hundredth, which drops what a power of ten adds.
+    const value = Math.round(m.value * 10 ** m.unit * 100) / 100;
+    if (!(value > 0 && value <= is.most)) continue;
+    out.set(is.key, {
+      key: is.key,
+      externalId,
+      measuredOn,
+      measuredAt,
+      value,
+      ...(is.unit && { unit: is.unit }),
+      device,
+    });
+  }
+  return [...out.values()];
+}
+
+// ── Reading ──────────────────────────────────────────────────────────────────────────
+/** Every weigh-in an ask lists. The access token is refreshed once if Withings stops taking it before its time. */
+async function list(token: Token, which: Record<string, string>): Promise<Group[]> {
+  const out: Group[] = [];
+  let offset: string | null = null,
+    refreshed = false;
+  for (let page = 0; page < MOST_PAGES; page++) {
+    const params = { action: 'getmeas', category: '1', meastypes: Object.keys(MEASURES).join(','), ...which },
+      { status, body: b }: Answer = await ask('/measure', { ...params, ...(offset && { offset }) }, await token());
+    if (ENDED.has(status)) {
+      if (refreshed) throw new NeedsReconnect('unauthorized');
+      refreshed = true;
+      await token(true);
+      continue;
+    }
+    // An answer in another shape is a failed read, never "there is nothing": that could pass for everything deleted.
+    if (status !== 0) throw unavailable(`Withings didn’t answer (${status}).`);
+    if (!Array.isArray(b['measuregrps'])) throw unavailable('Withings’ answer wasn’t understood.');
+    out.push(...(b['measuregrps'] as unknown[]).filter((g): g is Group => typeof g === 'object' && g !== null));
+    if (!b['more']) return out;
+    const next = String(b['offset']);
+    if (!/^\d+$/.test(next) || next === offset) throw unavailable('Withings’ answer wasn’t understood.');
+    offset = next;
+  }
+  throw unavailable('Withings’ answer didn’t end.');
+}
+const seconds = (at: Date | number): string => String(Math.floor(Number(at) / 1000));
+
+async function readAndWrite(householdId: string, c: DeviceConnection): Promise<Record<string, number>> {
+  const token = oauth.tokenFor(householdId, c.id),
+    now = Date.now(),
+    zone = await system(householdId, householdZone);
+  let recent: Group[] = [],
+    changed: Group[] = [];
+  if (c.readUpTo) {
+    changed = await list(token, { lastupdate: seconds(c.readUpTo.getTime() - LOOK_BACK_MS) });
+    recent = await list(token, { startdate: seconds(now - RECHECK_MS), enddate: seconds(now + 86_400_000) });
+  } else changed = await list(token, {});
+  const groups = new Map<string, Group>();
+  for (const g of [...changed, ...recent]) {
+    const id = idOf(g);
+    if (id) groups.set(id, g);
+  }
+  const readings = [...groups.values()].flatMap((g) => toReadings(g, zone)),
+    markers = await system(householdId, () => markerIds(WITHINGS_MARKERS, 'Read from Withings.'));
+  await saveReadings(householdId, c, 'withings', readings, WITHINGS_MARKERS, markers);
+  const gone = await drop(householdId, c, [...groups.keys()], readings, markers, {
+    // A little after the window's start, as Withings may draw its edge a little differently.
+    since: c.readUpTo ? new Date(now - RECHECK_MS + 43_200_000) : null,
+  });
+  if (gone) logger.info({ connectionId: c.id, readings: gone }, 'Withings readings no longer there were deleted');
+  return { weighIns: groups.size, readings: readings.length };
+}
+/**
+ * Deletes what Withings no longer has: a measure taken out of a weigh-in it listed or moved to someone else, and a
+ * weigh-in missing from the days it listed in full. After a first read, that is from the earliest one it has, so what
+ * another account brought in before stays.
+ */
+async function drop(
+  householdId: string,
+  c: DeviceConnection,
+  listed: string[],
+  readings: readonly DeviceReading<WithingsMarker>[],
+  markers: Map<WithingsMarker, { id: string }>,
+  { since }: { since: Date | null },
+): Promise<number> {
+  const first = readings.reduce<Date | null>((a, r) => (!a || r.measuredAt < a ? r.measuredAt : a), null),
+    from = since ?? first,
+    has = readings.map((r) => `${r.externalId} ${markers.get(r.key)!.id}`);
+  return system(householdId, async () => {
+    if (!(await visibilityNow(c.id))) return 0;
+    const { numDeletedRows } = await db()
+      .deleteFrom('healthReadings')
+      .where('memberId', '=', c.memberId)
+      .where('source', '=', 'withings')
+      .where((eb) =>
+        eb.or([sql<boolean>`external_id = any(${listed}::text[])`, ...(from ? [eb('measuredAt', '>=', from)] : [])]),
+      )
+      .where(sql<boolean>`external_id || ' ' || biomarker_id <> all(${has}::text[])`)
+      .executeTakeFirstOrThrow();
+    return Number(numDeletedRows);
+  });
+}
