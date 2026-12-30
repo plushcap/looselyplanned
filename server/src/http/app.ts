@@ -276,7 +276,7 @@ export function createApp(): express.Express {
     const me = await withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, async () => ({
       ...(await db()
         .selectFrom('members')
-        .select(['tint', 'theme'])
+        .select(['tint', 'theme', 'menuOrder'])
         .where('id', '=', ctx.memberId)
         .executeTakeFirstOrThrow()),
       day: await today(),
@@ -286,7 +286,14 @@ export function createApp(): express.Express {
       signedIn: true,
       csrf: auth.csrfToken(req.sessionId!),
       mfaSetupRequired: req.mfaSetupRequired,
-      member: { id: ctx.memberId, name: ctx.memberName, role: ctx.role, tint: me.tint, theme: me.theme },
+      member: {
+        id: ctx.memberId,
+        name: ctx.memberName,
+        role: ctx.role,
+        tint: me.tint,
+        theme: me.theme,
+        menuOrder: me.menuOrder,
+      },
       access: ctx.access,
       today: me.day,
       household: me.household,

@@ -13,6 +13,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - A workout that both Hevy and Whoop recorded shows once, with the sets from one and the heart rate, strain and energy
   from the other. Each keeps its own record, so a change in one never undoes the other's part. The list of Whoop
   workouts moved from Fitness to the Workouts tab, and assistants get both together.
+- You can put the menu in your own order, in Settings › Account. Nobody else's menu changes. On a phone, the tabs at the
+  bottom and the list under More follow it too.
 - When an agent's change waits for your approval, the agent is now told to send you to Notifications, behind the bell,
   where the request is.
 - Doctors and the practices they work at are tied together. A doctor's form has their practice, which can be added on the
