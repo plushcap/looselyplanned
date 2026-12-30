@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   DatabaseBackup,
+  HousePlug,
   KeyRound,
   Lock,
   LogOut,
@@ -51,6 +52,7 @@ import { S3GuidePage } from './s3.tsx';
 import { ThisDevice } from './device.tsx';
 import EmailSettings, { useEmailStatus } from './email.tsx';
 import PurchaseCategories from './purchase-categories.tsx';
+import HomeAssistantSettings from './home-assistant.tsx';
 import WhoopSettings from './whoop-settings.tsx';
 import { ClientAccess, ClientSetup, daysLeft, ENDING_DAYS, NewToken } from './mcp-tokens.tsx';
 import { ROLE_NAME } from './family.tsx';
@@ -1228,6 +1230,7 @@ const TABS: { id: string; name: string; icon: LucideIcon; owner?: boolean }[] = 
   { id: 'email', name: 'Email', icon: Mail, owner: true },
   { id: 'backups', name: 'Backups', icon: DatabaseBackup, owner: true },
   { id: 'whoop', name: 'Whoop', icon: Watch, owner: true },
+  { id: 'home-assistant', name: 'Home Assistant', icon: HousePlug, owner: true },
   { id: 'security', name: 'Security log', icon: ScrollText, owner: true },
 ];
 export default function SettingsPage({ notices }: { notices?: boolean }) {
@@ -1248,6 +1251,7 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
   else if (at === 'email') page = <EmailSettings />;
   else if (at === 'purchase-categories') page = <PurchaseCategories />;
   else if (at === 'whoop') page = <WhoopSettings />;
+  else if (at === 'home-assistant') page = <HomeAssistantSettings />;
   else if (at === 'security') page = <SecurityLog />;
   else if (!s) page = error ? <Problem error={error} /> : <Loading />;
   else page = at === 'mcp' ? <Mcp s={s} /> : at === 'categories' ? <Categories s={s} /> : <Roles s={s} />;

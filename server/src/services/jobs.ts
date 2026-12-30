@@ -1,5 +1,4 @@
 import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type Area, type IdType } from '@lp/shared';
-import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { openSealed, seal } from '../core/crypto.ts';
 import { config } from '../core/config.ts';
@@ -10,7 +9,10 @@ import { createBackup, pruneBackups } from '../backup/service.ts';
 import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
 import { copyAtStart, halt as haltS3 } from '../backup/s3.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
+import { addDueTasks, carsWithJobs } from './autos.ts';
 import { discard } from './files.ts';
+import { addTaskFirst } from './first-task.ts';
+import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
 import { halt as haltWhoop, syncDue as whoopDue } from './whoop.ts';
@@ -171,47 +173,15 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
           sourceKey: `remind:${d.id}:${year}`,
         });
       if (d.taskTitle && d.taskLeadDays !== null && daysBetween(now, next) <= d.taskLeadDays) {
-        const category = await db()
-          .selectFrom('taskCategories')
-          .select(['id', 'defaultPriority'])
-          .where('deletedAt', 'is', null)
-          .where('visibility', '=', 'everyone')
-          .orderBy('rank')
-          .limit(1)
-          .executeTakeFirst();
-        if (category) {
-          await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
-          // Before every task, and every place someone gave one in a list.
-          const [t, r] = await Promise.all([
-            db()
-              .selectFrom('tasks')
-              .select((eb) => eb.fn.min('rank').as('r'))
-              .executeTakeFirst(),
-            db()
-              .selectFrom('taskRanks')
-              .select((eb) => eb.fn.min('rank').as('r'))
-              .executeTakeFirst(),
-          ]);
-          const first = [t?.r, r?.r].filter((x): x is string => !!x).sort()[0] ?? null;
-          const assigneeId = [only ? null : d.taskAssigneeId, d.ownerId].find((m) => m && here.has(m)) ?? null;
-          const task = await db()
-            .insertInto('tasks')
-            .values({
-              title: d.taskTitle,
-              private: only,
-              categoryId: category.id,
-              priority: category.defaultPriority,
-              dueOn: next,
-              assigneeId,
-              createdBy: d.ownerId,
-              rank: generateKeyBetween(null, first),
-              sourceKey: `date:${d.id}:${year}`,
-            })
-            .onConflict((oc) => oc.columns(['householdId', 'sourceKey']).doNothing())
-            .returning('id')
-            .executeTakeFirst();
-          if (task) await db().insertInto('taskContacts').values({ taskId: task.id, contactId: d.contactId }).execute();
-        }
+        const taskId = await addTaskFirst({
+          title: d.taskTitle,
+          private: only,
+          dueOn: next,
+          assigneeId: [only ? null : d.taskAssigneeId, d.ownerId].find((m) => m && here.has(m)) ?? null,
+          createdBy: d.ownerId,
+          sourceKey: `date:${d.id}:${year}`,
+        });
+        if (taskId) await db().insertInto('taskContacts').values({ taskId, contactId: d.contactId }).execute();
       }
       // A card task nobody did closes itself three days after the date.
       const thisYear = dateIn(Number(now.slice(0, 4)), d.month, d.day),
@@ -248,6 +218,9 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         sourceKey: `warranty:${w.id}:${w.coveredUntil}`,
       }),
     );
+  await alone(householdId, 'autos', async () => {
+    for (const car of await carsWithJobs()) await addDueTasks(car, here, now);
+  });
 }
 
 /** Activity after 90 days; deleted things, with their files, after 30; read notices after 90. */
@@ -370,6 +343,16 @@ export async function retention(householdId: string): Promise<void> {
       .execute();
     return [...merged, ...purged].map((c) => c.photoKey);
   });
+  await andFiles('autos', async () =>
+    (await db().deleteFrom('autos').where('deletedAt', '<', old).returning('photoKey').execute()).map(
+      (a) => a.photoKey,
+    ),
+  );
+  // Three years of a car's mileage, and its newest however old.
+  await alone(householdId, 'mileage', () =>
+    sql`delete from auto_readings r where r.read_on < (now() - interval '3 years')::date
+      and r.read_on < (select max(n.read_on) from auto_readings n where n.auto_id = r.auto_id)`.execute(db()),
+  );
   await sweepAuth();
 }
 
@@ -398,6 +381,8 @@ export interface JobKinds {
 }
 /** Whoop reads take minutes the first time: they run beside the clock, never in its way, one round at a time. */
 let whoopRound: Promise<void> | null = null;
+/** So does Home Assistant, which may be slow to answer, or away. */
+let mileageRound: Promise<void> | null = null;
 async function tick(kinds: JobKinds): Promise<void> {
   const h = await withAuth(() => db().selectFrom('households').select(['id', 'timeZone']).executeTakeFirst());
   if (!h) return;
@@ -410,6 +395,11 @@ async function tick(kinds: JobKinds): Promise<void> {
       .catch((err: unknown) => logger.error({ err, job: 'whoop' }, 'A job failed'))
       .finally(() => {
         whoopRound = null;
+      });
+    mileageRound ??= mileageDue(h.id)
+      .catch((err: unknown) => logger.error({ err, job: 'mileage' }, 'A job failed'))
+      .finally(() => {
+        mileageRound = null;
       });
   }
   const [day, hour] = new Intl.DateTimeFormat('sv-SE', { timeZone: h.timeZone, dateStyle: 'short', timeStyle: 'short' })
@@ -463,6 +453,8 @@ export function startJobs(kinds: JobKinds = { household: true, backups: true }):
     await running;
     await haltS3();
     await haltWhoop();
+    haltHomeAssistant();
     await whoopRound;
+    await mileageRound;
   };
 }

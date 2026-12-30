@@ -168,7 +168,10 @@ export function useDo() {
     [act],
   );
 }
-export type OwnerRef = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person'; id: string };
+/** What tasks and files can be linked to. */
+export type LinkRef = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'auto'; id: string };
+/** The same, and the parts of a car that hold files of their own. */
+export type OwnerRef = LinkRef | { type: 'auto_job' | 'auto_service'; id: string };
 export function uploadFile(
   file: File,
   o: { kind?: string; for?: OwnerRef; folderId?: string; identityDocumentId?: string },

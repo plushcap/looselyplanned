@@ -164,7 +164,7 @@ export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}
   return row.id;
 }
 const isLinkedTo = (ref: z.infer<typeof linkRef>) =>
-  sql<boolean>`exists (select 1 from ${sql.table(TASK_LINKS[ref.type].table.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`))} l where l.task_id = t.id and l.${sql.ref({ projectId: 'project_id', tripId: 'trip_id', contactId: 'contact_id', memberId: 'member_id', purchaseId: 'purchase_id' }[TASK_LINKS[ref.type].column])} = ${ref.id}::uuid)`;
+  sql<boolean>`exists (select 1 from ${sql.table(TASK_LINKS[ref.type].table.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`))} l where l.task_id = t.id and l.${sql.ref({ projectId: 'project_id', tripId: 'trip_id', contactId: 'contact_id', memberId: 'member_id', purchaseId: 'purchase_id', autoId: 'auto_id' }[TASK_LINKS[ref.type].column])} = ${ref.id}::uuid)`;
 
 /** The list a view's order belongs to: this person's Mine, or Everyone. */
 const listOf = (ctx: Ctx, view: 'mine' | 'everyone' | 'done') =>
@@ -268,6 +268,20 @@ export async function placeTask(taskId: string, projectId: string, milestoneId: 
     .execute();
   await assertNoCircle(taskId);
 }
+
+/** The car's job a task was added for, when this person may log it. */
+const autoJobOf = async (ctx: Ctx, taskId: string): Promise<{ autoId: string; jobId: string } | null> => {
+  if (ctx.access.autos !== 'all') return null;
+  const row = await db()
+    .selectFrom('taskAutos as l')
+    .innerJoin('autos as a', 'a.id', 'l.autoId')
+    .select(['l.autoId', 'l.jobId'])
+    .where('l.taskId', '=', taskId)
+    .where('l.jobId', 'is not', null)
+    .where('a.deletedAt', 'is', null)
+    .executeTakeFirst();
+  return row ? { autoId: row.autoId, jobId: row.jobId! } : null;
+};
 
 export const tasks = {
   'tasks.list': action({
@@ -437,7 +451,8 @@ export const tasks = {
     },
   }),
   'tasks.complete': action({
-    summary: 'Mark a task done. A repeating task gets its next one',
+    summary:
+      'Mark a task done. A repeating task gets its next one. autoJob is the car’s job it was for, which autos.log_work logs',
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
@@ -453,19 +468,21 @@ export const tasks = {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!t) throw notFound('task');
-      if (t.completedAt) return { nextId: null, nextDueOn: null };
+      const none = { nextId: null, nextDueOn: null, autoJob: null };
+      if (t.completedAt) return none;
       await db()
         .updateTable('tasks')
         .set({ completedAt: new Date(), completedBy: ctx.memberId })
         .where('id', '=', t.id)
         .execute();
       await tellReady(ctx, { type: 'task', id: t.id });
+      const autoJob = await autoJobOf(ctx, t.id);
       let rule = t.repeatRule as RepeatRule | null;
-      if (!rule || t.repeatLeft === 0) return { nextId: null, nextDueOn: null };
+      if (!rule || t.repeatLeft === 0) return { ...none, autoJob };
       const now = await today();
       if (t.repeatAnchor === 'due' && t.dueOn) rule = keepDay(rule, t.dueOn);
       const dueOn = nextDate(rule, t.repeatAnchor === 'done' ? now : (t.dueOn ?? now));
-      if (t.repeatUntil && dueOn > t.repeatUntil) return { nextId: null, nextDueOn: null };
+      if (t.repeatUntil && dueOn > t.repeatUntil) return { ...none, autoJob };
       const { id: _id, createdAt: _c, updatedAt: _u, completedAt: _d, completedBy: _b, sourceKey: _s, ...copy } = t;
       // previous_id is unique, so one completion never makes two.
       const next = await db()
@@ -483,7 +500,7 @@ export const tasks = {
         .onConflict((oc) => oc.column('previousId').doNothing())
         .returning('id')
         .executeTakeFirst();
-      if (!next) return { nextId: null, nextDueOn: null };
+      if (!next) return { ...none, autoJob };
       // Whole rows, not what this person sees of them: a Kid finishing a chore mustn't drop its other links.
       await elevate('system', async () => {
         // In the same milestone, unless that is complete.
@@ -500,12 +517,15 @@ export const tasks = {
           await sql`insert into ${sql.table(table)} (task_id, ${sql.ref(column)}) select ${next.id}::uuid, ${sql.ref(column)} from ${sql.table(table)} where task_id = ${t.id}`.execute(
             db(),
           );
+        await sql`insert into task_autos (task_id, auto_id, job_id) select ${next.id}::uuid, auto_id, job_id from task_autos where task_id = ${t.id}`.execute(
+          db(),
+        );
         // It keeps its place in every list, each person's Mine included.
         await sql`insert into task_ranks (task_id, member_id, rank) select ${next.id}::uuid, member_id, rank from task_ranks where task_id = ${t.id}`.execute(
           db(),
         );
       });
-      return { nextId: next.id, nextDueOn: dueOn };
+      return { nextId: next.id, nextDueOn: dueOn, autoJob };
     },
   }),
   'tasks.reopen': action({
@@ -579,7 +599,7 @@ export const tasks = {
     },
   }),
   'tasks.link': action({
-    summary: 'Link a task to a project, trip, contact, family member or purchase',
+    summary: 'Link a task to a project, trip, contact, family member, purchase or car',
     area: 'tasks',
     effect: 'write',
     mcp: 'open',

@@ -19,13 +19,15 @@ import {
   isPrivateFolder,
   renameFolder,
 } from '../services/folders.ts';
-import { assertVisible, linkTask, type Chip, type LinkType } from '../services/links.ts';
+import { LINK_TYPES, assertVisible, homeOf, linkTask, type Chip } from '../services/links.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import { addHealthDocument, refileHealthFile, refuseCardPhoto, requireHealthChange, softDelete } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
 
-const owner = z.strictObject({ type: z.enum(['project', 'trip', 'contact', 'purchase', 'person']), id });
+/** What a file can be on. Those of a car's job, or of work done on it, are kept in the car's folder. */
+export const OWNER_TYPES = [...LINK_TYPES, 'auto_job', 'auto_service'] as const;
+const owner = z.strictObject({ type: z.enum(OWNER_TYPES), id });
 const visibility = z.enum(['everyone', 'adults', 'only_me']);
 const getFolder = async (fid: string) =>
   (await db()
@@ -81,14 +83,19 @@ export async function linksOf(documentIds: string[]): Promise<Map<string, Chip[]
   const map = new Map<string, Chip[]>(documentIds.map((d) => [d, []]));
   if (!documentIds.length) return map;
   const ids = sql`any(${documentIds}::uuid[])`;
-  const { rows } = await sql<{ documentId: string; type: LinkType; id: string; name: string }>`
-    select l.document_id as "documentId", 'project' as type, x.id, x.name from document_links l join projects x on x.id = l.project_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'trip', x.id, x.name from document_links l join trips x on x.id = l.trip_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'purchase', x.id, x.item from document_links l join purchases x on x.id = l.purchase_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'person', x.id, x.name from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'contact', x.id, x.display_name from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
+  const { rows } = await sql<{ documentId: string; autoId: string | null } & Omit<Chip, 'autoId'>>`
+    select l.document_id as "documentId", 'project' as type, x.id, x.name, null::uuid as "autoId" from document_links l join projects x on x.id = l.project_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'trip', x.id, x.name, null from document_links l join trips x on x.id = l.trip_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'purchase', x.id, x.item, null from document_links l join purchases x on x.id = l.purchase_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'person', x.id, x.name, null from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'contact', x.id, x.display_name, null from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'auto', x.id, x.name, null from document_links l join autos x on x.id = l.auto_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'auto_job', j.id, x.name || ' · ' || j.name, x.id from document_links l join auto_jobs j on j.id = l.auto_job_id join autos x on x.id = j.auto_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'auto_service', v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_jobs w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id
+      from document_links l join auto_services v on v.id = l.auto_service_id join autos x on x.id = v.auto_id where x.deleted_at is null and l.document_id = ${ids}
     order by 2, 4`.execute(db());
-  for (const { documentId, ...chip } of rows) map.get(documentId)?.push(chip);
+  for (const { documentId, autoId, ...chip } of rows)
+    map.get(documentId)?.push({ ...chip, ...(autoId ? { autoId } : {}) });
   return map;
 }
 const withLinks = async <T extends { id: string }>(files: T[]): Promise<(T & { links: Chip[] })[]> => {
@@ -135,7 +142,7 @@ export async function addDocument(
   const folderId = i.identityDocumentId
     ? null
     : i.for
-      ? await ensureFolder(i.for)
+      ? await ensureFolder(await homeOf(i.for))
       : i.folderId
         ? (await getFolder(i.folderId)).id
         : null;
@@ -177,6 +184,11 @@ export async function addDocument(
       visibility: i.kind === 'id' ? 'person_and_adults' : (i.visibility ?? 'everyone'),
     })
     .execute();
+  if (i.for?.type === 'auto_job' || i.for?.type === 'auto_service')
+    await db()
+      .insertInto('documentLinks')
+      .values({ documentId, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })
+      .execute();
   return { id: documentId };
 }
 export async function readDocument(
@@ -219,6 +231,7 @@ export const documents = {
           'f.purchaseId',
           'f.memberId',
           'f.healthMemberId',
+          'f.autoId',
           'f.createdAt',
           (eb) =>
             eb
@@ -264,6 +277,7 @@ export const documents = {
           purchaseId: folder.purchaseId,
           memberId: folder.memberId,
           healthMemberId: folder.healthMemberId,
+          autoId: folder.autoId,
           // Whose Health folder it is in: everything added here is that person's health file.
           healthOf: await healthPersonOf(folder.id),
         },
@@ -325,7 +339,7 @@ export const documents = {
   }),
   'documents.of_item': action({
     summary:
-      'The files of a project, trip, purchase, contact or person: those in its folder and those linked to it from elsewhere',
+      'The files of a project, trip, purchase, contact, person or car, or of one job or work done on a car: those in its folder and those linked to it from elsewhere',
     area: 'documents',
     effect: 'read',
     mcp: 'open',
@@ -334,7 +348,11 @@ export const documents = {
       if (ctx.agent && i.for.type === 'person')
         throw forbidden('Agents can never add or open a person’s own family files.');
       await assertVisible(i.for);
-      const folder = (await findFolder(i.for)) ?? null;
+      // Those of a job or of work done are only the ones linked to it: the car's folder has everything.
+      const folder =
+        i.for.type === 'auto_job' || i.for.type === 'auto_service'
+          ? null
+          : ((await findFolder({ type: i.for.type, id: i.for.id })) ?? null);
       const linked =
         i.for.type === 'contact'
           ? db().selectFrom('contactDocuments').select('documentId').where('contactId', '=', i.for.id)
@@ -374,7 +392,7 @@ export const documents = {
   }),
   'documents.link': action({
     summary:
-      'Show a file on another project, trip, purchase, contact or person as well. It stays in its folder, and still shows there',
+      'Show a file on another project, trip, purchase, contact, person, car, car job or work done as well. It stays in its folder, and still shows there',
     area: 'documents',
     effect: 'write',
     mcp: 'open',
@@ -382,7 +400,12 @@ export const documents = {
     ownOnly: (_ctx, i) => isPrivate(i.id),
     run: async (ctx, i) => {
       const d = await linkable(ctx, i.id, i.to);
-      if (d.folderId && d.folderId === (await findFolder(i.to))?.id)
+      if (
+        i.to.type !== 'auto_job' &&
+        i.to.type !== 'auto_service' &&
+        d.folderId &&
+        d.folderId === (await findFolder({ type: i.to.type, id: i.to.id }))?.id
+      )
         throw conflict('This file is already in its folder.');
       if (i.to.type === 'contact') {
         await db()

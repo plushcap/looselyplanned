@@ -238,7 +238,7 @@ export const overview = {
     },
   }),
   'search.all': action({
-    summary: 'Search everything: tasks, projects, trips, purchases, contacts, documents and folders',
+    summary: 'Search everything: tasks, projects, trips, purchases, cars, contacts, documents and folders',
     area: null,
     effect: 'read',
     mcp: 'open',
@@ -246,7 +246,7 @@ export const overview = {
     run: async (_ctx, i) => {
       const q = like(i.search.trim());
       const { rows } = await sql<{
-        type: 'task' | 'project' | 'trip' | 'purchase' | 'contact' | 'document' | 'folder';
+        type: 'task' | 'project' | 'trip' | 'purchase' | 'auto' | 'contact' | 'document' | 'folder';
         id: string;
         title: string;
         detail: string;
@@ -255,6 +255,8 @@ export const overview = {
         (select 'project', id, name, '' from projects where deleted_at is null and (name ilike ${q} or notes ilike ${q}) limit 10) union all
         (select 'trip', id, name, destination from trips where deleted_at is null and (name ilike ${q} or destination ilike ${q}) limit 10) union all
         (select 'purchase', id, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
+        (select 'auto', a.id, a.name, a.description from autos a where a.deleted_at is null and (a.name ilike ${q} or a.description ilike ${q} or exists (select 1 from auto_jobs j where j.auto_id = a.id and (j.name ilike ${q} or j.steps ilike ${q}))
+          or exists (select 1 from auto_parts p where p.auto_id = a.id and (p.name ilike ${q} or p.part_no ilike ${q})) or exists (select 1 from auto_spec_lines l where l.auto_id = a.id and (l.name ilike ${q} or l.value ilike ${q}))) limit 10) union all
         (select 'contact', c.id, c.display_name, coalesce(c.nickname, '') from contacts c where c.deleted_at is null and c.status <> 'merged' and (c.display_name ilike ${q} or c.nickname ilike ${q} or c.notes ilike ${q} or exists (select 1 from contact_methods m where m.contact_id = c.id and m.value ilike ${q})) limit 10) union all
         (select 'document', id, name, kind from documents where deleted_at is null and identity_document_id is null and name ilike ${q} limit 10) union all
         (select 'folder', id, name, '' from folders where deleted_at is null and root is null and name ilike ${q} limit 10)`.execute(

@@ -1848,6 +1848,7 @@ async function mergeContacts(keep: Contact, loser: Contact) {
     await sql`delete from contact_dates l using contact_dates k where l.contact_id = ${from} and k.contact_id = ${to}
       and k.kind = l.kind and l.kind in ('birthday', 'anniversary', 'death')`.execute(q);
     await q.updateTable('contactDates').set({ contactId: to }).where('contactId', '=', from).execute();
+    await q.updateTable('autoServices').set({ contactId: to }).where('contactId', '=', from).execute();
     // Relationships: none between the two, none twice.
     await q
       .deleteFrom('contactRelationships')

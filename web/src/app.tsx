@@ -2,6 +2,7 @@ import { ago } from './lib/format.ts';
 import {
   Bell,
   Calendar,
+  Car,
   ChevronDown,
   Download,
   EllipsisVertical,
@@ -28,7 +29,7 @@ import { badge, keepPush, useInstall } from './lib/device.ts';
 import { signOut } from './lib/offline.ts';
 import { Menu } from './panes.tsx';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
-import { Avatar, Empty, Loading, Modal, Problem, Toasts, toast } from './ui.tsx';
+import { Avatar, Empty, Loading, Modal, Problem, Toasts, askToLog, toast } from './ui.tsx';
 import { Home } from './pages/home.tsx';
 import { Tasks } from './pages/tasks.tsx';
 
@@ -36,6 +37,8 @@ const CalendarPage = lazy(() => import('./pages/calendar.tsx')),
   Projects = lazy(() => import('./pages/projects.tsx')),
   Trips = lazy(() => import('./pages/trips.tsx')),
   Purchases = lazy(() => import('./pages/purchases.tsx')),
+  Autos = lazy(() => import('./pages/autos.tsx')),
+  LogAfter = lazy(() => import('./pages/auto-jobs.tsx').then((m) => ({ default: m.LogAfter }))),
   Health = lazy(() => import('./pages/health.tsx'));
 const Contacts = lazy(() => import('./pages/contacts.tsx')),
   Documents = lazy(() => import('./pages/documents.tsx')),
@@ -85,6 +88,7 @@ const NAV: NavItem[] = [
   { to: '/projects', name: 'Projects', icon: Layers, areas: ['projects'] },
   { to: '/trips', name: 'Trips', icon: MapIcon, areas: ['trips'] },
   { to: '/purchases', name: 'Purchases', icon: Receipt, areas: ['purchases'] },
+  { to: '/autos', name: 'Autos', icon: Car, areas: ['autos'] },
   { to: '/contacts', name: 'Contacts', icon: Users, areas: ['shared_contacts', 'private_contacts'] },
   { to: '/documents', name: 'Documents', icon: FileText, areas: ['documents'] },
   { to: '/family', name: 'Family', icon: User, areas: ['family'] },
@@ -289,6 +293,23 @@ const ProfileMenu = ({ me }: { me: SignedIn }) => (
     )}
   </Menu>
 );
+/** A task for a car's job was ticked: ask what was done, over whatever page it was ticked on. */
+function LogHost() {
+  const [job, setJob] = useState<{ autoId: string; jobId: string } | null>(null);
+  useEffect(() => {
+    askToLog.open = setJob;
+    return () => {
+      delete askToLog.open;
+    };
+  }, []);
+  return (
+    job && (
+      <Suspense>
+        <LogAfter {...job} onClose={() => setJob(null)} />
+      </Suspense>
+    )
+  );
+}
 function Shell({ me }: { me: SignedIn }) {
   const { pathname } = useLocation(),
     main = useRef<HTMLElement>(null),
@@ -389,6 +410,7 @@ function Shell({ me }: { me: SignedIn }) {
                   <Route path="/projects/:id?" element={<Projects />} />
                   <Route path="/trips/:id?" element={<Trips />} />
                   <Route path="/purchases/:id?" element={<Purchases />} />
+                  <Route path="/autos/:id?/:tab?/:part?" element={<Autos />} />
                   <Route path="/contacts/:id?" element={<Contacts />} />
                   <Route path="/documents/:id?" element={<Documents />} />
                   <Route path="/family/:id?" element={<Family />} />
@@ -434,6 +456,7 @@ function Shell({ me }: { me: SignedIn }) {
           More
         </button>
       </nav>
+      <LogHost />
       {more && (
         <Modal title="More" narrow onClose={() => setMore(false)}>
           <nav className="list" aria-label="More">

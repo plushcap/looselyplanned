@@ -20,6 +20,7 @@ export const SCOPE_AREAS = [
   'projects',
   'trips',
   'purchases',
+  'autos',
   'shared_contacts',
   'private_contacts',
   'documents',

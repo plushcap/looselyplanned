@@ -293,7 +293,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
       {open === 'move' && <MoveFile f={f} onClose={() => setOpen(null)} />}
       {open === 'link' && (
         <LinkPicker
-          types={['project', 'trip', 'purchase', 'contact', 'person']}
+          types={['project', 'trip', 'purchase', 'auto', 'contact', 'person']}
           onClose={() => setOpen(null)}
           onPick={(to) => go('documents.link', { id: f.id, to }, `${f.name} shows there too`)}
         />
@@ -320,6 +320,7 @@ export function ItemFiles({
   root,
   hint,
   kinds,
+  title = 'Files',
   showLinked = true,
 }: {
   of: OwnerRef;
@@ -328,6 +329,7 @@ export function ItemFiles({
   hint: string;
   /** Ask what each file is, with a property's papers first for one. */
   kinds?: 'item' | 'property';
+  title?: string;
   /** Off where the page lists what is linked itself, as a contact's Documents do. */
   showLinked?: boolean;
 }) {
@@ -339,7 +341,7 @@ export function ItemFiles({
   const files = (data?.files ?? []).filter((f) => showLinked || !f.linked);
   return (
     <section className="card pad stack">
-      <h2>Files</h2>
+      <h2>{title}</h2>
       {folder && (
         <Link className="link" to={`/documents/${folder.id}`} style={{ fontSize: 14 }}>
           <FolderOpen aria-hidden />

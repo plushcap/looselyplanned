@@ -130,6 +130,7 @@ export async function setup(
       contacts: 'Contacts',
       family: 'Family',
       health: 'Health',
+      autos: 'Autos',
     } as const;
     await db()
       .insertInto('folders')

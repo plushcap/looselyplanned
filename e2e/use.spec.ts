@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { addDays } from '@lp/shared';
-import { act, pick } from './seed.ts';
+import { act, inDatabase, pick } from './seed.ts';
 const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))(
   'otpauth',
 ) as typeof import('otpauth');
@@ -1408,4 +1410,210 @@ test('on a phone, a caret opens the work items of a task', async ({ page }) => {
   await item.click();
   await expect(page.getByRole('heading', { level: 1, name: 'Four outlets along the desk wall' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Make it a task' })).toBeVisible();
+});
+
+test('a car: add it, give it a job, a video, a manual and a part, then log the work with its receipt', async ({
+  page,
+}) => {
+  const dialog = page.getByRole('dialog'),
+    inDialog = (name: string) => dialog.getByRole('button', { name, exact: true });
+  await page.goto('/autos');
+  await page.getByRole('button', { name: 'Add a car' }).click();
+  await dialog.getByLabel('What you call it').fill('Coupe');
+  await dialog.getByLabel('Year, make and model').fill('2015 Example Coupe');
+  await dialog.getByLabel('What the odometer says today').fill('62000');
+  await inDialog('Add car').click();
+  await expect(page.getByRole('heading', { name: 'Coupe', level: 1 })).toBeVisible();
+  const at = page.url();
+
+  await page.getByRole('button', { name: 'Add a job' }).click();
+  await dialog.getByLabel('Job', { exact: true }).fill('Change the oil');
+  await dialog.getByLabel('Every how many miles').fill('5000');
+  await dialog.getByLabel('Last done at, in miles').fill('57500');
+  await dialog.getByLabel('How to do it, a step on each line').fill('Drain it.\nFill it.');
+  await inDialog('Add job').click();
+  await expect(page.getByRole('heading', { name: 'Change the oil' })).toBeVisible();
+  await expect(page.getByText(/500 mi left/).first()).toBeVisible();
+  await expect(page.locator('.steps li')).toHaveText(['Drain it.', 'Fill it.']);
+
+  // What isn't a page to open is refused, and the dialog says so.
+  await page.getByRole('button', { name: 'Add a link' }).click();
+  await dialog.getByLabel('Link', { exact: true }).fill('javascript:alert(1)');
+  await inDialog('Add link').click();
+  await expect(dialog.getByText(/https:/).last()).toBeVisible();
+  await dialog.getByLabel('Link', { exact: true }).fill('youtube.com/watch?v=example');
+  await dialog.getByLabel('What it is').fill('How it is done');
+  await inDialog('Add link').click();
+  const video = page.getByRole('link', { name: 'How it is done' });
+  await expect(video).toHaveAttribute('href', 'https://youtube.com/watch?v=example');
+  await expect(video).toHaveAttribute('target', '_blank');
+
+  await page
+    .getByLabel('Choose files')
+    .setInputFiles({ name: 'manual-page.txt', mimeType: 'text/plain', buffer: Buffer.from('Oil: page 412') });
+  await expect(page.getByRole('link', { name: /manual-page/ })).toBeVisible();
+
+  // Its parts: a kind the job takes, then one of that kind with two stores.
+  await page
+    .locator('section', { has: page.getByRole('heading', { name: 'Parts for this job' }) })
+    .getByRole('button', { name: 'Choose' })
+    .click();
+  await dialog.getByLabel('Another kind').fill('Oil filter');
+  await inDialog('Save').click();
+  await expect(page.getByText('None added yet')).toBeVisible();
+  await page
+    .getByRole('tab', { name: 'Parts' })
+    .or(page.getByRole('link', { name: 'Parts', exact: true }))
+    .first()
+    .click();
+  await page.getByRole('button', { name: 'Add another Oil filter' }).click();
+  await dialog.getByLabel('Brand and name').fill('Good Filter');
+  await dialog.getByLabel('How many on the shelf').fill('2');
+  await dialog.getByLabel('Store 1, name').fill('Walmart');
+  await dialog.getByLabel('Store 1, link').fill('walmart.com/ip/1');
+  await dialog.getByLabel('Store 1, price in dollars').fill('8.97');
+  await dialog.getByRole('button', { name: 'Add a store' }).click();
+  await dialog.getByLabel('Store 2, link').fill('https://www.amazon.com/dp/1');
+  await inDialog('Add part').click();
+  await expect(page.getByRole('link', { name: /Walmart/ })).toHaveAttribute('href', 'https://walmart.com/ip/1');
+  await expect(page.getByRole('link', { name: /amazon\.com/ })).toBeVisible();
+
+  // Log it: the part it takes is filled in, and the receipt goes with it.
+  await page.goto(at);
+  await page.getByRole('button', { name: 'Log Change the oil done' }).click();
+  await expect(dialog.getByLabel('How many: Good Filter')).toHaveValue('1');
+  await dialog.getByLabel('Who did it').selectOption({ label: 'A shop' });
+  await pick(page, 'Shop', 'Corner Garage', true);
+  await dialog.getByLabel('Cost in dollars').fill('64.50');
+  await dialog
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'invoice.txt', mimeType: 'text/plain', buffer: Buffer.from('64.50') });
+  await inDialog('Log it').click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText(/next due at 67,000 mi/)).toBeVisible();
+  await page.goto(`${at}/history`);
+  await expect(page.getByText('Corner Garage')).toBeVisible();
+  await page.getByRole('link', { name: 'Change the oil', exact: true }).click();
+  await expect(page.getByRole('link', { name: /invoice/ })).toBeVisible();
+  // Both are the household's documents, in the car's own folder.
+  await page.goto('/documents');
+  await page
+    .locator('main')
+    .getByRole('link', { name: /^Autos/ })
+    .click();
+  await expect(page.getByRole('heading', { name: 'Autos', level: 1 })).toBeVisible();
+  await page
+    .locator('main')
+    .getByRole('link', { name: /^Coupe/ })
+    .click();
+  await expect(page.getByRole('link', { name: /manual-page/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /invoice/ })).toBeVisible();
+});
+test('a car’s sizes and specs are the household’s own to lay out', async ({ page }) => {
+  await page.goto('/autos');
+  const { id } = (await act(page, 'autos.create', { name: 'Van', remind: false })) as { id: string };
+  await page.goto(`/autos/${id}/specs`);
+  await page.getByRole('button', { name: 'Start with the usual ones' }).click();
+  await page.getByLabel('Oil, value').fill('5W-30');
+  await page.getByRole('button', { name: 'Delete The car' }).click();
+  const card = page.locator('.spec-edit').first();
+  await card.getByLabel('Card name').fill('Oil and filter');
+  await card.getByRole('button', { name: 'Add a line' }).click();
+  await card.getByLabel('Name', { exact: true }).last().fill('Funnel');
+  await card.getByLabel('Funnel, value').fill('Long neck');
+  await card.locator('.handle').last().press('ArrowUp');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Oil and filter' })).toBeVisible();
+  const names = page.locator('.specs section').first().locator('dt');
+  await expect(names).toHaveText(['Oil', 'How much', 'Drain plug', 'Drain plug torque', 'Funnel', 'Filter']);
+  await expect(page.getByRole('heading', { name: 'The car', exact: true })).toBeHidden();
+  // Another car's layout comes without its sizes.
+  const other = (await act(page, 'autos.create', { name: 'Trailer', remind: false })) as { id: string };
+  await page.goto(`/autos/${other.id}/specs`);
+  await page.getByRole('button', { name: 'Edit', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Copy from another car' }).click();
+  await page.getByRole('dialog').getByLabel('Car', { exact: true }).selectOption({ label: 'Van' });
+  await page.getByRole('dialog').getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect(page.getByLabel('Oil, value')).toHaveValue('');
+  await expect(page.getByLabel('Funnel, value')).toHaveValue('');
+});
+test('ticking a car’s task asks what was done, and logs it', async ({ page }) => {
+  await page.goto('/autos');
+  const { id } = (await act(page, 'autos.create', { name: 'Hatchback', miles: 40_000, remind: false })) as {
+      id: string;
+    },
+    job = (await act(page, 'autos.create_job', { autoId: id, name: 'Rotate the tires', everyMiles: 5000 })) as {
+      id: string;
+    };
+  const task = (await act(page, 'tasks.create', {
+    title: 'Hatchback: rotate the tires',
+    links: [{ type: 'auto', id }],
+  })) as { id: string };
+  // What the clock does when a job comes due.
+  inDatabase(`UPDATE task_autos SET job_id = '${job.id}' WHERE task_id = '${task.id}'`);
+  await page.goto(`/tasks/${task.id}`);
+  await page.getByRole('checkbox', { name: 'Mark Hatchback: rotate the tires done' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Log work on the Hatchback' });
+  await expect(dialog.getByLabel('Rotate the tires')).toBeChecked();
+  await dialog.getByLabel('Mileage').fill('40100');
+  await dialog.getByRole('button', { name: 'Log it', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await page.goto(`/autos/${id}`);
+  await expect(page.getByText('45,100 mi')).toBeVisible();
+});
+test('Home Assistant gives a car its mileage', async ({ page }) => {
+  let miles = '12345.6';
+  const home = createServer((q, r) => {
+    r.setHeader('content-type', 'application/json');
+    if (q.headers.authorization !== 'Bearer made-up-token') {
+      r.statusCode = 401;
+      r.end('{}');
+      return;
+    }
+    const car = {
+      entity_id: 'sensor.minivan_odometer',
+      state: miles,
+      attributes: { unit_of_measurement: 'mi', friendly_name: 'Minivan odometer' },
+    };
+    r.end(JSON.stringify(q.url === '/api/states' ? [car] : car));
+  });
+  await new Promise<void>((done) => void home.listen(0, '127.0.0.1', done));
+  try {
+    const url = `http://127.0.0.1:${(home.address() as AddressInfo).port}`,
+      setup = page.getByRole('dialog', { name: 'Home Assistant' }),
+      confirm = page.getByRole('dialog', { name: 'Confirm it is you' });
+    await page.goto('/settings/home-assistant');
+    await page.getByRole('button', { name: 'Set up' }).click();
+    await setup.getByLabel('Address').fill(url);
+    await setup.getByLabel('Access token').fill('wrong');
+    const save = setup.getByRole('button', { name: 'Check and save' });
+    await save.click();
+    await expect(confirm.or(setup.getByRole('alert'))).toBeVisible();
+    if (await confirm.isVisible()) {
+      await confirm.getByLabel('Password').fill('correct horse battery staple');
+      await confirm.getByRole('button', { name: 'Confirm' }).click();
+    }
+    await expect(setup.getByRole('alert')).toBeVisible();
+    await setup.getByLabel('Access token').fill('made-up-token');
+    await save.click();
+    await expect(setup).toBeHidden();
+    await expect(page.getByText(url)).toBeVisible();
+
+    const { id } = (await act(page, 'autos.create', { name: 'Minivan', remind: false })) as { id: string };
+    await page.goto(`/autos/${id}`);
+    await page.getByRole('button', { name: 'Mileage and reminders' }).click();
+    const gear = page.getByRole('dialog', { name: 'Minivan: mileage and reminders' });
+    await gear.getByRole('button', { name: 'Home Assistant' }).click();
+    await expect(gear.getByLabel('Its odometer')).toHaveValue('sensor.minivan_odometer');
+    await gear.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('12,345 mi').first()).toBeVisible();
+    miles = 'unavailable';
+    await page.getByRole('button', { name: 'Mileage and reminders' }).click();
+    await gear.getByRole('button', { name: 'Read now' }).click();
+    await expect(gear.getByText(/can’t say right now/)).toBeVisible();
+    await gear.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByText('12,345 mi').first()).toBeVisible();
+  } finally {
+    home.close();
+  }
 });

@@ -5,6 +5,14 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Autos is a new page for your cars. Each has its maintenance by miles, by months or both, whichever comes first, or once
+  at a mileage. A job keeps how to do it, the sizes to have ready, its parts, its documents, and links to videos. Parts
+  of one kind stand in for each other, each with how many are on the shelf and links to where you buy it. Sizes and
+  specs are cards and lines you lay out yourself. Each car can have a photo.
+- A job that comes due adds an ordinary task, and ticking it asks what was done. Log work you did or a shop did, with
+  its cost, parts and receipts, and the job starts over from there. Files go in the car's own folder in Documents.
+- A car's mileage is typed in, with a guess in between, or read from Home Assistant. The Owner connects it in
+  Settings › Home Assistant, and the gear on a car's Maintenance tab chooses its odometer. It is only ever read.
 - When an agent's change waits for your approval, the agent is now told to send you to Notifications, behind the bell,
   where the request is.
 - Doctors and the practices they work at are tied together. A doctor's form has their practice, which can be added on the

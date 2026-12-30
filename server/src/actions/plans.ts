@@ -5,7 +5,7 @@ import { action, byId, cents, date, given, id, name, page, text } from '../core/
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
-import { assertVisible } from '../services/links.ts';
+import { assertVisible, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
   hiddenTasks,
@@ -96,12 +96,7 @@ const budget = (key: 'projectId' | 'tripId', itemId: string) =>
     .where(key, '=', itemId)
     .orderBy('createdAt')
     .execute();
-export const allTasksOf = async (
-  ctx: Parameters<typeof listTasks>[0],
-  type: 'project' | 'trip' | 'contact' | 'person' | 'purchase',
-  itemId: string,
-  limit = 200,
-) =>
+export const allTasksOf = async (ctx: Parameters<typeof listTasks>[0], type: LinkType, itemId: string, limit = 200) =>
   ctx.access.tasks === 'none'
     ? []
     : (await listTasks(ctx, { view: 'everyone', sort: 'rank', linkedTo: { type, id: itemId }, limit, offset: 0 }))

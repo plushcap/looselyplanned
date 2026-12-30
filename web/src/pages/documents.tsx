@@ -23,6 +23,7 @@ const ROOT_ICON: Record<string, string> = {
   trips: 'trip',
   contacts: 'contact',
   purchases: 'purchase',
+  autos: 'auto',
 };
 export default function Documents() {
   const { id } = useParams(),
@@ -60,11 +61,13 @@ export default function Documents() {
             ? ['contact', f.contactId]
             : f.purchaseId
               ? ['purchase', f.purchaseId]
-              : f.memberId
-                ? ['person', f.memberId]
-                : f.healthMemberId
-                  ? ['health', f.healthMemberId]
-                  : null);
+              : f.autoId
+                ? ['auto', f.autoId]
+                : f.memberId
+                  ? ['person', f.memberId]
+                  : f.healthMemberId
+                    ? ['health', f.healthMemberId]
+                    : null);
   return (
     <>
       <PageHead
@@ -72,7 +75,7 @@ export default function Documents() {
         sub={
           f
             ? plural(data.files.length, 'file')
-            : 'Each project, purchase, trip and contact gets a folder with its first file, and each person one in Health'
+            : 'Each project, purchase, car, trip and contact gets a folder with its first file, and each person one in Health'
         }
       >
         {f?.healthOf && (
@@ -85,9 +88,9 @@ export default function Documents() {
           (item[0] !== 'person' || item[1] === me.member.id || me.access.family === 'all') && (
             <Link
               className="btn"
-              to={`/${{ project: 'projects', trip: 'trips', contact: 'contacts', purchase: 'purchases', person: 'family' }[item[0]!]}/${item[1]}`}
+              to={`/${{ project: 'projects', trip: 'trips', contact: 'contacts', purchase: 'purchases', auto: 'autos', person: 'family' }[item[0]!]}/${item[1]}`}
             >
-              Open the {item[0]}
+              Open the {item[0] === 'auto' ? 'car' : item[0]}
             </Link>
           )}
         {can && !built && (!item || item[0] === 'health') && (

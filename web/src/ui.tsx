@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   ArrowDown,
   ArrowUp,
+  Car,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -23,6 +24,7 @@ import {
   Settings,
   SquareCheck,
   User,
+  Wrench,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -513,6 +515,9 @@ export const TYPE_ICON: Record<string, LucideIcon> = {
   contact: User,
   person: User,
   purchase: Receipt,
+  auto: Car,
+  auto_job: Wrench,
+  auto_service: Wrench,
   document: FileText,
   folder: FolderIcon,
 };
@@ -523,6 +528,9 @@ export const TYPE_NAME: Record<string, string> = {
   contact: 'Contact',
   person: 'Family',
   purchase: 'Purchase',
+  auto: 'Car',
+  auto_job: 'Maintenance',
+  auto_service: 'Work that was done',
   document: 'Document',
   folder: 'Folder',
 };
@@ -534,18 +542,24 @@ const PATH: Record<string, string> = {
   contact: '/contacts',
   person: '/family',
   purchase: '/purchases',
+  auto: '/autos',
   folder: '/documents',
   visit: '/wellness/visits',
 };
+/** Where an item is. What is part of a car is on the car's page. */
+const pathOf = (type: string, id: string, autoId?: string | null): string =>
+  autoId ? `/autos/${autoId}/${type === 'auto_job' ? 'maintenance' : 'history'}/${id}` : `${PATH[type]}/${id}`;
 export function ItemLink({
   type,
   id,
+  autoId,
   className,
   children,
   label,
 }: {
   type: string;
   id: string;
+  autoId?: string | null | undefined;
   className?: string;
   children: ReactNode;
   label?: string;
@@ -559,7 +573,7 @@ export function ItemLink({
       {children}
     </a>
   ) : (
-    <Link className={className} to={`${PATH[type]}/${id}`} aria-label={label}>
+    <Link className={className} to={pathOf(type, id, autoId)} aria-label={label}>
       {children}
     </Link>
   );
@@ -595,7 +609,7 @@ export function Chip({ link, onRemove }: { link: ChipData; onRemove?: () => void
   return (
     <span className={`chip ${link.type === 'person' ? 'person' : ''}`}>
       {link.type === 'person' ? <Avatar name={link.name} tint={link.tint} /> : <I aria-hidden />}
-      <ItemLink type={link.type} id={link.id}>
+      <ItemLink type={link.type} id={link.id} autoId={link.autoId}>
         <span>{link.name}</span>
       </ItemLink>
       {onRemove && (
@@ -824,6 +838,7 @@ export function Form({
   onSubmit,
   children,
   full,
+  more,
   preview,
 }: {
   fields: FieldSpec[];
@@ -832,6 +847,8 @@ export function Form({
   onSubmit: (v: Values) => Promise<unknown>;
   children?: ReactNode;
   full?: boolean;
+  /** What a field can't hold, such as a list to add to. It comes after the fields and keeps its own values. */
+  more?: ReactNode;
   /** What the form would do, as it is filled in. It gets what is typed, before it is checked. */
   preview?: (v: Values) => ReactNode;
 }) {
@@ -868,6 +885,7 @@ export function Form({
           </Fragment>
         ))}
       </div>
+      {more}
       {preview?.(raw)}
       {error !== null && <Problem error={error} />}
       <div className="dlg-foot">
@@ -961,6 +979,8 @@ export const PRIORITY: Record<string, { icon: LucideIcon; tint: Tint; name: stri
   medium: { icon: Equal, tint: 'amber', name: 'Medium' },
   low: { icon: ChevronDown, tint: 'quiet', name: 'Low' },
 };
+/** Asks what was done, once a task for a car's job is ticked. The shell sets it. */
+export const askToLog: { open?: (job: { autoId: string; jobId: string }) => void } = {};
 export function useComplete() {
   const go = useDo();
   return async (t: { id: string; completedAt: string | null }) => {
@@ -969,6 +989,7 @@ export function useComplete() {
       return;
     }
     const r = await go('tasks.complete', { id: t.id });
+    if (r?.autoJob) askToLog.open?.(r.autoJob);
     if (r)
       toast(r.nextDueOn ? `Done. The next one is due ${r.nextDueOn}` : 'Done', {
         undo: () => void go('tasks.reopen', { id: t.id }),

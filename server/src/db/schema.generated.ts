@@ -112,6 +112,170 @@ export interface AuthChallenges {
   memberId: string | null;
 }
 
+export interface AutoJobLinks {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  jobId: string;
+  position: number;
+  title: Generated<string>;
+  url: string;
+}
+
+export interface AutoJobParts {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  jobId: string;
+  kindId: string;
+  quantity: Generated<number>;
+}
+
+export interface AutoJobs {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  everyMiles: number | null;
+  everyMonths: number | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  notes: Generated<string>;
+  onceMiles: number | null;
+  sinceMiles: number;
+  sinceOn: string;
+  steps: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AutoJobSpecs {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  jobId: string;
+  lineId: string;
+}
+
+export interface AutoPartKinds {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+}
+
+export interface AutoParts {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isUsual: Generated<boolean>;
+  kindId: string;
+  name: string;
+  notes: Generated<string>;
+  onHand: Generated<number>;
+  partNo: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AutoPartStores {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  partId: string;
+  position: number;
+  priceCents: Int8 | null;
+  url: string;
+}
+
+export interface AutoReadings {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  miles: number;
+  readOn: string;
+  source: string;
+}
+
+export interface Autos {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  description: Generated<string>;
+  haCheckedAt: Timestamp | null;
+  haEntity: string | null;
+  haProblem: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  mileageSource: Generated<string>;
+  name: string;
+  photoKey: string | null;
+  purchaseId: string | null;
+  remind: Generated<boolean>;
+  remindDays: Generated<number>;
+  remindMemberId: string | null;
+  remindMiles: Generated<number>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AutoServiceJobs {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  jobId: string | null;
+  name: string;
+  serviceId: string;
+}
+
+export interface AutoServiceParts {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  partId: string | null;
+  quantity: number;
+  serviceId: string;
+  taken: Generated<number>;
+}
+
+export interface AutoServices {
+  atShop: Generated<boolean>;
+  autoId: string;
+  contactId: string | null;
+  costCents: Int8 | null;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  doneOn: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string | null;
+  miles: number;
+  notes: Generated<string>;
+  other: Generated<string>;
+  shop: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AutoSpecCards {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  position: number;
+}
+
+export interface AutoSpecLines {
+  autoId: string;
+  cardId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  position: number;
+  value: Generated<string>;
+}
+
 export interface BackupRecipients {
   createdAt: Generated<Timestamp>;
   createdBy: string | null;
@@ -387,6 +551,9 @@ export interface DateWishes {
 }
 
 export interface DocumentLinks {
+  autoId: string | null;
+  autoJobId: string | null;
+  autoServiceId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   documentId: string;
@@ -426,6 +593,7 @@ export interface FilesToReseal {
 }
 
 export interface Folders {
+  autoId: string | null;
   contactId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -1346,6 +1514,14 @@ export interface SystemSettings {
   value: Json;
 }
 
+export interface TaskAutos {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  jobId: string | null;
+  taskId: string;
+}
+
 export interface TaskCategories {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -1502,6 +1678,20 @@ export interface DB {
   approvedDevices: ApprovedDevices;
   auditLog: AuditLog;
   authChallenges: AuthChallenges;
+  autoJobLinks: AutoJobLinks;
+  autoJobParts: AutoJobParts;
+  autoJobs: AutoJobs;
+  autoJobSpecs: AutoJobSpecs;
+  autoPartKinds: AutoPartKinds;
+  autoParts: AutoParts;
+  autoPartStores: AutoPartStores;
+  autoReadings: AutoReadings;
+  autos: Autos;
+  autoServiceJobs: AutoServiceJobs;
+  autoServiceParts: AutoServiceParts;
+  autoServices: AutoServices;
+  autoSpecCards: AutoSpecCards;
+  autoSpecLines: AutoSpecLines;
   backupRecipients: BackupRecipients;
   backupRuns: BackupRuns;
   budgetLines: BudgetLines;
@@ -1581,6 +1771,7 @@ export interface DB {
   schemaMigrations: SchemaMigrations;
   sessions: Sessions;
   systemSettings: SystemSettings;
+  taskAutos: TaskAutos;
   taskCategories: TaskCategories;
   taskContacts: TaskContacts;
   taskPeople: TaskPeople;

@@ -3789,3 +3789,301 @@ td .link {
     grid-template-columns: 1fr 1fr;
   }
 }
+
+.no-wrap {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Autos */
+.auto-line {
+  min-height: 64px;
+}
+.auto-line > .end {
+  flex-shrink: 1;
+  white-space: normal;
+}
+.auto-line > .end > span {
+  display: block;
+}
+.auto-line .title {
+  min-width: 0;
+}
+.auto-line > .grow {
+  flex-shrink: 0;
+}
+.auto-line > .grow > .meta {
+  white-space: nowrap;
+}
+.car-thumb,
+.car-photo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  background: var(--sunken);
+  color: var(--muted);
+}
+.car-thumb {
+  width: 64px;
+  height: 40px;
+  border-radius: 8px;
+}
+.car-thumb img,
+.car-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.car-head {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+}
+.car-photo {
+  position: relative;
+  width: 208px;
+  aspect-ratio: 16 / 10;
+  border-radius: 14px;
+}
+.car-photo > svg {
+  width: 48px;
+  height: 48px;
+}
+.car-photo .icon-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+.car-photo .icon-btn:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.jobs td .meta,
+.lead > .meta {
+  display: block;
+}
+.meta.has svg {
+  width: 13px;
+  height: 13px;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.used {
+  display: grid;
+  gap: 4px;
+  min-width: 110px;
+}
+.used .progress {
+  display: block;
+}
+.stores {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.store {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--accent);
+  font-size: var(--small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.store svg {
+  width: 13px;
+  height: 13px;
+}
+.to-buy {
+  padding-bottom: 10px;
+}
+.need dd {
+  font-size: 17px;
+  font-weight: 700;
+}
+.steps.roomy {
+  gap: 12px;
+}
+.steps.roomy li {
+  padding-left: 6px;
+}
+.need-part {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--hairline);
+}
+.need-part .meta {
+  display: block;
+}
+.need-part .link,
+.to-all {
+  justify-self: start;
+  min-height: 24px;
+}
+.to-all::before {
+  content: '‹';
+}
+.kind td {
+  padding-block: 4px;
+  background: var(--sunken);
+}
+.cards.specs {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr));
+  align-items: start;
+}
+.miles {
+  display: flex;
+  gap: 5px;
+  align-items: end;
+  margin: 14px 0 8px;
+}
+.miles span {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  max-width: 28px;
+  color: var(--muted);
+  font-size: var(--fine);
+  text-align: center;
+}
+.miles i {
+  display: block;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: var(--accent);
+}
+.by-hand {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  align-items: center;
+}
+.by-hand .grow {
+  flex-basis: 260px;
+}
+.by-hand .input {
+  width: 130px;
+}
+.readings {
+  max-height: 260px;
+  overflow-y: auto;
+}
+.spec-edit {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.spec-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+.spec-line.top {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  margin-bottom: 4px;
+}
+.add-card {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 90px;
+  border: 1.5px dashed var(--hairline);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.add-card svg {
+  width: 16px;
+  height: 16px;
+}
+.rows {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.rows > * {
+  min-width: 0;
+}
+.rows .meta {
+  display: block;
+}
+.input.count {
+  flex: none;
+  width: 76px;
+}
+.picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px 16px;
+}
+.picks .meta {
+  display: block;
+}
+.store-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 4fr) 84px auto;
+  gap: 6px;
+  align-items: center;
+}
+@container (width >= 860px) {
+  .pane-main .split.even-ish {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+@media (width < 700px) {
+  .car-head {
+    flex-direction: column;
+    gap: 12px;
+    align-items: stretch;
+  }
+  .car-photo {
+    width: 100%;
+    aspect-ratio: 2;
+  }
+  /* What was opened in the car comes first. */
+  .inside .car-photo {
+    display: none;
+  }
+  .autos td.lead {
+    display: block;
+  }
+  .jobs .calm {
+    display: none;
+  }
+  .store {
+    min-height: 40px;
+  }
+  .spec-line:not(.top) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding-bottom: 8px;
+  }
+  .spec-line:not(.top) > :nth-child(3) {
+    grid-area: 2 / 2;
+  }
+  .spec-line:not(.top) > :nth-child(4) {
+    grid-area: 1 / 3;
+  }
+  .store-row {
+    grid-template-columns: minmax(0, 1fr) 84px auto;
+    padding-bottom: 8px;
+  }
+  .store-row > :nth-child(2) {
+    grid-area: 2 / 1 / 3 / 4;
+  }
+}

@@ -76,12 +76,18 @@ export async function prepareUpload(plain: Buffer): Promise<{ bytes: Buffer; mim
   });
   return { bytes, mime };
 }
-/** A square profile photo, in the one size the app shows at 2x and one for lists. */
-export async function storePhoto(plain: Buffer): Promise<string> {
+/** What a photo is cut to: the size the app shows at 2x, and one for lists. */
+const PHOTO = {
+  person: { large: [512, 512], small: [96, 96] },
+  car: { large: [1440, 900], small: [256, 160] },
+} as const;
+export async function storePhoto(plain: Buffer, of: keyof typeof PHOTO = 'person'): Promise<string> {
   if (!sniff(plain).startsWith('image/')) throw invalid('Choose a photo: JPEG, PNG or WebP.');
-  const square = (size: number) =>
-    sharp(plain, LIMITS).rotate().resize(size, size, { fit: 'cover' }).webp({ quality: 85 }).toBuffer();
-  const [large, small]: Buffer[] = await oneOfTwo(() => Promise.all([square(512), square(96)])).catch(() => {
+  const cut = ([width, height]: readonly [number, number]) =>
+    sharp(plain, LIMITS).rotate().resize(width, height, { fit: 'cover' }).webp({ quality: 85 }).toBuffer();
+  const [large, small]: Buffer[] = await oneOfTwo(() =>
+    Promise.all([cut(PHOTO[of].large), cut(PHOTO[of].small)]),
+  ).catch(() => {
     throw invalid("That image can't be read. Try a JPEG or PNG.");
   });
   const storageKey = randomUUID(),

@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { db } from '../db/db.ts';
 import { invalid } from '../core/errors.ts';
 import { id } from '../core/action.ts';
+import type { Owner } from './folders.ts';
 
-export const LINK_TYPES = ['project', 'trip', 'contact', 'person', 'purchase'] as const;
+export const LINK_TYPES = ['project', 'trip', 'contact', 'person', 'purchase', 'auto'] as const;
 export type LinkType = (typeof LINK_TYPES)[number];
 export const linkRef = z.strictObject({ type: z.enum(LINK_TYPES), id });
 export type LinkRef = z.infer<typeof linkRef>;
@@ -13,6 +14,7 @@ export const TASK_LINKS = {
   contact: { table: 'taskContacts', column: 'contactId' },
   person: { table: 'taskPeople', column: 'memberId' },
   purchase: { table: 'taskPurchases', column: 'purchaseId' },
+  auto: { table: 'taskAutos', column: 'autoId' },
 } as const;
 const TARGET = {
   project: 'projects',
@@ -20,10 +22,39 @@ const TARGET = {
   contact: 'contacts',
   person: 'members',
   purchase: 'purchases',
+  auto: 'autos',
 } as const;
+/** What a file can be on: any of those, or one job of a car, or work done on it. */
+export type ItemRef = LinkRef | { type: 'auto_job' | 'auto_service'; id: string };
+/** The car a job or a service is on, when this person sees it. */
+export async function carOf(ref: { type: 'auto_job' | 'auto_service'; id: string }): Promise<string> {
+  const row = await db()
+    .selectFrom('autos as a')
+    .select('a.id')
+    .where('a.deletedAt', 'is', null)
+    .where('a.id', '=', (eb) =>
+      eb
+        .selectFrom(ref.type === 'auto_job' ? 'autoJobs' : 'autoServices')
+        .select('autoId')
+        .where('id', '=', ref.id),
+    )
+    .executeTakeFirst();
+  if (!row) throw invalid(`That ${ref.type === 'auto_job' ? 'job' : 'work'} isn't here any more.`);
+  return row.id;
+}
+
+/** The item whose folder holds the files of another: a job's, and those of work done, are in their car's. */
+export const homeOf = async (ref: ItemRef): Promise<Owner> =>
+  ref.type === 'auto_job' || ref.type === 'auto_service'
+    ? { type: 'auto', id: await carOf(ref) }
+    : { type: ref.type, id: ref.id };
 
 /** The target must be there, and theirs to see: row-level security answers for both. */
-export async function assertVisible(ref: LinkRef): Promise<void> {
+export async function assertVisible(ref: ItemRef): Promise<void> {
+  if (ref.type === 'auto_job' || ref.type === 'auto_service') {
+    await carOf(ref);
+    return;
+  }
   const row = await db()
     .selectFrom(TARGET[ref.type])
     .select('id')
@@ -69,10 +100,12 @@ export async function unlinkTask(taskId: string, ref: LinkRef): Promise<void> {
     .execute();
 }
 export interface Chip {
-  type: LinkType;
+  type: ItemRef['type'];
   id: string;
   name: string;
   tint?: number;
+  /** The car, of a job or work on one. */
+  autoId?: string;
   /** Where a task is in this project, when it is in a milestone. */
   milestone?: { id: string; name: string } | null;
 }
@@ -80,7 +113,7 @@ export interface Chip {
 export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> {
   const map = new Map<string, Chip[]>(taskIds.map((t) => [t, []]));
   if (!taskIds.length) return map;
-  const [p, t, c, m, u] = await Promise.all([
+  const [p, t, c, m, u, a] = await Promise.all([
     db()
       .selectFrom('taskProjects as l')
       .innerJoin('projects as x', 'x.id', 'l.projectId')
@@ -117,6 +150,13 @@ export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> 
       .where('x.deletedAt', 'is', null)
       .where('l.taskId', 'in', taskIds)
       .execute(),
+    db()
+      .selectFrom('taskAutos as l')
+      .innerJoin('autos as x', 'x.id', 'l.autoId')
+      .select(['l.taskId', 'x.id', 'x.name'])
+      .where('x.deletedAt', 'is', null)
+      .where('l.taskId', 'in', taskIds)
+      .execute(),
   ]);
   const add = (type: LinkType, rows: ({ taskId: string } & Omit<Chip, 'type'>)[]) =>
     rows.forEach(({ taskId, ...r }) => map.get(taskId)?.push({ type, ...r }));
@@ -131,5 +171,6 @@ export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> 
   add('contact', c);
   add('person', m);
   add('purchase', u);
+  add('auto', a);
   return map;
 }

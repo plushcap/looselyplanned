@@ -3,7 +3,7 @@ import { PRIORITIES, describeRepeat, type RepeatRule } from '@lp/shared';
 import { ArrowDown, ArrowUp, Check, Link2, Plus, Repeat, SquareCheck, Trash2, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { useAct, useAction, useActionPages, useDo, useMe, type OwnerRef } from '../lib/api.ts';
+import { useAct, useAction, useActionPages, useDo, useMe, type LinkRef } from '../lib/api.ts';
 import { findContacts, findEach, findPurchases } from '../lib/choices.ts';
 import { byDue } from '../lib/days.ts';
 import { dueText, fullDate, moment, shortDate } from '../lib/format.ts';
@@ -41,7 +41,7 @@ import {
 import { AssigneeSelect, DayInput, MilestoneRows, TaskPlan } from './task-plan.tsx';
 import { TaskSide, TasksOverview } from './tasks-overview.tsx';
 
-type LinkType = OwnerRef['type'];
+type LinkType = LinkRef['type'];
 /** Pick something to link: searched by name, people listed. */
 export function LinkPicker({
   types,
@@ -60,6 +60,7 @@ export function LinkPicker({
       all: true,
     }),
     trips = useAction('trips.list', {}, can('trip', access.trips !== 'none')).data ?? [],
+    cars = useAction('autos.list', {}, can('auto', access.autos !== 'none')).data?.cars ?? [],
     people = usePeople();
   const options = [
     ...(types.includes('person') ? people : []).map((p) => ({ id: `person:${p.id}`, name: p.name, group: 'Family' })),
@@ -75,6 +76,12 @@ export function LinkPicker({
       name: t.name,
       meta: [t.destination, t.startDate && fullDate(t.startDate)].filter(Boolean).join(' · '),
       group: 'Trips',
+    })),
+    ...(can('auto', access.autos !== 'none') ? cars : []).map((c) => ({
+      id: `auto:${c.id}`,
+      name: c.name,
+      meta: c.description,
+      group: 'Autos',
     })),
   ];
   const find = findEach({
@@ -102,7 +109,7 @@ export function AddTask({
   milestoneId,
 }: {
   onClose: () => void;
-  link?: OwnerRef;
+  link?: LinkRef;
   /** Of the project it is linked to. */
   milestoneId?: string | null;
 }) {
@@ -519,7 +526,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                           type="button"
                           className="icon-btn"
                           aria-label={`Unlink ${l.name}`}
-                          onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } })}
+                          onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } as LinkRef })}
                         >
                           <X aria-hidden />
                         </button>
@@ -563,7 +570,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
       </section>
       {open === 'link' && (
         <LinkPicker
-          types={['project', 'trip', 'contact', 'person', 'purchase']}
+          types={['project', 'trip', 'contact', 'person', 'purchase', 'auto']}
           onClose={() => setOpen(null)}
           onPick={(to) => go('tasks.link', { id, to })}
         />
@@ -890,7 +897,7 @@ export function LinkedTasks({
   sub,
 }: {
   tasks: ActionOutput<'tasks.list'>['tasks'];
-  link: OwnerRef;
+  link: LinkRef;
   name: string;
   sub?: string;
 }) {
@@ -905,7 +912,7 @@ export function LinkedTasks({
           {sub && <p className="meta">{sub}</p>}
         </div>
         {access.tasks === 'all' && (
-          <button type="button" className="link" onClick={() => setAdding(true)}>
+          <button type="button" className="link no-wrap" onClick={() => setAdding(true)}>
             <Plus aria-hidden />
             Add task<span className="sr"> for {name}</span>
           </button>
