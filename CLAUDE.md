@@ -166,7 +166,8 @@ scripts/smoke-test.sh           # the production stack, from outside
 For all work: code, tests, settings, CI, scripts and documents.
 1. Format, build, type-check, lint, and run the tests above that your change can affect.
 2. **Verify the outcome, not just the code.** Reproduce a bug before fixing it, and show it fixed. For a page,
-   open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did.
+   open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did:
+   a dry run or a local one for what publishes, releases or touches real data, unless the person has asked for the real one.
 3. **Commit, then run the three review commands** on the branch, in this order. A work-in-progress commit will do.
    Fix what each confirms, or say why not. After any fix, here or in step 4, repeat steps 1 and 2 for what it changed,
    and commit before the next review.
