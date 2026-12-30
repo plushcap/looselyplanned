@@ -1215,10 +1215,31 @@ test('a project is laid out in milestones, and what isn’t a task yet becomes o
   await page.getByRole('button', { name: 'Board' }).click();
   await page.getByRole('button', { name: /^Move Something about drainage\. In Foundation/ }).press('ArrowRight');
   await expect(region('Walls').getByRole('link', { name: 'Something about drainage' })).toBeVisible();
+  // It keeps the focus in its new column, and two quick presses are two moves.
   const grip = page.getByRole('button', { name: /^Move Something about drainage/ });
+  await expect(grip).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expect(region('Not in a milestone').getByRole('link', { name: 'Something about drainage' })).toBeVisible();
+  await expect(grip).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(region('Walls').getByRole('link', { name: 'Something about drainage' })).toBeVisible();
   await grip.scrollIntoViewIfNeeded();
   const from = (await grip.boundingBox())!,
     to = (await region('Foundation').boundingBox())!;
+  // Escape, or letting go outside the board, leaves it where it was.
+  for (const cancel of ['Escape', 'outside']) {
+    await page.mouse.move(from.x + 5, from.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width - 20, from.y + 8, { steps: 6 });
+    await expect(region('Foundation')).toHaveClass('over');
+    if (cancel === 'Escape') await page.keyboard.press('Escape');
+    else await page.mouse.move(to.x + to.width - 20, 20, { steps: 3 });
+    await expect(region('Foundation')).not.toHaveClass('over');
+    await page.mouse.up();
+  }
+  await expect(grip).toHaveAccessibleName(/In Walls/);
   await page.mouse.move(from.x + 5, from.y + 8);
   await page.mouse.down();
   await page.mouse.move(to.x + to.width - 20, from.y + 8, { steps: 6 });

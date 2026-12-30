@@ -55,6 +55,8 @@ export async function waitsOf(taskIds: string[]): Promise<Map<string, (WaitRef &
   return map;
 }
 
+/** One change to ranks at a time. Where a change takes this and `lockWaits`, this comes first. */
+export const lockRanks = () => sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
 /** One change to waits, or to what a milestone holds, at a time: two together could close a circle neither sees. */
 export const lockWaits = () => sql`select pg_advisory_xact_lock(hashtext('lp-waits'))`.execute(db());
 /** Refuse, and so undo, a change that leaves a task waiting for itself. A milestone waits for every task in it. */
@@ -65,10 +67,11 @@ export async function assertNoCircle(taskId: string): Promise<void> {
     async () =>
       await sql`with recursive ahead (kind, id) as (
         select case when w.on_task_id is null then 'milestone' else 'task' end, coalesce(w.on_task_id, w.on_milestone_id)
-          from task_waits w where w.task_id = ${taskId}
+          from task_waits w left join tasks d on d.id = w.on_task_id where w.task_id = ${taskId} and d.deleted_at is null
         union select n.kind, n.id from ahead a cross join lateral (
           select case when w.on_task_id is null then 'milestone' else 'task' end as kind, coalesce(w.on_task_id, w.on_milestone_id) as id
-            from task_waits w where a.kind = 'task' and w.task_id = a.id
+            from task_waits w left join tasks d on d.id = w.on_task_id
+            where a.kind = 'task' and w.task_id = a.id and d.deleted_at is null
           union all select 'task', l.task_id from task_projects l join tasks t on t.id = l.task_id
             where a.kind = 'milestone' and l.milestone_id = a.id and t.deleted_at is null) n
       ) select 1 from ahead where kind = 'task' and id = ${taskId}`.execute(db()),
@@ -78,6 +81,8 @@ export async function assertNoCircle(taskId: string): Promise<void> {
 
 /** Tell whoever has a task that the last thing it waited for is done. */
 export async function tellReady(ctx: Ctx, on: WaitRef): Promise<void> {
+  // One at a time: of two that finish together, the second sees that the first is done.
+  await lockWaits();
   const held = await tasksOnHold();
   await elevate('system', async () => {
     const { rows } = await sql<{ id: string; title: string; assigneeId: string }>`
@@ -107,16 +112,19 @@ export function requireTasks(ctx: Ctx): void {
   requireWriteScope(ctx, 'tasks');
 }
 
-/** Whether a task shows only to some: its maker and its assignee, or the Owner. */
-export async function hiddenTask(taskId: string): Promise<boolean> {
-  const t = await db()
+/** The tasks, of these, that show only to some: a private one to its maker and its assignee, others to the Owner. */
+export async function hiddenTasks(taskIds: string[]): Promise<Set<string>> {
+  if (!taskIds.length) return new Set();
+  const rows = await db()
     .selectFrom('tasks as t')
     .innerJoin('taskCategories as c', 'c.id', 't.categoryId')
-    .select(['t.private', 'c.visibility'])
-    .where('t.id', '=', taskId)
-    .executeTakeFirst();
-  return !!t && (t.private || t.visibility === 'owner');
+    .select('t.id')
+    .where('t.id', 'in', taskIds)
+    .where((eb) => eb.or([eb('t.private', '=', true), eb('c.visibility', '=', 'owner')]))
+    .execute();
+  return new Set(rows.map((t) => t.id));
 }
+export const hiddenTask = async (taskId: string): Promise<boolean> => (await hiddenTasks([taskId])).size > 0;
 
 /**
  * Work items that are part of a task stay in the project, in the task's milestone, when the task goes from it. All of

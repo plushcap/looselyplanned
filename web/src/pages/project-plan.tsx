@@ -14,9 +14,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { useAction, useDo, useMe } from '../lib/api.ts';
+import { errorText, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { money, plural, shortDate } from '../lib/format.ts';
 import { useWide } from '../lib/layout.ts';
 import {
@@ -31,7 +31,7 @@ import {
 } from '../lib/plan.ts';
 import { Bar } from '../panes.tsx';
 import { Choose } from '../picker.tsx';
-import { Avatar, Avatars, Badge, CheckCircle, Loading, Problem, WaitsOn, useComplete } from '../ui.tsx';
+import { Avatar, Avatars, Badge, CheckCircle, Loading, Problem, WaitsOn, toast, useComplete } from '../ui.tsx';
 import { AssigneeSelect, DayInput, MilestoneRows, TaskPlan } from './task-plan.tsx';
 
 // A project's work as an outline, a board and a timeline, and the card of what is open in any of them.
@@ -57,7 +57,11 @@ interface Shown {
 /** Whether this person can change the project, and add tasks to it. */
 export function useCan() {
   const { access } = useMe();
-  return { project: access.projects === 'all', tasks: access.tasks === 'all', noTasks: access.tasks === 'none' };
+  return {
+    project: access.projects === 'all',
+    tasks: access.tasks === 'all' || (access.tasks === 'own' && access.projects === 'all'),
+    noTasks: access.tasks === 'none',
+  };
 }
 const to = (type: Open['type'], id: string): { search: string } => ({ search: `?${type}=${id}` });
 
@@ -214,6 +218,7 @@ export function Lines({
 }
 function Section({ g, m, under, open, ask }: Parameters<typeof Lines>[0] & { m: Milestone }) {
   const id = useId(),
+    { noTasks } = useCan(),
     [shown, setShown] = useState(!m.completedAt);
   return (
     <section className={`card clip ms ${open?.id === m.id ? 'on' : ''}`} aria-label={m.name}>
@@ -236,12 +241,14 @@ function Section({ g, m, under, open, ask }: Parameters<typeof Lines>[0] & { m: 
         </span>
         <span className="ms-end">
           <State m={m} />
-          <span className="ms-bar">
-            <Bar value={m.progress.done} of={m.progress.total} />
-            <span className="meta">
-              {m.progress.done} of {m.progress.total}
+          {!noTasks && (
+            <span className="ms-bar">
+              <Bar value={m.progress.done} of={m.progress.total} />
+              <span className="meta">
+                {m.progress.done} of {m.progress.total}
+              </span>
             </span>
-          </span>
+          )}
           <Avatars people={m.owners} />
         </span>
       </div>
@@ -272,30 +279,80 @@ export function Outline({ p, open, ask }: Shown) {
 
 // ── Board ────────────────────────────────────────────────────────────────────────────
 const NONE = 'none';
+/** In the board, or near enough to it to be meant. */
+const inside = (box: DOMRect, { x, y }: { x: number; y: number }): boolean =>
+  x > box.left - 24 && x < box.right + 24 && y > box.top - 24 && y < box.bottom + 24;
 /** A column for each milestone. Drag by the handle, or use the arrow keys on it, to move something to another. */
 export function Board({ p, open, ask }: Shown) {
   const { today, access } = useMe(),
     can = useCan(),
-    go = useDo(),
+    act = useAct(),
     wide = useWide(),
     { all, loose, under } = groups(p),
     columns = [loose, ...all],
     key = (g: Group): string => g.milestone?.id ?? NONE,
     board = useRef<HTMLDivElement>(null),
-    [drag, setDrag] = useState<{ id: string; over: string } | null>(null);
-  const move = (what: { task?: string; work?: string }, column: string): void => {
-    const milestoneId = column === NONE ? null : column,
-      name = columns.find((g) => key(g) === column)?.milestone?.name;
-    const said = name ? `Moved to ${name}` : 'Moved out of its milestone';
-    if (what.task) void go('tasks.set_milestone', { id: what.task, projectId: p.id, milestoneId }, said);
-    if (what.work) void go('work_items.update', { id: what.work, milestoneId }, said);
-  };
-  const find = (x: number): string => {
+    [drag, setDrag] = useState<{ id: string; over: string | null } | null>(null),
+    pointer = useRef({ x: 0, y: 0 }),
+    // What the arrow keys are moving, and where to. It is in another column, as another element, once that is saved.
+    going = useRef<{ id: string; to: string } | null>(null),
+    saving = useRef<Promise<unknown>>(Promise.resolve());
+  /** The column under the pointer, or none outside the board. */
+  const find = (): string | null => {
+    const { x } = pointer.current;
+    if (!inside(board.current!.getBoundingClientRect(), pointer.current)) return null;
     const at = [...board.current!.querySelectorAll<HTMLElement>('[data-column]')].map((el) => ({
       id: el.dataset['column']!,
       box: el.getBoundingClientRect(),
     }));
     return (at.find((c) => x < c.box.right) ?? at.at(-1)!).id;
+  };
+  const dragging = !!drag;
+  useEffect(() => {
+    if (!dragging) return;
+    const stop = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setDrag(null);
+    };
+    // Held near an edge, the board scrolls to the columns past it.
+    const scroll = setInterval(() => {
+      const el = board.current!,
+        box = el.getBoundingClientRect(),
+        { x } = pointer.current,
+        by = x > box.right - 48 ? 14 : x < box.left + 48 ? -14 : 0;
+      if (!by || !inside(box, pointer.current)) return;
+      el.scrollLeft += by;
+      setDrag((d) => d && { ...d, over: find() });
+    }, 16);
+    window.addEventListener('keydown', stop);
+    return () => {
+      clearInterval(scroll);
+      window.removeEventListener('keydown', stop);
+    };
+  }, [dragging]);
+  useLayoutEffect(() => {
+    const g = going.current;
+    if (!g) return;
+    const grip = board.current!.querySelector<HTMLElement>(`[data-grip="${g.id}"]`);
+    if (!grip) return;
+    // Never away from what the person has gone on to.
+    if (document.activeElement === document.body) grip.focus();
+    if (grip.closest<HTMLElement>('[data-column]')!.dataset['column'] === g.to) {
+      grip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      going.current = null;
+    }
+  });
+  const move = async (what: { task?: string; work?: string }, column: string): Promise<boolean> => {
+    const milestoneId = column === NONE ? null : column,
+      name = columns.find((g) => key(g) === column)?.milestone?.name;
+    try {
+      if (what.task) await act('tasks.set_milestone', { id: what.task, projectId: p.id, milestoneId });
+      if (what.work) await act('work_items.update', { id: what.work, milestoneId });
+      toast(name ? `Moved to ${name}` : 'Moved out of its milestone');
+      return true;
+    } catch (e) {
+      toast(errorText(e), { bad: true });
+      return false;
+    }
   };
   const handle = (id: string, name: string, what: { task?: string; work?: string }, i: number) =>
     wide &&
@@ -303,25 +360,34 @@ export function Board({ p, open, ask }: Shown) {
       <button
         type="button"
         className="handle"
+        data-grip={id}
         aria-label={`Move ${name}. In ${columns[i]!.milestone?.name ?? 'no milestone'}. Use the left and right arrow keys.`}
         onKeyDown={(e) => {
-          const next = columns[i + ({ ArrowLeft: -1, ArrowRight: 1 }[e.key] ?? 0)];
-          if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && next) {
-            e.preventDefault();
-            move(what, key(next));
-          }
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          e.preventDefault();
+          // Pressed again before the last move is saved, it goes on from where that one goes.
+          const on = going.current?.id === id ? columns.findIndex((g) => key(g) === going.current!.to) : i,
+            next = columns[on + (e.key === 'ArrowLeft' ? -1 : 1)];
+          if (!next) return;
+          const to = { id, to: key(next) };
+          going.current = to;
+          saving.current = saving.current.then(async () => {
+            if (!(await move(what, to.to)) && going.current === to) going.current = null;
+          });
         }}
         onPointerDown={(e) => {
           if (e.button) return;
           e.currentTarget.setPointerCapture(e.pointerId);
+          pointer.current = { x: e.clientX, y: e.clientY };
           setDrag({ id, over: key(columns[i]!) });
         }}
         onPointerMove={(e) => {
-          if (drag) setDrag({ id: drag.id, over: find(e.clientX) });
+          pointer.current = { x: e.clientX, y: e.clientY };
+          if (drag) setDrag({ id: drag.id, over: find() });
         }}
         onPointerCancel={() => setDrag(null)}
         onPointerUp={() => {
-          if (drag && drag.over !== key(columns[i]!)) move(what, drag.over);
+          if (drag?.over && drag.over !== key(columns[i]!)) void move(what, drag.over);
           setDrag(null);
         }}
       >
@@ -349,7 +415,7 @@ export function Board({ p, open, ask }: Shown) {
                     <Avatars people={m.owners} />
                   </div>
                   <Dates m={m} />
-                  <Bar value={m.progress.done} of={m.progress.total} />
+                  {!can.noTasks && <Bar value={m.progress.done} of={m.progress.total} />}
                   <State m={m} />
                 </>
               ) : (
@@ -421,7 +487,9 @@ export function PlanTimeline({ p, open }: Omit<Shown, 'ask'>) {
       (d) => d !== null,
     ),
   ];
-  const { at, width, months } = axis(days, wide ? 12 : 4),
+  const { at, width, months } = axis(days, !wide ? 4 : open ? 5 : 10),
+    // A target past here has its flag on the left of the day.
+    edge = !wide ? 60 : open ? 70 : 85,
     pct = (n: number): string => `${n}%`;
   const row = (t: ProjectTask) => {
     const a = t.startOn ?? t.dueOn,
@@ -447,11 +515,10 @@ export function PlanTimeline({ p, open }: Omit<Shown, 'ask'>) {
       </div>
     );
   };
-  // A target near the right edge has its flag on the left of the day.
   const flag = (on: string, late: boolean) => (
     <b
-      className={`${late ? 'late t-amber' : ''} ${at(on) > 85 ? 'before' : ''}`}
-      style={at(on) > 85 ? { right: pct(100 - at(on)) } : { left: pct(at(on)) }}
+      className={`${late ? 'late t-amber' : ''} ${at(on) > edge ? 'before' : ''}`}
+      style={at(on) > edge ? { right: pct(100 - at(on)) } : { left: pct(at(on)) }}
       title="Target"
     >
       <Flag aria-label="Target" />
@@ -466,10 +533,10 @@ export function PlanTimeline({ p, open }: Omit<Shown, 'ask'>) {
           {months
             // Not under the word that says where today is.
             .filter((d) => Math.abs(at(d) - at(today)) > (wide ? 5 : 14))
-            .map((d) => (
+            .map((d, n, shown) => (
               <span key={d} style={{ left: pct(at(d)) }}>
                 {shortDate(d, today).split(' ')[0]}
-                {d.slice(5, 7) === '01' && ` ${d.slice(0, 4)}`}
+                {d.slice(0, 4) !== shown[n - 1]?.slice(0, 4) && ` ${d.slice(0, 4)}`}
               </span>
             ))}
         </div>

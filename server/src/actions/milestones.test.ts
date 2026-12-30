@@ -452,3 +452,97 @@ it('deleting a project frees what waited for its milestones', async () => {
   expect((await run(owner, 'tasks.get', { id: t })).waits).toEqual([]);
   await refused(run(owner, 'milestones.update', { id: m, name: 'x' }), 404);
 });
+
+describe('at the same time', () => {
+  it('one work item makes one task, and one task one work item', async () => {
+    const p = await project(),
+      w = await run(owner, 'work_items.create', { projectId: p, title: 'Once' });
+    const made = await Promise.allSettled([1, 2, 3].map(() => run(owner, 'work_items.make_task', { id: w.id })));
+    expect(made.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const { tasks } = await run(owner, 'projects.get', { id: p });
+    expect(tasks).toHaveLength(1);
+    const back = await Promise.allSettled(
+      [1, 2, 3].map(() => run(owner, 'tasks.make_work_item', { id: tasks[0].id, projectId: p })),
+    );
+    expect(back.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect((await run(owner, 'projects.get', { id: p })).workItems).toHaveLength(1);
+  });
+  it('the last two things a task waits for are done, and its person is told', async () => {
+    for (let n = 0; n < 8; n++) {
+      const [a, b] = [await task(), await task()],
+        x = await task({ title: `Both ${n}`, assigneeId: adult.memberId });
+      for (const id of [a, b]) await run(owner, 'tasks.wait_for', { id: x, on: { type: 'task', id } });
+      await Promise.all([a, b].map((id) => run(owner, 'tasks.complete', { id })));
+      expect((await notices(adult)).filter((x) => x.title === `Ready to start: Both ${n}`)).toHaveLength(1);
+    }
+  });
+  it('a copy never has a task that waits for itself', async () => {
+    const p = await project(),
+      [m1, m2] = [await milestone(p), await milestone(p)],
+      t = await task({ milestoneId: m1 });
+    await Promise.all(
+      Array.from({ length: 6 }, async () => {
+        const copy = await run(owner, 'projects.copy', { id: p, name: 'C', startedOn: now });
+        const got = await run(owner, 'projects.get', { id: copy.id }),
+          [c] = got.tasks;
+        expect(c.waitingOn.map((w: { id: string }) => w.id)).not.toContain(
+          c.links.find((l: { id: string }) => l.id === copy.id).milestone.id,
+        );
+      }).concat(
+        (async () => {
+          for (let n = 0; n < 5; n++) {
+            await run(owner, 'tasks.set_milestone', { id: t, projectId: p, milestoneId: m2 });
+            await run(owner, 'tasks.wait_for', { id: t, on: { type: 'milestone', id: m1 } });
+            await run(owner, 'tasks.stop_waiting', { id: t, on: { type: 'milestone', id: m1 } });
+            await run(owner, 'tasks.set_milestone', { id: t, projectId: p, milestoneId: m1 });
+          }
+        })(),
+      ),
+    );
+  });
+});
+it('a copy without tasks leaves behind the work items of a hidden one', async () => {
+  const p = await project(),
+    hidden = await task({ links: [{ type: 'project', id: p }] });
+  await run(owner, 'work_items.create', { projectId: p, title: 'Ring size', taskId: hidden });
+  await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', hidden).execute());
+  const copy = await run(owner, 'projects.copy', { id: p, name: 'Again', startedOn: now, tasks: false });
+  expect((await run(owner, 'projects.get', { id: copy.id })).workItems).toEqual([]);
+});
+it('a copied yearly task comes back on its new day', async () => {
+  const p = await project({ startedOn: '2031-03-01' });
+  await task({
+    dueOn: '2031-03-15',
+    repeat: { every: 1, unit: 'year', day: 15 },
+    links: [{ type: 'project', id: p }],
+  });
+  const copy = await run(owner, 'projects.copy', { id: p, name: 'Later', startedOn: '2031-03-11' }),
+    [t] = (await run(owner, 'projects.get', { id: copy.id })).tasks;
+  expect(await run(owner, 'tasks.complete', { id: t.id })).toMatchObject({ nextDueOn: '2032-03-25' });
+});
+it('a deleted task holds nothing up', async () => {
+  const [a, b, gone] = [await task(), await task(), await task()];
+  await run(owner, 'tasks.wait_for', { id: a, on: { type: 'task', id: gone } });
+  await run(owner, 'tasks.wait_for', { id: gone, on: { type: 'task', id: b } });
+  await run(owner, 'tasks.delete', { id: gone });
+  await run(owner, 'tasks.wait_for', { id: b, on: { type: 'task', id: a } });
+  expect((await run(owner, 'tasks.get', { id: b })).waits).toMatchObject([{ id: a }]);
+});
+it('asks an adult before a Teen’s agent adds to a project, and the Teen about what is hidden', async () => {
+  const p = await project(),
+    agent = await agentFor(teen),
+    mine = await task({ links: [{ type: 'project', id: p }] }, teen),
+    secret = await task({ links: [{ type: 'project', id: p }] }, teen);
+  await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', secret).execute());
+  const audience = async (name: string, input: object) => {
+    const { approvalId } = await run(agent, name, input);
+    return (
+      await system(() =>
+        db().selectFrom('approvals').select('audience').where('id', '=', approvalId).executeTakeFirstOrThrow(),
+      )
+    ).audience;
+  };
+  expect(await audience('tasks.make_work_item', { id: mine, projectId: p })).toBe('adults');
+  expect(await audience('work_items.create', { projectId: p, title: 'Band', taskId: secret })).toBe('person');
+  expect(await audience('work_items.create', { projectId: p, title: 'Paint' })).toBe('adults');
+});

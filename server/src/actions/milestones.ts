@@ -14,10 +14,11 @@ import {
   releaseWork,
   requireTasks,
   rollUp,
+  lockRanks,
   tellReady,
 } from '../services/planning.ts';
 import { rankAfter } from '../services/rank.ts';
-import { getTask, insertTask, isOwn, placeTask, usualAssignee } from './tasks.ts';
+import { getTask, insertTask, placeTask, usualAssignee } from './tasks.ts';
 
 const fields = {
   name: name(),
@@ -27,7 +28,6 @@ const fields = {
   budgetPlannedCents: cents.nullable(),
   ownerIds: z.array(id).max(50),
 };
-const rankLock = () => sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
 async function setOwners(milestoneId: string, ownerIds: string[]): Promise<void> {
   await assertMembers(ownerIds);
   await db().deleteFrom('milestoneMembers').where('milestoneId', '=', milestoneId).execute();
@@ -117,7 +117,7 @@ export const milestones = {
     }),
     run: async (ctx, { ownerIds, ...i }) => {
       await assertVisible({ type: 'project', id: i.projectId });
-      await rankLock();
+      await lockRanks();
       const last = await db()
         .selectFrom('milestones')
         .select((eb) => eb.fn.max('rank').as('r'))
@@ -189,7 +189,7 @@ export const milestones = {
     mcp: 'open',
     input: z.strictObject({ id, after: id.nullable().describe('null puts it first.') }),
     run: async (_ctx, i) => {
-      await rankLock();
+      await lockRanks();
       const { projectId } = await getMilestone(i.id);
       const all = await db()
         .selectFrom('milestones')
@@ -253,6 +253,9 @@ const shows = async (_ctx: Ctx, i: { id: string }): Promise<'person' | null> => 
   const w = await getWork(i.id);
   return w.taskId && (await hiddenTask(w.taskId)) ? 'person' : null;
 };
+/** A Teen is asked about what is in a hidden task, never the adults, who would read it in the question. */
+const teens = async (ctx: Ctx, taskId: string | null | undefined): Promise<'person' | null> =>
+  ctx.access.agent === 'asks' && taskId && (await hiddenTask(taskId)) ? 'person' : null;
 const workFields = {
   title: name(200),
   details: text(),
@@ -267,6 +270,7 @@ export const workItems = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
+    consent: (ctx, i) => teens(ctx, i.taskId),
     input: z.strictObject({ projectId: id, ...z.strictObject(workFields).partial().required({ title: true }).shape }),
     run: async (_ctx, i) => {
       await assertVisible({ type: 'project', id: i.projectId });
@@ -284,7 +288,10 @@ export const workItems = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    consent: async (ctx, i) => (i.milestoneId !== undefined || i.taskId !== undefined ? shows(ctx, i) : null),
+    consent: async (ctx, i) =>
+      (i.milestoneId !== undefined || i.taskId !== undefined ? await shows(ctx, i) : null) ??
+      (await teens(ctx, i.taskId)) ??
+      (await teens(ctx, (await getWork(i.id)).taskId)),
     input: z.strictObject({ id, ...z.strictObject(workFields).partial().shape, done: z.boolean().optional() }),
     run: async (_ctx, { id: wid, done, ...i }) => {
       const w = await getWork(wid);
@@ -305,6 +312,7 @@ export const workItems = {
     need: 'all',
     effect: 'delete',
     mcp: 'open',
+    consent: async (ctx, i) => teens(ctx, (await getWork(i.id)).taskId),
     input: byId,
     run: async (_ctx, i) => {
       await getWork(i.id);
@@ -326,6 +334,8 @@ export const workItems = {
     }),
     run: async (ctx, { id: wid, ...i }) => {
       requireTasks(ctx);
+      // Held, so that asking twice at once makes one task.
+      await db().selectFrom('workItems').select('id').where('id', '=', wid).forUpdate().execute();
       const w = await getWork(wid);
       if (w.doneAt) throw conflict('This work item is done already.');
       const { categoryId } = await db()
@@ -365,12 +375,11 @@ export const workItems = {
     // The task goes, as when it is deleted.
     effect: 'delete',
     mcp: 'open',
-    ownOnly: (ctx, i) => isOwn(ctx, i.id),
-    // Everyone with the project sees a work item.
+    // Everyone with the project sees a work item, so a Teen's agent needs an adult for this even with the Teen's own task.
     consent: async (_ctx, i) => ((await hiddenTask(i.id)) ? 'person' : null),
     input: z.strictObject({ id, projectId: id }),
     run: async (ctx, i) => {
-      const t = await getTask(i.id);
+      const t = await getTask(i.id, true);
       if (ctx.access.projects !== 'all') throw invalid('Only someone who can change projects can do this.');
       const place = await db()
         .selectFrom('taskProjects')

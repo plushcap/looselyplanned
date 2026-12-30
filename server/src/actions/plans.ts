@@ -1,4 +1,4 @@
-import { addDays, daysBetween } from '@lp/shared';
+import { addDays, daysBetween, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
@@ -6,7 +6,16 @@ import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { assertVisible } from '../services/links.ts';
-import { assertInProject, lateness, lockWaits, requireTasks, rollUp, type Roll } from '../services/planning.ts';
+import {
+  assertInProject,
+  hiddenTasks,
+  lateness,
+  lockRanks,
+  lockWaits,
+  requireTasks,
+  rollUp,
+  type Roll,
+} from '../services/planning.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import { milestonesOf, spending } from './milestones.ts';
 import { endRanks, listTasks, usualAssignee } from './tasks.ts';
@@ -129,6 +138,9 @@ const newIds = async (n: number): Promise<string[]> =>
   (await sql<{ id: string }>`select uuidv7() as id from generate_series(1, ${n}) order by 1`.execute(db())).rows.map(
     (r) => r.id,
   );
+/** A yearly task comes back on its due date, so a copy on other days doesn't keep the old one. */
+const onItsDay = ({ day, ...rule }: RepeatRule): RepeatRule =>
+  day === undefined || rule.unit === 'year' ? rule : { ...rule, day };
 async function copyProject(
   ctx: Ctx,
   i: {
@@ -169,6 +181,9 @@ async function copyProject(
   const stones = new Map<string, string>(),
     tasks = new Map<string, string>();
   if (i.tasks) {
+    // What is in which milestone, and what waits for what, as they are at one moment: read apart, they could make a circle.
+    await lockRanks();
+    await lockWaits();
     const from = await db().selectFrom('milestones').selectAll().where('projectId', '=', was.id).execute();
     (await newIds(from.length)).forEach((n, at) => stones.set(from[at]!.id, n));
     if (from.length) {
@@ -245,7 +260,7 @@ async function copyProject(
                 : i.people && (!t.assigneeId || here.has(t.assigneeId))
                   ? t.assigneeId
                   : usual,
-            repeatRule: t.repeatRule && JSON.stringify(t.repeatRule),
+            repeatRule: t.repeatRule && JSON.stringify(by ? onItsDay(t.repeatRule as RepeatRule) : t.repeatRule),
             repeatAnchor: t.repeatAnchor,
             repeatUntil: moved(t.repeatUntil),
             repeatLeft: t.repeatLeft,
@@ -272,13 +287,18 @@ async function copyProject(
       .select(['title', 'details', 'milestoneId', 'taskId'])
       .where('projectId', '=', was.id)
       .orderBy('id')
-      .limit(MOST)
+      .limit(MOST + 1)
       .execute();
-    if (from.length)
+    if (from.length > MOST) throw invalid(`A project with more than ${MOST} work items can’t be copied.`);
+    // Those of a hidden task go only where it goes: on their own they would show to everyone.
+    const left = [...new Set(from.flatMap((w) => (w.taskId && !tasks.has(w.taskId) ? [w.taskId] : [])))],
+      hidden = await hiddenTasks(left),
+      kept = from.filter((w) => !w.taskId || !hidden.has(w.taskId));
+    if (kept.length)
       await db()
         .insertInto('workItems')
         .values(
-          from.map((w) => ({
+          kept.map((w) => ({
             projectId: pid,
             title: w.title,
             details: w.details,
@@ -295,7 +315,6 @@ async function copyProject(
  * for something else waits for nothing.
  */
 async function copyWaits(tasks: Map<string, string>, stones: Map<string, string>): Promise<void> {
-  await lockWaits();
   const from = await db()
     .selectFrom('taskWaits')
     .select(['taskId', 'onTaskId', 'onMilestoneId'])

@@ -3,7 +3,7 @@ import { Check, CircleDashed, Hourglass, Plus, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useQueries } from '@tanstack/react-query';
-import { call, queryClient, useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { call, queryClient, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { findTasks, type Choice } from '../lib/choices.ts';
 import { shortDate } from '../lib/format.ts';
 import { Fact } from '../panes.tsx';
@@ -105,7 +105,12 @@ function MilestoneRow({ t, project: p, many }: { t: Pick<Task, 'id'>; project: T
 function WaitPicker({ t, onClose }: { t: Task; onClose: () => void }) {
   const go = useDo(),
     projects = useIn(t),
-    has = new Set([t.id, ...t.waits.map((w) => w.id)]);
+    // Not the milestone it is in: that waits for this.
+    has = new Set([
+      t.id,
+      ...t.waits.map((w) => w.id),
+      ...t.links.flatMap((l) => (l.milestone ? [l.milestone.id] : [])),
+    ]);
   const near = useQueries({
     queries: projects.map((p) => ({
       queryKey: ['projects.get', { id: p.id }],
@@ -306,15 +311,23 @@ export function TaskPlan({
             onConfirm={() => make(projects[0]!.id)}
           >
             {GOES}
+            {t.private &&
+              t.workItems.length > 0 &&
+              ' Its own work items are deleted, since everyone with the project would see them.'}
           </Confirm>
         ))}
     </>
   );
   async function make(projectId: string): Promise<void> {
-    // Off the task first: it is gone when the pages are refreshed.
     const { id } = await call('tasks.make_work_item', { id: t.id, projectId });
+    // The project with its new work item, then off the task, then everything else.
+    await queryClient.fetchQuery({
+      queryKey: ['projects.get', { id: projectId }],
+      queryFn: () => call('projects.get', { id: projectId }, true),
+      staleTime: 0,
+    });
     await nav(`/projects/${projectId}?work=${id}`, { replace: true });
-    await queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+    await refresh(t.id);
   }
 }
 const GOES =

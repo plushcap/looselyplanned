@@ -17,7 +17,7 @@ import {
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
-import { useAct, useAction, useDo, useMe, useActionPages } from '../lib/api.ts';
+import { call, refresh, useAct, useAction, useDo, useMe, useActionPages } from '../lib/api.ts';
 import { fullDate, money, plural, shortDate } from '../lib/format.ts';
 import {
   Avatars,
@@ -532,18 +532,23 @@ function Asked({ p, a, onClose }: { p: Whole; a: Ask; onClose: () => void }) {
         onClose={onClose}
         initial={{ assigneeId: p.defaultAssignee === 'nobody' ? '' : me.member.id }}
         fields={[
-          {
-            name: 'assigneeId',
-            label: 'Assigned to',
-            type: 'select',
-            options: [['', 'Nobody yet'], ...people.map((x) => [x.id, x.name] as const)],
-          },
+          ...(me.access.tasks === 'own'
+            ? []
+            : [
+                {
+                  name: 'assigneeId',
+                  label: 'Assigned to',
+                  type: 'select',
+                  options: [['', 'Nobody yet'], ...people.map((x) => [x.id, x.name] as const)],
+                } satisfies FieldSpec,
+              ]),
           { name: 'startOn', label: 'Start', type: 'date', half: true },
           { name: 'dueOn', label: 'Due', type: 'date', half: true },
         ]}
         onSubmit={async (v) => {
-          const { id } = await act('work_items.make_task', { id: a.work.id, ...v });
+          const { id } = await call('work_items.make_task', { id: a.work.id, ...v });
           set({ task: id }, { replace: true });
+          await refresh();
         }}
       />
     );
@@ -554,8 +559,9 @@ function Asked({ p, a, onClose }: { p: Whole; a: Ask; onClose: () => void }) {
       action="Delete"
       onClose={onClose}
       onConfirm={async () => {
-        await act(stone ? 'milestones.delete' : 'work_items.delete', { id: stone ? a.milestone.id : a.work.id });
+        await call(stone ? 'milestones.delete' : 'work_items.delete', { id: stone ? a.milestone.id : a.work.id });
         set({}, { replace: true });
+        await refresh();
       }}
     >
       {stone
@@ -892,7 +898,7 @@ export default function Projects() {
                       >
                         <span className="grow">
                           <span className="title">{p.name}</span>
-                          <Bar value={p.progress.done} of={p.progress.total} />
+                          {me.access.tasks !== 'none' && <Bar value={p.progress.done} of={p.progress.total} />}
                         </span>
                         <span className="meta">
                           {p.targetDate && (
@@ -901,9 +907,11 @@ export default function Projects() {
                               {p.late && <span className="sr">, {lateText(p.late)}</span>}
                             </span>
                           )}
-                          <span className="meta">
-                            {p.progress.done} of {p.progress.total}
-                          </span>
+                          {me.access.tasks !== 'none' && (
+                            <span className="meta">
+                              {p.progress.done} of {p.progress.total}
+                            </span>
+                          )}
                         </span>
                       </Link>
                     ))}
@@ -986,11 +994,13 @@ export default function Projects() {
                   <Badge tint="amber">{lateText(p.late)}</Badge>
                 </div>
               )}
-              <Progress
-                value={p.progress.done}
-                of={p.progress.total}
-                label={`${p.progress.done} of ${plural(p.progress.total, 'task')}`}
-              />
+              {me.access.tasks !== 'none' && (
+                <Progress
+                  value={p.progress.done}
+                  of={p.progress.total}
+                  label={`${p.progress.done} of ${plural(p.progress.total, 'task')}`}
+                />
+              )}
               {p.links.length > 0 && (
                 <div className="chips">
                   {p.links.map((l) => (

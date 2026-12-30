@@ -29,6 +29,7 @@ import {
   assertNoCircle,
   getMilestone,
   hiddenTask,
+  lockRanks,
   lockWaits,
   releaseWork,
   tasksOnHold,
@@ -53,12 +54,13 @@ const fields = {
   repeatUntil: date.nullable(),
   repeatTimes: z.number().int().min(1).max(1000).nullable().describe('How many more times it repeats.'),
 };
-export async function getTask(taskId: string) {
+export async function getTask(taskId: string, hold = false) {
   const t = await db()
     .selectFrom('tasks')
     .selectAll()
     .where('id', '=', taskId)
     .where('deletedAt', 'is', null)
+    .$if(hold, (q) => q.forNoKeyUpdate())
     .executeTakeFirst();
   if (!t) throw notFound('task');
   return t;
@@ -98,7 +100,7 @@ export async function usualAssignee(ctx: Ctx, projectIds: string[]): Promise<str
 }
 /** Places after everything, in order. */
 export const endRanks = async (n: number): Promise<string[]> => {
-  await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
+  await lockRanks();
   // After every task and every place in every list, the ones this person can't see included, so a new task comes last in
   // each and never ties with a place. Only the key is used.
   const last = await elevate('system', async () => {
@@ -447,7 +449,8 @@ export const tasks = {
         .selectAll()
         .where('id', '=', i.id)
         .where('deletedAt', 'is', null)
-        .forUpdate()
+        // Not FOR UPDATE: a wait on this task holds its key while it holds the lock that telling who waits takes.
+        .forNoKeyUpdate()
         .executeTakeFirst();
       if (!t) throw notFound('task');
       if (t.completedAt) return { nextId: null, nextDueOn: null };
@@ -541,7 +544,7 @@ export const tasks = {
     run: async (ctx, i) => {
       if (!i.after === !i.before) throw invalid('Give the task it goes after, or the one it goes before.');
       await getTask(i.id);
-      await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
+      await lockRanks();
       await getTask((i.after ?? i.before)!);
       const memberId = i.list === 'mine' ? ctx.memberId : null;
       const places = db()
