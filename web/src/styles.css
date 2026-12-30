@@ -3790,7 +3790,7 @@ td .link {
   }
 }
 
-/* Workouts (prototype) */
+/* Workouts */
 .wk-side {
   display: grid;
   gap: var(--gap);
@@ -3800,6 +3800,14 @@ td .link {
 @media (width >= 1024px) {
   .wk-side {
     grid-template-columns: clamp(300px, 26%, 400px) minmax(0, 1fr);
+  }
+  /* The list stays beside what is open, however long either is. */
+  .workouts .wk-list {
+    position: sticky;
+    top: calc(var(--top) + var(--gap));
+    max-height: calc(100dvh - var(--top) - 2 * var(--gap));
+    overflow-y: auto;
+    scrollbar-width: thin;
   }
 }
 .wk-list {
@@ -3839,6 +3847,7 @@ td .link {
   font-size: 20px;
   line-height: 26px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .wk-zones {
   display: flex;
@@ -3873,11 +3882,10 @@ td .link {
   gap: 4px 16px;
   align-items: center;
   padding: 8px 16px;
-  border-top: 1px solid var(--hairline);
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.6fr) 90px minmax(110px, 0.7fr);
 }
-.wk-row:first-child {
-  border-top: 0;
+.wk-row + .wk-row {
+  border-top: 1px solid var(--hairline);
 }
 .wk-sets.history .wk-row {
   grid-template-columns: minmax(0, 0.8fr) minmax(0, 2fr) 90px;
@@ -3917,6 +3925,27 @@ td .link {
   height: 13px;
   color: var(--warning);
 }
+.wk-chips > .warm {
+  color: var(--muted);
+}
+.wk-chips abbr {
+  color: var(--muted);
+  font-size: var(--fine);
+  text-decoration: none;
+}
+.wk-notes {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.wk-none {
+  padding: 12px 14px;
+}
+.wk-source {
+  margin-inline-start: auto;
+}
+.workouts section > .seg {
+  justify-self: start;
+}
 .wk-muscles {
   display: grid;
   gap: 8px;
@@ -3946,6 +3975,9 @@ td .link {
   .wk-row.head {
     display: none;
   }
+  .wk-row.head + .wk-row {
+    border-top: 0;
+  }
   .wk-row,
   .wk-sets.history .wk-row {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -3964,25 +3996,7 @@ td .link {
     display: inline;
   }
   .wk-figures {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-  }
-}
-.wk-row:nth-child(2) {
-  border-top: 1px solid var(--hairline);
-}
-.wk-figures strong {
-  white-space: nowrap;
-}
-.workouts figure .seg,
-.workouts section > .seg {
-  justify-self: start;
-}
-@media (width < 760px) {
-  .wk-row:nth-child(2) {
-    border-top: 0;
-  }
-  .wk-figures {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
   }
 }

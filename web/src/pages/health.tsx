@@ -193,7 +193,7 @@ export default function Health() {
           ) : (
             <Fitness memberId={memberId} link={link} />
           ))}
-        {tab === 'workouts' && <WorkoutsTab id={id} link={link} />}
+        {tab === 'workouts' && <WorkoutsTab key={memberId} memberId={memberId} id={id} link={link} />}
         {tab === 'blood' &&
           (id ? (
             <Marker memberId={memberId} id={id} can={can} tab={tab} />

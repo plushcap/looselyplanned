@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { addDays } from '@lp/shared';
@@ -1408,4 +1409,85 @@ test('on a phone, a caret opens the work items of a task', async ({ page }) => {
   await item.click();
   await expect(page.getByRole('heading', { level: 1, name: 'Four outlets along the desk wall' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Make it a task' })).toBeVisible();
+});
+
+test('a workout two sources recorded is one, and leads to its exercises', async ({ page }) => {
+  const ids = JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>;
+  // The tracker's own record of it opens the same workout.
+  await page.goto(`/wellness/workouts/${ids['tracked']}`);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { name: 'Upper body' })).toBeVisible();
+  await expect(main.getByText('Exercises and sets from Hevy. Heart rate, strain and energy from Whoop.')).toBeVisible();
+  await expect(main.getByText('112 bpm')).toBeVisible();
+  const list = main.getByRole('region', { name: 'Sessions' });
+  await expect(list.getByRole('link', { name: /Functional fitness/ })).toHaveCount(0);
+  await list.getByRole('button', { name: 'Cardio' }).click();
+  await expect(list.getByRole('link', { name: /Upper body/ })).toHaveCount(0);
+  await expect(list.getByRole('link', { name: /Walking/ }).first()).toBeVisible();
+  await main.getByRole('region', { name: 'Exercises' }).getByRole('link', { name: 'Bench Press (Barbell)' }).click();
+  await expect(main.getByText('Estimated one-rep max').first()).toBeVisible();
+  await main.getByRole('button', { name: 'Heaviest' }).click();
+  await expect(main.getByText('Heaviest set')).toBeVisible();
+  await main.getByLabel('Find an exercise').fill('quad');
+  await expect(main.getByRole('region', { name: 'Exercises' }).getByRole('link')).toHaveCount(1);
+});
+test('Hevy: connect with a key, read it from the page, and choose when it is read', async ({ page }) => {
+  // A stand-in for Hevy: connecting asks Hevy itself about the key.
+  let connected = false,
+    syncing = false,
+    reads = 0,
+    key: unknown,
+    schedule: unknown = { everyMinutes: 60, times: [] };
+  await page.route('**/api/hevy', (route) =>
+    route.fulfill({
+      json: {
+        connected,
+        status: connected ? 'active' : null,
+        visibility: 'only_me',
+        lastSyncedAt: connected ? '2026-12-01T12:00:00.000Z' : null,
+        backfilled: true,
+        lastErrorCode: null,
+        connectedAt: null,
+        syncing,
+        schedule,
+        timeZone: 'America/New_York',
+      },
+    }),
+  );
+  await page.route('**/api/hevy/connect', (route) => {
+    key = route.request().postDataJSON();
+    connected = true;
+    return route.fulfill({ json: {} });
+  });
+  await page.route('**/api/hevy/sync', (route) => {
+    reads++;
+    syncing = true;
+    setTimeout(() => (syncing = false), 1000);
+    return route.fulfill({ json: {} });
+  });
+  await page.route('**/api/hevy/schedule', (route) => {
+    schedule = route.request().postDataJSON();
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/wellness/workouts');
+  const main = page.getByRole('main'),
+    sync = main.getByRole('button', { name: 'Sync now' });
+  await expect(main.getByRole('button', { name: 'Hevy settings' })).toBeVisible();
+  await expect(sync).toHaveCount(0);
+  await main.getByRole('button', { name: 'Hevy settings' }).click();
+  await page.getByRole('button', { name: 'Connect Hevy' }).click();
+  await page.getByLabel('Hevy API key').fill(' made-up-key ');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText('Hevy connected')).toBeVisible();
+  expect(key).toEqual({ key: 'made-up-key' });
+  await page.getByRole('button', { name: 'Change schedule' }).click();
+  await page.getByLabel('How often').selectOption('Every 6 hours');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Reads every 6 hours.')).toBeVisible();
+  expect(schedule).toEqual({ everyMinutes: 360, times: [] });
+  await page.reload();
+  await sync.click();
+  await expect(main.getByRole('button', { name: 'Syncing…' })).toBeDisabled();
+  await expect(sync).toBeEnabled();
+  expect(reads).toBe(1);
 });

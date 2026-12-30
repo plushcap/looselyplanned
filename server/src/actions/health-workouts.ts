@@ -150,8 +150,8 @@ async function training(memberId: string) {
       ids: records.map((r) => r.id),
       ...head,
       kind: (sets.length ? sets.some((s) => s.reps) : LIFTS.test(records.map((r) => r.sport).join()))
-        ? 'lifting'
-        : 'cardio',
+        ? ('lifting' as const)
+        : ('cardio' as const),
       minutes: Math.round((head.endedAt.getTime() - head.startedAt.getTime()) / 60_000),
       sources: LOG.filter((s) => records.some((r) => r.source === s)),
       notes: records.map((r) => r.notes).find((n) => n) ?? '',

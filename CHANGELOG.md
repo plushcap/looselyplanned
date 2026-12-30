@@ -5,6 +5,14 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health has a Workouts tab: each workout with its exercises, sets, reps and weight, each exercise over time with its best
+  set and estimated one-rep max, and the weeks added up, with sets by muscle and personal bests. It is filled from Hevy:
+  each person with Hevy Pro connects their own account with the key Hevy gives them, on the Workouts tab. Sync now is on
+  the page, and the gear beside it sets when Hevy is read, who sees the workouts, and disconnecting. What Hevy brings in
+  is private to the person until they choose otherwise, and nothing in Hevy is ever changed.
+- A workout that both Hevy and Whoop recorded shows once, with the sets from one and the heart rate, strain and energy
+  from the other. Each keeps its own record, so a change in one never undoes the other's part. The list of Whoop
+  workouts moved from Fitness to the Workouts tab, and assistants get both together.
 - When an agent's change waits for your approval, the agent is now told to send you to Notifications, behind the bell,
   where the request is.
 - Doctors and the practices they work at are tied together. A doctor's form has their practice, which can be added on the

@@ -42,6 +42,7 @@ const fake = {
   before: (async () => undefined) as (path: string) => Promise<unknown>,
   calls: [] as string[],
   since: [] as (string | null)[],
+  wrong: [] as string[],
 };
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -49,13 +50,12 @@ setHevyPause(async () => undefined);
 setHevyFetch(async (input, init) => {
   const url = new URL(String(input)),
     path = url.pathname.replace('/v1', '');
-  expect(url.origin).toBe('https://api.hevyapp.com');
-  // Only ever read.
-  expect(init?.method ?? 'GET').toBe('GET');
+  // Only ever read, and nowhere else.
+  if (url.origin !== 'https://api.hevyapp.com' || (init?.method ?? 'GET') !== 'GET') fake.wrong.push(String(input));
   fake.calls.push(path);
   await fake.before(path);
   if (fake.status) return json({}, fake.status);
-  if ((init?.headers as Record<string, string>)['api-key'] !== fake.key) return json({ error: 'InvalidApiKey' }, 401);
+  if (new Headers(init?.headers).get('api-key') !== fake.key) return json({ error: 'InvalidApiKey' }, 401);
   if (fake.instead.has(path)) return json(fake.instead.get(path));
   const page = Number(url.searchParams.get('page')),
     size = Number(url.searchParams.get('pageSize'));
@@ -65,7 +65,7 @@ setHevyFetch(async (input, init) => {
     case '/user/info':
       return json({ data: { id: fake.userId, name: 'x', weight_unit: fake.unit } });
     case '/workouts':
-      expect(size).toBeLessThanOrEqual(10);
+      if (size > 10) return json({}, 400);
       return paged('workouts', fake.workouts);
     case '/workouts/count':
       return json({ workout_count: fake.workouts.length });
@@ -175,6 +175,7 @@ beforeEach(() => {
 afterEach(async () => {
   await settled();
   forgetTries();
+  if (fake.wrong.length) throw new Error(`Asked for ${fake.wrong.join(', ')}`);
 });
 
 describe('connecting', () => {
