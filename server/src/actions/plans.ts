@@ -1,12 +1,15 @@
-import { daysBetween } from '@lp/shared';
+import { addDays, daysBetween } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
-import { db, today } from '../db/db.ts';
+import { db, elevate, today } from '../db/db.ts';
+import type { Ctx } from '../core/context.ts';
 import { assertVisible } from '../services/links.ts';
+import { assertInProject, lateness, lockWaits, requireTasks, rollUp, type Roll } from '../services/planning.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
-import { listTasks } from './tasks.ts';
+import { milestonesOf, spending } from './milestones.ts';
+import { endRanks, listTasks, usualAssignee } from './tasks.ts';
 
 export const files = z
   .enum(['keep', 'delete'])
@@ -80,7 +83,7 @@ async function setMembers(kind: 'project' | 'trip', itemId: string, memberIds: s
 const budget = (key: 'projectId' | 'tripId', itemId: string) =>
   db()
     .selectFrom('budgetLines')
-    .select(['id', 'name', 'amountCents'])
+    .select(['id', 'name', 'amountCents', 'milestoneId'])
     .where(key, '=', itemId)
     .orderBy('createdAt')
     .execute();
@@ -88,11 +91,15 @@ export const allTasksOf = async (
   ctx: Parameters<typeof listTasks>[0],
   type: 'project' | 'trip' | 'contact' | 'person' | 'purchase',
   itemId: string,
+  limit = 200,
 ) =>
   ctx.access.tasks === 'none'
     ? []
-    : (await listTasks(ctx, { view: 'everyone', sort: 'rank', linkedTo: { type, id: itemId }, limit: 200, offset: 0 }))
+    : (await listTasks(ctx, { view: 'everyone', sort: 'rank', linkedTo: { type, id: itemId }, limit, offset: 0 }))
         .tasks;
+/** More tasks than any household's project has. */
+const MOST = 1000;
+const STATUSES = ['planned', 'active', 'on_hold', 'done'] as const;
 
 const projectFields = {
   name: name(),
@@ -101,17 +108,215 @@ const projectFields = {
   targetDate: date.nullable(),
   notes: text(),
   budgetPlannedCents: cents.nullable(),
-  status: z.enum(['active', 'done']),
+  status: z
+    .enum(STATUSES)
+    .describe('While it is on hold, its open tasks leave Home and every list, and nothing in it is late.'),
+  defaultAssignee: z
+    .enum(['creator', 'nobody'])
+    .describe('Who gets a new task in it that names nobody: whoever adds it, or nobody.'),
   ownerIds: people,
 };
+/** What a project's tasks say of it. */
+const rolled = (p: { status: string; targetDate: string | null }, r: Roll, now: string) => ({
+  progress: { done: r.done, total: r.total },
+  startsOn: r.startsOn,
+  dueOn: r.dueOn,
+  late: lateness(p.targetDate, r.openDueOn, now, p.status === 'on_hold' || p.status === 'done'),
+});
 const projectLink = z.strictObject({ type: z.enum(['contact', 'trip', 'purchase']), id });
+/** n ids that sort in the order made, for rows that name each other. */
+const newIds = async (n: number): Promise<string[]> =>
+  (await sql<{ id: string }>`select uuidv7() as id from generate_series(1, ${n}) order by 1`.execute(db())).rows.map(
+    (r) => r.id,
+  );
+async function copyProject(
+  ctx: Ctx,
+  i: {
+    id: string;
+    name: string;
+    startedOn: string;
+    tasks: boolean;
+    workItems: boolean;
+    people: boolean;
+    budget: boolean;
+  },
+): Promise<{ id: string }> {
+  const was = await getProject(i.id),
+    now = await today(),
+    by = daysBetween(was.startedOn, i.startedOn),
+    moved = (d: string | null) => (d ? addDays(d, by) : null),
+    here = new Set(
+      (await db().selectFrom('members').select('id').where('deletedAt', 'is', null).execute()).map((m) => m.id),
+    );
+  const { id: pid } = await db()
+    .insertInto('projects')
+    .values({
+      name: i.name,
+      categoryId: was.categoryId,
+      startedOn: i.startedOn,
+      targetDate: moved(was.targetDate),
+      budgetPlannedCents: i.budget ? was.budgetPlannedCents : null,
+      defaultAssignee: was.defaultAssignee,
+      status: i.startedOn > now ? 'planned' : 'active',
+      statusSince: now,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const on = i.people ? (await projectMembers([was.id])).map((m) => m.id).filter((m) => here.has(m)) : [];
+  await setMembers('project', pid, on.length ? on : [ctx.memberId]);
+
+  // Old id to new, of what comes along.
+  const stones = new Map<string, string>(),
+    tasks = new Map<string, string>();
+  if (i.tasks) {
+    const from = await db().selectFrom('milestones').selectAll().where('projectId', '=', was.id).execute();
+    (await newIds(from.length)).forEach((n, at) => stones.set(from[at]!.id, n));
+    if (from.length) {
+      await db()
+        .insertInto('milestones')
+        .values(
+          from.map((m) => ({
+            id: stones.get(m.id)!,
+            projectId: pid,
+            name: m.name,
+            description: m.description,
+            completedWhen: m.completedWhen,
+            targetDate: moved(m.targetDate),
+            budgetPlannedCents: i.budget ? m.budgetPlannedCents : null,
+            rank: m.rank,
+          })),
+        )
+        .execute();
+      const owners = i.people
+        ? await db()
+            .selectFrom('milestoneMembers')
+            .select(['milestoneId', 'memberId'])
+            .where('milestoneId', 'in', [...stones.keys()])
+            .execute()
+        : [];
+      const kept = owners.filter((o) => here.has(o.memberId));
+      if (kept.length)
+        await db()
+          .insertInto('milestoneMembers')
+          .values(kept.map((o) => ({ milestoneId: stones.get(o.milestoneId)!, memberId: o.memberId })))
+          .execute();
+    }
+    const all = await db()
+      .selectFrom('taskProjects as l')
+      .innerJoin('tasks as t', 't.id', 'l.taskId')
+      .innerJoin('taskCategories as c', 'c.id', 't.categoryId')
+      .selectAll('t')
+      .select('l.milestoneId')
+      .where('l.projectId', '=', was.id)
+      .where('t.deletedAt', 'is', null)
+      .orderBy('t.id')
+      .limit(MOST * 5)
+      .execute();
+    // The first of each task that repeats: the rest come as it is done again.
+    const series = new Map<string, (typeof all)[number]>();
+    for (const t of all) if (!series.has(t.seriesId ?? t.id)) series.set(t.seriesId ?? t.id, t);
+    const once = [...series.values()].sort((a, b) =>
+      a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.id < b.id ? -1 : 1,
+    );
+    if (once.length > MOST) throw invalid(`A project with more than ${MOST} tasks can’t be copied.`);
+    if (once.length) {
+      requireTasks(ctx);
+      const usual = await usualAssignee(ctx, [pid]),
+        ids = await newIds(once.length),
+        ranks = await endRanks(once.length);
+      // Every one of a series, so that a work item of a later one goes with the copy.
+      const bySeries = new Map([...series.keys()].map((k) => [k, ids[once.indexOf(series.get(k)!)]!]));
+      for (const t of all) tasks.set(t.id, bySeries.get(t.seriesId ?? t.id)!);
+      await db()
+        .insertInto('tasks')
+        .values(
+          once.map((t, at) => ({
+            id: ids[at]!,
+            title: t.title,
+            notes: t.notes,
+            categoryId: t.categoryId,
+            priority: t.priority,
+            private: t.private,
+            startOn: moved(t.startOn),
+            dueOn: moved(t.dueOn),
+            assigneeId:
+              ctx.access.tasks === 'own'
+                ? ctx.memberId
+                : i.people && (!t.assigneeId || here.has(t.assigneeId))
+                  ? t.assigneeId
+                  : usual,
+            repeatRule: t.repeatRule && JSON.stringify(t.repeatRule),
+            repeatAnchor: t.repeatAnchor,
+            repeatUntil: moved(t.repeatUntil),
+            repeatLeft: t.repeatLeft,
+            rank: ranks[at]!,
+          })),
+        )
+        .execute();
+      await db()
+        .insertInto('taskProjects')
+        .values(
+          once.map((t, at) => ({
+            taskId: ids[at]!,
+            projectId: pid,
+            milestoneId: t.milestoneId ? (stones.get(t.milestoneId) ?? null) : null,
+          })),
+        )
+        .execute();
+      await copyWaits(new Map(once.map((t, at) => [t.id, ids[at]!])), stones);
+    }
+  }
+  if (i.workItems) {
+    const from = await db()
+      .selectFrom('workItems')
+      .select(['title', 'details', 'milestoneId', 'taskId'])
+      .where('projectId', '=', was.id)
+      .orderBy('id')
+      .limit(MOST)
+      .execute();
+    if (from.length)
+      await db()
+        .insertInto('workItems')
+        .values(
+          from.map((w) => ({
+            projectId: pid,
+            title: w.title,
+            details: w.details,
+            milestoneId: w.milestoneId ? (stones.get(w.milestoneId) ?? null) : null,
+            taskId: w.taskId ? (tasks.get(w.taskId) ?? null) : null,
+          })),
+        )
+        .execute();
+  }
+  return { id: pid };
+}
+/**
+ * The waits between what was copied, each task as itself: joined by their series, they could close a circle. What waited
+ * for something else waits for nothing.
+ */
+async function copyWaits(tasks: Map<string, string>, stones: Map<string, string>): Promise<void> {
+  await lockWaits();
+  const from = await db()
+    .selectFrom('taskWaits')
+    .select(['taskId', 'onTaskId', 'onMilestoneId'])
+    .where('taskId', 'in', [...tasks.keys()])
+    .execute();
+  const to = from
+    .map((w) => ({
+      taskId: tasks.get(w.taskId)!,
+      onTaskId: (w.onTaskId && tasks.get(w.onTaskId)) || null,
+      onMilestoneId: (w.onMilestoneId && stones.get(w.onMilestoneId)) || null,
+    }))
+    .filter((w) => w.onTaskId ?? w.onMilestoneId);
+  if (to.length) await db().insertInto('taskWaits').values(to).execute();
+}
 export const projects = {
   'projects.list': action({
-    summary: 'List projects with their progress',
+    summary: 'List projects with their progress, when their tasks run, and which are late',
     area: 'projects',
     effect: 'read',
     mcp: 'open',
-    input: z.strictObject({ status: z.enum(['active', 'done', 'all']).default('active'), ...page }),
+    input: z.strictObject({ status: z.enum([...STATUSES, 'all']).default('active'), ...page }),
     run: async (_ctx, i) => {
       const rows = await db()
         .selectFrom('projects as p')
@@ -134,15 +339,11 @@ export const projects = {
         .offset(i.offset)
         .execute();
       const ids = rows.map((r) => r.id);
-      const [counts, owners, spent, contacts, trips] = [
-        await progress('project', ids),
+      const now = await today(),
+        roll = await rollUp('project', ids);
+      const [owners, spent, contacts, trips] = [
         await projectMembers(ids),
-        await db()
-          .selectFrom('budgetLines')
-          .select(['projectId', (eb) => eb.fn.sum<number>('amountCents').as('n')])
-          .where('projectId', 'in', [...ids, sql<string>`null`])
-          .groupBy('projectId')
-          .execute(),
+        await spending(ids),
         await db()
           .selectFrom('projectContacts as l')
           .innerJoin('contacts as x', 'x.id', 'l.contactId')
@@ -160,9 +361,9 @@ export const projects = {
       ];
       return rows.map((r) => ({
         ...r,
-        progress: counts.get(r.id) ?? { done: 0, total: 0 },
+        ...rolled(r, roll(r.id), now),
         owners: owners.filter((o) => o.ownerId === r.id),
-        spentCents: Number(spent.find((s) => s.projectId === r.id)?.n ?? 0),
+        spentCents: spent.filter((s) => s.projectId === r.id).reduce((a, s) => a + s.cents, 0),
         links: [
           ...contacts
             .filter((x) => x.projectId === r.id)
@@ -173,7 +374,7 @@ export const projects = {
     },
   }),
   'projects.get': action({
-    summary: 'See a project: tasks, notes, budget and links',
+    summary: 'See a project: milestones, tasks, work items, notes, budget and links',
     area: 'projects',
     effect: 'read',
     mcp: 'open',
@@ -199,20 +400,33 @@ export const projects = {
         await db()
           .selectFrom('projectPurchases as l')
           .innerJoin('purchases as x', 'x.id', 'l.purchaseId')
-          .select(['x.id', 'x.item as name'])
+          .select(['x.id', 'x.item as name', 'x.priceCents', 'l.milestoneId'])
           .where('x.deletedAt', 'is', null)
           .where('l.projectId', '=', p.id)
+          .orderBy('x.id')
           .execute(),
       ];
       return {
         ...p,
+        ...rolled(p, (await rollUp('project', [p.id]))(p.id), await today()),
         owners: await projectMembers([p.id]),
+        milestones: await milestonesOf(p),
+        workItems: await db()
+          .selectFrom('workItems')
+          .select(['id', 'title', 'details', 'doneAt', 'milestoneId', 'taskId'])
+          .where('projectId', '=', p.id)
+          .orderBy('id')
+          .execute(),
         budgetLines: lines,
-        spentCents: lines.reduce((a, l) => a + l.amountCents, 0),
+        /** Its lines and what its linked purchases cost. */
+        spentCents: [...lines.map((l) => l.amountCents), ...purchases.map((x) => x.priceCents ?? 0)].reduce(
+          (a, n) => a + n,
+          0,
+        ),
         contacts,
         trips,
         purchases,
-        tasks: await allTasksOf(ctx, 'project', p.id),
+        tasks: await allTasksOf(ctx, 'project', p.id, MOST),
         folder: (await findFolder({ type: 'project', id: p.id })) ?? null,
       };
     },
@@ -227,7 +441,12 @@ export const projects = {
     run: async (ctx, { ownerIds, ...i }) => {
       const row = await db()
         .insertInto('projects')
-        .values({ ...given(i), name: i.name, startedOn: i.startedOn ?? (await today()) })
+        .values({
+          ...given(i),
+          name: i.name,
+          startedOn: i.startedOn ?? (await today()),
+          statusSince: await today(),
+        })
         .returning('id')
         .executeTakeFirstOrThrow();
       await setMembers('project', row.id, ownerIds ?? [ctx.memberId]);
@@ -242,12 +461,33 @@ export const projects = {
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape }),
     run: async (_ctx, { id: pid, ownerIds, ...i }) => {
-      await getProject(pid);
-      const set = given(i);
+      const was = await getProject(pid);
+      const set = {
+        ...given(i),
+        ...(i.status && i.status !== was.status && { statusSince: await today() }),
+      };
       if (Object.keys(set).length) await db().updateTable('projects').set(set).where('id', '=', pid).execute();
       if (ownerIds) await setMembers('project', pid, ownerIds);
       if (i.name || i.startedOn) await renameFolder({ type: 'project', id: pid });
     },
+  }),
+  'projects.copy': action({
+    summary:
+      'Copy a project with its dates moved. Everything starts not done. Spending, notes, files and other links stay behind',
+    area: 'projects',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      id,
+      name: name(),
+      startedOn: date.describe('Every date moves by as many days as this is from the old start.'),
+      tasks: z.boolean().default(true).describe('Its milestones and tasks. A task that repeats is copied once.'),
+      workItems: z.boolean().default(true),
+      people: z.boolean().default(true).describe('Who is on the project and owns each milestone and task.'),
+      budget: z.boolean().default(true).describe('What was planned, not what was spent.'),
+    }),
+    run: copyProject,
   }),
   'projects.delete': action({
     summary: 'Delete a project. Its tasks stay',
@@ -259,20 +499,32 @@ export const projects = {
     run: async (_ctx, i) => {
       await getProject(i.id);
       await settleFiles({ type: 'project', id: i.id }, i.files);
+      // Nothing waits for a milestone that is gone, whoever's task it was.
+      await elevate('system', () =>
+        sql`delete from task_waits w using milestones m where m.id = w.on_milestone_id and m.project_id = ${i.id}`.execute(
+          db(),
+        ),
+      );
       for (const t of ['taskProjects', 'projectContacts', 'projectTrips', 'projectPurchases'] as const)
         await db().deleteFrom(t).where('projectId', '=', i.id).execute();
       await db().updateTable('projects').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
   'projects.link': action({
-    summary: 'Link a project to a contact, trip or purchase',
+    summary: 'Link a project to a contact, trip or purchase. A purchase’s price counts as spent',
     area: 'projects',
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, to: projectLink }),
+    input: z.strictObject({
+      id,
+      to: projectLink,
+      milestoneId: id.nullable().optional().describe('Of a purchase: the milestone its price counts in.'),
+    }),
     run: async (_ctx, i) => {
       await getProject(i.id);
+      if (i.milestoneId && i.to.type !== 'purchase') throw invalid('Only a purchase goes in a milestone.');
+      await assertInProject(i.id, i.milestoneId);
       await assertVisible(i.to);
       if (i.to.type === 'contact')
         await db()
@@ -289,8 +541,12 @@ export const projects = {
       if (i.to.type === 'purchase')
         await db()
           .insertInto('projectPurchases')
-          .values({ projectId: i.id, purchaseId: i.to.id })
-          .onConflict((oc) => oc.doNothing())
+          .values({ projectId: i.id, purchaseId: i.to.id, milestoneId: i.milestoneId ?? null })
+          .onConflict((oc) =>
+            i.milestoneId === undefined
+              ? oc.doNothing()
+              : oc.columns(['projectId', 'purchaseId']).doUpdateSet({ milestoneId: i.milestoneId }),
+          )
           .execute();
     },
   }),
@@ -319,19 +575,46 @@ export const projects = {
     },
   }),
   'projects.add_budget_line': action({
-    summary: 'Record money spent on a project',
+    summary: 'Record money spent on a project. Linked purchases count already',
     area: 'projects',
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, name: name(), amountCents: cents }),
+    input: z.strictObject({ id, name: name(), amountCents: cents, milestoneId: id.nullable().optional() }),
     run: async (_ctx, i) => {
       await getProject(i.id);
+      await assertInProject(i.id, i.milestoneId);
       return db()
         .insertInto('budgetLines')
-        .values({ projectId: i.id, name: i.name, amountCents: i.amountCents })
+        .values({ projectId: i.id, name: i.name, amountCents: i.amountCents, milestoneId: i.milestoneId ?? null })
         .returning('id')
         .executeTakeFirstOrThrow();
+    },
+  }),
+  'projects.update_budget_line': action({
+    summary: 'Change a project budget line, or put it in a milestone',
+    area: 'projects',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({
+      id,
+      name: name().optional(),
+      amountCents: cents.optional(),
+      milestoneId: id.nullable().optional(),
+    }),
+    run: async (_ctx, { id: lineId, ...i }) => {
+      const line = await db()
+        .selectFrom('budgetLines')
+        .select('projectId')
+        .where('id', '=', lineId)
+        .where('projectId', 'is not', null)
+        .executeTakeFirst();
+      if (!line) throw notFound('budget line');
+      await getProject(line.projectId!);
+      await assertInProject(line.projectId!, i.milestoneId);
+      const set = given(i);
+      if (Object.keys(set).length) await db().updateTable('budgetLines').set(set).where('id', '=', lineId).execute();
     },
   }),
   'projects.remove_budget_line': action({
