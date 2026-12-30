@@ -198,11 +198,14 @@ export async function finishConnecting(ctx: Ctx, code: string, state: string): P
       lastErrorCode: null,
     };
     if (keep) await db().updateTable('healthDeviceConnections').set(values).where('id', '=', keep.id).execute();
-    else
+    else {
       await db()
         .insertInto('healthDeviceConnections')
         .values({ id: rowId, memberId: ctx.memberId, provider: 'whoop', externalUserId: String(userId), ...values })
         .execute();
+      // A new connection starts private, and what an earlier one left shared would say otherwise.
+      await whoop.cover(ctx.memberId, 'only_me');
+    }
     await audit('whoop.connected', ctx);
     return rowId;
   });

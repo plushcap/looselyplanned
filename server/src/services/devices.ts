@@ -167,6 +167,25 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
     };
   }
 
+  /** In the system scope: gives everything it brought in for a person one visibility, an exercise its workout's. */
+  async function cover(memberId: string, visibility: DeviceVisibility): Promise<void> {
+    for (const t of tables)
+      await db()
+        .updateTable(t)
+        .set({ visibility })
+        .where('memberId', '=', memberId)
+        .where('source', '=', provider as never)
+        .execute();
+    if (tables.includes('healthWorkouts'))
+      await db()
+        .updateTable('healthWorkoutExercises')
+        .set({ visibility })
+        .where('memberId', '=', memberId)
+        .where('workoutId', 'in', (eb) =>
+          eb.selectFrom('healthWorkouts').select('id').where('memberId', '=', memberId).where('source', '=', provider),
+        )
+        .execute();
+  }
   /** Who sees what it brings in: the person's to choose, and it applies to everything already there. */
   const setVisibility = (ctx: Ctx, visibility: DeviceVisibility): Promise<void> =>
     system(ctx.householdId, async () => {
@@ -181,27 +200,7 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
         .returning('id')
         .executeTakeFirst();
       if (!c) throw notConnected();
-      for (const t of tables)
-        await db()
-          .updateTable(t)
-          .set({ visibility })
-          .where('memberId', '=', ctx.memberId)
-          .where('source', '=', provider as never)
-          .execute();
-      // An exercise in a workout is seen by whoever sees the workout.
-      if (tables.includes('healthWorkouts'))
-        await db()
-          .updateTable('healthWorkoutExercises')
-          .set({ visibility })
-          .where('memberId', '=', ctx.memberId)
-          .where('workoutId', 'in', (eb) =>
-            eb
-              .selectFrom('healthWorkouts')
-              .select('id')
-              .where('memberId', '=', ctx.memberId)
-              .where('source', '=', provider),
-          )
-          .execute();
+      await cover(ctx.memberId, visibility);
       await audit(`${provider}.visibility`, ctx, { visibility });
     });
 
@@ -351,6 +350,7 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
     running,
     status,
     setVisibility,
+    cover,
     setSchedule,
     syncNow,
     syncConnection,

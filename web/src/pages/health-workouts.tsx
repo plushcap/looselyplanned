@@ -13,7 +13,7 @@ import { distanceText, figuresOf, muscleName, setText, totalText, whole, type Fi
 import { Back, Badge, Empty, Loading, Problem, SearchBox, SectionHead, Segmented, ShowMore, Tile } from '../ui.tsx';
 import { Bars } from './health-fitness.tsx';
 import { HEVY } from './health-hevy.tsx';
-import { SyncNow, TrackerCard, TrackerGear, TrackerNotice } from './tracker.tsx';
+import { SyncNow, TrackerCard, TrackerGear, TrackerNotice, useTracker } from './tracker.tsx';
 
 type LinkTo = (t: string) => string;
 type Unit = ActionOutput<'health.list_workouts'>['unit'];
@@ -83,14 +83,21 @@ const Side = ({ list, children, open }: { list: ReactNode; children: ReactNode; 
     </div>
   );
 };
-const Nothing = ({ connects, title, children }: { connects: boolean; title: string; children: string }) => (
-  <div className="stack lg">
-    {connects && <TrackerCard t={HEVY} />}
-    <Empty icon={Dumbbell} title={title}>
-      {connects ? children : 'Nothing shared here.'}
-    </Empty>
-  </div>
-);
+function Nothing({ connects, title, children }: { connects: boolean; title: string; children: string }) {
+  const connected = useTracker(HEVY, connects).data?.connected;
+  return (
+    <div className="stack lg">
+      {connects && !connected && <TrackerCard t={HEVY} />}
+      <Empty icon={Dumbbell} title={title}>
+        {!connects
+          ? 'Nothing shared here.'
+          : connected
+            ? 'Hevy is connected. What you log there shows here after the next read.'
+            : children}
+      </Empty>
+    </div>
+  );
+}
 
 function Sessions({ memberId, id, link, connects }: View) {
   const [kind, setKind] = useState<'all' | Session['kind']>('all'),
@@ -413,7 +420,7 @@ function OneExercise({ memberId, id, link }: { memberId: string; id: string; lin
           {x.last && <Fact name="Last time" value={say(x.last.set)} sub={fullDate(x.last.on)} />}
           <Fact
             name="Workouts"
-            value={String(x.times.length)}
+            value={String(new Set(x.times.map((t) => t.workoutId)).size)}
             sub={x.times.length > 0 && `since ${fullDate(x.times.at(-1)!.on)}`}
           />
         </div>

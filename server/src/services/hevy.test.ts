@@ -449,6 +449,14 @@ describe('one session from Hevy and Whoop', () => {
     ];
     await sync(adult);
     expect(await tag()).toMatchObject({ offered: false, recorded: [{ sport: 'Push day', minutes: 42 }] });
+    // Another adult who may see Hevy's part and not Whoop's isn't told the day has news either.
+    await run(adult, 'journal.set_visibility', { visibility: 'person_and_adults' });
+    await setVisibility(adult, 'person_and_adults');
+    const theirs = (await run(owner, 'journal.get_day', { memberId: adult.memberId, date: day })).topics.flatMap(
+      (t: { items: unknown[] }) => t.items,
+    );
+    expect(theirs.find((x: { name: string }) => x.name === 'Worked out')).toMatchObject({ offered: false });
+    await setVisibility(adult, 'only_me');
   });
 });
 
@@ -481,6 +489,75 @@ describe('ending it', () => {
     fake.instead.clear();
     expect(await again()).toBe(12);
     fake.workouts = all;
+  });
+  it('misses nothing when a workout is deleted at Hevy between two pages of a full read', async () => {
+    const all = fake.workouts;
+    let asked = 0;
+    // After the first page of ten, one on it goes: the eleventh slides onto the page already read.
+    fake.before = async (path) => {
+      if (path === '/workouts' && ++asked === 2) fake.workouts = all.filter((w) => w.id !== 'old0');
+    };
+    await disconnect(adult);
+    await connect(adult, KEY);
+    await settled();
+    const days = (await list(adult))
+      .filter((w: { sources: string[] }) => w.sources.includes('hevy'))
+      .map((w: { on: string }) => w.on);
+    expect(days).toHaveLength(12);
+    expect(days).toContain('2026-11-12');
+    expect(days).not.toContain('2026-11-20');
+    fake.workouts = all;
+  });
+  it('leaves out what it can’t keep, and saves the rest', async () => {
+    const at = '2026-12-10T12:00:00Z',
+      odd = (id: unknown, more: object = {}) => ({
+        type: 'updated',
+        workout: { ...workout('x', at, { BENCH: [[100, 5]] }), id, ...more },
+      });
+    fake.events = [
+      null,
+      odd('nul\u0000'),
+      { type: 'deleted', id: 'gone\u0000' },
+      odd('half \ud800'),
+      odd('no times', { start_time: null, end_time: null }),
+      odd('long ago', { start_time: '0050-01-01T00:00:00Z' }),
+      odd('shapes', { exercises: { a: 1 } }),
+      odd('sets', {
+        exercises: [null, { exercise_template_id: 7, sets: { a: 1 } }, { exercise_template_id: 'a\u0000' }],
+      }),
+      odd('many', {
+        exercises: Array.from({ length: 9000 }, () => ({ exercise_template_id: 'BENCH', sets: [null, { reps: 5 }] })),
+      }),
+      odd('good'),
+    ] as HevyEvent[];
+    fake.templates.unshift(null as never, {
+      id: '7',
+      title: 'Seven',
+      type: 'x',
+      secondary_muscle_groups: 'chest' as never,
+    });
+    await sync(adult);
+    fake.templates.splice(0, 2);
+    expect((await myStatus(adult)).lastErrorCode).toBeNull();
+    const day = (await list(adult)).filter((w: { on: string }) => w.on === '2026-12-10');
+    // The same time four times over: one source's workouts are never put together.
+    expect(day.map((w: { setCount: number }) => w.setCount).sort()).toEqual([0, 0, 1, 200]);
+  });
+  it('gives up on an answer that never ends', async () => {
+    fake.instead.set('/workouts/events', { page_count: 1e9, events: [] });
+    await sync(adult);
+    expect(fake.calls.length).toBeLessThan(5);
+  });
+  it('starts private again, with what an earlier connection left shared', async () => {
+    await setVisibility(adult, 'everyone');
+    await disconnect(adult);
+    fake.userId = 'hevy-user-2';
+    fake.workouts = [];
+    await connect(adult, KEY);
+    await settled();
+    expect((await myStatus(adult)).visibility).toBe('only_me');
+    expect((await list(adult)).length).toBeGreaterThan(5);
+    expect(await list(owner, { memberId: adult.memberId })).toEqual([]);
   });
   it('writes nothing for a connection that ended during the read', async () => {
     await run(adult, 'health.delete_device_data', { source: 'hevy' });

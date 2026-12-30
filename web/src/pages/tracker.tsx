@@ -44,8 +44,9 @@ export interface Tracker {
   unready?: ReactNode;
 }
 
-export const useTracker = (t: Pick<Tracker, 'path'>) =>
+export const useTracker = (t: Pick<Tracker, 'path'>, enabled = true) =>
   useQuery({
+    enabled,
     queryKey: [t.path],
     queryFn: () => send<TrackerStatus>('GET', `/${t.path}`),
     // While a read runs, the page follows it.

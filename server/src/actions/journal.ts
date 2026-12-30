@@ -479,8 +479,9 @@ export const journal = {
       const no = new Set(declined.map((d) => d.itemId));
       const offered = reviewed.has(on) ? new Map() : await suggestions(on, items, new Set([...has.keys(), ...no]));
       const lookedAt = reviews.find((r) => r.entryDate === on)?.createdAt;
-      // Still offered on a day looked over before the workout came in, which nothing changes but the person.
-      const news = workouts.some((w) => !lookedAt || w.at > lookedAt);
+      // Still offered on a day looked over before the workout came in, which nothing changes but the person. Another reader
+      // may see only the later record of one the person already knew of, so it is no news to them.
+      const news = workouts.some((w) => !lookedAt || (memberId === ctx.memberId && w.at > lookedAt));
       return {
         ...base,
         // Sent back when the person calls the day right, so it is right as of what they saw.

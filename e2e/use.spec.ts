@@ -1431,6 +1431,22 @@ test('a workout two sources recorded is one, and leads to its exercises', async 
   await main.getByLabel('Find an exercise').fill('quad');
   await expect(main.getByRole('region', { name: 'Exercises' }).getByRole('link')).toHaveCount(1);
 });
+test('Workouts with nothing in it leads to connecting Hevy, and another person’s says nothing is shared', async ({
+  page,
+}) => {
+  await page.route('**/api/actions/health.list_workouts', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { unit: 'lb', workouts: [] } });
+  });
+  await page.goto('/wellness/workouts');
+  const main = page.getByRole('main');
+  await expect(main.getByText('No workouts yet')).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Connect Hevy' })).toBeVisible();
+  await page.screenshot({ path: 'e2e/shots/health-workouts-empty.png' });
+  await main.getByRole('button', { name: 'Sam', exact: true }).click();
+  await expect(main.getByText('Nothing shared here.')).toBeVisible();
+  await expect(main.getByRole('button', { name: /Hevy/ })).toHaveCount(0);
+});
 test('Hevy: connect with a key, read it from the page, and choose when it is read', async ({ page }) => {
   // A stand-in for Hevy: connecting asks Hevy itself about the key.
   let connected = false,

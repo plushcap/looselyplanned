@@ -31,6 +31,8 @@ const LOOK_BACK_MS = 86_400_000;
 /** The names and muscles of exercises are read again this often, for the ones a person changed. */
 const TEMPLATES_EVERY_MS = 7 * 86_400_000;
 const CHUNK = 50;
+/** Far more than anyone has: an answer that never ends must not keep a read, and a disconnect waiting on it, for good. */
+const MOST_PAGES = 2000;
 
 const client = deviceClient('Hevy', 500);
 export const { setFetch: setHevyFetch, setPause: setHevyPause } = client;
@@ -109,11 +111,14 @@ export async function connect(ctx: Ctx, key: string): Promise<void> {
     const rowId = keep?.id ?? (await sql<{ id: string }>`select uuidv7() as id`.execute(db())).rows[0]!.id,
       values = { accessTokenSealed: seal(key, sealedTo(rowId)), status: 'active' as const, lastErrorCode: null };
     if (keep) await db().updateTable('healthDeviceConnections').set(values).where('id', '=', keep.id).execute();
-    else
+    else {
       await db()
         .insertInto('healthDeviceConnections')
         .values({ id: rowId, memberId: ctx.memberId, provider: 'hevy', externalUserId, ...values })
         .execute();
+      // A new connection starts private, and what an earlier one left shared would say otherwise.
+      await hevy.cover(ctx.memberId, 'only_me');
+    }
     await audit('hevy.connected', ctx);
     return rowId;
   });
@@ -158,6 +163,21 @@ export interface HevyTemplate {
 /** Text as it can be kept: no NUL, which the database can't hold, and no longer than there is room for. */
 const text = (v: unknown, max: number): string =>
   typeof v === 'string' ? v.replaceAll('\u0000', '').trim().slice(0, max).toWellFormed() : '';
+/** An id as it can be kept and found again, or null. */
+const idOf = (v: unknown): string | null => {
+  const s = typeof v === 'number' ? String(v) : v;
+  // oxlint-disable-next-line no-control-regex
+  return typeof s === 'string' && /^[^\u0000-\u001f]{1,200}$/.test(s) && s.isWellFormed() ? s : null;
+};
+/** The objects in a list, and none where it isn't one: one odd record is left out, and never stops the rest. */
+const listOf = <T>(v: readonly T[] | null | undefined): T[] =>
+  Array.isArray(v) ? v.filter((x) => typeof x === 'object' && x !== null) : [];
+/** A moment a workout can have been at, or null. */
+const momentOf = (v: unknown): Date | null => {
+  const at = typeof v === 'string' ? new Date(v) : null,
+    year = at?.getUTCFullYear() ?? 0;
+  return year >= 1970 && year < 2100 ? at : null;
+};
 const amount = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 const KINDS = ['normal', 'warmup', 'failure', 'dropset'] as const;
 const toSet = (s: NonNullable<NonNullable<HevyWorkout['exercises']>[number]['sets']>[number]): StoredSet => ({
@@ -169,25 +189,32 @@ const toSet = (s: NonNullable<NonNullable<HevyWorkout['exercises']>[number]['set
   rpe: amount(s.rpe),
   count: amount(s.custom_metric),
 });
-/** A workout as it is kept, or null for one with no usable time. Hevy gives instants, so its day is the household's. */
+/** A workout as it is kept, or null for one with no usable id or time. Hevy gives instants, so its day is the household's. */
 export function toWorkout(w: HevyWorkout, timeZone: string) {
-  const startedAt = new Date(w.start_time),
-    ended = new Date(w.end_time);
-  if (!w.id || w.id.length > 200 || Number.isNaN(startedAt.getTime()) || Number.isNaN(ended.getTime())) return null;
-  const exercises = (w.exercises ?? [])
-    .filter((e) => /^.{1,200}$/.test(e.exercise_template_id ?? ''))
-    .map((e) => ({
-      template: e.exercise_template_id,
-      name: text(e.title, 200) || 'Exercise',
-      notes: text(e.notes, 10_000),
-      superset: Number.isInteger(e.superset_id) && Math.abs(e.superset_id!) < 32_768 ? e.superset_id! : null,
-      sets: (e.sets ?? []).slice(0, 200).map(toSet),
-    }));
+  const externalId = idOf(w.id),
+    startedAt = momentOf(w.start_time),
+    ended = momentOf(w.end_time);
+  if (!externalId || !startedAt || !ended) return null;
+  const exercises = listOf(w.exercises)
+    .slice(0, 200)
+    .flatMap((e) => {
+      const template = idOf(e.exercise_template_id);
+      if (!template) return [];
+      return [
+        {
+          template,
+          name: text(e.title, 200) || 'Exercise',
+          notes: text(e.notes, 10_000),
+          superset: Number.isInteger(e.superset_id) && Math.abs(e.superset_id!) < 32_768 ? e.superset_id! : null,
+          sets: listOf(e.sets).slice(0, 200).map(toSet),
+        },
+      ];
+    });
   const sets = exercises.flatMap((e) => e.sets),
     lifting = sets.some((s) => s.reps),
     distance = sets.reduce((sum, s) => sum + (s.distanceM ?? 0), 0);
   return {
-    externalId: w.id,
+    externalId,
     title: text(w.title, 200) || 'Workout',
     notes: text(w.description, 10_000),
     sport: lifting ? 'weightlifting' : 'activity',
@@ -214,21 +241,32 @@ async function pages<T>(
     // An answer in another shape is a failed read, never "there is nothing": that could pass for everything deleted.
     if (!Array.isArray(body[name]) || typeof body['page_count'] !== 'number')
       throw new AppError(502, 'HEVY_UNAVAILABLE', 'Hevy’s answer wasn’t understood.');
-    out.push(...(body[name] as T[]));
+    const here = listOf(body[name] as T[]);
+    if (!here.length) break;
+    if (page === MOST_PAGES) throw new AppError(502, 'HEVY_UNAVAILABLE', 'Hevy’s answer didn’t end.');
+    out.push(...here);
     last = body['page_count'];
   }
   return out;
 }
-/** Every workout there is, and whether that is all of them: one deleted there during the read moves the pages along. */
+/**
+ * Every workout there is, read over until two rounds agree: one deleted there meanwhile moves the pages along, and the
+ * one that slid from a page not read yet onto one already read is missed. `whole` says Hevy counts no more than that.
+ */
 async function everything(key: string): Promise<{ workouts: HevyWorkout[]; whole: boolean }> {
-  for (let attempt = 1; ; attempt++) {
+  let before: Set<unknown> | null = null;
+  for (let round = 1; round <= 5; round++) {
     const found = new Map(
-      (await pages<HevyWorkout>(key, '/workouts', WORKOUTS, 'workouts')).map((w) => [w.id, w] as const),
-    );
-    const { workout_count: count } = await ask<{ workout_count?: number }>(key, '/workouts/count');
-    const whole = typeof count === 'number' && found.size >= count;
-    if (whole || attempt === 2) return { workouts: [...found.values()], whole };
+        (await pages<HevyWorkout>(key, '/workouts', WORKOUTS, 'workouts')).map((w) => [w.id, w] as const),
+      ),
+      ids = new Set<unknown>(found.keys());
+    if (before?.size === ids.size && [...ids].every((id) => before!.has(id))) {
+      const { workout_count: count } = await ask<{ workout_count?: number }>(key, '/workouts/count');
+      return { workouts: [...found.values()], whole: typeof count === 'number' && found.size >= count };
+    }
+    before = ids;
   }
+  throw new AppError(502, 'HEVY_UNAVAILABLE', 'Workouts kept changing at Hevy while they were read.');
 }
 /** What was changed or deleted since, the newest word on each workout. */
 async function changes(key: string, since: Date): Promise<{ workouts: HevyWorkout[]; gone: string[] }> {
@@ -236,7 +274,7 @@ async function changes(key: string, since: Date): Promise<{ workouts: HevyWorkou
     gone: string[] = [],
     seen = new Set<string>();
   for (const e of await pages<HevyEvent>(key, '/workouts/events', WORKOUTS, 'events', { since: since.toISOString() })) {
-    const id = e.type === 'deleted' ? e.id : e.workout?.id;
+    const id = idOf(e.type === 'deleted' ? e.id : e.workout?.id);
     if (!id || seen.has(id)) continue;
     seen.add(id);
     if (e.type === 'deleted') gone.push(id);
@@ -269,7 +307,10 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
       : { workouts: all!.workouts, gone: [] };
   const kept = workouts.map((w) => toWorkout(w, zone)).filter((w) => w !== null);
   if (kept.length < workouts.length)
-    logger.warn({ connectionId: c.id, workouts: workouts.length - kept.length }, 'Hevy workouts left out: no time');
+    logger.warn(
+      { connectionId: c.id, workouts: workouts.length - kept.length },
+      'Hevy workouts left out: no usable id or time',
+    );
   const used = new Map(kept.flatMap((w) => w.exercises).map((e) => [e.template, e.name])),
     have = new Set(known.map((k) => k.externalId)),
     stale = known.some((k) => k.updatedAt.getTime() < Date.now() - TEMPLATES_EVERY_MS);
@@ -290,7 +331,7 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
     if (all?.whole && kept.length)
       await mine()
         .where('startedAt', '>=', new Date(Math.min(...kept.map((w) => w.startedAt.getTime()))))
-        .where(sql<boolean>`external_id <> all(${workouts.map((w) => w.id)}::text[])`)
+        .where(sql<boolean>`external_id <> all(${workouts.flatMap((w) => idOf(w.id) ?? [])}::text[])`)
         .execute();
     await db()
       .updateTable('healthWorkouts')
@@ -312,7 +353,7 @@ function saveExercises(
   have: ReadonlySet<string>,
   templates: readonly HevyTemplate[],
 ): Promise<Map<string, string> | null> {
-  const found = new Map(templates.map((t) => [t.id, t]));
+  const found = new Map(templates.map((t) => [idOf(t.id), t]));
   const rows = [...new Set([...used.keys(), ...have])].flatMap((id) => {
     const t = found.get(id);
     // One deleted at Hevy, or not listed: it keeps what is known, or takes its name from the workout.
@@ -323,7 +364,10 @@ function saveExercises(
         name: text(t?.title, 200) || used.get(id) || 'Exercise',
         measure: text(t?.type, 60) || 'weight_reps',
         muscle: text(t?.primary_muscle_group, 60) || null,
-        otherMuscles: (t?.secondary_muscle_groups ?? []).slice(0, 30).map((m) => text(m, 60)),
+        otherMuscles: (Array.isArray(t?.secondary_muscle_groups) ? t.secondary_muscle_groups : [])
+          .map((m) => text(m, 60))
+          .filter(Boolean)
+          .slice(0, 30),
         equipment: text(t?.equipment, 60) || null,
       },
     ];
@@ -417,5 +461,9 @@ const save = (
         visibility,
       })),
     );
-    if (rows.length) await db().insertInto('healthWorkoutExercises').values(rows).execute();
+    for (let i = 0; i < rows.length; i += 500)
+      await db()
+        .insertInto('healthWorkoutExercises')
+        .values(rows.slice(i, i + 500))
+        .execute();
   });
