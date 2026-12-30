@@ -127,8 +127,8 @@ export function useActionPages<
       : undefined,
   };
 }
-// These change what the session answers: a name, the household's day, what a role may do.
-const CHANGES_SESSION = /^(family\.update_profile|settings\.|members\.)/;
+// These change what the session answers: a name, the menu, the household's day, what a role may do.
+const CHANGES_SESSION = /^(account\.|family\.update_profile|settings\.|members\.)/;
 /** Make a change, then refresh what is on screen. Throws, for a form to show. */
 /** Get everything shown again. For what changes the address as well: that goes first, so what is gone isn't asked for. */
 export const refresh = (gone?: string): Promise<void> =>
@@ -191,7 +191,14 @@ export interface SignedIn {
   today: string;
   household: string;
   mcpUrl: string;
-  member: { id: string; name: string; role: Role; tint: number; theme: 'light' | 'dark' | 'system' };
+  member: {
+    id: string;
+    name: string;
+    role: Role;
+    tint: number;
+    theme: 'light' | 'dark' | 'system';
+    menuOrder: string[];
+  };
   access: Record<Area, AccessLevel>;
   /** When this was saved, if there is no connection and it is what was kept for that. */ savedAt?: number;
 }

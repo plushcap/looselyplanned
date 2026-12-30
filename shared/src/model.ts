@@ -174,3 +174,30 @@ export const DEFAULT_SETTINGS: HouseholdSettings = {
   agentsMayCreateCategories: false,
   categoryEditors: 'adults',
 };
+
+/** The menu's pages, in the usual order. A new page goes where it belongs here, and lands there in everyone's own order. */
+export const MENU = [
+  'home',
+  'calendar',
+  'tasks',
+  'projects',
+  'trips',
+  'purchases',
+  'contacts',
+  'documents',
+  'family',
+  'health',
+  'settings',
+] as const;
+export type MenuPage = (typeof MENU)[number];
+/**
+ * Every page once, in the order a person saved. One they never placed goes after the page it follows in the usual order,
+ * and one that no longer exists is left out.
+ */
+export function menuOrder(saved: readonly string[], usual: readonly MenuPage[] = MENU): MenuPage[] {
+  const order = [...new Set(saved)].filter((p): p is MenuPage => (usual as readonly string[]).includes(p));
+  usual.forEach((page, i) => {
+    if (!order.includes(page)) order.splice(i ? order.indexOf(usual[i - 1]!) + 1 : 0, 0, page);
+  });
+  return order;
+}

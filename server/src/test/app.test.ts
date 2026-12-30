@@ -362,6 +362,18 @@ describe('the web API', () => {
     expect(good.headers.get('content-security-policy')).not.toMatch(/script-src[^;]*unsafe/);
     expect((await call('/api/backups')).status).toBe(200);
   });
+  it('answers with the person’s own menu order, which only they set', async () => {
+    const mine = async (): Promise<unknown> =>
+      ((await (await call('/api/session')).json()) as { member: { menuOrder: unknown } }).member.menuOrder;
+    expect(await mine()).toEqual([]);
+    await run(owner, 'account.set_menu_order', { order: ['health', 'home'] });
+    await run(kid, 'account.set_menu_order', { order: ['trips'] });
+    expect(await mine()).toEqual(['health', 'home']);
+    await expect(run(owner, 'account.set_menu_order', { order: ['home', 'home'] })).rejects.toThrow();
+    await expect(run(owner, 'account.set_menu_order', { order: ['nowhere'] })).rejects.toThrow();
+    await run(owner, 'account.set_menu_order', { order: [] });
+    expect(await mine()).toEqual([]);
+  });
   it('asks again who you are before showing an ID number', async () => {
     const iid = (
       await run(owner, 'ids.create', {
