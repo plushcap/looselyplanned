@@ -479,7 +479,7 @@ interface Row {
   parts: number[];
 }
 /** Bars from zero, stacked where a day has parts, with the one under the pointer said in full. */
-function Bars({
+export function Bars({
   rows,
   tones,
   steps,
