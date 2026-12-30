@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { byUrgency, jobDue, mileageOn, milesByMonth, type JobRule } from './autos.ts';
+import { byUrgency, jobDue, mi, mileageOn, milesByMonth, type JobRule } from './autos.ts';
 
 const job = (r: Partial<JobRule>): JobRule => ({
   everyMiles: null,
@@ -17,6 +17,7 @@ const car = (miles: number, today = '2026-06-01', perDay: number | null = 30) =>
 });
 
 describe('a car’s mileage', () => {
+  it('is written one way everywhere', () => expect(mi(45_120)).toBe('45,120 mi'));
   const readings = [
     { readOn: '2026-03-01', miles: 11_000 },
     { readOn: '2026-01-30', miles: 10_100 },

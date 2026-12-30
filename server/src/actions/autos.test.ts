@@ -75,7 +75,7 @@ describe('cars', () => {
   });
   it('keep a photo cut to the shape it is shown in, and never say where it is kept', async () => {
     const id = await car();
-    const png = await sharp({ create: { width: 900, height: 900, channels: 3, background: '#345' } })
+    const png = await sharp({ create: { width: 900, height: 900, channels: 3, background: 'navy' } })
       .png()
       .toBuffer();
     await run(owner, 'autos.set_photo', { id, imageBase64: png.toString('base64') });
