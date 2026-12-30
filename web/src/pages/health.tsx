@@ -39,6 +39,7 @@ import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } 
 import { ChartFigure, useChartColors } from '../charts.tsx';
 import { BloodWork } from './health-blood.tsx';
 import { Fitness, FitnessHistory } from './health-fitness.tsx';
+import { WorkoutsTab } from './health-workouts.tsx';
 import { Journal } from './health-journal.tsx';
 import { Vaccines } from './health-vaccines.tsx';
 import { Insurance } from './insurance.tsx';
@@ -81,6 +82,7 @@ const TABS = [
   ['', 'Overview'],
   ['journal', 'Journal'],
   ['fitness', 'Fitness'],
+  ['workouts', 'Workouts'],
   ['blood', 'Blood work'],
   ['visits', 'Visits'],
   ['doctors', 'Doctors'],
@@ -191,6 +193,7 @@ export default function Health() {
           ) : (
             <Fitness memberId={memberId} link={link} />
           ))}
+        {tab === 'workouts' && <WorkoutsTab key={memberId} memberId={memberId} id={id} link={link} />}
         {tab === 'blood' &&
           (id ? (
             <Marker memberId={memberId} id={id} can={can} tab={tab} />

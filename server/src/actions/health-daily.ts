@@ -1,6 +1,6 @@
 import { addDays, average, byWeek, isFitness, sameUnit } from '@lp/shared';
 import { z } from 'zod';
-import { action, page } from '../core/action.ts';
+import { action } from '../core/action.ts';
 import { forbidden } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import { key, num, person, personOf } from './health.ts';
@@ -175,54 +175,13 @@ export const healthDaily = {
       };
     },
   }),
-  'health.list_workouts': action({
-    summary: 'A person’s workouts from a tracker, newest first: sport, time, strain, heart rate, calories, distance',
-    area: 'health',
-    effect: 'read',
-    mcp: 'open',
-    input: z.strictObject({ ...person, ...page }),
-    run: async (ctx, i) => {
-      const memberId = await personOf(ctx, i.memberId);
-      const rows = await db()
-        .selectFrom('healthWorkouts')
-        .select([
-          'id',
-          'sport',
-          'measuredOn',
-          'startedAt',
-          'endedAt',
-          'strain',
-          'energyKcal',
-          'averageHeartRate',
-          'maxHeartRate',
-          'distanceM',
-          'altitudeGainM',
-          'zoneSeconds',
-          'source',
-          'visibility',
-        ])
-        .where('memberId', '=', memberId)
-        .orderBy('startedAt', 'desc')
-        .orderBy('id')
-        .limit(i.limit)
-        .offset(i.offset)
-        .execute();
-      return rows.map((w) => ({
-        ...w,
-        strain: num(w.strain),
-        energyKcal: num(w.energyKcal),
-        distanceM: num(w.distanceM),
-        altitudeGainM: num(w.altitudeGainM),
-      }));
-    },
-  }),
   'health.delete_device_data': action({
     summary:
-      'Delete every daily reading and workout a tracker brought in for you. While it is connected, it keeps bringing in new days.',
+      'Delete every daily reading and workout one tracker brought in for you. What another one recorded of the same workout stays. While it is connected, it keeps bringing in new days.',
     area: 'health',
     effect: 'delete',
     mcp: 'open',
-    input: z.strictObject({ source: z.enum(['whoop']) }),
+    input: z.strictObject({ source: z.enum(['whoop', 'hevy']) }),
     ownOnly: () => true,
     run: async (ctx, i) => {
       if (ctx.access.health !== 'all' && ctx.access.health !== 'own') throw forbidden();
@@ -236,6 +195,13 @@ export const healthDaily = {
         .where('memberId', '=', ctx.memberId)
         .where('source', '=', i.source)
         .executeTakeFirst();
+      // Nothing names them once their workouts are gone.
+      if (i.source === 'hevy')
+        await db()
+          .deleteFrom('healthExercises')
+          .where('memberId', '=', ctx.memberId)
+          .where('source', '=', i.source)
+          .execute();
       return { readings: Number(readings.numDeletedRows), workouts: Number(workouts.numDeletedRows) };
     },
   }),

@@ -15,7 +15,8 @@ import { addTaskFirst } from './first-task.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
-import { halt as haltWhoop, syncDue as whoopDue } from './whoop.ts';
+import * as hevy from './hevy.ts';
+import * as whoop from './whoop.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'system', householdId }, fn);
@@ -378,7 +379,10 @@ export interface JobKinds {
   household: boolean;
   backups: boolean;
 }
-/** What waits on another service runs beside the clock, never in its way, one round of each at a time. */
+/**
+ * What waits on another service runs beside the clock, never in its way, one round of each at a time: a tracker's first
+ * read takes minutes.
+ */
 const rounds = new Map<string, Promise<void>>();
 const beside = (job: string, fn: () => Promise<void>): void => {
   if (rounds.has(job)) return;
@@ -397,7 +401,8 @@ async function tick(kinds: JobKinds): Promise<void> {
   if (kinds.household) {
     await run('approvals', () => expireApprovals(h.id));
     await run('push', () => sendPushes(h.id));
-    beside('whoop', () => whoopDue(h.id));
+    beside('whoop', () => whoop.syncDue(h.id));
+    beside('hevy', () => hevy.syncDue(h.id));
     beside('mileage', () => mileageDue(h.id));
   }
   const [day, hour] = new Intl.DateTimeFormat('sv-SE', { timeZone: h.timeZone, dateStyle: 'short', timeStyle: 'short' })
@@ -450,7 +455,7 @@ export function startJobs(kinds: JobKinds = { household: true, backups: true }):
     clearInterval(timer);
     await running;
     await haltS3();
-    await haltWhoop();
+    await Promise.all([whoop.halt(), hevy.halt()]);
     haltHomeAssistant();
     await Promise.all(rounds.values());
   };

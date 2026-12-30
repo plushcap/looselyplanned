@@ -5,3 +5,4 @@ export * from './health.ts';
 export * from './journal.ts';
 export * from './sync-schedule.ts';
 export * from './autos.ts';
+export * from './workouts.ts';

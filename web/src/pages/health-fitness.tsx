@@ -17,7 +17,7 @@ import {
   withBreaks,
 } from '../lib/health.ts';
 import { Empty, Loading, Problem, SectionHead, Segmented, Tile } from '../ui.tsx';
-import { WhoopCard, WhoopGear, WhoopNotice, Workouts } from './health-whoop.tsx';
+import { WhoopCard, WhoopGear, WhoopNotice } from './health-whoop.tsx';
 import { MarkerForm } from './health.tsx';
 
 type Marker = NonNullable<ReturnType<typeof useAction<'health.daily'>>['data']>['markers'][number];
@@ -86,7 +86,6 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
             ? 'Connect Whoop above, and each day’s recovery, sleep and strain show here. So does what another watch or tracker measured, once it is imported.'
             : 'Nothing shared here.'}
         </Empty>
-        <Workouts memberId={memberId} />
         <NotMeasured list={data.notMeasured} link={link} />
       </div>
     );
@@ -172,7 +171,6 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
           </div>
         </section>
       )}
-      <Workouts memberId={memberId} />
       <NotMeasured list={data.notMeasured} link={link} />
     </div>
   );
@@ -479,7 +477,7 @@ interface Row {
   parts: number[];
 }
 /** Bars from zero, stacked where a day has parts, with the one under the pointer said in full. */
-function Bars({
+export function Bars({
   rows,
   tones,
   steps,

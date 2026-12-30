@@ -97,7 +97,8 @@ const PAGE = 100;
  * itself, for a page that sorts or counts them, until one fails: then `more` is how to try again.
  */
 export function useActionPages<
-  K extends 'tasks.list' | 'purchases.list' | 'contacts.list' | 'projects.list' | 'health.list_tests',
+  K extends
+    'tasks.list' | 'purchases.list' | 'contacts.list' | 'projects.list' | 'health.list_tests' | 'health.list_workouts',
 >(
   name: K,
   input: Omit<ActionInput<K>, 'limit' | 'offset'>,

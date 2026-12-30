@@ -119,6 +119,67 @@ async function seedFitness(page: Page, me: string, on: (days: number) => string)
     SELECT m.household_id, m.id, v.b::uuid, v.d::date, v.n, v.u, 'whoop', v.x
     FROM members m, (VALUES ${rows.join(',')}) AS v (b, d, n, u, x) WHERE m.id = '${me}';`);
 }
+/** Twelve weeks of lifting in a log, each session recorded by the tracker too, with a walk each week only it has. */
+function seedWorkouts(me: string, on: (days: number) => string) {
+  const uuid = (kind: number, n: number) => `01900000-0000-7000-800${kind}-${String(n).padStart(12, '0')}`,
+    exercises: [name: string, measure: string, muscle: string, others: string][] = [
+      ['Bench Press (Barbell)', 'weight_reps', 'chest', '{triceps,shoulders}'],
+      ['Pull Up', 'bodyweight_reps', 'lats', '{biceps}'],
+      ['Squat (Barbell)', 'weight_reps', 'quadriceps', '{glutes}'],
+      ['Plank', 'duration', 'abdominals', '{}'],
+      ['Treadmill', 'distance_duration', 'cardio', '{}'],
+    ],
+    workouts: string[] = [],
+    done: string[] = [];
+  const workout = (source: string, n: number, title: string | null, sport: string, day: number, more: string) =>
+    workouts.push(
+      `('${uuid(source === 'hevy' ? 1 : 2, n)}', '${source}', 'e2e:w${n}', ${title ? `'${title}'` : 'NULL'}, '${sport}', '${on(day)}', '${on(day)}T21:05Z', '${on(day)}T22:0${n % 9}Z', ${more})`,
+    );
+  const body = (n: number) =>
+    `${(8 + (n % 5)).toFixed(1)}, ${300 + n * 3}, ${112 + (n % 9)}, ${150 + (n % 11)}, '{120,1300,1100,700,200,40}'`;
+  for (let n = 0; n < 24; n++) {
+    const day = -2 - Math.floor(n * 3.5),
+      upper = n % 2 === 0,
+      up = Math.floor((24 - n) / 4) * 5,
+      set = (kind: string, lb: number | null, reps: number | null, seconds = 'null', distance = 'null') =>
+        `{"kind":"${kind}","weightKg":${lb && lb / 2.2046226218},"reps":${reps},"distanceM":${distance},"seconds":${seconds},"rpe":null,"count":null}`;
+    workout('hevy', n, upper ? 'Upper body' : 'Lower body', 'strength', day, 'NULL, NULL, NULL, NULL, NULL');
+    workout('whoop', n, null, 'functional fitness', day, body(n));
+    const sets = upper
+      ? [
+          [
+            1,
+            set('warmup', 45, 10),
+            set('normal', 115 + up, 8),
+            set('normal', 115 + up, 7),
+            set('failure', 105 + up, 8),
+          ],
+          [2, set('normal', null, 6 + Math.floor((24 - n) / 5)), set('normal', null, 6)],
+          [4, set('normal', null, null, '75')],
+        ]
+      : [
+          [3, set('warmup', 95, 8), set('normal', 155 + up, 8), set('normal', 155 + up, 8), set('dropset', 115, 12)],
+          [5, set('normal', null, null, '1260', '3218')],
+        ];
+    sets.forEach(([x, ...list], i) =>
+      done.push(`('${uuid(1, n)}', '${uuid(3, Number(x))}', ${i}, '[${list.join(',')}]')`),
+    );
+    if (n % 2) workout('whoop', 100 + n, null, 'walking', day - 1, body(n));
+  }
+  inDatabase(`INSERT INTO health_exercises (id, household_id, member_id, source, external_id, name, measure, muscle, other_muscles, visibility)
+    SELECT v.i::uuid, m.household_id, m.id, 'hevy', v.n, v.n, v.me, v.mu, v.o::text[], 'only_me' FROM members m,
+      (VALUES ${exercises.map(([n, me_, mu, o], i) => `('${uuid(3, i + 1)}', '${n}', '${me_}', '${mu}', '${o}')`).join(',')}) AS v (i, n, me, mu, o)
+    WHERE m.id = '${me}';
+    INSERT INTO health_workouts (id, household_id, member_id, source, external_id, title, sport, measured_on, started_at, ended_at,
+      strain, energy_kcal, average_heart_rate, max_heart_rate, zone_seconds, weight_unit, visibility)
+    SELECT v.i::uuid, m.household_id, m.id, v.s, v.x, v.t, v.sp, v.d::date, v.a::timestamptz, v.b::timestamptz, v.st::numeric, v.k::numeric,
+      v.h::int, v.mh::int, v.z::integer[], CASE v.s WHEN 'hevy' THEN 'lb' END, 'only_me'
+    FROM members m, (VALUES ${workouts.join(',')}) AS v (i, s, x, t, sp, d, a, b, st, k, h, mh, z) WHERE m.id = '${me}';
+    INSERT INTO health_workout_exercises (household_id, member_id, workout_id, exercise_id, position, sets, visibility)
+    SELECT m.household_id, m.id, v.w::uuid, v.e::uuid, v.p, v.s::jsonb, 'only_me'
+    FROM members m, (VALUES ${done.join(',')}) AS v (w, e, p, s) WHERE m.id = '${me}';`);
+  return { lifted: uuid(1, 0), tracked: uuid(2, 0), walked: uuid(2, 101), bench: uuid(3, 1) };
+}
 /** Eleven weeks of a journal, looked over but for today, with a tag that goes with a bad night and one that doesn't. */
 /** Two cars, made up: one with everything on it, and one typed in by hand a while ago. */
 async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: number) => string) {
@@ -793,9 +854,14 @@ export async function seed(page: Page, today: string) {
   await seedFitness(page, me, on);
   const lateCoffee = await seedJournal(page, me, on);
   const autos = await seedAutos(page, me, purchase, on);
+  const { lifted, tracked, walked, bench } = seedWorkouts(me, on);
   return {
     ...autos,
     lateCoffee,
+    lifted,
+    tracked,
+    walked,
+    bench,
     me,
     sam,
     noah,
