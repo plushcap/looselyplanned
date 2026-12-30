@@ -18,7 +18,9 @@ import { SCOPES, clientOfToken } from './oauth.ts';
 const INSTRUCTIONS = `Loosely Planned keeps one household's tasks, projects, trips, purchases, contacts, documents and IDs.
 You act as one person's named agent, with no more access than that person, and everything you do is logged.
 Dates are YYYY-MM-DD in the household's time zone; home_get says what today is. Money is whole cents.
-Some changes need a person's approval: the answer then has status "pending_approval". Tell the person, and don't send it again.
+Some changes need a person's approval: the answer then has status "pending_approval". Tell the person who has to
+approve it, as its message says, and that it waits in Notifications, the bell at the top of Loosely Planned. Don't send it
+again. You can't see these requests yourself.
 Each time you check in, look for dates that need a message: dates_upcoming with needsDraft true and days 7. Draft one for each
 (dates_draft_message): short and warm. A contact only your person sees gets their voice; one the household shares gets a
 message anyone in it could send. Only a person sends it.

@@ -326,6 +326,53 @@ test('a token for a client on the home network: shown once with its setup, held 
   await expect(row).toHaveCount(0);
   expect((await tools(token, 'trips_list')).status()).toBe(401);
 });
+test('an agent’s merge waits behind the bell until its person approves it', async ({ page }) => {
+  await page.goto('/');
+  const make = async (visibility: string): Promise<string> =>
+    (await act(page, 'contacts.create', { displayName: 'Dr. Priya Twice', visibility })).id;
+  const keepId = await make('everyone'),
+    mergeId = await make('only_me');
+  await page.goto('/settings/mcp');
+  await page.getByRole('button', { name: 'Create a token' }).first().click();
+  const form = page.getByRole('dialog', { name: 'Create a token' });
+  await form.getByLabel('Where you’ll use it').fill('Merging client');
+  await form.getByLabel('Your agent’s name').fill('Atlas');
+  await form.getByLabel('Shared contacts').selectOption('write');
+  await form.getByLabel('Private contacts').selectOption('write');
+  await form.getByRole('button', { name: 'Create token' }).click();
+  const shown = page.getByRole('dialog', { name: 'Your new token' }),
+    confirm = page.getByRole('dialog', { name: 'Confirm it is you' });
+  await expect(shown.or(confirm).first()).toBeVisible();
+  if (await confirm.isVisible()) {
+    await confirm.getByLabel('Password').fill('correct horse battery staple');
+    await confirm.getByRole('button', { name: 'Confirm' }).click();
+  }
+  const token = (await shown.locator('pre.snippet').first().innerText()).trim();
+  const answer = await page.request.post('/mcp', {
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' },
+    data: {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'contacts_merge', arguments: { keepId, mergeId } },
+    },
+  });
+  const said = await answer.text();
+  expect(said).toContain('pending_approval');
+  expect(said).toContain('Notifications (the bell at the top)');
+
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Notifications, \d+ new/ }).click();
+  await page.getByRole('link', { name: /waiting on you/ }).click();
+  await expect(page.getByRole('heading', { name: 'Waiting for you' })).toBeVisible();
+  const request = page.locator('.card', { hasText: 'contacts: merge' });
+  await expect(request).toBeVisible();
+  await page.screenshot({ path: 'e2e/shots/agent-request.png' });
+  expect((await act(page, 'contacts.get', { id: mergeId })).status).not.toBe('merged');
+  await request.getByRole('button', { name: 'Approve' }).click();
+  await expect(request).toHaveCount(0);
+  expect((await act(page, 'contacts.get', { id: mergeId })).status).toBe('merged');
+});
 test('typing in a task survives a slow answer, and choosing its repeat again changes nothing', async ({ page }) => {
   await page.goto('/tasks');
   const { id } = await act(page, 'tasks.create', {
