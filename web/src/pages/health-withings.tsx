@@ -6,7 +6,8 @@ const named = { path: 'withings', name: 'Withings', icon: Weight } as const;
 export const WITHINGS: Tracker = {
   ...named,
   reads: 'your weight and body composition',
-  deletes: 'Every weigh-in Withings brought in is deleted here, and nothing in Withings itself.',
+  deletes:
+    'Every weigh-in Withings brought in is deleted here, and nothing in Withings itself. The last 30 days come back with the next read, unless you disconnect first.',
   history: 'Reading every weigh-in you have made. This can take a few minutes…',
   errors: {
     WITHINGS_RECONNECT: 'Withings stopped accepting this server’s access. Connect again to keep weigh-ins coming.',

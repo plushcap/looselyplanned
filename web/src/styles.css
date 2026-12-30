@@ -4072,6 +4072,9 @@ td .link {
 .body-table {
   overflow: hidden;
 }
+.body-table td .meta {
+  margin-inline-start: 6px;
+}
 .body-table h2 {
   padding: 12px 16px;
   font-size: var(--title);
@@ -4091,6 +4094,7 @@ td .link {
   }
   .body-table td .meta {
     display: block;
+    margin: 0;
   }
 }
 .body-split {

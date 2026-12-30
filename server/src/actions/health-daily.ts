@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { action, page } from '../core/action.ts';
 import { forbidden } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
+import { inUnit } from '../services/device-readings.ts';
 import { key, num, person, personOf } from './health.ts';
 
 /** How far back a marker's usual value looks: the days before its latest one. */
@@ -38,7 +39,7 @@ export async function measuredDays(
     all.length
       ? db()
           .selectFrom('healthReadings')
-          .select(['biomarkerId', 'measuredOn as on', 'value', 'source', 'device'])
+          .select(['biomarkerId', 'measuredOn as on', 'value', 'unit', 'source', 'device'])
           .where('memberId', '=', memberId)
           .where('biomarkerId', 'in', all)
           .$if(!!between, (q) => q.where('measuredOn', '>=', between!.from).where('measuredOn', '<=', between!.to))
@@ -92,7 +93,13 @@ export async function measuredDays(
     );
     const weighedFrom = mine.find((r) => r.source === 'withings')?.on,
       counted = mine.filter((r) => r.source !== 'whoop' || !weighedFrom || r.on < weighedFrom);
-    fill(counted.map((r) => ({ on: r.on, value: num(r.value)! })));
+    fill(
+      counted.flatMap((r) => {
+        // One from before the household changed the marker's unit is in the old one.
+        const value = inUnit(num(r.value)!, r.unit, m.unit);
+        return value === null ? [] : [{ on: r.on, value }];
+      }),
+    );
     const list = [...days].map(([on, value]) => ({ on, value })).sort((a, b) => (a.on < b.on ? -1 : 1)),
       firsts = new Map<string, string>();
     for (const r of counted) {
@@ -103,7 +110,7 @@ export async function measuredDays(
     return {
       days: list,
       // Where a tracker or a scale took over from what measured it before: no two quite agree.
-      takeovers: [...firsts].map(([name, on]) => ({ name, on })).filter((t) => t.on > list[0]!.on),
+      takeovers: [...firsts].map(([name, on]) => ({ name, on })).filter((t) => list[0] && t.on > list[0].on),
       latestOther: other.reduce<string | null>((last, r) => (!last || r.on > last ? r.on : last), null),
     };
   });
@@ -209,7 +216,13 @@ export const healthDaily = {
       const values = times.length
         ? await mine()
             .innerJoin('healthBiomarkers as b', 'b.id', 'healthReadings.biomarkerId')
-            .select(['healthReadings.externalId', 'b.key', 'healthReadings.value', 'healthReadings.unit'])
+            .select([
+              'healthReadings.externalId',
+              'b.key',
+              'healthReadings.value',
+              'healthReadings.unit',
+              'b.canonicalUnit',
+            ])
             .where(
               'healthReadings.externalId',
               'in',
@@ -223,7 +236,12 @@ export const healthDaily = {
           on: t.measuredOn,
           at: t.measuredAt!,
           scale: t.device,
-          measures: (by.get(t.externalId) ?? []).map((v) => ({ key: v.key, value: num(v.value)!, unit: v.unit })),
+          measures: (by.get(t.externalId) ?? []).map((v) => {
+            const value = inUnit(num(v.value)!, v.unit, v.canonicalUnit);
+            return value === null
+              ? { key: v.key, value: num(v.value)!, unit: v.unit }
+              : { key: v.key, value, unit: v.canonicalUnit ?? v.unit };
+          }),
         }));
       const weight = (n: number) => weighIns[n]?.measures.find((m) => m.key === 'weight');
       return weighIns.slice(0, i.limit).map((w, n) => {

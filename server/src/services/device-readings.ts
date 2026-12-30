@@ -1,3 +1,4 @@
+import { sameUnit } from '@lp/shared';
 import { sql } from 'kysely';
 import { logger } from '../core/logger.ts';
 import { db } from '../db/db.ts';
@@ -44,9 +45,11 @@ export async function markerIds<K extends string>(
   description: string,
 ): Promise<MarkerIds<K>> {
   const keys = Object.keys(markers) as K[];
+  // Two first reads at once would each make the same marker, and one of them would fail.
+  await sql`select pg_advisory_xact_lock(hashtext('lp-markers'))`.execute(db());
   const found = await db()
     .selectFrom('healthBiomarkers')
-    .select(['id', 'key', 'name', 'canonicalUnit'])
+    .select(['id', 'key', 'name', 'domain', 'canonicalUnit'])
     .where('deletedAt', 'is', null)
     .where((eb) =>
       eb.or([
@@ -65,6 +68,9 @@ export async function markerIds<K extends string>(
     const hit = found.find((f) => f.key === k) ?? found.find((f) => f.name.toLowerCase() === m.name.toLowerCase());
     if (hit) {
       out.set(k, { id: hit.id, unit: hit.canonicalUnit });
+      // Added by hand on the Fitness tab, before what a scale measures had a tab of its own.
+      if (m.domain === 'body_composition' && hit.domain === 'fitness')
+        await db().updateTable('healthBiomarkers').set({ domain: m.domain }).where('id', '=', hit.id).execute();
       continue;
     }
     const row = await db()
@@ -90,7 +96,7 @@ export async function markerIds<K extends string>(
 /** A tracker's value in the catalogue's unit, where the household keeps that marker in another one; null when there's no way. */
 export function inUnit(value: number, from: string | null, to: string | null): number | null {
   const round = (v: number, places = 100) => Math.round(v * places) / places;
-  if (!to || to === from) return value;
+  if (!to || sameUnit(from, to)) return value;
   if (from === 'C' && to === 'F') return round((value * 9) / 5 + 32);
   if (from === 'lb' && to === 'kg') return round(value / 2.20462);
   // As a scale shows it.
@@ -138,6 +144,7 @@ export async function saveReadings<K extends string>(
             value: String(value),
             unit: m.unit ?? unit,
             source,
+            connectionId: c.id,
             externalId: r.externalId,
             device: r.device ?? null,
             visibility,
@@ -152,12 +159,13 @@ export async function saveReadings<K extends string>(
               value: eb.ref('excluded.value'),
               unit: eb.ref('excluded.unit'),
               device: eb.ref('excluded.device'),
+              connectionId: eb.ref('excluded.connectionId'),
               visibility: eb.ref('excluded.visibility'),
             }))
             // Each read lists the last days again: a row that says the same already isn't written again.
             .where(
-              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.visibility)
-              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.visibility)`,
+              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.visibility, health_readings.connection_id)
+              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.visibility, excluded.connection_id)`,
             ),
         )
         .execute();

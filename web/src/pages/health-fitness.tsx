@@ -18,7 +18,7 @@ import {
 } from '../lib/health.ts';
 import { Empty, Loading, Problem, SectionHead, Segmented, Tile } from '../ui.tsx';
 import { WhoopCard, WhoopGear, WhoopNotice } from './health-whoop.tsx';
-import { useConnects } from './tracker.tsx';
+import { useConnects, useTracker } from './tracker.tsx';
 import { MarkerForm } from './health.tsx';
 
 export type Marker = NonNullable<ReturnType<typeof useAction<'health.daily'>>['data']>['markers'][number];
@@ -82,6 +82,8 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
     connects = useConnects(memberId),
     [range, setRange] = useState<Range>('90'),
     { data, error } = useDaily(memberId, range);
+  // Asked for along with the readings, so a read that ends after that is seen as new.
+  useTracker({ path: 'whoop' }, connects);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   if (!data.markers.length && !data.notNumeric.length)
     return (

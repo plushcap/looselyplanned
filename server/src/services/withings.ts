@@ -258,8 +258,8 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
 }
 /**
  * Deletes what Withings no longer has: a measure taken out of a weigh-in it listed or moved to someone else, and a
- * weigh-in missing from the days it listed in full. After a first read, that is from the earliest one it has, so what
- * another account brought in before stays.
+ * weigh-in missing from the days it listed in full. After a first read, that is from the earliest one it has, and later
+ * only what this connection brought in, so what another account brought in before stays.
  */
 async function drop(
   householdId: string,
@@ -279,7 +279,10 @@ async function drop(
       .where('memberId', '=', c.memberId)
       .where('source', '=', 'withings')
       .where((eb) =>
-        eb.or([sql<boolean>`external_id = any(${listed}::text[])`, ...(from ? [eb('measuredAt', '>=', from)] : [])]),
+        eb.or([
+          sql<boolean>`external_id = any(${listed}::text[])`,
+          ...(from ? [eb.and([eb('measuredAt', '>=', from), ...(since ? [eb('connectionId', '=', c.id)] : [])])] : []),
+        ]),
       )
       .where(sql<boolean>`external_id || ' ' || biomarker_id <> all(${has}::text[])`)
       .executeTakeFirstOrThrow();

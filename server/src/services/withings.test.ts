@@ -510,6 +510,31 @@ describe('ending it', () => {
     await connect(adult);
     expect((await weighIns(adult)).map((w: { id: string }) => w.id)).toEqual(['20', '5', '2', '1']);
     expect(await weighIns(owner, { memberId: adult.memberId })).toEqual([]);
+    // Nor do the reads after it take those away, though this account never lists them. Its own it does.
+    fake.groups = [weighIn(21, 2, 79)];
+    await read(adult);
+    expect((await weighIns(adult)).map((w: { id: string }) => w.id)).toEqual(['21', '5', '2', '1']);
+  });
+  it('shows every reading in the marker’s unit, after the household changes it', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker;
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'kg' });
+    const w = await markerOf(adult, 'weight');
+    expect(w.unit).toBe('kg');
+    expect(w.days.every((d: { value: number }) => d.value > 60 && d.value < 100)).toBe(true);
+    expect(
+      (await weighIns(adult)).every(
+        (x: { measures: { key: string; unit: string }[] }) => x.measures.find((m) => m.key === 'weight')!.unit === 'kg',
+      ),
+    ).toBe(true);
+  });
+  it('moves a marker added on the Fitness tab to the Body tab', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker;
+    await run(owner, 'health.save_biomarker', { id, domain: 'fitness' });
+    const keys = async () =>
+      (await run(adult, 'health.daily', { tab: 'body' })).markers.map((m: { key: string }) => m.key);
+    expect(await keys()).not.toContain('weight');
+    await read(adult);
+    expect(await keys()).toContain('weight');
   });
   it('never keeps a token in the clear', async () => {
     const o = ownerClient();

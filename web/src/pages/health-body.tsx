@@ -140,10 +140,15 @@ function Trends({
         .map((m) => ({ to: `body/${m.key}`, name: m.name, on: m.latest.on, value: valueOf(m.latest.value, m.unit) })),
       ...words.map((w) => ({ to: `body/${w.key}`, name: w.name, on: w.latestOn })),
     ],
-    parts = PARTS.flatMap(([key, name]) => {
-      const m = shown.find((x) => x.key === key),
-        c = m && change(m.all);
-      return c ? [{ name, tone: name.toLowerCase(), unit: m.unit, since: m.all[0]!.on, ...c }] : [];
+    // All over the same days, though a newer scale may have started on one of them later.
+    made = PARTS.map(([key]) => shown.find((m) => m.key === key)?.all ?? []),
+    start = made.reduce((a, d) => (d[0] && d[0].on > a ? d[0].on : a), ''),
+    end = made.reduce((a, d) => (d.length && d.at(-1)!.on < a ? d.at(-1)!.on : a), today),
+    parts = PARTS.flatMap(([key, name], i) => {
+      const c = change(made[i]!.filter((d) => d.on >= start && d.on <= end));
+      return c
+        ? [{ name, tone: name.toLowerCase(), unit: shown.find((m) => m.key === key)!.unit, since: start, ...c }]
+        : [];
     }),
     // A part missing, or one kept in another unit, and they add up to nothing.
     whole = parts.length === PARTS.length && parts.every((p) => p.unit === parts[0]!.unit);
@@ -215,7 +220,7 @@ function WeightCard({ m, weekly, today, link }: { m: Shown; weekly: boolean; tod
           </div>
         )}
         <div>
-          <p className="meta">Last weigh-in, {shortDate(m.latest.on, today)}</p>
+          <p className="meta">Last day weighed, {shortDate(m.latest.on, today)}</p>
           <p className="body-second">{valueOf(m.latest.value, m.unit)}</p>
         </div>
       </div>
@@ -331,7 +336,10 @@ function WeighIns({ memberId }: { memberId: string }) {
                     <tr key={w.id}>
                       <td title={w.scale ?? undefined}>
                         {dayAndDate(w.on, today)}
-                        <span className="meta">{timeOfDay(w.at)}</span>
+                        {/* Away from home, this device's clock would tell another day's time. */}
+                        {new Date(w.at).toLocaleDateString('sv-SE') === w.on && (
+                          <span className="meta">{timeOfDay(w.at)}</span>
+                        )}
                       </td>
                       <td className="num strong">{weight && valueOf(weight.value, weight.unit)}</td>
                       <td className="num">
