@@ -130,7 +130,8 @@ export function ContactForm({
     medical = useAction('contacts.list', { view: 'shared', tag: 'medical', limit: 200 }, listing).data?.contacts ?? [],
     team = useAction('health.list_care_team', { memberId: care?.memberId ?? '' }, adding && !!care).data ?? [],
     // What an earlier try already made, so sending the form again after a problem never makes a second one.
-    made = useRef<string>(undefined);
+    made = useRef<string>(undefined),
+    placed = useRef<{ id: string | null; specialty: string }>(undefined);
   const provider = contact?.provider ?? null;
   // Only the person who added a contact can change who sees it, and a family member's card is always shared.
   const mine = !contact || contact.ownerId === member.id,
@@ -409,14 +410,15 @@ export function ContactForm({
   };
   const savePractice = async (contactId: string, v: Values) => {
     if (!canPractice || !isDoctor(v)) return;
-    const { id, specialty } = part(PRACTICE, v) as { id: string | null; specialty?: string },
-      was = contact?.practice;
+    const { id, specialty = '' } = part(PRACTICE, v) as { id: string | null; specialty?: string },
+      was = placed.current ?? contact?.practice;
     const set = {
       ...(id !== (was?.id ?? null) &&
         (id?.startsWith(NEW) ? { practiceName: id.slice(NEW.length) } : { practiceId: id })),
-      ...(id && (specialty ?? '') !== (was?.specialty ?? '') && { specialty: specialty ?? '' }),
+      ...(id && specialty !== (was?.specialty ?? '') && { specialty }),
     };
     if (Object.keys(set).length) await act('health.set_practice', { contactId, ...set });
+    placed.current = { id, specialty };
   };
   const doctor = !!care || !!provider,
     naming = !!care?.entry && !contact;
@@ -442,8 +444,8 @@ export function ContactForm({
           await saveHealth(contactId, v);
           await savePractice(contactId, v);
         } else if (contactId && practice && canPractice)
-          // Someone already there keeps the other places they work.
-          await act('health.set_practice', { contactId, practiceId: practice.id, keepOthers: true });
+          // Someone already there keeps the other places they work. Named as someone's doctor here, this is where they are.
+          await act('health.set_practice', { contactId, practiceId: practice.id, keepOthers: true, main: naming });
         if (care)
           await act('health.save_care_team', {
             ...(care.entry ? { id: care.entry.id } : { memberId: care.memberId }),

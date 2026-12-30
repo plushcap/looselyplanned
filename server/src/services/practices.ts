@@ -32,7 +32,7 @@ export async function practiceDetails(contactIds: string[]): Promise<Map<string,
   return new Map(rows.map((r) => [r.id, { ...r, address: r.address?.split('\n').join(', ') ?? null }]));
 }
 
-/** The jobs these people hold now at a practice, each person's first one first: that one is "their practice". */
+/** The jobs these people hold now at a practice, the one that is "their practice" first: the one chosen, or else the oldest. */
 export const practiceJobs = (contactIds: string[]) =>
   db()
     .selectFrom('contactEmployment as e')
@@ -49,6 +49,7 @@ export const practiceJobs = (contactIds: string[]) =>
           .where('p.deletedAt', 'is', null),
       ),
     )
+    .orderBy('e.isMainPractice', 'desc')
     .orderBy('e.createdAt')
     .orderBy('e.id')
     .execute();
@@ -67,6 +68,27 @@ export async function practicesOf(
       return p ? [[who, { ...p, jobId: j.id, specialty: j.jobTitle }] as const] : [];
     }),
   );
+}
+
+/** This person's last and next visit to each of these practices itself, where the visit names no doctor. */
+export async function visitsToPractices(memberId: string, contactIds: string[], now: string) {
+  if (!contactIds.length) return new Map<string, { lastVisitOn: string | null; nextVisitOn: string | null }>();
+  const rows = await db()
+    .selectFrom('healthVisits as v')
+    .innerJoin('healthProviders as p', 'p.id', 'v.providerId')
+    .select([
+      'p.contactId',
+      sql<string | null>`max(v.visit_on) filter (where v.status = 'done')`.as('lastVisitOn'),
+      sql<string | null>`min(v.visit_on) filter (where v.status = 'planned' and v.visit_on >= ${now})`.as(
+        'nextVisitOn',
+      ),
+    ])
+    .where('v.memberId', '=', memberId)
+    .where('v.deletedAt', 'is', null)
+    .where('p.contactId', 'in', contactIds)
+    .groupBy('p.contactId')
+    .execute();
+  return new Map(rows.map(({ contactId, ...r }) => [contactId!, r]));
 }
 
 /** How many doctors work at each of these practices now. Archived ones aren't counted. */

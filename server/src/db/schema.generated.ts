@@ -240,6 +240,7 @@ export interface ContactEmployment {
   householdId: Generated<string>;
   id: Generated<string>;
   isCurrent: Generated<boolean>;
+  isMainPractice: Generated<boolean>;
   jobTitle: Generated<string>;
   location: Generated<string>;
   notes: Generated<string>;

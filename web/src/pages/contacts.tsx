@@ -1096,6 +1096,15 @@ type Open =
   | { note: Note }
   | { document: Doc }
   | { relationship: Relationship };
+const jobDetails = (j: Job) =>
+  [
+    yearsOf(j.startedOn, j.endedOn),
+    j.department,
+    nameOf(EMPLOYMENT_TYPES, j.employmentType),
+    j.source === 'google-contacts' ? 'Unconfirmed, from an import' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 /** Whom the contact looks after in the household, from Health: shown only to someone with Health. */
 function DoctorTo({ contactId, name, isDoctor }: { contactId: string; name: string; isDoctor: boolean }) {
   const { data } = useAction('health.doctor_to', { contactId }),
@@ -1195,7 +1204,8 @@ function ContactPanel({ id }: { id: string }) {
     others = c.employees.filter((e) => !doctors.includes(e)),
     // A practice is Health's to know of, so only someone who may add to Health adds a doctor to one.
     addsDoctors = can && (me.access.health === 'all' || me.access.health === 'own'),
-    jobs = practice ? c.jobs.filter((j) => j.id !== practice.jobId) : c.jobs,
+    practiceJob = c.jobs.find((j) => j.id === practice?.jobId),
+    jobs = c.jobs.filter((j) => j !== practiceJob),
     links = [
       ...c.trips.map((x) => ({ type: 'trip', ...x })),
       ...c.projects.map((x) => ({ type: 'project', ...x })),
@@ -1333,6 +1343,8 @@ function ContactPanel({ id }: { id: string }) {
                     {practice.name}
                   </Link>
                   {practice.address && <span className="meta">{practice.address}</span>}
+                  {practiceJob && jobDetails(practiceJob) && <span className="meta">{jobDetails(practiceJob)}</span>}
+                  {practiceJob?.description && <span className="small">{practiceJob.description}</span>}
                   <span className="row wrap small" style={{ marginTop: 4 }}>
                     {practice.phone && (
                       <a className="link" href={`tel:${practice.phone}`}>
@@ -1345,6 +1357,12 @@ function ContactPanel({ id }: { id: string }) {
                         <CalendarPlus aria-hidden />
                         Book at the practice
                       </a>
+                    )}
+                    {can && practiceJob && (
+                      <button type="button" className="link" onClick={() => setOpen({ job: practiceJob })}>
+                        <Pencil aria-hidden />
+                        Dates and details
+                      </button>
                     )}
                   </span>
                 </div>
@@ -1539,15 +1557,7 @@ function ContactPanel({ id }: { id: string }) {
                   <Link to={`/contacts/${j.organizationId}`}>{j.organizationName}</Link>
                 </>
               }
-              meta={[
-                j.isCurrent ? 'Now' : 'Before',
-                yearsOf(j.startedOn, j.endedOn),
-                j.department,
-                nameOf(EMPLOYMENT_TYPES, j.employmentType),
-                j.source === 'google-contacts' ? 'Unconfirmed, from an import' : '',
-              ]
-                .filter(Boolean)
-                .join(' · ')}
+              meta={[j.isCurrent ? 'Now' : 'Before', jobDetails(j)].filter(Boolean).join(' · ')}
               edit={edit({ job: j })}
             >
               {j.description && <span className="small">{j.description}</span>}

@@ -342,6 +342,15 @@ function PracticeGroups({
   const groups = [...Map.groupBy(rows, (t) => t.practice?.id ?? '')].sort(([a], [b]) => Number(!a) - Number(!b));
   return groups.map(([id, own], i) => {
     const p = own[0]!.practice,
+      // Visits with nobody in particular there. The practice's own row says so itself, when it has one.
+      seen =
+        !own.some((t) => t.contactId === id) &&
+        [
+          p?.lastVisitOn && `Last visit to the practice ${fullDate(p.lastVisitOn)}`,
+          p?.nextVisitOn && `Next visit ${fullDate(p.nextVisitOn)}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
       booking = p?.booking && /^https?:\/\//i.test(p.booking) ? p.booking : null;
     return (
       <section key={id} aria-label={p?.name ?? 'No practice set'}>
@@ -358,6 +367,7 @@ function PracticeGroups({
                 <span className="title">No practice set</span>
               )}
               {p && <span className="meta">{[p.address, p.phone].filter(Boolean).join(' · ')}</span>}
+              {seen && <span className="meta">{seen}</span>}
             </span>
             {p?.phone && (
               <a className="icon-btn" href={`tel:${p.phone}`} aria-label={`Call ${p.name}`}>

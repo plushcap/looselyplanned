@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, date, id, name, page, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { invalid, notFound } from '../core/errors.ts';
+import { conflict, invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import {
   activeCourses,
@@ -39,7 +39,7 @@ import { dosesOf } from './health-vaccines.ts';
 import { insertTask } from './tasks.ts';
 import { changeable } from './contacts.ts';
 import { holdContacts } from '../services/providers.ts';
-import { practiceDetails, practiceJobs, practicesOf, type Practice } from '../services/practices.ts';
+import { practiceDetails, practiceJobs, practicesOf, visitsToPractices, type Practice } from '../services/practices.ts';
 
 // Visits, the care team, and the reports a family hands to a doctor, a school or a sitter.
 
@@ -536,14 +536,21 @@ export const healthVisits = {
       show: z.enum(['current', 'past', 'all']).default('all').describe('past: only the archived ones'),
     }),
     run: async (ctx, i) => {
-      const team = await careTeamOf(await personOf(ctx, i.memberId), await today(), i.show);
+      const memberId = await personOf(ctx, i.memberId),
+        now = await today();
+      const team = await careTeamOf(memberId, now, i.show);
       const at = (doctor: boolean) =>
         team.flatMap((t) => (t.contactId && (t.providerKind === 'physician') === doctor ? [t.contactId] : []));
       const practices = await practicesOf(at(true)),
-        itself = await practiceDetails(at(false));
-      // A practice on the team is its own.
-      const practiceOf = (cid: string | null): (Practice & { specialty?: string }) | null =>
-        (cid && (practices.get(cid) ?? itself.get(cid))) || null;
+        itself = await practiceDetails(at(false)),
+        visits = await visitsToPractices(memberId, [...new Set([...practices.values()].map((p) => p.id))], now);
+      // A practice on the team is its own. A doctor's comes with the visits that named only the practice.
+      const practiceOf = (
+        cid: string | null,
+      ): (Practice & { specialty?: string; lastVisitOn?: string | null; nextVisitOn?: string | null }) | null => {
+        const theirs = cid && practices.get(cid);
+        return theirs ? { ...theirs, ...visits.get(theirs.id) } : (cid && itself.get(cid)) || null;
+      };
       return team.map((t) => ({ ...t, practice: practiceOf(t.contactId) }));
     },
   }),
@@ -556,7 +563,10 @@ export const healthVisits = {
     input: z
       .strictObject({
         contactId: id.describe('The doctor’s contact. Someone who isn’t a doctor in Health yet becomes one.'),
-        practiceId: id.nullable().optional().describe('The practice’s contact, an organization. null for none.'),
+        practiceId: id
+          .nullable()
+          .optional()
+          .describe('The practice’s contact, an organization. null for none, which ends every one.'),
         practiceName: name()
           .optional()
           .describe('In place of practiceId: the practice by name. One not in shared Contacts yet is added.'),
@@ -565,6 +575,10 @@ export const healthVisits = {
           .boolean()
           .default(false)
           .describe('true adds this practice beside the ones they have, and ends none.'),
+        main: z
+          .boolean()
+          .default(true)
+          .describe('Whether it is the one shown as theirs. false leaves that as it is, for one who has a practice.'),
       })
       .refine((i) => i.practiceId === undefined || i.practiceName === undefined, {
         message: 'Give the practice’s contact or its name, not both.',
@@ -574,7 +588,15 @@ export const healthVisits = {
       if (doctor.kind !== 'person') throw invalid('A doctor is a person. This contact is an organization.');
       // One change of a doctor's practice at a time, so two never make the same job twice.
       await holdContacts([doctor.id], 'change');
-      await providerForContact(doctor.id);
+      const known = await db()
+        .selectFrom('healthProviders')
+        .select('kind')
+        .where('id', '=', await providerForContact(doctor.id))
+        .executeTakeFirstOrThrow();
+      if (known.kind !== 'physician')
+        throw conflict(
+          'Health has this contact as something other than a doctor. Change that with health.save_provider.',
+        );
       const jobs = await practiceJobs([doctor.id]),
         now = jobs[0];
       const to = i.practiceName ? await medicalContact(ctx, i.practiceName, 'organization') : i.practiceId;
@@ -587,9 +609,23 @@ export const healthVisits = {
       const target = to === undefined ? now?.organizationId : to;
       if (i.specialty !== undefined && !target)
         throw invalid('Choose the practice first. The specialty is kept with it.');
-      if (now && target !== now.organizationId && !i.keepOthers)
-        await db().updateTable('contactEmployment').set({ isCurrent: false }).where('id', '=', now.id).execute();
+      const change = (jobIds: string[], set: { isCurrent?: boolean; isMainPractice?: boolean; jobTitle?: string }) =>
+        jobIds.length && Object.keys(set).length
+          ? db().updateTable('contactEmployment').set(set).where('id', 'in', jobIds).execute()
+          : null;
+      // None means none, however many they work at. A change leaves only the practice shown as theirs.
+      if (!i.keepOthers && now && target !== now.organizationId)
+        await change(
+          jobs.filter((j) => !target || j.organizationId === now.organizationId).map((j) => j.id),
+          { isCurrent: false, isMainPractice: false },
+        );
       if (!target) return;
+      const isMain = i.main || !now;
+      if (isMain)
+        await change(
+          jobs.filter((j) => j.organizationId !== target).map((j) => j.id),
+          { isMainPractice: false },
+        );
       // A job there may have been recorded before the place was a practice in Health, so all of theirs are looked at.
       const there = await db()
         .selectFrom('contactEmployment')
@@ -597,16 +633,25 @@ export const healthVisits = {
         .where('contactId', '=', doctor.id)
         .where('organizationId', '=', target)
         .where('isCurrent', '=', true)
+        .orderBy('isMainPractice', 'desc')
         .orderBy('createdAt')
         .orderBy('id')
         .executeTakeFirst();
-      if (!there)
+      if (there)
+        await change([there.id], {
+          ...(isMain && { isMainPractice: true }),
+          ...(i.specialty !== undefined && { jobTitle: i.specialty }),
+        });
+      else
         await db()
           .insertInto('contactEmployment')
-          .values({ contactId: doctor.id, organizationId: target, jobTitle: i.specialty ?? now?.jobTitle ?? '' })
+          .values({
+            contactId: doctor.id,
+            organizationId: target,
+            jobTitle: i.specialty ?? now?.jobTitle ?? '',
+            isMainPractice: isMain,
+          })
           .execute();
-      else if (i.specialty !== undefined)
-        await db().updateTable('contactEmployment').set({ jobTitle: i.specialty }).where('id', '=', there.id).execute();
     },
   }),
   'health.save_care_team': action({

@@ -610,6 +610,25 @@ test('a doctor and their practice are linked from the form, the practice’s pag
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toBeHidden();
   await expect(at('Lakeview Heart')).toContainText('Kenji Arden');
+  // What a job says stays in reach while it is at the practice.
+  await at('Lakeview Heart').getByRole('link', { name: 'Kenji Arden' }).click();
+  await main.getByRole('button', { name: 'Dates and details' }).click();
+  await dialog.getByLabel('Department').fill('Retina');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(main.getByRole('region', { name: 'Kenji Arden' })).toContainText('Retina');
+  // A try that failed part way doesn't stop the next one from saving what it says.
+  await page.goto('/wellness/doctors');
+  await main.getByRole('button', { name: 'Edit Kenji Arden' }).click();
+  await pick(page, 'Practice', 'Tarn Skin Care');
+  await dialog.getByLabel('Since').fill('2026-05-01');
+  await dialog.getByLabel('Until').fill('2026-04-01');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await pick(page, 'Practice', 'Lakeview Heart');
+  await dialog.getByLabel('Until').fill('');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(at('Lakeview Heart')).toContainText('Kenji Arden');
 });
 test('a vaccine is recorded with what, where and when, then corrected and deleted', async ({ page }) => {
   await page.goto('/wellness/vaccines');

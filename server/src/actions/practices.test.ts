@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
+import { decideApproval } from '../services/approvals.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // A doctor works at a practice through an ordinary job, and both sides show it: from Contacts and from Health.
@@ -101,7 +102,7 @@ describe('a doctor’s practice', () => {
     const [first, second] = [await place('North Office'), await place('South Office')];
     const d = await doctorAt('Reed', first, 'Dermatology');
     for (let n = 0; n < 2; n++)
-      await run(owner, 'health.set_practice', { contactId: d, practiceId: second, keepOthers: true });
+      await run(owner, 'health.set_practice', { contactId: d, practiceId: second, keepOthers: true, main: false });
     const c = await get(owner, d);
     expect(c.practice.id).toBe(first);
     expect(c.jobs.map((j: any) => [j.jobTitle, j.isCurrent])).toEqual([
@@ -109,6 +110,65 @@ describe('a doctor’s practice', () => {
       ['Dermatology', true],
     ]);
     expect((await lineOf(owner, second)).doctorCount).toBe(1);
+  });
+  it('is the one chosen, for a doctor with several, however often it is said', async () => {
+    const [a, b, c] = [await place('Several A'), await place('Several B'), await place('Several C')];
+    const d = await doctorAt('Several', a, 'Surgery');
+    const set = (input: object) => run(owner, 'health.set_practice', { contactId: d, ...input });
+    const now = async () => {
+      const got = await get(owner, d);
+      return [got.practice?.name ?? null, got.jobs.filter((j: any) => j.isCurrent).map((j: any) => j.organizationName)];
+    };
+    await set({ practiceId: b, keepOthers: true, main: false });
+    expect(await now()).toEqual(['Several A', expect.arrayContaining(['Several A', 'Several B'])]);
+    // Changing A to C ends A alone, and C shows though B is older.
+    for (let n = 0; n < 2; n++) {
+      await set({ practiceId: c, specialty: 'Hand surgery' });
+      expect(await now()).toEqual(['Several C', expect.arrayContaining(['Several B', 'Several C'])]);
+      expect((await now())[1]).toHaveLength(2);
+    }
+    await set({ practiceId: b, keepOthers: true });
+    expect((await now())[0]).toBe('Several B');
+    // Someone else's practice being set never moves this doctor's.
+    await run(owner, 'contacts.add_job', {
+      contactId: d,
+      organizationId: await place('Several School'),
+      jobTitle: 'Teacher',
+    });
+    await doctorAt('Other', (await get(owner, d)).jobs.find((j: any) => j.jobTitle === 'Teacher').organizationId);
+    expect((await now())[0]).toBe('Several B');
+    await set({ practiceId: null });
+    expect(await now()).toEqual([null, []]);
+  });
+  it('ends every job at the practice before', async () => {
+    const [a, b] = [await place('Double A'), await place('Double B')];
+    const d = await doctorAt('Double', a);
+    await run(owner, 'contacts.add_job', { contactId: d, organizationId: a, jobTitle: 'Director' });
+    await run(owner, 'health.set_practice', { contactId: d, practiceId: b });
+    expect((await get(owner, d)).practice.id).toBe(b);
+    expect((await get(owner, d)).jobs.filter((j: any) => j.isCurrent)).toHaveLength(1);
+  });
+  it('comes with the visits that named only the practice', async () => {
+    const practice = await place('Visited Practice');
+    const { id } = await run(owner, 'health.save_care_team', { contactId: practice, role: 'dentist' });
+    const { providerId } = (await run(owner, 'health.list_care_team')).find((t: any) => t.id === id);
+    await run(owner, 'health.save_visit', { visitOn: '2026-01-05', kind: 'checkup', status: 'done', providerId });
+    const d = await doctorAt('Visited', practice);
+    await run(owner, 'health.save_care_team', { id, contactId: d });
+    const t = (await run(owner, 'health.list_care_team')).find((x: any) => x.id === id);
+    expect(t).toMatchObject({ contactId: d, practice: { id: practice, lastVisitOn: '2026-01-05', nextVisitOn: null } });
+  });
+  it('is one place when two doctors get it by the same new name at once', async () => {
+    const both = [await person('Al', 'Atonce'), await person('Bo', 'Atonce')];
+    await Promise.all(
+      both.map((contactId) => run(owner, 'health.set_practice', { contactId, practiceName: 'Atonce Care' })),
+    );
+    expect((await run(owner, 'contacts.list', { search: 'Atonce Care', kind: 'organization' })).total).toBe(1);
+  });
+  it('is only for doctors', async () => {
+    const contactId = await person('Pro', 'Gram');
+    await run(owner, 'health.save_provider', { contactId, kind: 'program' });
+    await refused(run(owner, 'health.set_practice', { contactId, practiceName: 'Nowhere' }), 409);
   });
   it('uses the job that was there before the place was a practice', async () => {
     const [hospital, d] = [await place('Oak Hospital'), await person('Lee', 'Cho')];
@@ -186,6 +246,13 @@ describe('who may set a practice', () => {
     await refused(run(kid, 'health.set_practice', input));
     // A Teen's agent changing something shared waits for an adult.
     expect(await run(await agentFor(teen), 'health.set_practice', input)).toMatchObject({ status: 'pending_approval' });
+    // Their yes covers adding the practice too.
+    const asked = await run(await agentFor(teen), 'health.set_practice', {
+      contactId: await person('Tess', 'Guarded'),
+      practiceName: 'Asked Practice',
+    });
+    await decideApproval(owner, asked.approvalId, true);
+    expect((await run(owner, 'contacts.list', { search: 'Asked Practice', kind: 'organization' })).total).toBe(1);
     // One that can't see contacts doesn't find this one.
     await refused(run(await agentFor(owner, ['health:write']), 'health.set_practice', input), 404);
     for (const scopes of [
