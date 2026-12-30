@@ -1277,6 +1277,7 @@ export interface Members {
   deletedAt: Timestamp | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  menuOrder: Generated<string[]>;
   name: string;
   photoKey: string | null;
   role: MemberRole;

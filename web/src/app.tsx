@@ -1,31 +1,12 @@
 import { ago } from './lib/format.ts';
-import {
-  Bell,
-  Calendar,
-  Car,
-  ChevronDown,
-  Download,
-  EllipsisVertical,
-  FileText,
-  HeartPulse,
-  House,
-  Layers,
-  LogOut,
-  Map as MapIcon,
-  Receipt,
-  Search,
-  Settings,
-  SquareCheck,
-  User,
-  Users,
-  type LucideIcon,
-} from 'lucide-react';
+import { Bell, ChevronDown, Download, EllipsisVertical, LogOut, Search, Settings, User } from 'lucide-react';
 import type { Area } from '@lp/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { Component, Suspense, lazy, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { call, errorText, useAction, useDo, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
 import { badge, keepPush, useInstall } from './lib/device.ts';
+import { menuFor } from './lib/menu.ts';
 import { signOut } from './lib/offline.ts';
 import { Menu } from './panes.tsx';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
@@ -74,28 +55,6 @@ export const Brand = () => (
     </span>
   </span>
 );
-
-interface NavItem {
-  to: string;
-  name: string;
-  icon: LucideIcon;
-  areas?: Area[];
-}
-const NAV: NavItem[] = [
-  { to: '/', name: 'Home', icon: House },
-  { to: '/calendar', name: 'Calendar', icon: Calendar },
-  { to: '/tasks', name: 'Tasks', icon: SquareCheck, areas: ['tasks'] },
-  { to: '/projects', name: 'Projects', icon: Layers, areas: ['projects'] },
-  { to: '/trips', name: 'Trips', icon: MapIcon, areas: ['trips'] },
-  { to: '/purchases', name: 'Purchases', icon: Receipt, areas: ['purchases'] },
-  { to: '/autos', name: 'Autos', icon: Car, areas: ['autos'] },
-  { to: '/contacts', name: 'Contacts', icon: Users, areas: ['shared_contacts', 'private_contacts'] },
-  { to: '/documents', name: 'Documents', icon: FileText, areas: ['documents'] },
-  { to: '/family', name: 'Family', icon: User, areas: ['family'] },
-  { to: '/wellness', name: 'Health', icon: HeartPulse, areas: ['health'] },
-  { to: '/settings', name: 'Settings', icon: Settings },
-];
-const navFor = (me: SignedIn): NavItem[] => NAV.filter((n) => !n.areas || n.areas.some((a) => me.access[a] !== 'none'));
 
 function applyTheme(theme: string): void {
   if (theme === 'system') delete document.documentElement.dataset['theme'];
@@ -315,8 +274,8 @@ function Shell({ me }: { me: SignedIn }) {
     main = useRef<HTMLElement>(null),
     first = useRef(true),
     [more, setMore] = useState(false);
-  const items = navFor(me),
-    tabs = items.filter((n) => ['/', '/tasks', '/projects', '/trips'].includes(n.to)),
+  const items = menuFor(me),
+    tabs = items.filter((n) => ['home', 'tasks', 'projects', 'trips'].includes(n.id)),
     rest = items.filter((n) => !tabs.includes(n));
   const notices = useAction('notifications.list', { limit: 1 }).data,
     unread = notices?.unread ?? 0,

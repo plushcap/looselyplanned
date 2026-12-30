@@ -13,6 +13,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   its cost, parts and receipts, and the job starts over from there. Files go in the car's own folder in Documents.
 - A car's mileage is typed in, with a guess in between, or read from Home Assistant. The Owner connects it in
   Settings › Home Assistant, and the gear on a car's Maintenance tab chooses its odometer. It is only ever read.
+- You can put the menu in your own order, in Settings › Account. Nobody else's menu changes. On a phone, the tabs at the
+  bottom and the list under More follow it too.
 - When an agent's change waits for your approval, the agent is now told to send you to Notifications, behind the bell,
   where the request is.
 - Doctors and the practices they work at are tied together. A doctor's form has their practice, which can be added on the

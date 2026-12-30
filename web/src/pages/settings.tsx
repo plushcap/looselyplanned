@@ -1,5 +1,5 @@
 import type { ActionOutput } from '@lp/server/api';
-import { PRIORITIES, type AccessLevel } from '@lp/shared';
+import { menuOrder, PRIORITIES, type AccessLevel } from '@lp/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
@@ -27,6 +27,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, errorText, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { ago, moment, plural } from '../lib/format.ts';
+import { menuFor } from '../lib/menu.ts';
 import { signOut } from '../lib/offline.ts';
 import {
   Avatar,
@@ -41,6 +42,7 @@ import {
   PRIORITY,
   PageHead,
   Problem,
+  Ranked,
   RankedList,
   SectionHead,
   Segmented,
@@ -1015,7 +1017,7 @@ function Account() {
   const me = useMe(),
     { data } = useSecurity(),
     client = useQueryClient(),
-    [open, setOpen] = useState<'password' | 'device' | null>(null),
+    [open, setOpen] = useState<'menu' | 'password' | 'device' | null>(null),
     adult = me.member.role === 'owner' || me.member.role === 'adult';
   const end = (path: string, done: string) =>
     void send('DELETE', path)
@@ -1043,6 +1045,13 @@ function Account() {
             )
           }
         />
+      </section>
+      <section className="stack">
+        <SectionHead title="Menu" sub="Put its pages in the order you like. Nobody else’s menu changes.">
+          <button type="button" className="btn" onClick={() => setOpen('menu')}>
+            Change the order
+          </button>
+        </SectionHead>
       </section>
       {me.member.role !== 'kid' && (
         <section className="stack">
@@ -1123,6 +1132,7 @@ function Account() {
         <LogOut aria-hidden />
         Sign out
       </button>
+      {open === 'menu' && <MenuOrder onClose={() => setOpen(null)} />}
       {open === 'password' && (
         <FormDialog
           narrow
@@ -1162,6 +1172,63 @@ function Account() {
         />
       )}
     </>
+  );
+}
+/** The menu's pages to drag into order. Nothing changes until it is saved. */
+function MenuOrder({ onClose }: { onClose: () => void }) {
+  const me = useMe(),
+    go = useDo(),
+    [order, setOrder] = useState<string[]>(() => menuOrder(me.member.menuOrder)),
+    [busy, setBusy] = useState(false),
+    items = menuFor(me, order),
+    // By what they see: a page they can't open may be left between two they moved and moved back.
+    usual = menuFor(me, []).every((p, i) => p.id === items[i]?.id);
+  return (
+    <Modal title="Menu order" narrow onClose={onClose}>
+      <p className="muted">
+        Drag a page by its handle<span className="only-wide">, or use the arrow keys on it</span>.
+      </p>
+      <Ranked
+        items={items}
+        name={(p) => p.name}
+        move={(id, to) =>
+          // The whole order moves on, so a page this person can't open keeps its place for when they can.
+          setOrder((now) => {
+            const rest = now.filter((p) => p !== id),
+              at = 'after' in to ? rest.indexOf(to.after) + 1 : rest.indexOf(to.before);
+            return rest.toSpliced(at, 0, id);
+          })
+        }
+      >
+        {({ id, name, icon: I }, handle, className) => (
+          <div key={id} className={`line menu-page ${className}`} data-rank={id}>
+            {handle}
+            <I aria-hidden />
+            <span className="grow">{name}</span>
+          </div>
+        )}
+      </Ranked>
+      <div className="dlg-foot">
+        {!usual && (
+          <button type="button" className="btn" onClick={() => setOrder(menuOrder([]))}>
+            Usual order
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn primary"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void go('account.set_menu_order', { order: usual ? [] : menuOrder(order) }, 'Menu order saved').then((r) =>
+              r === undefined ? setBusy(false) : onClose(),
+            );
+          }}
+        >
+          {busy ? 'One moment…' : 'Save'}
+        </button>
+      </div>
+    </Modal>
   );
 }
 const browserName = (ua: string | null): string => {

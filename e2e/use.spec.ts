@@ -45,6 +45,46 @@ test('a task: add it, rank it by keyboard and by dragging, finish it and take th
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(rows.filter({ hasText: 'Order firewood' })).toBeVisible();
 });
+test('the menu goes in a person’s own order, on a phone too, and back', async ({ page }) => {
+  await page.goto('/settings/account');
+  const menu = page.locator('nav.sidebar a:not(.home)'),
+    dialog = page.getByRole('dialog'),
+    rows = dialog.locator('.line');
+  await expect(menu.first()).toHaveText('Home');
+  const usual = await menu.allInnerTexts();
+  await page.getByRole('button', { name: 'Change the order' }).click();
+  // Three places up with the keyboard, which stays on the page being moved, either way.
+  await dialog.getByRole('button', { name: 'Move Trips.' }).focus();
+  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp'])
+    await page.keyboard.press(key);
+  await expect(rows).toHaveText(['Home', 'Trips', ...usual.filter((n) => !['Home', 'Trips'].includes(n))]);
+  const from = (await rows.filter({ hasText: 'Health' }).locator('.handle').boundingBox())!,
+    to = (await rows.first().boundingBox())!;
+  await page.mouse.move(from.x + 8, from.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 60, to.y + to.height / 2, { steps: 6 });
+  await page.mouse.move(to.x + 60, to.y + 4, { steps: 3 });
+  await page.mouse.up();
+  await expect(rows.first()).toHaveText('Health');
+  expect(await menu.allInnerTexts()).toEqual(usual);
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  const mine = ['Health', 'Home', 'Trips', ...usual.filter((n) => !['Health', 'Home', 'Trips'].includes(n))];
+  await expect(menu).toHaveText(mine);
+  await page.reload();
+  await expect(menu).toHaveText(mine);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('nav.tabs a')).toHaveText(['Home', 'Trips', 'Tasks', 'Projects']);
+  await page.getByRole('button', { name: 'More' }).click();
+  await expect(page.getByRole('navigation', { name: 'More' }).getByRole('link').first()).toHaveText('Health');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Change the order' }).click();
+  await dialog.getByRole('button', { name: 'Usual order' }).click();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(menu).toHaveText(usual);
+});
 test('a file goes into its project’s folder and opens again', async ({ page }) => {
   await page.goto('/projects');
   const files = page.waitForResponse(/documents\.of_item/);
