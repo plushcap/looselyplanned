@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { ACCESS_LEVELS, AREAS, AREA_NAMES, PRIORITIES, ROLES, type Area, type HouseholdSettings } from '@lp/shared';
+import {
+  ACCESS_LEVELS,
+  AREAS,
+  AREA_NAMES,
+  MENU,
+  PRIORITIES,
+  ROLES,
+  type Area,
+  type HouseholdSettings,
+} from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -330,6 +339,21 @@ export const settings = {
     input: z.strictObject({ theme: z.enum(['light', 'dark', 'system']) }),
     run: async (ctx, i) => {
       await db().updateTable('members').set({ theme: i.theme }).where('id', '=', ctx.memberId).execute();
+    },
+  }),
+  'account.set_menu_order': action({
+    summary: 'Put the menu in your own order, or back in the usual one with none',
+    area: null,
+    effect: 'write',
+    mcp: 'app_only',
+    input: z.strictObject({
+      order: z
+        .array(z.enum(MENU))
+        .max(MENU.length)
+        .refine((o) => new Set(o).size === o.length, 'Name each page once.'),
+    }),
+    run: async (ctx, i) => {
+      await db().updateTable('members').set({ menuOrder: i.order }).where('id', '=', ctx.memberId).execute();
     },
   }),
 

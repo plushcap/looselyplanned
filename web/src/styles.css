@@ -777,6 +777,11 @@ a.line:hover,
   margin: 0 -4px 0 0;
   width: 32px;
 }
+/* Close together, so the whole menu fits a phone and a page can be dragged from one end to the other. */
+.list > .menu-page {
+  min-height: 48px;
+  padding: 2px 0;
+}
 .line .meta.warning {
   color: var(--warning);
 }
