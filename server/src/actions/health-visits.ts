@@ -163,14 +163,18 @@ const recordOfVisit = (id: string) =>
     .where('id', '=', id)
     .executeTakeFirstOrThrow();
 /**
- * The follow-up task after a visit was saved: on the day given, and nobody the visit is hidden from keeps one. When one
- * had to go for that, the writer gets their own for the same day.
+ * The follow-up task after a visit was saved: on the day given. When the visit was just hidden, nobody it is hidden from
+ * keeps one; where nobody has it then, the writer gets their own for the same day.
  */
-async function settleFollowUp(ctx: Ctx, visitId: string, followUpOn: string | null | undefined): Promise<void> {
-  const v = await recordOfVisit(visitId);
+async function settleFollowUp(
+  ctx: Ctx,
+  v: Awaited<ReturnType<typeof recordOfVisit>>,
+  followUpOn: string | null | undefined,
+  hidden: boolean,
+): Promise<void> {
+  const { taskId } = v;
   let on = followUpOn;
-  if (v.taskId && isHidden(v.visibility)) {
-    const { taskId } = v;
+  if (taskId && hidden) {
     const went = await elevate('system', async () => {
       const sees = v.visibility === 'only_me' ? [v.memberId] : await adultsWhoSee('health');
       const gone = await takeTask(ctx, taskId, sees);
@@ -178,26 +182,31 @@ async function settleFollowUp(ctx: Ctx, visitId: string, followUpOn: string | nu
       return gone;
     });
     if (went) {
-      v.taskId = null;
-      on ??= on === undefined ? (went.dueOn ?? v.followUpOn ?? undefined) : null;
+      v = { ...v, taskId: null };
+      if (on === undefined) on = v.followUpOn ?? undefined;
     }
   }
   if (on !== undefined) await followUpTask(ctx, { ...v, followUpOn: on });
 }
 /**
  * The doctors a visit brought onto the care team are seen no wider than the visit, unless another visit as open as the
- * entry names them too.
+ * entry names them too. One its person added stays theirs to see.
  */
 async function hideDoctorsWithVisit(v: { id: string; memberId: string; visibility: Visibility }): Promise<void> {
   await elevate('system', async () => {
     // More than one, when the visit's doctor was changed.
     const entries = await db()
       .selectFrom('healthCareTeam')
-      .select(['id', 'providerId', 'visibility'])
+      .select(['id', 'providerId', 'visibility', 'createdBy'])
       .where('fromVisitId', '=', v.id)
       .execute();
+    const kept = v.visibility === 'adults' && !(await adultsWhoSee('health')).includes(v.memberId);
     for (const entry of entries) {
       if (narrower(entry.visibility, v.visibility) === entry.visibility) continue;
+      if (kept && entry.createdBy === v.memberId) {
+        await db().updateTable('healthCareTeam').set({ fromVisitId: null }).where('id', '=', entry.id).execute();
+        continue;
+      }
       const others = await db()
         .selectFrom('healthVisits')
         .select(['id', 'visibility'])
@@ -218,7 +227,7 @@ async function hideDoctorsWithVisit(v: { id: string; memberId: string; visibilit
         .where('memberId', '=', v.memberId)
         .where('providerId', '=', entry.providerId)
         .where('id', '!=', entry.id)
-        .where(sql<boolean>`privacy_kind(visibility) = privacy_kind(${v.visibility}::item_visibility)`)
+        .where('visibility', '=', v.visibility)
         .executeTakeFirst();
       if (there) await sql`select merge_care_entries(${there.id}, ${entry.id})`.execute(db());
       else
@@ -450,6 +459,7 @@ export const healthVisits = {
         if (v.providerId) throw invalid('Choose a contact or a provider, not both.');
         v.providerId = await providerForContact(contactId);
       }
+      const was = vid && v.visibility && (await recordOf('healthVisits', vid)).visibility;
       const { id: saved } = await saveRecord(ctx, 'healthVisits', { id: vid, memberId, visibility: v.visibility }, v);
       if (v.providerId) {
         // Seeing a doctor from Contacts makes them one of the person's doctors; one already there stays. An adults-only
@@ -483,8 +493,10 @@ export const healthVisits = {
             .onConflict((oc) => oc.doNothing())
             .execute();
       }
-      if (vid && v.visibility) await hideDoctorsWithVisit(await recordOfVisit(saved));
-      await settleFollowUp(ctx, saved, v.followUpOn);
+      const now = await recordOfVisit(saved),
+        changed = !!was && was !== now.visibility;
+      if (changed) await hideDoctorsWithVisit(now);
+      await settleFollowUp(ctx, now, v.followUpOn, changed && isHidden(now.visibility));
       return { id: saved };
     },
   }),
@@ -549,7 +561,7 @@ export const healthVisits = {
         );
         await db().updateTable('healthNotes').set({ status: 'answered' }).where('id', '=', q.id).execute();
       }
-      await settleFollowUp(ctx, v.id, i.followUpOn);
+      await settleFollowUp(ctx, await recordOfVisit(v.id), i.followUpOn, false);
       return { id: v.id };
     },
   }),

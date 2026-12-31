@@ -397,10 +397,32 @@ describe('who may import', () => {
       const other = (await keysOn(day)).find((t) => t.id !== mine!.id)!;
       await run(owner, 'health.save_test', { id: other.id, visibility: 'only_me' });
       const after = await keysOn(day);
-      // A deleted one gives its key up, and beside a living one the draw goes on without.
-      expect(after.find((t) => t.id === (gone ? other.id : mine!.id))!.importKey).toBe(`garmin:day:${day}`);
-      expect(after.find((t) => t.id === (gone ? mine!.id : other.id))!.importKey).toBeNull();
+      // Beside a living one the draw goes on without its key. A deleted one takes nothing from it.
+      expect(after.find((t) => t.id === mine!.id)!.importKey).toBe(`garmin:day:${day}`);
+      expect(after.find((t) => t.id === other.id)!.importKey).toBe(gone ? `garmin:day:${day}` : null);
     }
+  });
+  it('never brings back a result deleted from a draw that more people see since, nor a draw of a visit since hidden', async () => {
+    const day = garminDay('2025-10-20', [rhr('2025-10-20', 50)]);
+    await days(owner, [day]);
+    const [draw] = (await testsOf(owner)).filter((x) => x.collectedOn === '2025-10-20');
+    const [r] = (await run(owner, 'health.get_test', { id: draw!.id })).results;
+    await run(owner, 'health.delete_result', { id: r.id });
+    await run(owner, 'health.save_test', { id: draw!.id, visibility: 'person_and_adults' });
+    const theirs = { ...day, test: { ...day.test, visibility: undefined } };
+    expect((await days(adult, [theirs], { memberId: owner.memberId })).results).toMatchObject({ created: 0 });
+    // The adult deleted this one, so they are still told so once its visit is hidden.
+    const plainOne = plain('visit:1', '2025-10-21');
+    await days(adult, [plainOne], { memberId: owner.memberId });
+    const [other] = (await testsOf(owner)).filter((x) => x.collectedOn === '2025-10-21');
+    const { id: visitId } = await run(owner, 'health.save_visit', { visitOn: '2025-10-21' });
+    await run(owner, 'health.save_test', { id: other!.id, visitId });
+    await run(adult, 'health.delete_test', { id: other!.id });
+    await run(owner, 'health.save_visit', { id: visitId, visibility: 'only_me' });
+    expect((await days(adult, [plainOne], { memberId: owner.memberId })).tests).toMatchObject({
+      created: 0,
+      problems: [{ code: 'DELETED' }],
+    });
   });
   it('tells only those who could see a deleted record that it was deleted, for good too', async () => {
     const mine = { ...garminDay('2025-10-12', [rhr('2025-10-12', 50)]) };

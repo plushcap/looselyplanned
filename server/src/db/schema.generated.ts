@@ -623,6 +623,7 @@ export interface HealthDeletedImportKeys {
   importKey: string;
   kind: string;
   memberId: string;
+  testId: string | null;
   visibility: ItemVisibility;
 }
 

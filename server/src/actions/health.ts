@@ -23,7 +23,7 @@ import {
   sameUnit,
   type Range,
 } from '@lp/shared';
-import { sql, type ExpressionBuilder } from 'kysely';
+import { sql, type ExpressionBuilder, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
@@ -381,7 +381,7 @@ export const targetsOf = (memberId: string): Promise<Target[]> =>
     .select(['biomarkerId', 'optimalLow', 'optimalHigh', 'startsOn', 'endsOn'])
     .where('memberId', '=', memberId)
     // Two may cover a day, each for other eyes. The more private one is what whoever sees both goes by.
-    .orderBy(sql`privacy_kind(visibility)`)
+    .orderBy(sql`privacy_rank(visibility)`)
     .orderBy('startsOn')
     .execute();
 
@@ -693,7 +693,7 @@ async function checkFileRecords(memberId: string, records: FileRecord[]): Promis
 async function privateWithAll(
   records: FileRecord[],
   vis: Visibility | undefined,
-  stored?: Visibility,
+  stored?: Stored,
 ): Promise<Visibility | undefined> {
   let on: Visibility | null = null;
   for (const r of records) {
@@ -1104,8 +1104,8 @@ export async function saveRecord(
         .where('id', '=', i.id)
         .executeTakeFirst()
     )?.visitId;
-  if (t !== 'healthVisits' && typeof visitId === 'string') {
-    vis = await privateWith({ visitId }, vis, rec?.visibility);
+  if (t !== 'healthVisits' && t !== 'healthBiomarkerTargets' && typeof visitId === 'string') {
+    vis = await privateWith({ visitId }, vis, i.id ? await storedOf(t, i.id) : undefined);
     if (vis) set['visibility'] = vis;
   }
   if (i.id && rec) {
@@ -1118,15 +1118,38 @@ export async function saveRecord(
         .where('id', '=', i.id)
         .execute();
     if (isHidden(vis)) await keepHangersPrivate(t, i.id, vis);
+    if (vis && vis !== rec.visibility) await onlyOnce(t, i.id);
     return { id: i.id };
   }
   const memberId = await personOf(ctx, i.memberId);
   checkPrivate(ctx, memberId, vis);
-  return db()
+  const made = await db()
     .insertInto(t)
     .values({ ...set, memberId } as never)
     .returning('id')
     .executeTakeFirstOrThrow();
+  await onlyOnce(t, made.id);
+  return made;
+}
+/** What makes two of these the same, where a person has one of each. */
+const SAME: Partial<Record<Record_, RawBuilder<unknown>>> = {
+  healthCareTeam: sql`o.provider_id = n.provider_id`,
+  healthBiomarkerTargets: sql`o.biomarker_id = n.biomarker_id
+    and daterange(o.starts_on, o.ends_on, '[]') && daterange(n.starts_on, n.ends_on, '[]')`,
+  healthTests: sql`o.accession_number = n.accession_number and o.deleted_at is null`,
+};
+/**
+ * One shared with its person and the adults, and one shared with everyone, are the same to whoever sees both, so they
+ * don't add a second. Someone who sees only one of them isn't refused, which would tell them of the other.
+ */
+async function onlyOnce(t: Record_, rid: string): Promise<void> {
+  const same = SAME[t];
+  if (!same) return;
+  const { rows } = await sql`select 1 from ${sql.table(TABLE[t])} n join ${sql.table(TABLE[t])} o
+    on o.member_id = n.member_id and o.id <> n.id and ${same}
+    where n.id = ${rid} and privacy_rank(n.visibility) > 2 and privacy_rank(o.visibility) > 2`.execute(db());
+  if (rows.length)
+    throw conflict(t === 'healthBiomarkerTargets' ? 'That overlaps one already there.' : 'That is already there.');
 }
 
 /** The visibility of the two that fewer people see. */
@@ -1135,6 +1158,21 @@ export const narrower = (a: Visibility, b: Visibility): Visibility => (NARROW.in
 /** Kept from someone: for its person alone, or for the adults. */
 export const isHidden = (v: string | undefined): v is 'only_me' | 'adults' => v === 'only_me' || v === 'adults';
 
+/** A record as it is now: who sees it, whose it is, and who added it. */
+export interface Stored {
+  visibility: Visibility;
+  memberId: string;
+  createdBy: string | null;
+}
+export async function storedOf(t: Exclude<Record_, 'healthBiomarkerTargets'>, rid: string): Promise<Stored> {
+  const rec = await recordOf(t, rid),
+    made = await db()
+      .selectFrom(t as 'healthNotes')
+      .select('createdBy')
+      .where('id', '=', rid)
+      .executeTakeFirst();
+  return { ...rec, createdBy: made?.createdBy ?? null };
+}
 export type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
 /** The visibility of the person's record a note or a file hangs on, if it hangs on one. */
 export async function hangsOn(t: Targets): Promise<Visibility | null> {
@@ -1153,14 +1191,22 @@ export async function hangsOn(t: Targets): Promise<Visibility | null> {
 export const privateWith = async (
   t: Targets,
   vis: Visibility | undefined,
-  stored?: Visibility,
+  stored?: Stored,
 ): Promise<Visibility | undefined> => asPrivateAs(await hangsOn(t), vis, stored);
-function asPrivateAs(
+async function asPrivateAs(
   on: Visibility | null,
   vis: Visibility | undefined,
-  stored: Visibility | undefined,
-): Visibility | undefined {
-  if (on === 'adults') return narrower(vis ?? stored ?? 'adults', 'adults');
+  stored: Stored | undefined,
+): Promise<Visibility | undefined> {
+  if (on === 'adults') {
+    // What its person wrote stays theirs to read, so it can't go where they wouldn't see it.
+    if (stored && !isHidden(stored.visibility) && stored.createdBy === stored.memberId) {
+      const adults = await elevate('system', () => adultsWhoSee('health'));
+      if (!adults.includes(stored.memberId))
+        throw invalid('Its person added this, and wouldn’t see it any more on a record kept for the adults.');
+    }
+    return narrower(vis ?? stored?.visibility ?? 'adults', 'adults');
+  }
   if (on !== 'only_me') return vis;
   if (vis && vis !== 'only_me') throw invalid('It belongs to a private record, so it stays private.');
   return 'only_me';
@@ -1196,8 +1242,12 @@ async function hangersPrivate(
   const column = HANGS_ON_COLUMNS.find((k) => HANGS_ON[k] === t);
   if (!column) return;
   // Kept from its person, or theirs to go on reading: either way it lets go of the record rather than change hands.
+  // A deleted one stays as it was: only whoever could see it is told that it was deleted.
   const letsGo = o.to === 'only_me' ? sql<boolean>`visibility = 'adults'` : sql<boolean>`created_by = ${o.person}`,
-    wider = o.to === 'only_me' ? sql<boolean>`true` : sql<boolean>`visibility in ('person_and_adults', 'everyone')`;
+    wider =
+      o.to === 'only_me'
+        ? sql<boolean>`visibility <> 'only_me'`
+        : sql<boolean>`visibility in ('person_and_adults', 'everyone')`;
   if (t === 'healthVisits')
     for (const made of ['healthTests', 'healthMedicationCourses', 'healthVisionPrescriptions'] as const) {
       if (o.kept)
@@ -1206,6 +1256,7 @@ async function hangersPrivate(
         .updateTable(made)
         .set({ visibility: o.to })
         .where('visitId', '=', rid)
+        .where('deletedAt', 'is', null)
         .where(wider)
         .returning('id')
         .execute();
@@ -1221,6 +1272,7 @@ async function hangersPrivate(
     .updateTable('healthDocuments')
     .set({ visibility: o.to })
     .where('id', 'in', (eb) => eb.selectFrom('healthDocumentLinks').select('healthDocumentId').where(column, '=', rid))
+    .where('deletedAt', 'is', null)
     .where(wider)
     .execute();
   const onIt = (eb: ExpressionBuilder<DB, 'healthNotes'>) =>
@@ -1237,7 +1289,13 @@ async function hangersPrivate(
       .where(onIt)
       .where(letsGo)
       .execute();
-  await db().updateTable('healthNotes').set({ visibility: o.to }).where(onIt).where(wider).execute();
+  await db()
+    .updateTable('healthNotes')
+    .set({ visibility: o.to })
+    .where(onIt)
+    .where('deletedAt', 'is', null)
+    .where(wider)
+    .execute();
 }
 /** A note's or a file's record, the one it is given or else the one it has. */
 async function storedTargets(rid: string): Promise<Targets> {
@@ -1510,8 +1568,13 @@ export const health = {
         await elevate('system', () =>
           db()
             .insertInto('healthDeletedImportKeys')
-            .values({ kind: 'result', memberId: gone.memberId, importKey: gone.importKey!, visibility })
-            .onConflict((oc) => oc.doNothing())
+            .values({
+              kind: 'result',
+              memberId: gone.memberId,
+              importKey: gone.importKey!,
+              testId: gone.testId,
+              visibility,
+            })
             .execute(),
         );
     },
@@ -1649,7 +1712,7 @@ export const health = {
         .where('memberId', '=', memberId)
         .where('biomarkerId', '=', m.id)
         // As targetsOf has them, so the first that covers a day is the one that counts.
-        .orderBy(sql`privacy_kind(visibility)`)
+        .orderBy(sql`privacy_rank(visibility)`)
         .orderBy('startsOn')
         .execute();
       const results = (
@@ -2353,7 +2416,7 @@ export const health = {
       set.visibility = await privateWith(
         named.length || !nid ? v : await storedTargets(nid),
         v.visibility,
-        nid ? (await recordOf('healthNotes', nid)).visibility : undefined,
+        nid ? await storedOf('healthNotes', nid) : undefined,
       );
       return saveRecord(ctx, 'healthNotes', { id: nid, memberId, visibility: set.visibility }, set);
     },
@@ -2456,7 +2519,8 @@ export const health = {
     ownOnly: ownRecord('healthDocuments'),
     consent: shares('healthDocuments'),
     run: async (ctx, { id: did, name: fileName, folderId, records, ...v }) => {
-      const { memberId, visibility: stored } = await recordOf('healthDocuments', did);
+      const stored = await storedOf('healthDocuments', did),
+        { memberId } = stored;
       await refuseCardPhoto(ctx, did);
       if ((v.visibility || v.documentType || records) && (await isCardPhoto(did)))
         throw invalid('This is the photo of an insurance card. Who sees it, and what it is, follow the card.');

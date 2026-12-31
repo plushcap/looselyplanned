@@ -4,7 +4,7 @@ import type { AccessLevel, Area, Role } from '@lp/shared';
 import { QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect } from 'react';
 import { toast } from '../ui.tsx';
-import { forget, openSaved } from './offline.ts';
+import { forget, openSaved, saveNothingNow } from './offline.ts';
 
 export class ApiError extends Error {
   readonly code: string;
@@ -34,7 +34,10 @@ const whoIsHere = (): string | null => {
 };
 /** The other tabs of this browser, which share its session: each looks again at who is signed in when one changes that. */
 const otherTabs = 'BroadcastChannel' in globalThis ? new BroadcastChannel('lp-session') : null;
-otherTabs?.addEventListener('message', () => void queryClient.invalidateQueries({ queryKey: ['session'] }));
+otherTabs?.addEventListener('message', () => {
+  saveNothingNow();
+  void queryClient.invalidateQueries({ queryKey: ['session'] });
+});
 export const tellOtherTabs = (): void => otherTabs?.postMessage('changed');
 /** Asks who you are again; settles once you answer. The app puts its dialog here. */
 export const reauth: { ask: () => Promise<void> } = { ask: () => Promise.reject(new Error('Sign in again.')) };

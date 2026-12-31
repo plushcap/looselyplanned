@@ -31,7 +31,11 @@ const file = async (ctx: Ctx, input: object, name = 'note.pdf') => {
 const folderOf = (contactId: string) =>
   system(() => db().selectFrom('folders').select('id').where('contactId', '=', contactId).executeTakeFirstOrThrow());
 /** With Teens at another level in one area, and back as it was. */
-async function withLevel<T>(area: 'family' | 'documents', to: 'view' | 'own', fn: () => Promise<T>): Promise<T> {
+async function withLevel<T>(
+  area: 'family' | 'documents' | 'health',
+  to: 'view' | 'own' | 'all',
+  fn: () => Promise<T>,
+): Promise<T> {
   const set = (level: string) =>
     system(() =>
       db()
@@ -181,6 +185,108 @@ describe('a private visit', () => {
   });
 });
 
+describe('a change of who sees a visit', () => {
+  const followed = async (dueOn: string) =>
+    (await run(owner, 'health.save_visit', { memberId: teen.memberId, visitOn: '2026-06-01', followUpOn: dueOn }))
+      .id as string;
+  it('never fails for another draw with the same key, deleted or not', async () => {
+    const draw = (key: string, more: object = {}) => ({
+      days: [{ importKey: key, test: { collectedOn: '2026-06-02', ...more }, results: [] }],
+    });
+    for (const gone of [true, false]) {
+      const key = `twin:${String(gone)}`;
+      const { id: visitId } = await run(teen, 'health.save_visit', { visitOn: '2026-06-02' });
+      await run(teen, 'health.import_results', draw(key, { visibility: 'only_me' }));
+      const [mine] = await run(teen, 'health.list_tests', {}).then((r) => (r.tests ?? r) as { id: string }[]);
+      await run(owner, 'health.import_results', { ...draw(key), memberId: teen.memberId });
+      const all = await system(() =>
+        db().selectFrom('healthTests').select(['id', 'visibility']).where('importKey', '=', key).execute(),
+      );
+      expect(all).toHaveLength(2);
+      await system(() => db().updateTable('healthTests').set({ visitId }).where('importKey', '=', key).execute());
+      if (gone) await run(teen, 'health.delete_test', { id: all.find((t) => t.visibility === 'only_me')!.id });
+      expect(mine).toBeDefined();
+      await run(teen, 'health.save_visit', { id: visitId, visibility: 'only_me' });
+      const seen = await as(owner, () =>
+        db().selectFrom('healthTests').select('id').where('visitId', '=', visitId).execute(),
+      );
+      expect(seen).toEqual([]);
+    }
+  });
+  it('leaves the follow-up to whoever has it and sees the visit, with what is on it', async () => {
+    const id = await followed('2027-06-03');
+    const [task] = await openTasks(teen, '2027-06-03');
+    await run(teen, 'tasks.update', { id: task!.id, notes: 'Ask about the knee' });
+    await run(teen, 'health.save_visit', { id, visibility: 'only_me' });
+    expect(await openTasks(teen, '2027-06-03')).toEqual([{ id: task!.id, assigneeId: teen.memberId }]);
+    expect((await run(teen, 'tasks.get', { id: task!.id })).notes).toBe('Ask about the knee');
+    await refused(run(owner, 'tasks.get', { id: task!.id }), 404);
+  });
+  it('is all that moves a task: one given away since stays with whoever has it', async () => {
+    const { id } = await run(owner, 'health.save_visit', {
+      visitOn: '2026-06-04',
+      visibility: 'only_me',
+      followUpOn: '2027-06-04',
+    });
+    const [task] = await openTasks(owner, '2027-06-04');
+    await run(owner, 'tasks.update', { id: task!.id, assigneeId: adult.memberId });
+    await run(owner, 'health.save_visit', { id, summary: 'All well', visibility: 'only_me' });
+    expect(await openTasks(adult, '2027-06-04')).toMatchObject([{ id: task!.id }]);
+  });
+  it('leaves the person the doctor they added themselves', async () => {
+    const c = await doctor('Cy Orr');
+    const { id } = await run(teen, 'health.save_visit', { visitOn: '2026-06-05', contactId: c });
+    await run(owner, 'health.save_visit', { id, visibility: 'adults' });
+    expect(await teamOf(teen, teen, c)).toHaveLength(1);
+  });
+  it('leaves the adults a doctor one of them added, though it was merged with one a visit brought', async () => {
+    const [a, b] = [await doctor('Dee Park'), await doctor('Dee Parks')];
+    const { id } = await run(teen, 'health.save_visit', { visitOn: '2026-06-06', contactId: a });
+    await run(owner, 'health.save_care_team', { memberId: teen.memberId, contactId: b, notes: 'Rang them' });
+    await run(owner, 'contacts.merge', { keepId: a, mergeId: b });
+    await run(teen, 'health.save_visit', { id, visibility: 'only_me' });
+    expect(await teamOf(owner, teen, a)).toMatchObject([{ notes: 'Rang them' }]);
+  });
+});
+
+describe('a doctor on someone’s care team', () => {
+  it('is no secret kept by a refusal, and is there once for whoever sees both', async () => {
+    const c = await doctor('Eli Marsh');
+    await run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: c });
+    const now = { ...teen, access: { ...teen.access, health: 'all' as const } };
+    await withLevel('health', 'all', async () => {
+      expect(await teamOf(now, kid, c)).toEqual([]);
+      await run(now, 'health.save_care_team', { memberId: kid.memberId, contactId: c, visibility: 'everyone' });
+      expect(await teamOf(now, kid, c)).toHaveLength(1);
+    });
+    const d = await doctor('Fay Marsh');
+    await run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: d });
+    await refused(
+      run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: d, visibility: 'everyone' }),
+      409,
+    );
+  });
+});
+
+describe('what a person wrote', () => {
+  it('can’t be put where only the adults would see it', async () => {
+    const { id: visitId } = await run(owner, 'health.save_visit', {
+      memberId: teen.memberId,
+      visitOn: '2026-06-07',
+      visibility: 'adults',
+    });
+    const { id: testId } = await run(teen, 'health.save_test', { collectedOn: '2026-06-07' });
+    const { id: note } = await run(teen, 'health.save_note', {
+      noteType: 'observation',
+      notedOn: '2026-06-07',
+      body: 'Mine',
+    });
+    await refused(run(owner, 'health.save_test', { id: testId, visitId }), 400);
+    await refused(run(owner, 'health.save_note', { id: note, visitId }), 400);
+    expect((await run(teen, 'health.get_test', { id: testId })).id).toBe(testId);
+  });
+});
+
 describe('a health file', () => {
   it('on records for different eyes is as private as the most private, in any order', async () => {
     const { id: draw } = await run(owner, 'health.save_test', { collectedOn: '2026-05-01', visibility: 'adults' });
@@ -318,6 +424,49 @@ describe('an ID', () => {
     await refused(run(owner, 'tasks.get', { id: taskId }), 404);
     expect(await openTasks(owner, '2029-06-15')).toEqual([]);
     expect(await openTasks(teen, '2029-06-15')).toMatchObject([{ assigneeId: teen.memberId }]);
+  });
+  it('made private while someone adds its task leaves nobody else the task', async () => {
+    for (let n = 0; n < 8; n++) {
+      const { id } = await run(owner, 'ids.create', { memberId: teen.memberId, type: 'other' });
+      const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      const [made] = await Promise.allSettled([
+        run(owner, 'family.create_renewal_task', { id }),
+        wait(n * 2).then(() => run(teen, 'ids.update', { id, visibility: 'only_me' })),
+      ]);
+      if (made.status === 'fulfilled') await refused(run(adult, 'tasks.get', { id: made.value.id }), 404);
+    }
+  });
+  it('for the adults can have a task again once the one who had it has left', async () => {
+    const gone = await addMember(owner, 'Gil', 'adult');
+    const { id } = await run(owner, 'ids.create', { memberId: kid.memberId, type: 'passport', visibility: 'adults' });
+    await run(gone, 'family.create_renewal_task', { id });
+    const { id: open } = await run(owner, 'ids.create', { memberId: kid.memberId, type: 'state_id' });
+    const { id: shared } = await run(gone, 'family.create_renewal_task', { id: open });
+    await run(owner, 'tasks.update', { id: shared, assigneeId: null });
+    await system(() =>
+      db().updateTable('members').set({ deletedAt: new Date() }).where('id', '=', gone.memberId).execute(),
+    );
+    await run(owner, 'family.create_renewal_task', { id });
+    await run(owner, 'ids.update', { id: open, visibility: 'adults' });
+    await expect(run(owner, 'family.create_renewal_task', { id: open })).rejects.toMatchObject({ status: 409 });
+    const now = await as(owner, () =>
+      db().selectFrom('identityDocuments').select('renewalTaskId').where('id', '=', open).executeTakeFirstOrThrow(),
+    );
+    expect((await run(owner, 'tasks.get', { id: now.renewalTaskId })).id).toBe(now.renewalTaskId);
+  });
+  it('made private takes along what says its task can start', async () => {
+    const { id } = await run(owner, 'ids.create', { memberId: teen.memberId, type: 'state_id' });
+    const { id: taskId } = await run(owner, 'family.create_renewal_task', { id, assigneeId: adult.memberId });
+    const { id: first } = await run(owner, 'tasks.create', { title: 'Find the old one' });
+    await run(owner, 'tasks.wait_for', { id: taskId, on: { type: 'task', id: first } });
+    await run(owner, 'tasks.complete', { id: first });
+    const told = () =>
+      as(adult, () =>
+        db().selectFrom('notifications').select('id').where('sourceKey', 'like', `ready:${taskId}:%`).execute(),
+      );
+    expect(await told()).toHaveLength(1);
+    await run(teen, 'ids.update', { id, visibility: 'only_me' });
+    expect(await told()).toEqual([]);
   });
   it('that is only its person’s is in the security log without its kind', async () => {
     const { id } = await run(owner, 'ids.create', {

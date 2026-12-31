@@ -31,6 +31,10 @@ describe('what is kept for offline', () => {
       recent: types('trip'),
     });
   });
+  it('leaves private contacts, with what is drafted for them, out of the dates coming up', () => {
+    const [open, mine] = [{ visibility: 'everyone' }, { visibility: 'only_me', draft: 'Dear Bo' }];
+    expect(kept(['dates.upcoming', { days: 60 }], [mine, open])).toEqual([open]);
+  });
   it('leaves visits, IDs and files out of the calendar', () => {
     const items = [
       { kind: 'task' },

@@ -9,8 +9,9 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   fails because of a private one they have, and merging two doctors keeps what each person sees apart. So a doctor can be
   in someone's care team twice, once for them alone.
 - Hiding a visit also hides the doctor it brought to the care team, and takes its follow-up task from anyone who can no
-  longer see it. Notes and files on a health record kept for the adults are for the adults too. What was hidden before
-  this version is put right the same way.
+  longer see it, leaving it as it is to whoever can. Notes and files on a health record kept for the adults are for the
+  adults too, but what its person added stays theirs to read and can't be put there. What was hidden before this version
+  is put right the same way.
 - An ID for adults only is hidden from Teens whatever their role may do in Family. A reminder about an ID goes only to
   those who can see it, its renewal task too, also when the ID is made private later. The security log no longer says
   which "only me" ID was used.
