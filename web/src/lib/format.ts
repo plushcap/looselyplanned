@@ -10,9 +10,9 @@ const weekdayDay = fmt({ weekday: 'short', month: 'short', day: 'numeric' }),
 export const longDay = fmt({ weekday: 'long', month: 'short', day: 'numeric' });
 /** Short, with its weekday: "Wed, Dec 30". */
 export const dayAndDate = (d: string, today: string): string => `${longDay(d).slice(0, 3)}, ${shortDate(d, today)}`;
-/** The time of a moment, in this device's time zone. */
-export const timeOfDay = (iso: string): string =>
-  new Intl.DateTimeFormat('en-US', { timeStyle: 'short' }).format(new Date(iso));
+/** The time of a moment, in this device's time zone unless another is given. */
+export const timeOfDay = (iso: string, timeZone?: string | null): string =>
+  new Intl.DateTimeFormat('en-US', { timeStyle: 'short', ...(timeZone && { timeZone }) }).format(new Date(iso));
 export const weekday = fmt({ weekday: 'long' });
 export const monthName = fmt({ month: 'long', year: 'numeric' });
 export const fullDate = (d: string | null | undefined): string => (d ? full(d) : 'None');

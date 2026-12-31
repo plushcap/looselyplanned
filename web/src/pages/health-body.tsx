@@ -1,4 +1,4 @@
-import { addDays, byWeek, type DayValue } from '@lp/shared';
+import { addDays, bodyMeasure, byWeek, type DayValue } from '@lp/shared';
 import { Weight } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -131,11 +131,14 @@ function Trends({
     // Counted back from the last day there is anything, where that was longer ago than the range: never an empty page.
     stale = newest !== '' && newest < addDays(today, -Number(range)),
     from = addDays(stale ? newest : today, -Number(range));
-  const shown = markers
-      .map((m) => ({ ...m, all: m.days.filter((d) => d.on >= from), name: NAMES[m.key] ?? m.name }))
+  // One by its key comes before one only known by its name.
+  const is = (m: Marker) => (markers.some((x) => x.key === bodyMeasure(m)) ? m.key : bodyMeasure(m)),
+    shown = markers
+      .map((m) => ({ ...m, is: is(m), all: m.days.filter((d) => d.on >= from) }))
+      .map((m) => ({ ...m, name: NAMES[m.is] ?? m.name }))
       .map((m) => ({ ...m, days: weekly ? byWeek(m.all) : m.all }))
-      .sort((a, b) => place(a.key) - place(b.key)),
-    weight = shown.find((m) => m.key === 'weight' && m.days.length > 1),
+      .sort((a, b) => place(a.is) - place(b.is)),
+    weight = shown.find((m) => m.is === 'weight' && m.days.length > 1),
     others = shown.filter((m) => m !== weight),
     drawn = others.filter((m) => m.days.length > 1),
     listed = [
@@ -145,13 +148,13 @@ function Trends({
       ...words.map((w) => ({ to: `body/${w.key}`, name: w.name, on: w.latestOn })),
     ],
     // All over the same days, though a newer scale may have started on one of them later.
-    made = PARTS.map(([key]) => shown.find((m) => m.key === key)?.all ?? []),
+    made = PARTS.map(([key]) => shown.find((m) => m.is === key)?.all ?? []),
     start = made.reduce((a, d) => (d[0] && d[0].on > a ? d[0].on : a), ''),
     end = made.reduce((a, d) => (d.length && d.at(-1)!.on < a ? d.at(-1)!.on : a), today),
     parts = PARTS.flatMap(([key, name], i) => {
       const c = change(made[i]!.filter((d) => d.on >= start && d.on <= end));
       return c
-        ? [{ name, tone: name.toLowerCase(), unit: shown.find((m) => m.key === key)!.unit, since: start, ...c }]
+        ? [{ name, tone: name.toLowerCase(), unit: shown.find((m) => m.is === key)!.unit, since: start, ...c }]
         : [];
     }),
     // A part missing, or one kept in another unit, and they add up to nothing.
@@ -229,7 +232,7 @@ function WeightCard({ m, weekly, today, link }: { m: Shown; weekly: boolean; tod
         </div>
       </div>
       <ChartFigure
-        title={<Link to={link('body/weight')}>Weight</Link>}
+        title={<Link to={link(`body/${m.key}`)}>Weight</Link>}
         summary={`${since} to ${fullDate(m.latest.on)}`}
         table={tableOf(m, weekly)}
       >
@@ -340,10 +343,7 @@ function WeighIns({ memberId }: { memberId: string }) {
                     <tr key={w.id}>
                       <td title={w.scale ?? undefined}>
                         {dayAndDate(w.on, today)}
-                        {/* Away from home, this device's clock would tell another day's time. */}
-                        {new Date(w.at).toLocaleDateString('sv-SE') === w.on && (
-                          <span className="meta">{timeOfDay(w.at)}</span>
-                        )}
+                        <span className="meta">{timeOfDay(w.at, w.timeZone)}</span>
                       </td>
                       <td className="num strong">{weight && valueOf(weight.value, weight.unit)}</td>
                       <td className="num">

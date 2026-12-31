@@ -606,9 +606,30 @@ describe('ending it', () => {
       unit: 'lbs',
     });
   });
+  it('makes every mass in the unit the household weighs in, and knows a marker added by hand by its name', async () => {
+    const biomarker = async (key: string) => (await run(owner, 'health.get_biomarker', { key })).biomarker,
+      { id } = await biomarker('weight'),
+      made: string[] = [];
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'kg' });
+    for (const key of ['bone-mass', 'metabolic-age']) made.push((await biomarker(key)).id);
+    // As if they had never been read: the household has a "metabolic age" of its own, and no bone mass.
+    await system(() =>
+      db().updateTable('healthBiomarkers').set({ deletedAt: new Date() }).where('id', '=', made[0]!).execute(),
+    );
+    await system(() =>
+      db().updateTable('healthBiomarkers').set({ key: 'my-age' }).where('id', '=', made[1]!).execute(),
+    );
+    await read(adult);
+    expect((await biomarker('bone-mass')).canonicalUnit).toBe('kg');
+    const latest = (await weighIns(adult)).find((w: { id: string }) => w.id === '40').measures;
+    expect(latest).toContainEqual({ key: 'metabolic-age', value: 38, unit: 'years' });
+    expect(latest.filter((m: { key: string }) => m.key === 'bone-mass').map((m: { unit: string }) => m.unit)).toEqual([
+      'kg',
+    ]);
+  });
   it('moves a marker added on the Fitness tab to the Body tab', async () => {
     const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker;
-    await run(owner, 'health.save_biomarker', { id, domain: 'fitness' });
+    await run(owner, 'health.save_biomarker', { id, domain: 'vital_sign' });
     const keys = async () =>
       (await run(adult, 'health.daily', { tab: 'body' })).markers.map((m: { key: string }) => m.key);
     expect(await keys()).not.toContain('weight');

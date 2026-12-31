@@ -399,6 +399,20 @@ describe('the hourly read', () => {
     );
     expect(recovery.days.find((d: { on: string }) => d.on === '2026-12-10')).toBeDefined();
   });
+  it('keeps the unit with the weight when the household changes it the same day', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker,
+      latest = async () => (await run(adult, 'health.daily', { key: 'weight' })).markers[0].latest.value;
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'kg' });
+    fake.weightKg = 81;
+    await syncNow(adult);
+    await settled();
+    expect(await latest()).toBeCloseTo(81, 1);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'lb' });
+    fake.weightKg = 80;
+    await syncNow(adult);
+    await settled();
+    expect(await latest()).toBe(176.4);
+  });
   it('keeps one weight a day it changes', async () => {
     const weights = () =>
       system(() =>

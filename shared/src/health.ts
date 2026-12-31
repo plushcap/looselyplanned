@@ -43,6 +43,25 @@ export const isFitness = (domain: string): boolean => (FITNESS_DOMAINS as readon
 export const markerTab = (domain: string): 'body' | 'fitness' | 'blood' =>
   domain === 'body_composition' ? 'body' : isFitness(domain) ? 'fitness' : 'blood';
 
+/** What a scale measures, by the key the catalogue gives it, with the name it has there. */
+export const BODY_MEASURES = {
+  weight: 'Body Weight',
+  'body-fat-percent': 'Body Fat Percentage',
+  'fat-mass': 'Fat Mass',
+  'muscle-mass': 'Muscle Mass',
+  'bone-mass': 'Bone Mass',
+  'body-water': 'Body Water',
+  'visceral-fat-index': 'Visceral Fat Index',
+  'basal-metabolic-rate': 'Basal Metabolic Rate',
+  'metabolic-age': 'Metabolic Age',
+} as const;
+/** Which of those a marker is, or its own key: one a household added by hand is known by its name, as a tracker knows it. */
+export function bodyMeasure(m: { key: string; name: string }): string {
+  if (Object.hasOwn(BODY_MEASURES, m.key)) return m.key;
+  const name = m.name.toLowerCase();
+  return Object.entries(BODY_MEASURES).find(([, n]) => n.toLowerCase() === name)?.[0] ?? m.key;
+}
+
 /**
  * Whether two units are the same but for how they are written: "mg/dl" is "mg/dL", and a micro sign is a mu. A value
  * with no unit is taken to be in its marker's.

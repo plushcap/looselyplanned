@@ -1,4 +1,4 @@
-import { plainUnit, sameUnit } from '@lp/shared';
+import { BODY_MEASURES, isFitness, plainUnit, sameUnit } from '@lp/shared';
 import { sql } from 'kysely';
 import { db } from '../db/db.ts';
 import { system, visibilityNow, type DeviceConnection } from './devices.ts';
@@ -17,7 +17,7 @@ export interface FedMarker {
 }
 /** A person's weight, which Whoop and Withings both feed. */
 export const BODY_WEIGHT = {
-  name: 'Body Weight',
+  name: BODY_MEASURES.weight,
   unit: 'lb',
   category: 'body_composition',
   domain: 'body_composition',
@@ -33,6 +33,8 @@ export interface DeviceReading<K extends string> {
   value: number;
   /** The unit it is in, where that isn't its marker's own. */
   unit?: string;
+  /** The time zone it was measured in, where the provider says. */
+  timeZone?: string | null;
   /** The device that measured it, where the provider says. */
   device?: string | null;
 }
@@ -67,11 +69,14 @@ export async function markerIds<K extends string>(
     const hit = found.find((f) => f.key === k) ?? found.find((f) => f.name.toLowerCase() === m.name.toLowerCase());
     if (hit) {
       out.set(k, { id: hit.id, unit: hit.canonicalUnit });
-      // Added by hand on the Fitness tab, before what a scale measures had a tab of its own.
-      if (m.domain === 'body_composition' && hit.domain === 'fitness')
+      // Added by hand among the rest of Fitness, before what a scale measures had a tab of its own.
+      if (m.domain === 'body_composition' && hit.domain !== m.domain && isFitness(hit.domain))
         await db().updateTable('healthBiomarkers').set({ domain: m.domain }).where('id', '=', hit.id).execute();
       continue;
     }
+    // Every mass in the unit the household weighs in.
+    const weighs = m.unit === 'lb' ? out.get('weight' as K)?.unit : null,
+      unit = weighs && sameUnit(weighs, 'kg') ? 'kg' : m.unit;
     const row = await db()
       .insertInto('healthBiomarkers')
       .values({
@@ -79,7 +84,7 @@ export async function markerIds<K extends string>(
         name: m.name,
         domain: m.domain,
         category: m.category,
-        canonicalUnit: m.unit,
+        canonicalUnit: unit,
         cadence: 'daily',
         defaultAggregation: m.agg,
         baselineType: 'personal_baseline',
@@ -88,7 +93,7 @@ export async function markerIds<K extends string>(
       })
       .returning('id')
       .executeTakeFirstOrThrow();
-    out.set(k, { id: row.id, unit: m.unit });
+    out.set(k, { id: row.id, unit });
   }
   return out;
 }
@@ -149,6 +154,7 @@ export async function saveReadings<K extends string>(
             account: c.account,
             externalId: r.externalId,
             device: r.device ?? null,
+            timeZone: r.timeZone ?? null,
             visibility,
           })),
         )
@@ -161,13 +167,14 @@ export async function saveReadings<K extends string>(
               value: eb.ref('excluded.value'),
               unit: eb.ref('excluded.unit'),
               device: eb.ref('excluded.device'),
+              timeZone: eb.ref('excluded.timeZone'),
               account: eb.ref('excluded.account'),
               visibility: eb.ref('excluded.visibility'),
             }))
             // Each read lists the last days again: a row that says the same already isn't written again.
             .where(
-              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.visibility, health_readings.account)
-              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.visibility, excluded.account)`,
+              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.time_zone, health_readings.visibility, health_readings.account)
+              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.time_zone, excluded.visibility, excluded.account)`,
             ),
         )
         .execute();

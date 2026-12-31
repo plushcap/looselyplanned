@@ -515,15 +515,17 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
     if (value !== null) {
       const last = await db()
         .selectFrom('healthReadings')
-        .select('value')
+        .select(['value', 'unit'])
         .where('memberId', '=', c.memberId)
         .where('biomarkerId', '=', m.id)
         .where('source', '=', 'whoop')
         .orderBy('measuredOn', 'desc')
         .limit(1)
         .executeTakeFirst();
-      if (!last || Number(last.value) !== value) {
-        const on = await today();
+      // One from before the household changed the marker's unit is in the old one.
+      if (!last || inUnit(Number(last.value), last.unit, m.unit) !== value) {
+        const on = await today(),
+          now = { value: String(value), unit: m.unit ?? 'lb' };
         await db()
           .insertInto('healthReadings')
           .values({
@@ -531,15 +533,12 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
             biomarkerId: m.id,
             measuredOn: on,
             measuredAt: new Date(),
-            value: String(value),
-            unit: m.unit ?? 'lb',
+            ...now,
             source: 'whoop',
             externalId: `body:${on}`,
             visibility,
           })
-          .onConflict((oc) =>
-            oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet({ value: String(value) }),
-          )
+          .onConflict((oc) => oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet(now))
           .execute();
       }
     }

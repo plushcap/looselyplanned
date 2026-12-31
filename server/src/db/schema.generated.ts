@@ -814,6 +814,7 @@ export interface HealthReadings {
   measuredOn: string;
   memberId: string;
   source: string;
+  timeZone: string | null;
   unit: string | null;
   updatedAt: Generated<Timestamp>;
   value: Numeric;

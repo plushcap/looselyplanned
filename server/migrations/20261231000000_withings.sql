@@ -9,6 +9,8 @@ ALTER TABLE health_readings
   ADD CONSTRAINT health_readings_source_check CHECK (source IN ('whoop', 'withings', 'manual')),
   -- What measured it, as the provider names it: two scales don't agree, so a chart shows where one took over.
   ADD COLUMN device text CHECK (length(device) BETWEEN 1 AND 100),
+  -- The time zone it was measured in, where the provider says, to tell the time the person's clock showed.
+  ADD COLUMN time_zone text CHECK (length(time_zone) BETWEEN 1 AND 100),
   -- The account at the provider it came from, as health_device_connections.external_user_id: a read deletes what its own
   -- account no longer has, and never what another account of the same person brought in. Kept when that is disconnected,
   -- as the person can come back to it. Null for what was read before this.
@@ -18,5 +20,6 @@ ALTER TABLE health_readings
 -- Restrictive, so it narrows every other policy here, and one added later too.
 CREATE POLICY withings_people_only ON health_readings AS RESTRICTIVE USING (source <> 'withings' OR is_person());
 
--- Weight and BMI are on the Body tab now, also where they were added by hand on the Fitness tab.
-UPDATE health_biomarkers SET domain = 'body_composition' WHERE key IN ('weight', 'bmi') AND domain = 'fitness';
+-- Weight and BMI are on the Body tab now, also where they were added by hand among the rest of Fitness.
+UPDATE health_biomarkers SET domain = 'body_composition' 
+WHERE key IN ('weight', 'body-weight', 'bmi', 'body-mass-index') AND domain IN ('fitness', 'vital_sign');

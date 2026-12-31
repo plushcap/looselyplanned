@@ -1,4 +1,4 @@
-import { addDays, average, byWeek, isFitness, sameUnit } from '@lp/shared';
+import { addDays, average, bodyMeasure, byWeek, isFitness, sameUnit } from '@lp/shared';
 import { z } from 'zod';
 import { action, page } from '../core/action.ts';
 import { forbidden } from '../core/errors.ts';
@@ -211,8 +211,8 @@ export const healthDaily = {
         db().selectFrom('healthReadings').where('memberId', '=', memberId).where('source', '=', 'withings');
       // One more than asked for: the last one shown is compared with the one before it.
       const times = await mine()
-        .select(['externalId', 'measuredOn', 'measuredAt', 'device'])
-        .groupBy(['externalId', 'measuredOn', 'measuredAt', 'device'])
+        .select(['externalId', 'measuredOn', 'measuredAt', 'timeZone', 'device'])
+        .groupBy(['externalId', 'measuredOn', 'measuredAt', 'timeZone', 'device'])
         .orderBy('measuredAt', 'desc')
         .orderBy('externalId', 'desc')
         .limit(i.limit + 1)
@@ -224,10 +224,12 @@ export const healthDaily = {
             .select([
               'healthReadings.externalId',
               'b.key',
+              'b.name',
               'healthReadings.value',
               'healthReadings.unit',
               'b.canonicalUnit',
             ])
+            .where('b.deletedAt', 'is', null)
             .where(
               'healthReadings.externalId',
               'in',
@@ -240,12 +242,13 @@ export const healthDaily = {
           id: t.externalId!,
           on: t.measuredOn,
           at: t.measuredAt!,
+          timeZone: t.timeZone,
           scale: t.device,
           measures: (by.get(t.externalId) ?? []).map((v) => {
             const value = inUnit(num(v.value)!, v.unit, v.canonicalUnit);
             return value === null
-              ? { key: v.key, value: num(v.value)!, unit: v.unit }
-              : { key: v.key, value, unit: v.canonicalUnit ?? v.unit };
+              ? { key: bodyMeasure(v), value: num(v.value)!, unit: v.unit }
+              : { key: bodyMeasure(v), value, unit: v.canonicalUnit ?? v.unit };
           }),
         }));
       const weight = (n: number) => weighIns[n]?.measures.find((m) => m.key === 'weight');

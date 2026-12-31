@@ -1,3 +1,4 @@
+import { BODY_MEASURES } from '@lp/shared';
 import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { AppError } from '../core/errors.ts';
@@ -128,8 +129,8 @@ const oauth = oauthDevice({
 export const { saveApp, appStatus, myStatus, authorizationUrl, finishConnecting } = oauth;
 
 // ── What a scale measures ────────────────────────────────────────────────────────────
-const body = (name: string, unit: string | null, direction: string): FedMarker => ({
-  name,
+const body = (key: keyof typeof BODY_MEASURES, unit: string | null, direction: string): FedMarker => ({
+  name: BODY_MEASURES[key],
   unit,
   category: 'body_composition',
   domain: 'body_composition',
@@ -139,16 +140,16 @@ const body = (name: string, unit: string | null, direction: string): FedMarker =
 /** The markers Withings feeds, by the catalogue's keys: the ones a Coralbase import brings where they mean the same. */
 const WITHINGS_MARKERS = {
   weight: BODY_WEIGHT,
-  'body-fat-percent': body('Body Fat Percentage', '%', 'in_range'),
-  'fat-mass': body('Fat Mass', 'lb', 'lower_is_better'),
-  'muscle-mass': body('Muscle Mass', 'lb', 'higher_is_better'),
-  'bone-mass': body('Bone Mass', 'lb', 'in_range'),
-  'body-water': body('Body Water', 'lb', 'in_range'),
+  'body-fat-percent': body('body-fat-percent', '%', 'in_range'),
+  'fat-mass': body('fat-mass', 'lb', 'lower_is_better'),
+  'muscle-mass': body('muscle-mass', 'lb', 'higher_is_better'),
+  'bone-mass': body('bone-mass', 'lb', 'in_range'),
+  'body-water': body('body-water', 'lb', 'in_range'),
   // An index of the scale's own, not the fat's weight, which the catalogue's "Visceral Fat" is.
-  'visceral-fat-index': body('Visceral Fat Index', null, 'lower_is_better'),
-  'basal-metabolic-rate': body('Basal Metabolic Rate', 'kcal', 'in_range'),
-  'metabolic-age': body('Metabolic Age', 'years', 'lower_is_better'),
-} as const satisfies Record<string, FedMarker>;
+  'visceral-fat-index': body('visceral-fat-index', null, 'lower_is_better'),
+  'basal-metabolic-rate': body('basal-metabolic-rate', 'kcal', 'in_range'),
+  'metabolic-age': body('metabolic-age', 'years', 'lower_is_better'),
+} as const satisfies Record<keyof typeof BODY_MEASURES, FedMarker>;
 type WithingsMarker = keyof typeof WITHINGS_MARKERS;
 /** Withings' number for each measure, the unit it comes in, and the most that makes sense. */
 const MEASURES: Record<number, { key: WithingsMarker; unit?: string; most: number }> = {
@@ -192,7 +193,9 @@ export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker
   const externalId = idOf(g),
     measuredAt = timeOf(g);
   if (!externalId || !measuredAt || notTheirs(g)) return [];
-  const measuredOn = (typeof g.timezone === 'string' && dayIn(measuredAt, g.timezone)) || dayIn(measuredAt, zone)!,
+  const there = typeof g.timezone === 'string' ? dayIn(measuredAt, g.timezone) : null,
+    timeZone = there ? g.timezone! : zone,
+    measuredOn = there ?? dayIn(measuredAt, zone)!,
     device = typeof g.model === 'string' && /^[\p{L}\p{N} .+()-]{1,100}$/u.test(g.model.trim()) ? g.model.trim() : null,
     out = new Map<WithingsMarker, DeviceReading<WithingsMarker>>();
   for (const m of Array.isArray(g.measures) ? g.measures : []) {
@@ -206,6 +209,7 @@ export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker
       externalId,
       measuredOn,
       measuredAt,
+      timeZone,
       value,
       ...(is.unit && { unit: is.unit }),
       device,
@@ -269,8 +273,8 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
 }
 /**
  * Deletes what Withings no longer has: a measure taken out of a weigh-in it listed or moved to someone else, and a
- * weigh-in missing from the days it listed in full, which after a first read is from the earliest one it has. Only what
- * this account brought in: another one's stays. So does a weigh-in in a shape this doesn't know.
+ * weigh-in missing from the days it listed in full, which after a first read is all of them. Only what this account
+ * brought in: another one's stays. So does a weigh-in in a shape this doesn't know.
  */
 async function drop(
   householdId: string,
@@ -280,8 +284,8 @@ async function drop(
   markers: MarkerIds<WithingsMarker>,
   { since }: { since: Date | null },
 ): Promise<number> {
-  const first = readings.reduce<Date | null>((a, r) => (!a || r.measuredAt < a ? r.measuredAt : a), null),
-    from = since ?? first,
+  // A whole history with nothing in it is more likely Withings having a bad moment.
+  const from = since ?? (readings.length ? new Date(0) : null),
     has = readings.map((r) => `${r.externalId} ${markers.get(r.key)!.id}`);
   return system(householdId, async () => {
     if (!(await visibilityNow(c.id))) return 0;
