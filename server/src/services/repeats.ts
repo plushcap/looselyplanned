@@ -105,7 +105,7 @@ export async function reopenTask(taskId: string): Promise<void> {
     made?.routineId &&
     (await db()
       .selectFrom('tasks')
-      .select(['repeatRule', 'repeatMiles'])
+      .select(['repeatRule', 'repeatMiles', 'dueOn'])
       .where('id', '=', taskId)
       .executeTakeFirstOrThrow());
   const kept = was && {
@@ -115,8 +115,15 @@ export async function reopenTask(taskId: string): Promise<void> {
     categoryId: made.categoryId,
     priority: made.priority,
     repeatRule: made.repeatRule && JSON.stringify(made.repeatRule),
+    repeatAnchor: made.repeatAnchor,
+    repeatUntil: made.repeatUntil,
+    // Making the next one took one off.
+    repeatLeft: made.repeatLeft === null ? null : made.repeatLeft + 1,
     repeatMiles: made.repeatMiles,
     dueMiles: made.dueMiles,
+    ...(was.dueOn && made.dueOn && made.startOn
+      ? { startOn: addDays(was.dueOn, daysBetween(made.dueOn, made.startOn)) }
+      : {}),
     // A day someone chose was chosen under the rule there was.
     ...(was.repeatMiles === made.repeatMiles && isDeepStrictEqual(was.repeatRule, made.repeatRule)
       ? {}

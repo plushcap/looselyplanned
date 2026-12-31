@@ -101,7 +101,7 @@ const photosOf = async (homeIds: string[]) =>
       from folders f join documents d on d.folder_id = f.id
       where f.purchase_id = any(${homeIds}::uuid[]) and f.deleted_at is null and d.deleted_at is null and d.kind = 'photo'
         and d.mime in ('image/jpeg', 'image/png', 'image/webp')
-        and not exists (select 1 from document_links l where l.document_id = d.id)
+        and not exists (select 1 from document_links l where l.document_id = d.id and (l.room_id is not null or l.routine_id is not null))
       order by f.purchase_id, d.created_at desc, d.id desc`.execute(db())
   ).rows;
 
@@ -304,7 +304,14 @@ export const house = {
     effect: 'delete',
     input: byId,
     run: async (_ctx, i) => {
-      await holdHomeOf('rooms', i.id, 'room');
+      const homeId = await holdHomeOf('rooms', i.id, 'room');
+      // Whole rows, not what this person sees of them: what was on the room alone is on the house now.
+      await elevate('system', async () => {
+        await sql`insert into task_purchases (task_id, purchase_id) select task_id, ${homeId}::uuid from task_rooms where room_id = ${i.id}::uuid
+          on conflict do nothing`.execute(db());
+        await sql`insert into project_purchases (project_id, purchase_id, is_about) select project_id, ${homeId}::uuid, true from project_rooms where room_id = ${i.id}::uuid
+          on conflict do nothing`.execute(db());
+      });
       await db().deleteFrom('rooms').where('id', '=', i.id).execute();
     },
   }),
@@ -379,7 +386,7 @@ export const house = {
       await getHome(homeId, true);
       const row = await db()
         .insertInto('routines')
-        .values({ purchaseId: homeId, steps: steps ?? '', sinceOn })
+        .values({ purchaseId: homeId, steps: steps ?? '', sinceOn, sinceDone: !!i.lastDoneOn })
         .returning('id')
         .executeTakeFirstOrThrow();
       const taskId = await insertTask(

@@ -470,7 +470,7 @@ export const tasks = {
       if (ctx.access.tasks === 'own' && i.assigneeId !== undefined && i.assigneeId !== ctx.memberId)
         throw forbidden('You can keep tasks for yourself only.');
       // When a house's shows follows from when it is due, and how often.
-      if (of?.homeId && i.startOn === undefined && (i.dueOn || repeat !== undefined)) {
+      if (of?.homeId && (i.startOn === null || (i.startOn === undefined && (i.dueOn || repeat !== undefined)))) {
         const dueOn = i.dueOn ?? was.dueOn;
         if (dueOn) i.startOn = showsFrom(repeat === undefined ? (was.repeatRule as RepeatRule | null) : repeat, dueOn);
       }

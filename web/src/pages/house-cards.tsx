@@ -309,13 +309,15 @@ export function DoneForm({
       }
       preview={(v) => {
         const on = String(v['doneOn'] ?? ''),
+          // What one logged before took came off the count then.
+          off = !time || ticked ? count : 0,
           next = !time && r.repeat && r.repeatAnchor === 'done' && on ? nextDate(r.repeat, on) : null;
         return (
-          (count > 0 || next) && (
+          (off > 0 || next) && (
             <p className="note t-green">
               <Check aria-hidden />
               <span>
-                {count > 0 && `${count} come${count === 1 ? 's' : ''} off the count. `}
+                {off > 0 && `${off} come${off === 1 ? 's' : ''} off the count. `}
                 {next && `The next one is due ${fullDate(next)}.`}
               </span>
             </p>

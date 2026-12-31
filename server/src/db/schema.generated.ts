@@ -1541,6 +1541,7 @@ export interface Routines {
   id: Generated<string>;
   ownerId: Generated<string>;
   purchaseId: string | null;
+  sinceDone: Generated<boolean>;
   sinceMiles: number | null;
   sinceOn: string;
   steps: Generated<string>;

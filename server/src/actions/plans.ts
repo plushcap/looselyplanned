@@ -40,12 +40,13 @@ export async function progress(
   );
   return new Map(rows.map((r) => [r.id, { done: r.done, total: r.total }]));
 }
-const getProject = async (pid: string) =>
+const getProject = async (pid: string, hold = false) =>
   (await db()
     .selectFrom('projects')
     .selectAll()
     .where('id', '=', pid)
     .where('deletedAt', 'is', null)
+    .$if(hold, (q) => q.forNoKeyUpdate())
     .executeTakeFirst()) ??
   (() => {
     throw notFound('project');
@@ -564,7 +565,7 @@ export const projects = {
     input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape, webLinks: webLinks.optional() }),
     consent: (ctx, i) => dropsAny(ctx, [linksKept('projectId', i.id, i.webLinks)]),
     run: async (_ctx, { id: pid, ownerIds, webLinks: pages, ...i }) => {
-      const was = await getProject(pid);
+      const was = await getProject(pid, true);
       const set = {
         ...given(i),
         ...(i.status && i.status !== was.status && { statusSince: await today() }),

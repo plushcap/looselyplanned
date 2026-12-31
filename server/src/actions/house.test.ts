@@ -65,6 +65,15 @@ describe('a house', () => {
     await run(owner, 'purchases.update', { id, categoryId: null });
     expect(await get(id)).toMatchObject({ name: 'Maple house', address: '12 Maple', rooms: [{ id: r }] });
   });
+  it('stays one with supplies or appliances when its category goes', async () => {
+    const [a, b] = [await home(), await home()];
+    await supply(a);
+    await run(owner, 'purchases.create', { item: 'Furnace', homeId: b });
+    for (const id of [a, b]) {
+      await run(owner, 'purchases.update', { id, categoryId: null });
+      expect(await get(id)).toMatchObject({ id });
+    }
+  });
   it('is seen and changed by whoever may see and change purchases', async () => {
     const id = await home(),
       r = await room(id),
@@ -141,7 +150,9 @@ describe('rooms and paint', () => {
     const id = await home(),
       r = await room(id),
       fridge = (await run(owner, 'purchases.create', { item: 'Fridge', roomId: r })).id,
-      { taskId } = await routine(id, { roomIds: [r] });
+      { taskId } = await routine(id, { roomIds: [r] }),
+      tap = (await run(owner, 'tasks.create', { title: 'Fix the tap', links: [{ type: 'room', id: r }] })).id,
+      { id: p } = await run(owner, 'projects.create', { name: 'New counters', links: [{ type: 'room', id: r }] });
     await file('Plan', { type: 'room', id: r });
     expect(names(await run(owner, 'documents.of_item', { for: { type: 'room', id: r } }))).toEqual(['Plan']);
     expect((await get(id)).rooms[0].files).toBe(1);
@@ -149,6 +160,8 @@ describe('rooms and paint', () => {
     expect(await run(owner, 'purchases.get', { id: fridge })).toMatchObject({ home: { id }, room: null });
     expect((await run(owner, 'tasks.get', { id: taskId })).links).toMatchObject([{ type: 'purchase', id }]);
     expect(names(await run(owner, 'documents.of_item', { for: { type: 'purchase', id } }))).toEqual(['Plan']);
+    expect((await get(id)).tasks).toMatchObject([{ id: tap }]);
+    expect((await get(id)).projects).toMatchObject([{ id: p, spentCents: 0 }]);
   });
 });
 
@@ -178,6 +191,12 @@ describe('an appliance', () => {
     expect((await get(id)).appliances).toMatchObject([{ id: a, roomId: r, coverage: 'none' }]);
     expect(await run(owner, 'search.all', { search: 'wf-9021' })).toMatchObject([{ type: 'purchase', id: a }]);
     await refused(run(owner, 'purchases.update', { id: a, homeId: other, roomId: r }), 400);
+    // Where it is already, it stays in its room.
+    await run(owner, 'purchases.update', { id: a, homeId: id, model: 'DW80' });
+    expect(await run(owner, 'purchases.get', { id: a })).toMatchObject({ model: 'DW80', room: { id: r } });
+    // What is in a house is no house itself, whatever its category.
+    await run(owner, 'purchases.update', { id: a, categoryId: property });
+    expect(await run(owner, 'purchases.get', { id: a })).toMatchObject({ isHome: false, home: { id } });
     await run(owner, 'purchases.update', { id: a, homeId: other });
     expect(await run(owner, 'purchases.get', { id: a })).toMatchObject({ home: { id: other }, room: null });
     await refused(run(owner, 'purchases.update', { id: other, homeId: id }), 400);
@@ -313,6 +332,53 @@ describe('routine maintenance', () => {
     // A supply deleted since keeps its name there.
     await run(owner, 'house.delete_supply', { id: f });
     expect((await routineOf(id, j.id)).times[1].parts).toMatchObject([{ partId: null, name: 'Acme MERV 11' }]);
+  });
+  it('keeps its order when two times were on one day, and the count when two places trade', async () => {
+    const id = await home(),
+      f = await supply(id),
+      j = await routine(id);
+    await run(owner, 'house.log_routine', { id: j.id });
+    // Again the same day, but said to be before the time already there.
+    await refused(run(owner, 'house.log_routine', { id: j.id, doneOn: on(-1) }), 400);
+    await run(owner, 'house.update_done', {
+      taskId: j.taskId,
+      supplies: [
+        { partId: f, place: 'Hall' },
+        { partId: f, place: 'Den', quantity: 2 },
+      ],
+    });
+    expect(await onHand(id, f)).toBe(0);
+    await run(owner, 'house.update_done', {
+      taskId: j.taskId,
+      supplies: [
+        { partId: f, place: 'Hall', quantity: 2 },
+        { partId: f, place: 'Den' },
+      ],
+    });
+    expect(await onHand(id, f)).toBe(0);
+  });
+  it('opened again keeps how it comes round, as it was changed since, and always shows some day', async () => {
+    const id = await home(),
+      j = await routine(id, { lastDoneOn: now });
+    // Said to be done today, it was.
+    expect((await routineOf(id, j.id)).lastDoneOn).toBe(now);
+    const { nextId } = await run(owner, 'tasks.complete', { id: j.taskId });
+    await run(owner, 'tasks.update', { id: nextId, repeatAnchor: 'due', repeatUntil: on(400), repeat: every(10) });
+    await run(owner, 'tasks.reopen', { id: j.taskId });
+    expect(await run(owner, 'tasks.get', { id: j.taskId })).toMatchObject({
+      repeatAnchor: 'due',
+      repeatUntil: on(400),
+      dueOn: on(90),
+      startOn: on(85),
+    });
+    await run(owner, 'tasks.update', { id: j.taskId, startOn: null });
+    expect((await run(owner, 'tasks.get', { id: j.taskId })).startOn).toBe(on(85));
+  });
+  it('adds up what goes in no place in particular', async () => {
+    const id = await home(),
+      j = await routine(id, { supplies: [{ kind: 'Filter' }, { kind: 'filter' }] });
+    expect((await routineOf(id, j.id)).needs).toMatchObject([{ kind: 'Filter', quantity: 2 }]);
+    expect((await run(owner, 'tasks.complete', { id: j.taskId })).house.usesSupplies).toBe(true);
   });
   it('that keeps to its days isn’t moved by the day it was done', async () => {
     const id = await home(),

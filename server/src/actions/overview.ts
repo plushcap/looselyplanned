@@ -26,8 +26,12 @@ export interface CalendarItem {
   /** Whose it is: a task's assignee, or the person an ID or a visit belongs to. */
   memberId: string | null;
 }
-/** A task `t` by its name, and the car it is for when it is routine maintenance: two cars each want their oil changed. */
-const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join autos a on a.id = r.auto_id where r.id = t.routine_id), '')`;
+/**
+ * A task `t` by its name, and the car it is for when it is routine maintenance: two cars each want their oil changed. So do
+ * two houses their gutters cleaned, where there are two.
+ */
+const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join autos a on a.id = r.auto_id where r.id = t.routine_id),
+  (select ' · ' || h.item from routines r join purchases h on h.id = r.purchase_id where r.id = t.routine_id and (select count(distinct purchase_id) from routines) > 1), '')`;
 /** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
 export async function calendarItems(
   from: string,

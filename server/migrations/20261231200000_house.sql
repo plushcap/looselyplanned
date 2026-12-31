@@ -31,6 +31,8 @@ BEGIN
     EXECUTE format('CREATE INDEX %I ON %I (purchase_id) WHERE purchase_id IS NOT NULL', t || '_purchase', t);
   END LOOP;
 END $$;
+-- Whether `since_on` is a day someone said it was done, rather than the day it was added.
+ALTER TABLE routines ADD COLUMN since_done boolean NOT NULL DEFAULT false;
 DROP INDEX part_kinds_name;
 CREATE UNIQUE INDEX part_kinds_name ON part_kinds (owner_id, lower(name));
 -- A house counts no miles.
@@ -127,6 +129,8 @@ CREATE INDEX project_rooms_room ON project_rooms (room_id);
 
 -- The house or the appliance that a project's work is on, rather than something bought for it: its price isn't spent there.
 ALTER TABLE project_purchases ADD COLUMN is_about boolean NOT NULL DEFAULT false;
+UPDATE project_purchases l SET is_about = true FROM purchases p JOIN purchase_categories c ON c.id = p.category_id
+  WHERE p.id = l.purchase_id AND c.kind = 'property';
 
 -- What was learned the time a task was done, which the next one doesn't start with.
 ALTER TABLE tasks ADD COLUMN done_notes text NOT NULL DEFAULT '';

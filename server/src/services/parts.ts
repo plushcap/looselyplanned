@@ -23,7 +23,9 @@ export const webLinks = z
   .array(z.strictObject({ title: text(200).default(''), url }))
   .max(30)
   .describe('Videos and pages about it, such as on YouTube. The whole list, in order.');
-const count = z.number().int().min(1).max(1000).default(1);
+/** The most of one thing at a time. */
+const MOST = 1000;
+const count = z.number().int().min(1).max(MOST).default(1);
 export const needs = z.strictObject({ kind: name(), quantity: count });
 export const used = z.strictObject({ partId: id, quantity: count });
 export const partFields = {
@@ -111,7 +113,9 @@ export async function setNeeds(
   for (const p of list) {
     const kindId = await kindNamed(o, p.kind),
       place = p.place?.trim() ?? '';
-    rows.set(`${kindId} ${place}`, { kindId, place, quantity: p.quantity });
+    const key = `${kindId} ${place}`,
+      quantity = Math.min(MOST, p.quantity + (rows.get(key)?.quantity ?? 0));
+    rows.set(key, { kindId, place, quantity });
   }
   if (rows.size)
     await db()
@@ -285,7 +289,8 @@ export async function settleShelf(
     return taken;
   };
   // What goes back first: it may be what another takes.
-  for (const w of were.toSorted((a, b) => Number(wanted.has(key(a))) - Number(wanted.has(key(b))))) {
+  const more = (w: (typeof were)[number]): number => (wanted.get(key(w))?.quantity ?? 0) - w.quantity;
+  for (const w of were.toSorted((a, b) => more(a) - more(b))) {
     // One since deleted stays by its name.
     if (!w.partId) continue;
     const quantity = wanted.get(key(w))?.quantity ?? 0;

@@ -7,9 +7,13 @@ import { holdHome, isLastTurn, turnsOf } from './autos.ts';
 import { needsOf, settleShelf } from './parts.ts';
 import { finishTask, reopenTask, type Task } from './repeats.ts';
 
-/** Whether the purchase `p` is a house: one in a category for property, or that has kept rooms or routines since it was. */
-export const isHome = sql<boolean>`(exists (select 1 from purchase_categories c where c.id = p.category_id and c.kind = 'property' and c.deleted_at is null)
-  or exists (select 1 from rooms r where r.home_id = p.id) or exists (select 1 from routines r where r.purchase_id = p.id))`;
+/**
+ * Whether the purchase `p` is a house: one in a category for property, or that keeps what only a house does since it was.
+ * What is in a house isn't one itself.
+ */
+export const isHome = sql<boolean>`(p.home_id is null and (exists (select 1 from purchase_categories c where c.id = p.category_id and c.kind = 'property' and c.deleted_at is null)
+  or exists (select 1 from rooms r where r.home_id = p.id) or exists (select 1 from routines r where r.purchase_id = p.id)
+  or exists (select 1 from part_kinds k where k.purchase_id = p.id) or exists (select 1 from purchases x where x.home_id = p.id and x.deleted_at is null)))`;
 export const homes = (ids?: string[]) =>
   db()
     .selectFrom('purchases as p')
@@ -57,10 +61,8 @@ export async function holdHomeOf(
   return find();
 }
 
-/** The household's day at a moment, as SQL. */
-const dayOf = (at: string) =>
-  sql<string>`(${sql.ref(at)} at time zone (select h.time_zone from households h limit 1))::date`;
-const doneOn = dayOf('t.completedAt');
+/** The day a task was done, in the household's zone, as SQL. */
+const doneOn = sql<string>`(t.completed_at at time zone (select h.time_zone from households h limit 1))::date`;
 /** One time a piece of a house's routine maintenance was done. */
 export interface Time {
   taskId: string;
@@ -99,14 +101,7 @@ export async function upcomingOf(homeIds: string[]): Promise<Upcoming[]> {
   if (!homeIds.length) return [];
   const routines = await db()
     .selectFrom('routines')
-    .select([
-      'id',
-      'ownerId as homeId',
-      'sinceOn',
-      'steps',
-      // It counts from the day it was added when nobody said it was done before.
-      sql<boolean>`since_on < ${dayOf('createdAt')}`.as('said'),
-    ])
+    .select(['id', 'ownerId as homeId', 'sinceOn', 'steps', 'sinceDone'])
     .where('purchaseId', 'in', homeIds)
     .orderBy('id')
     .execute();
@@ -139,7 +134,7 @@ export async function upcomingOf(homeIds: string[]): Promise<Upcoming[]> {
       from tasks t where t.routine_id = any(${ids}::uuid[]) and t.completed_at is not null and t.deleted_at is null
       order by t.routine_id, t.completed_at desc, t.id desc`.execute(db());
   return routines
-    .flatMap(({ sinceOn, said, ...r }): Upcoming[] => {
+    .flatMap(({ sinceOn, sinceDone, ...r }): Upcoming[] => {
       const t = tasks.find((x) => x.routineId === r.id);
       if (!t) return [];
       const lastOn = last.find((x) => x.routineId === r.id)?.doneOn;
@@ -155,7 +150,7 @@ export async function upcomingOf(homeIds: string[]): Promise<Upcoming[]> {
           assigneeId: t.assigneeId,
           assigneeName: t.assigneeName,
           ...houseDue({ dueOn: t.dueOn, startOn: t.startOn, done: !!t.completedAt }, lastOn ?? sinceOn, now),
-          lastDoneOn: lastOn ?? (said ? sinceOn : null),
+          lastDoneOn: lastOn ?? (sinceDone ? sinceOn : null),
         },
       ];
     })
@@ -243,13 +238,18 @@ async function writeDone(t: Task, i: Done, was: string): Promise<void> {
     if (i.doneOn > (await today())) throw invalid('Choose a day that has come.');
     const beside = await db()
       .selectFrom('tasks as t')
-      .select([doneOn.as('on')])
+      .select([
+        doneOn.as('on'),
+        sql<boolean>`(t.completed_at, t.id) < (select x.completed_at, x.id from tasks x where x.id = ${t.id})`.as(
+          'before',
+        ),
+      ])
       .where('t.routineId', '=', t.routineId)
       .where('t.id', '!=', t.id)
       .where('t.completedAt', 'is not', null)
       .where('t.deletedAt', 'is', null)
       .execute();
-    if (beside.some(({ on }) => (on < was && on > i.doneOn!) || (on > was && on < i.doneOn!) || on === i.doneOn))
+    if (beside.some(({ on, before }) => on === i.doneOn || on > i.doneOn! === before))
       throw invalid('That is before or on another day it was done. Correct that one first.');
     await sql`update tasks set completed_at = (${i.doneOn}::date + time '12:00') at time zone (select time_zone from households limit 1)
       where id = ${t.id}`.execute(db());
@@ -317,6 +317,11 @@ export async function placeIn(
   if (homeId === undefined) return { roomId: null };
   if (homeId) {
     await getHome(homeId);
+    const was =
+      purchaseId &&
+      (await db().selectFrom('purchases').select('homeId').where('id', '=', purchaseId).executeTakeFirst());
+    // Where it is already: its room stays, unless that was sent too.
+    if (was && was.homeId === homeId && i.roomId === undefined) return {};
     if (purchaseId && (await homes([purchaseId])).length) throw invalid('A house can’t be in a house.');
   }
   return { homeId, roomId: i.roomId ?? null };

@@ -324,7 +324,7 @@ export const purchases = {
     input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape, links: purchaseLinks }),
     consent: (ctx, i) => dropsAny(ctx, [linksKept('purchaseId', i.id, i.links)]),
     run: async (_ctx, { id: pid, links, ...i }) => {
-      await getPurchase(pid);
+      await getPurchase(pid, true);
       await checkCategory(i.categoryId);
       const set = { ...given(i), ...(await placeIn(pid, i)) };
       if (Object.keys(set).length) await db().updateTable('purchases').set(set).where('id', '=', pid).execute();

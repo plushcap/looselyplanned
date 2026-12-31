@@ -248,7 +248,7 @@ function ProjectBudget({ p, canEdit }: { p: Whole; canEdit: boolean }) {
       line,
     })),
     ...p.purchases
-      .filter((b) => b.priceCents !== null)
+      .filter((b) => b.priceCents !== null && !b.isAbout)
       .map((bought) => ({
         id: bought.id,
         name: bought.name,
