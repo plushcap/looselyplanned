@@ -12,6 +12,7 @@ import {
   deviceClient,
   householdZone,
   mayConnect,
+  momentOf,
   NeedsReconnect,
   system,
   visibilityNow,
@@ -173,12 +174,6 @@ const idOf = (v: unknown): string | null => {
 /** The objects in a list, and none where it isn't one: one odd record is left out, and never stops the rest. */
 const listOf = <T>(v: readonly T[] | null | undefined): T[] =>
   Array.isArray(v) ? v.filter((x) => typeof x === 'object' && x !== null) : [];
-/** A moment a workout can have been at, or null. */
-const momentOf = (v: unknown): Date | null => {
-  const at = typeof v === 'string' ? new Date(v) : null,
-    year = at?.getUTCFullYear() ?? 0;
-  return year >= 1970 && year < 2100 ? at : null;
-};
 const amount = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 const KINDS = ['normal', 'warmup', 'failure', 'dropset'] as const;
 const toSet = (s: NonNullable<NonNullable<HevyWorkout['exercises']>[number]['sets']>[number]): StoredSet => ({

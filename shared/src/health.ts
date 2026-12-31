@@ -48,7 +48,7 @@ export const markerTab = (domain: string): 'body' | 'fitness' | 'blood' =>
  * with no unit is taken to be in its marker's.
  */
 export function sameUnit(a: string | null | undefined, b: string | null | undefined): boolean {
-  return !a || !b || plainUnit(a) === plainUnit(b);
+  return !a || !b || a === b || plainUnit(a) === plainUnit(b);
 }
 const SPELLINGS: Record<string, string> = {
   lbs: 'lb',

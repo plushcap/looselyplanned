@@ -21,6 +21,12 @@ export const system = <T>(householdId: string, fn: () => Promise<T>): Promise<T>
   withScope({ kind: 'system', householdId }, fn);
 export const householdZone = async (): Promise<string> =>
   (await db().selectFrom('households').select('timeZone').executeTakeFirstOrThrow()).timeZone;
+/** A moment something can have been measured at, from its text or its milliseconds since 1970, or null. */
+export function momentOf(v: unknown): Date | null {
+  const at = new Date(typeof v === 'string' || typeof v === 'number' ? v : NaN),
+    year = at.getUTCFullYear();
+  return year >= 1970 && year < 2100 ? at : null;
+}
 /** The calendar day a moment fell on in a time zone, or null for a zone there isn't. */
 export function dayIn(at: Date, timeZone: string): string | null {
   try {

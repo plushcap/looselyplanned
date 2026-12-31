@@ -93,18 +93,11 @@ export async function measuredDays(
     );
     const weighedFrom = mine.find((r) => r.source === 'withings')?.on,
       counted = mine.filter((r) => r.source !== 'whoop' || !weighedFrom || r.on < weighedFrom);
-    // A marker without a unit is in that of its newest reading.
+    // One from before the household changed the marker's unit is in the old one, and a marker without a unit is in that of
+    // its newest reading.
     const unit = m.unit ?? mine.at(-1)?.unit ?? null;
-    let otherUnit: string | null = null;
-    fill(
-      counted.flatMap((r) => {
-        // One from before the household changed the marker's unit is in the old one.
-        const value = inUnit(num(r.value)!, r.unit, unit);
-        if (value !== null) return [{ on: r.on, value }];
-        otherUnit = r.unit;
-        return [];
-      }),
-    );
+    const turned = counted.map((r) => ({ on: r.on, unit: r.unit, value: inUnit(num(r.value)!, r.unit, unit) }));
+    fill(turned.flatMap(({ on, value }) => (value === null ? [] : [{ on, value }])));
     const list = [...days].map(([on, value]) => ({ on, value })).sort((a, b) => (a.on < b.on ? -1 : 1)),
       firsts = new Map<string, string>();
     for (const r of counted) {
@@ -116,7 +109,7 @@ export async function measuredDays(
       days: list,
       unit,
       /** The unit of readings left out because they can't be turned into the marker's. */
-      otherUnit: otherUnit as string | null,
+      otherUnit: turned.findLast((r) => r.value === null)?.unit ?? null,
       // Where a tracker or a scale took over from what measured it before: no two quite agree.
       takeovers: [...firsts].map(([name, on]) => ({ name, on })).filter((t) => list[0] && t.on > list[0].on),
       latestOther: other.reduce<string | null>((last, r) => (!last || r.on > last ? r.on : last), null),

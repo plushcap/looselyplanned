@@ -17,6 +17,7 @@ import {
   device,
   deviceClient,
   householdZone,
+  momentOf,
   NeedsReconnect,
   system,
   visibilityNow,
@@ -181,16 +182,11 @@ const idOf = (g: Group): string | null => {
 };
 /** Surely not theirs, which Withings can say of one it had given them before. */
 const notTheirs = (g: Group) => g.attrib === UNSURE_WHOSE || (g.category ?? REAL) !== REAL;
-const timeOf = (g: Group): Date | null => {
-  const at = new Date(typeof g.date === 'number' ? g.date * 1000 : NaN),
-    year = at.getUTCFullYear();
-  return year >= 1970 && year < 2100 ? at : null;
-};
+const timeOf = (g: Group) => (typeof g.date === 'number' ? momentOf(g.date * 1000) : null);
 /** Whether all of a weigh-in is in the shape Withings gives: what isn't there in one that isn't may still be there. */
-const understood = (g: Group): boolean =>
-  !!timeOf(g) &&
-  Array.isArray(g.measures) &&
-  g.measures.every((m) => typeof m?.type === 'number' && typeof m.value === 'number' && Number.isInteger(m.unit));
+const understood = (g: Group): boolean => !!timeOf(g) && Array.isArray(g.measures) && g.measures.every(isMeasure);
+const isMeasure = (m: { type: number; value: number; unit: number } | null): boolean =>
+  typeof m?.type === 'number' && typeof m.value === 'number' && Number.isInteger(m.unit);
 /** The readings of one weigh-in, on its day where the person was: none for one that isn't surely theirs. */
 export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker>[] {
   const externalId = idOf(g),
@@ -200,8 +196,8 @@ export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker
     device = typeof g.model === 'string' && /^[\p{L}\p{N} .+()-]{1,100}$/u.test(g.model.trim()) ? g.model.trim() : null,
     out = new Map<WithingsMarker, DeviceReading<WithingsMarker>>();
   for (const m of Array.isArray(g.measures) ? g.measures : []) {
-    const is = MEASURES[m?.type];
-    if (!is || typeof m.value !== 'number' || !Number.isInteger(m.unit)) continue;
+    const is = isMeasure(m) && MEASURES[m.type];
+    if (!is) continue;
     // 72500 and -3 are 72.5. To a hundredth, which drops what a power of ten adds.
     const value = Math.round(m.value * 10 ** m.unit * 100) / 100;
     if (!(value > 0 && value <= is.most)) continue;

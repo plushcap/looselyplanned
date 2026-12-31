@@ -138,7 +138,7 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
         <p className="meta">{lineSays(weekly)}</p>
         <RangeChoice range={range} setRange={setRange} />
       </div>
-      <OtherUnit list={data.otherUnit} tab="fitness" link={link} />
+      <OtherUnit list={data.otherUnit} to={(k) => link(`fitness/${k}`)} />
       {groups.every(([, charts]) => !charts.length) && <p className="muted">Nothing was measured in this time.</p>}
       {groups.map(
         ([name, charts]) =>
@@ -194,21 +194,19 @@ export function AlsoRecorded({ list, link }: { list: Recorded[]; link: (t: strin
 /** Markers whose unit was changed to one that what was measured can't be turned into, which would hide it without a word. */
 export function OtherUnit({
   list,
-  tab,
-  link,
+  to,
 }: {
   list: ActionOutput<'health.daily'>['otherUnit'];
-  /** Left out on the marker's own page. */
-  tab?: 'fitness' | 'body';
-  link?: (t: string) => string;
+  /** Where a marker opens. Left out on its own page. */
+  to?: (key: string) => string;
 }) {
   return (
     list.length > 0 && (
       <div className="note stack sm" role="status">
         {list.map((m) => (
           <p key={m.id}>
-            {tab && link ? (
-              <Link className="link" to={link(`${tab}/${m.key}`)}>
+            {to ? (
+              <Link className="link" to={to(m.key)}>
                 {m.name}
               </Link>
             ) : (
@@ -480,16 +478,17 @@ function Swaps({
   height: number;
   color: string;
 }) {
-  let free = width + 8;
+  // The right edge of what is still free.
+  let free = width;
   return list
     .toSorted((a, b) => b.x - a.x)
     .map(({ name, on, x }) => {
       const text = `${name} from here`,
-        // About as wide as it is drawn at this size, and kept inside the chart.
+        // About as wide as it is drawn at this size.
         wide = text.length * 6.2,
-        at = Math.max(0, Math.min(x - wide / 2, free - 8 - wide)),
-        fits = at + wide + 8 <= free && at <= x && at + wide >= x;
-      if (fits) free = at;
+        at = Math.max(0, Math.min(x - wide / 2, free - wide)),
+        fits = wide <= free && at + wide >= x;
+      if (fits) free = at - 8;
       return (
         <g key={`${name} ${on}`}>
           <line x1={x} x2={x} y1={0} y2={height} stroke={color} strokeWidth={1.5} strokeDasharray="6 4">

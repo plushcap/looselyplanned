@@ -103,7 +103,7 @@ export function BodyTab({ memberId, id, link }: View & { id: string | undefined 
       </div>
       {view === 'trends' && data ? (
         <>
-          <OtherUnit list={data.otherUnit} tab="body" link={link} />
+          <OtherUnit list={data.otherUnit} to={(k) => link(`body/${k}`)} />
           <Trends markers={data.markers} words={data.notNumeric} link={link} />
           <NotMeasured list={data.notMeasured} tab="body" link={link} />
         </>
