@@ -836,7 +836,10 @@ export async function seed(page: Page, today: string) {
   const papers = await folder('House papers'),
     policies = await folder('Insurance policies', { parentId: papers });
   // A path far longer than a phone is wide.
-  let deep = await folder('Kitchen renovation appliances and cabinets');
+  let deep = await folder('Kitchen renovation appliances, cabinets and countertops 2026');
+  const quote = await file('Quote_from_the_contractor_for_the_kitchen_renovation_second_round_signed.pdf', {
+    folderId: deep,
+  });
   for (const name of ['Quotes from the contractors', 'Cabinets and countertops', 'Second round of revisions'])
     deep = await folder(name, { parentId: deep });
   await file('Recycling calendar.pdf');
@@ -844,6 +847,7 @@ export async function seed(page: Page, today: string) {
   const ofHome = { for: { type: 'purchase', id: home } },
     closing = await folder('Closing', ofHome),
     deeds = await folder('Deeds and title', { parentId: closing });
+  await act(page, 'documents.link', { id: quote, to: ofHome.for });
   await file('Lot survey.pdf', ofHome);
   await file('Closing disclosure.pdf', { folderId: closing, kind: 'closing' });
   await file('Warranty deed.pdf', { folderId: deeds, kind: 'deed' });

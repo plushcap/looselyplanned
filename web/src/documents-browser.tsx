@@ -850,7 +850,7 @@ function Browser({
                         <td className="k muted">{whatIs(f)}</td>
                         <td className="w muted">
                           {inFolder && (
-                            <button type="button" className="crumb" onClick={() => go(f.folderId!)}>
+                            <button type="button" className="crumb" title={inFolder} onClick={() => go(f.folderId!)}>
                               {inFolder}
                             </button>
                           )}

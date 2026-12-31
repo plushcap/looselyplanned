@@ -4772,6 +4772,23 @@ button.paint {
   display: none;
   white-space: nowrap;
 }
+/* A long name wraps in its own column, and is cut in the others, never wider than the page */
+.docs-table .lead {
+  overflow-wrap: anywhere;
+}
+.docs-table .filed {
+  max-width: calc(100% - 42px);
+}
+.docs-table .w {
+  width: 200px;
+  max-width: 200px;
+}
+.docs-table .w .crumb {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .docs .menu-item.danger {
   color: var(--danger);
 }
