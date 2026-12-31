@@ -96,17 +96,26 @@ const own = {
   consent: async (ctx: Ctx, i: { id: string }) =>
     ctx.access.agent === 'asks' && !(await isOwn(ctx, i.id)) && (await hiddenTask(i.id)) ? ('person' as const) : null,
 };
-/** What a house's own routine maintenance would lose, which a person is asked about: its end, or what a time was written to have used. */
-const losesOnHouse = async (taskId: string, what: 'ends' | 'record'): Promise<boolean> => {
-  // Whether or not this person may see the house.
+/** The house's routine maintenance this task is a time of, whoever may see the house, and whether that time is filled in. */
+const houseTurn = async (taskId: string): Promise<{ done: boolean; filledIn: boolean } | undefined> => {
+  await getTask(taskId);
   const { rows } = await elevate('system', () =>
-    sql`select 1 from tasks t join routines r on r.id = t.routine_id where t.id = ${taskId} and r.purchase_id is not null
-    and ${what === 'ends' ? sql`t.completed_at is null` : sql`(t.done_notes <> '' or exists (select 1 from task_parts p where p.task_id = t.id))`}`.execute(
+    sql<{ done: boolean; filledIn: boolean }>`select t.completed_at is not null as done,
+        t.done_notes <> '' or exists (select 1 from task_parts p where p.task_id = t.id) as filled_in
+      from tasks t join routines r on r.id = t.routine_id where t.id = ${taskId} and r.purchase_id is not null`.execute(
       db(),
     ),
   );
-  return rows.length > 0;
+  return rows[0];
 };
+/** How often a house's routine maintenance comes round is the house's: to end it is to delete it. */
+const requirePace = (ctx: Ctx): void => {
+  if (ctx.access.purchases !== 'all')
+    throw forbidden('This is a house’s routine maintenance. Someone who can change purchases sets how often.');
+  requireWriteScope(ctx, 'purchases');
+};
+const setsPace = (i: { repeat?: unknown; repeatTimes?: unknown; repeatAnchor?: unknown; repeatUntil?: unknown }) =>
+  [i.repeat, i.repeatTimes, i.repeatAnchor, i.repeatUntil].some((x) => x !== undefined);
 const waitRef = z.strictObject({ type: z.enum(['task', 'milestone']), id });
 const inOrder = (startOn: string | null | undefined, dueOn: string | null | undefined): void => {
   if (startOn && dueOn && startOn > dueOn) throw invalid('A task can’t start after it is due.');
@@ -358,7 +367,15 @@ export const tasks = {
         /** The car, when this is its routine maintenance, for whoever may see it. */
         routine: of?.autoId ? { id: of.id, autoId: of.autoId, autoName: of.autoName! } : null,
         /** The house, when this is its routine maintenance, for whoever may see it. */
-        house: of?.homeId ? { id: of.id, homeId: of.homeId, homeName: of.homeName! } : null,
+        house: of?.homeId
+          ? {
+              id: of.id,
+              homeId: of.homeId,
+              homeName: of.homeName!,
+              /** Whether what was used or learned this time is written down, which opening it again clears. */
+              filledIn: !!(await houseTurn(t.id))?.filledIn,
+            }
+          : null,
         /** Whether it is the one its routine is at, which goes with it. */
         currentTurn: !!t.routineId && (await isCurrentTurn(t)),
         links: (await chipsFor([t.id])).get(t.id) ?? [],
@@ -459,31 +476,28 @@ export const tasks = {
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(fields).partial().shape }),
     ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) && (!i.assigneeId || i.assigneeId === ctx.memberId),
-    consent: async (ctx, i) =>
-      asksToShare(ctx) && i.categoryId && (await hiddenTask(i.id)) && !(await isHidden(i.categoryId))
-        ? 'person'
-        : ((await own.consent(ctx, i)) ??
-          (ctx.settings.agentsAskBeforeDelete &&
-          (i.repeat === null || i.repeatUntil || typeof i.repeatTimes === 'number') &&
-          (await losesOnHouse(i.id, 'ends'))
-            ? 'drops'
-            : null)),
+    consent: async (ctx, i) => {
+      const turn = setsPace(i) ? await houseTurn(i.id) : undefined;
+      // Before anyone is asked to approve what would then be refused.
+      if (turn) requirePace(ctx);
+      if (asksToShare(ctx) && i.categoryId && (await hiddenTask(i.id)) && !(await isHidden(i.categoryId)))
+        return 'person';
+      const ends = i.repeat === null || !!i.repeatUntil || typeof i.repeatTimes === 'number';
+      return (
+        (await own.consent(ctx, i)) ??
+        (turn && !turn.done && ends && ctx.settings.agentsAskBeforeDelete ? 'drops' : null)
+      );
+    },
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
       if (i.categoryId) await lockRoutineCategories();
       const { of, t: was } = await holdTask(taskId),
         car = of?.autoId;
       if (of && i.categoryId && (await isCurrentTurn(was))) await assertShowsRoutines(i.categoryId);
       if (of && i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
-      const comesRound = [repeat, repeatTimes, i.repeatAnchor, i.repeatUntil].some((x) => x !== undefined);
-      if (of?.homeId && comesRound) {
-        // To end it is to delete it, and how often it comes round is the house's.
-        if (ctx.access.purchases !== 'all')
-          throw forbidden('This is a house’s routine maintenance. Someone who can change purchases sets how often.');
-        requireWriteScope(ctx, 'purchases');
-      }
+      const pace = setsPace({ ...i, repeat, repeatTimes });
+      if (of?.homeId && pace) requirePace(ctx);
       if (car) {
-        if (comesRound || i.startOn !== undefined)
-          throw invalid('How often this comes round is set on the car’s page.');
+        if (pace || i.startOn !== undefined) throw invalid('How often this comes round is set on the car’s page.');
         if (i.dueOn && i.dueOn !== was.dueOn && (was.repeatMiles || was.dueMiles))
           throw invalid('This is due by mileage. Change that on the car’s page.');
         if (i.dueOn && i.dueOn !== was.dueOn && was.completedAt)
@@ -573,14 +587,14 @@ export const tasks = {
   }),
   'tasks.reopen': action({
     summary:
-      'Reopen a done task. Takes back the repeat it made, if nobody finished that, and what ticking it wrote in a car’s history. What a house’s used goes back on the count',
+      'Reopen a done task. Takes back the repeat it made, if nobody finished that, and what ticking it wrote in a car’s history. What a house’s used goes back on the count, and that list and the notes of that time are cleared',
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
     ...own,
     consent: async (ctx, i) =>
       (await own.consent(ctx, i)) ??
-      (ctx.settings.agentsAskBeforeDelete && (await losesOnHouse(i.id, 'record')) ? 'drops' : null),
+      (ctx.settings.agentsAskBeforeDelete && (await houseTurn(i.id))?.filledIn ? 'drops' : null),
     input: byId,
     run: async (_ctx, i) => {
       const { of, t } = await holdTask(i.id, true);

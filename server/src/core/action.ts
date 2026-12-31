@@ -204,13 +204,19 @@ export function friendly(error: unknown): unknown {
 export const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
 /** What whoever decides is shown: short plain values, never ids, files or anything agents may not see. */
 export function summarize(input: Record<string, unknown>): [string, string][] {
-  return Object.entries(input)
-    .filter(
-      ([k, v]) =>
-        !/(id|base64)$/i.test(k) && !MCP_BLOCKED_KEYS.has(k) && v !== null && v !== undefined && typeof v !== 'object',
-    )
-    .slice(0, 12)
-    .map(([k, v]) => [k, String(v).slice(0, 80)]);
+  return (
+    Object.entries(input)
+      .filter(
+        ([k, v]) =>
+          !/(id|base64)$/i.test(k) &&
+          !MCP_BLOCKED_KEYS.has(k) &&
+          v !== undefined &&
+          (v === null || typeof v !== 'object'),
+      )
+      .slice(0, 12)
+      // What is being cleared says so: to stop a task repeating is `repeat: none`.
+      .map(([k, v]) => [k, v === null ? 'none' : String(v).slice(0, 80)])
+  );
 }
 async function requestApproval(
   ctx: Ctx,

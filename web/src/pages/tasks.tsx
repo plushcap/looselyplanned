@@ -398,7 +398,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
   const mine = t?.id === id ? t : undefined,
     [title, setTitle] = useDraft(mine?.title),
     [notes, setNotes] = useDraft(mine?.notes),
-    [open, setOpen] = useState<'link' | 'delete' | null>(null);
+    [open, setOpen] = useState<'link' | 'delete' | 'reopen' | null>(null);
   if (!t || t.id !== id)
     return error ? (
       <div className="stack">
@@ -458,7 +458,12 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                   </button>
                 </>
               )}
-              <button type="button" className="btn" disabled={readOnly} onClick={() => void complete(t)}>
+              <button
+                type="button"
+                className="btn"
+                disabled={readOnly}
+                onClick={() => (t.completedAt && t.house?.filledIn ? setOpen('reopen') : void complete(t))}
+              >
                 {t.completedAt ? (
                   'Reopen'
                 ) : (
@@ -606,6 +611,11 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
           onClose={() => setOpen(null)}
           onPick={(to) => go('tasks.link', { id, to })}
         />
+      )}
+      {open === 'reopen' && (
+        <Confirm title="Open this again" action="Reopen" onClose={() => setOpen(null)} onConfirm={() => complete(t)}>
+          What was used goes back on the count, and what was written down about this time is cleared.
+        </Confirm>
       )}
       {open === 'delete' && (
         <Confirm

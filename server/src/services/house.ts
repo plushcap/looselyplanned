@@ -238,13 +238,6 @@ async function setTaskParts(homeId: string, taskId: string, list: NonNullable<Do
 async function writeDone(t: Task, i: Done, was: string): Promise<void> {
   if (i.doneOn && i.doneOn !== was) {
     if (i.doneOn > (await today())) throw invalid('Choose a day that has come.');
-    const since = await db()
-      .selectFrom('routines')
-      .select('sinceOn')
-      .where('id', '=', t.routineId)
-      .where('sinceDone', '=', true)
-      .executeTakeFirst();
-    if (since && i.doneOn < since.sinceOn) throw invalid('It was last done after that day, as said when it was added.');
     const beside = await db()
       .selectFrom('tasks as t')
       .select([

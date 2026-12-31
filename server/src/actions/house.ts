@@ -312,11 +312,9 @@ export const house = {
         await sql`insert into project_purchases (project_id, purchase_id, is_about) select project_id, ${homeId}::uuid, true from project_rooms where room_id = ${i.id}::uuid
           on conflict do nothing`.execute(db());
         // Those in the house's own folder are there already.
-        await sql`with recursive f as (select id from folders where purchase_id = ${homeId}::uuid
-            union all select c.id from folders c join f on c.parent_id = f.id)
-          insert into document_links (document_id, purchase_id) select l.document_id, ${homeId}::uuid
+        await sql`insert into document_links (document_id, purchase_id) select l.document_id, ${homeId}::uuid
             from document_links l join documents d on d.id = l.document_id
-            where l.room_id = ${i.id}::uuid and (d.folder_id is null or d.folder_id not in (select id from f))
+            where l.room_id = ${i.id}::uuid and not exists (select 1 from folders f where f.id = d.folder_id and f.purchase_id = ${homeId}::uuid and f.deleted_at is null)
           on conflict do nothing`.execute(db());
       });
       await db().deleteFrom('rooms').where('id', '=', i.id).execute();

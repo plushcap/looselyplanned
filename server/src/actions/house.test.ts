@@ -155,14 +155,26 @@ describe('rooms and paint', () => {
       tap = (await run(owner, 'tasks.create', { title: 'Fix the tap', links: [{ type: 'room', id: r }] })).id,
       { id: p } = await run(owner, 'projects.create', { name: 'New counters', links: [{ type: 'room', id: r }] });
     await file('Plan', { type: 'room', id: r });
+    const inside = (await run(owner, 'documents.of_item', { for: { type: 'purchase', id } })).folder.id,
+      { id: folderId } = await run(owner, 'documents.create_folder', { name: 'Manuals', parentId: inside }),
+      { id: manual } = await file('Manual', { type: 'room', id: r });
+    await run(owner, 'documents.update', { id: manual, folderId });
     const { id: quote } = await file('Quote', { type: 'project', id: p });
     await run(owner, 'documents.link', { id: quote, to: { type: 'room', id: r } });
-    expect(names(await run(owner, 'documents.of_item', { for: { type: 'room', id: r } }))).toEqual(['Plan', 'Quote']);
-    expect((await get(id)).rooms[0].files).toBe(2);
+    expect(names(await run(owner, 'documents.of_item', { for: { type: 'room', id: r } }))).toEqual([
+      'Manual',
+      'Plan',
+      'Quote',
+    ]);
+    expect((await get(id)).rooms[0].files).toBe(3);
     await run(owner, 'house.delete_room', { id: r });
     expect(await run(owner, 'purchases.get', { id: fridge })).toMatchObject({ home: { id }, room: null });
     expect((await run(owner, 'tasks.get', { id: taskId })).links).toMatchObject([{ type: 'purchase', id }]);
-    expect(names(await run(owner, 'documents.of_item', { for: { type: 'purchase', id } }))).toEqual(['Plan', 'Quote']);
+    expect(names(await run(owner, 'documents.of_item', { for: { type: 'purchase', id } }))).toEqual([
+      'Manual',
+      'Plan',
+      'Quote',
+    ]);
     expect((await get(id)).tasks).toMatchObject([{ id: tap }]);
     expect((await get(id)).projects).toMatchObject([{ id: p, spentCents: 0 }]);
   });
@@ -432,10 +444,9 @@ describe('routine maintenance', () => {
     expect((await routineOf(id, j)).times).toHaveLength(1);
     expect(await onHand(id, f)).toBe(2);
   });
-  it('corrected to today is never at a time still to come, nor before it was last done', async () => {
+  it('corrected to today is never at a time still to come, and what is logged says when it was last done', async () => {
     const id = await home(),
       j = await routine(id, { repeat: every(1), lastDoneOn: on(-10) });
-    await refused(run(owner, 'house.log_routine', { id: j.id, doneOn: on(-11) }), 400);
     const next = await run(owner, 'house.log_routine', { id: j.id, doneOn: on(-1) });
     await run(owner, 'house.update_done', { taskId: j.taskId, doneOn: now });
     const at = await as(owner, () =>
@@ -468,12 +479,21 @@ describe('routine maintenance', () => {
     await run(adult, 'tasks.update', { id: j.taskId, repeat: every(30) });
     // To end it, or to open again a time that was filled in, an agent asks.
     const agent = await agentFor(owner);
-    expect((await run(agent, 'tasks.update', { id: j.taskId, repeat: null })).status).toBe('pending_approval');
+    const asked = await run(agent, 'tasks.update', { id: j.taskId, repeat: null });
+    expect(asked.status).toBe('pending_approval');
+    // Whoever is asked sees what for.
+    const waiting = await run(owner, 'approvals.list');
+    expect(waiting.find((x: any) => x.id === asked.approvalId).summary).toEqual([['repeat', 'none']]);
+    // Nobody is asked for what would be refused.
+    const teens = await agentFor(teen);
+    await run(owner, 'tasks.update', { id: j.taskId, assigneeId: teen.memberId });
+    await refused(run(teens, 'tasks.update', { id: j.taskId, repeat: null }), 403);
     expect((await run(agent, 'tasks.update', { id: j.taskId, repeatTimes: 1 })).status).toBe('pending_approval');
     await run(agent, 'tasks.update', { id: j.taskId, repeat: every(60) });
     await run(agent, 'tasks.complete', { id: j.taskId });
     await run(agent, 'tasks.reopen', { id: j.taskId });
     await run(agent, 'house.log_routine', { id: j.id, notes: 'Tight' });
+    expect((await run(owner, 'tasks.get', { id: j.taskId })).house.filledIn).toBe(true);
     expect((await run(agent, 'tasks.reopen', { id: j.taskId })).status).toBe('pending_approval');
   });
   it('is one open task, though two log it at once', async () => {
