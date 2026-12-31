@@ -481,7 +481,7 @@ describe('a connection given one area, to read', () => {
       .filter(([, a]) => a.area === null && a.effect !== 'read' && a.mcp === 'open')
       .map(([n]) => n);
     expect(Object.keys(inputs).sort()).toEqual(writes.sort());
-    const approved = { ...agent, approved: { memberId: owner.memberId, adult: true } };
+    const approved = { ...agent, approved: { memberId: owner.memberId, adult: true, reason: '' } };
     for (const n of writes)
       await expect(run(approved, n, inputs[n]), n).rejects.toMatchObject({ status: expect.toBeOneOf([403, 404]) });
     for (const [n, i] of [

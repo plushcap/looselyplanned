@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   action,
+  asksAll,
   asksPerson,
   asksToShare,
   byId,
@@ -464,13 +465,17 @@ const parentOf = async (table: ChildTable, rowId: string, what: string) => {
 };
 // What joins two things is as private as the more private of them: others see it only where they see both. So a Teen's
 // agent never puts it to the adults.
-const isPrivateJob = async (jid: string): Promise<boolean> => {
+const job = async (jid: string) => {
   const j = await db()
     .selectFrom('contactEmployment')
     .select(['contactId', 'organizationId'])
     .where('id', '=', jid)
     .executeTakeFirst();
   if (!j) throw notFound('job');
+  return j;
+};
+const isPrivateJob = async (jid: string): Promise<boolean> => {
+  const j = await job(jid);
   return isPrivate(j.contactId, j.organizationId);
 };
 const relationship = async (rid: string) => {
@@ -1169,12 +1174,19 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(jobFields).partial().shape }),
-    ownOnly: async (_ctx, i) => (await isPrivateJob(i.id)) || isPrivate(i.organizationId),
+    ownOnly: (_ctx, i) => isPrivateJob(i.id),
     // The household sees a job only where it sees both.
-    consent: async (_ctx, i) =>
-      (await isPrivate(i.organizationId)) && !(await isPrivateJob(i.id))
+    consent: async (ctx, i) => {
+      if (!i.organizationId) return null;
+      const was = await isPrivateJob(i.id),
+        { contactId } = await job(i.id),
+        now = await isPrivate(contactId, i.organizationId);
+      return now && !was
         ? drops('Hides this job from everyone else: the organization it moves to is private.')
-        : null,
+        : was && !now && asksToShare(ctx)
+          ? asksPerson('Shows everyone this job. The organization it is at now is private.')
+          : null;
+    },
     run: async (ctx, { id: jid, ...i }) => {
       const c = await parentOf('contactEmployment', jid, 'job');
       mayChange(ctx, c);
@@ -1273,14 +1285,20 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(documentFields).partial().shape }),
-    ownOnly: async (_ctx, i) =>
-      (await isPrivateAttachment(i.id)) || (!!i.documentId && (await isPrivateFile(i.documentId))),
-    // As taking it off is a delete.
-    consent: async (_ctx, i) => {
-      const { documentId } = await attachment(i.id);
-      return i.documentId !== undefined && documentId && i.documentId !== documentId
-        ? drops('Takes the file that is attached now off this contact.')
-        : null;
+    ownOnly: (_ctx, i) => isPrivateAttachment(i.id),
+    consent: async (ctx, i) => {
+      const { contactId, documentId } = await attachment(i.id);
+      if (i.documentId === undefined || i.documentId === documentId) return null;
+      const was = await isPrivatePair(contactId, documentId),
+        now = await isPrivatePair(contactId, i.documentId);
+      return asksAll(
+        // As taking it off is a delete.
+        documentId ? drops('Takes the file that is attached now off this contact.') : null,
+        now && !was ? drops('Hides this from everyone else: the file it gets is private.') : null,
+        was && !now && asksToShare(ctx)
+          ? asksPerson('Shows this to everyone who sees the contact. The file it has now is private.')
+          : null,
+      );
     },
     run: async (ctx, { id: did, ...i }) => {
       mayChange(ctx, await parentOf('contactDocuments', did, 'document'));

@@ -112,10 +112,15 @@ describe('a request', () => {
   });
   it('tells an adult no name they can’t see', async () => {
     const agent = await agentFor(teen),
-      hidden = await contact(teen, 'Secret crush', mine),
+      crush = await contact(teen, 'Secret crush'),
       { id } = await run(owner, 'trips.create', { name: 'Lake' });
-    await asks(agent, 'trips.link_contact', { id, contactId: hidden }, adult);
-    expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain('crush');
+    expect(JSON.stringify(await asks(agent, 'trips.link_contact', { id, contactId: crush }, adult))).toContain('crush');
+    // Made private since: whoever was asked before no longer reads who it is, and it isn't theirs to answer.
+    await run(teen, 'contacts.update', { id: crush, ...mine });
+    const [left] = await run(adult, 'approvals.list');
+    expect(JSON.stringify(left)).not.toContain('crush');
+    await refused(decideApproval(adult, left.id, true), 409);
+    await asks(agent, 'trips.link_contact', { id, contactId: crush }, teen);
     await clear();
   });
   it('covers every table a tool can point at', async () => {
@@ -242,7 +247,7 @@ describe('what would be lost', () => {
     const { id, projectId } = await hiddenWithWork(),
       to = { type: 'project', id: projectId };
     const asked = await asks(await agentFor(owner), 'tasks.unlink', { id, to });
-    expect(asked.reason).toBe('Deletes 1 work item of this hidden task in that project.');
+    expect(asked.reason).toBe('Deletes 1 work item of this hidden task for good.');
     const reader = await agentFor(owner, ['tasks:write', 'projects:read']);
     await refused(run(reader, 'tasks.unlink', { id, to }));
     await refused(run(reader, 'tasks.delete', { id }));
@@ -377,5 +382,92 @@ describe('a Teen’s private things', () => {
     expect((await run(agent, 'documents.rename_folder', { id, name: 'Old letters' })).ok).toBe(true);
     await asks(agent, 'documents.delete_folder', { id }, teen);
     expect(await run(adult, 'approvals.list')).toEqual([]);
+  });
+  it('stay the Teen’s to answer for when a shared thing is joined to one', async () => {
+    const agent = await agentFor(teen),
+      shared = await contact(owner, 'Neighbor'),
+      friend = await contact(teen, 'Pen pal', mine),
+      doc = await file(teen, { visibility: 'everyone' }, 'map.pdf'),
+      diary = await file(teen, mine, 'diary.pdf');
+    await clear();
+    // Only a link to a page is there, for everyone to see, and it would go from them.
+    const { id } = await run(owner, 'contacts.attach_document', {
+      contactId: shared,
+      kind: 'document',
+      sourceUrl: 'https://a.example',
+    });
+    expect((await asks(agent, 'contacts.update_document', { id, documentId: diary.id }, teen)).reason).toMatch(
+      /^Hides this from everyone else.*only you are asked\.$/,
+    );
+    await asks(agent, 'documents.link', { id: doc.id, to: { type: 'contact', id: friend } }, teen);
+    // A surprise for one adult, made by another and given to the Teen, goes back to who made it.
+    const { id: categoryId } = await run(owner, 'categories.create', { name: 'Presents', visibility: 'owner' }),
+      { id: party } = await run(owner, 'tasks.create', { title: 'Party', categoryId, assigneeId: teen.memberId });
+    await asks(agent, 'tasks.update', { id: party, assigneeId: owner.memberId, notes: 'Cake' }, teen);
+    expect(await run(adult, 'approvals.list')).toEqual([]);
+    await clear();
+  });
+});
+
+describe('what a request says', () => {
+  it('names an item however its id is written, and knows it again', async () => {
+    const agent = await agentFor(owner),
+      { id } = await run(owner, 'tasks.create', { title: 'Named' });
+    const { details } = await asks(agent, 'tasks.delete', { id: id.toUpperCase() });
+    expect(details).toContainEqual(['Task', '“Named” (task)']);
+    await run(agent, 'tasks.delete', { id });
+    expect(await run(owner, 'approvals.list')).toHaveLength(1);
+    await clear();
+  });
+  it('counts the work items that go with a hidden task', async () => {
+    const agent = await agentFor(owner),
+      { id: categoryId } = await run(owner, 'categories.create', { name: 'Quiet', visibility: 'owner' }),
+      { id: projectId } = await run(owner, 'projects.create', { name: 'Shed' }),
+      task = { categoryId, links: [{ type: 'project', id: projectId }] };
+    const { id } = await run(owner, 'tasks.create', { title: 'Roof', ...task });
+    for (const title of ['Felt', 'Nails']) await run(owner, 'work_items.create', { projectId, taskId: id, title });
+    expect((await asks(agent, 'tasks.delete', { id })).reason).toMatch(/^Deletes 2 work items/);
+    expect((await asks(agent, 'tasks.make_work_item', { id, projectId })).reason).toMatch(/Deletes 2 work items/);
+    // The next turn's go when a done one is opened again.
+    const { id: turn } = await run(owner, 'tasks.create', {
+        title: 'Sweep',
+        dueOn: '2027-01-04',
+        repeat: { unit: 'week', every: 1 },
+        ...task,
+      }),
+      { nextId } = await run(owner, 'tasks.complete', { id: turn });
+    await run(owner, 'work_items.create', { projectId, taskId: nextId, title: 'Broom' });
+    expect((await asks(agent, 'tasks.reopen', { id: turn })).reason).toMatch(/Deletes 1 work item /);
+    await clear();
+  });
+  it('gives each reason there is, and only true ones', async () => {
+    const agent = await agentFor(owner),
+      { id: categoryId } = await run(owner, 'categories.create', { name: 'Den', visibility: 'owner' }),
+      [open, other] = (await run(owner, 'categories.list')).filter(
+        (c: { visibility: string }) => c.visibility !== 'owner',
+      );
+    const { id } = await run(owner, 'tasks.create', { title: 'Renew', categoryId: open.id });
+    await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', id).execute());
+    expect((await run(agent, 'tasks.update', { id, categoryId: other.id })).ok).toBe(true);
+    expect((await asks(agent, 'tasks.update', { id, categoryId: open.id, assigneeId: adult.memberId })).reason).toBe(
+      'Shows this hidden task to the person it is given to.',
+    );
+    const { id: both } = await run(owner, 'tasks.create', { title: 'Both', categoryId });
+    expect(
+      (await asks(agent, 'tasks.update', { id: both, categoryId: open.id, assigneeId: adult.memberId })).reason,
+    ).toMatch(/^Takes this task out .* Shows this hidden task/);
+    await clear();
+  });
+  it('has to be what it still does when it is approved', async () => {
+    const agent = await agentFor(owner),
+      link = (n: number) => ({ title: `Link ${n}`, url: `https://a.example/${n}` }),
+      { id } = await run(owner, 'projects.create', { name: 'Links', webLinks: [link(1), link(2)] });
+    const asked = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
+    await run(owner, 'projects.update', { id, webLinks: [1, 2, 3, 4].map(link) });
+    await refused(decideApproval(owner, asked.id, true), 409);
+    expect((await run(owner, 'projects.get', { id })).links).toHaveLength(4);
+    const again = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
+    expect(again.reason).toMatch(/^Removes 3 of 4/);
+    expect(await decideApproval(owner, again.id, true)).toEqual({ status: 'approved' });
   });
 });

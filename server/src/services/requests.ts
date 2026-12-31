@@ -2,6 +2,8 @@ import { describeRepeat, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { MCP_BLOCKED_KEYS, openRequest } from '../core/action.ts';
 import { db } from '../db/db.ts';
+import { isPrivateFolder } from './folders.ts';
+import { hiddenTasks } from './planning.ts';
 
 const of = (table: string, name: string, key: string): string => `(select ${name} from ${table} where id = x.${key})`;
 const whose = of('members', 'name', 'member_id');
@@ -120,6 +122,25 @@ async function namesOf(ids: string[]): Promise<Map<string, Name>> {
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isId = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
+const idsIn = (v: unknown): string[] =>
+  isId(v) ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(idsIn) : [];
+/** Whether a call names something the adults don't all see, of what the caller does. */
+export async function namesPrivate(input: Record<string, unknown>): Promise<boolean> {
+  const ids = idsIn(input);
+  if (!ids.length) return false;
+  const { rows } = await sql<{ yes: boolean; work: string | null; folder: string | null }>`
+    with asked as materialized (select unnest(${ids}::uuid[]) as id)
+    select x.visibility = 'only_me' as yes, null::uuid as work, null::uuid as folder from contacts x join asked using (id)
+    union all select x.visibility = 'only_me', null, null from identity_documents x join asked using (id)
+    union all select x.visibility = 'only_me', null, x.folder_id from documents x join asked using (id)
+    union all select x.visibility = 'owner', null, null from task_categories x join asked using (id)
+    union all select false, x.task_id, null from work_items x join asked using (id)
+    union all select false, null, x.id from folders x join asked using (id)`.execute(db());
+  if (rows.some((r) => r.yes)) return true;
+  if ((await hiddenTasks([...ids, ...rows.flatMap((r) => r.work ?? [])])).size) return true;
+  for (const { folder } of rows) if (await isPrivateFolder(folder)) return true;
+  return false;
+}
 /** Text someone else wrote, on one line, with nothing in it that hides or turns round what is beside it. */
 const plain = (v: string, most: number): string => {
   const one = v

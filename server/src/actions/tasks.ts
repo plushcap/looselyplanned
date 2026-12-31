@@ -3,8 +3,8 @@ import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
-  type Asks,
   action,
+  asksAll,
   asksPerson,
   asksToShare,
   byId,
@@ -50,6 +50,7 @@ import {
   lockWaits,
   mayLoseWork,
   releaseWork,
+  workGoes,
   workLost,
   tasksOnHold,
   waitsOf,
@@ -108,17 +109,7 @@ const isHidden = async (categoryId: string | undefined): Promise<boolean> =>
   !!categoryId &&
   (await db().selectFrom('taskCategories').select('visibility').where('id', '=', categoryId).executeTakeFirst())
     ?.visibility === 'owner';
-const HIDDEN = 'This task is hidden, so only you are asked.';
-// A hidden task can't be put to the adults to approve: they would read what it hides.
-/** What an agent is asked before, put to its person alone where the task is one the adults must not read of. */
-const quietly = async (ctx: Ctx, taskId: string, asks: Asks | null): Promise<Asks | null> =>
-  ctx.access.agent === 'asks' && !(await isOwn(ctx, taskId)) && (await hiddenTask(taskId))
-    ? asksPerson(asks ? `${asks.why} ${HIDDEN}` : HIDDEN)
-    : asks;
-const own = {
-  ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id),
-  consent: (ctx: Ctx, i: { id: string }) => quietly(ctx, i.id, null),
-};
+const own = { ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id) };
 /** Whether what a time of a house's maintenance used or taught is written down, whoever may see the house. */
 const isFilledIn = async (t: Task): Promise<boolean> =>
   !!t.routineId &&
@@ -556,10 +547,6 @@ export const tasks = {
       .partial()
       .required({ title: true }),
     ownOnly: (ctx, i) => !i.assigneeId || i.assigneeId === ctx.memberId,
-    consent: async (ctx, i) =>
-      ctx.access.agent === 'asks' && i.assigneeId && i.assigneeId !== ctx.memberId && (await isHidden(i.categoryId))
-        ? asksPerson(HIDDEN)
-        : null,
     run: async (ctx, i) => {
       const milestone = i.milestoneId ? await getMilestone(i.milestoneId) : null;
       const assigneeId =
@@ -597,17 +584,17 @@ export const tasks = {
         house = setsPace(i) && (await isOfHouse(t));
       // Before anyone is asked to approve what would then be refused.
       if (house) requireHouse(ctx, 'sets how often');
-      if (asksToShare(ctx) && (i.categoryId || i.assigneeId) && (await hiddenTask(i.id))) {
-        if (i.categoryId && !(await isHidden(i.categoryId)))
-          return asksPerson('Takes this task out of the hidden category it is in, so others may see it.');
-        // Whoever a hidden task is for sees it.
-        if (i.assigneeId && ![t.createdBy, t.assigneeId, ctx.memberId].includes(i.assigneeId))
-          return asksPerson('Shows this hidden task to the person it is given to.');
-      }
+      const sharing = asksToShare(ctx) && (i.categoryId || i.assigneeId) && (await hiddenTask(i.id));
       const ends = i.repeat === null || !!i.repeatUntil || typeof i.repeatTimes === 'number';
-      return quietly(
-        ctx,
-        i.id,
+      return asksAll(
+        // One that is private besides stays hidden wherever it goes.
+        sharing && i.categoryId && !t.private && !(await isHidden(i.categoryId))
+          ? asksPerson('Takes this task out of the hidden category it is in, so others may see it.')
+          : null,
+        // Whoever a hidden task is for sees it.
+        sharing && i.assigneeId && ![t.createdBy, t.assigneeId, ctx.memberId].includes(i.assigneeId)
+          ? asksPerson('Shows this hidden task to the person it is given to.')
+          : null,
         house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null,
       );
     },
@@ -662,8 +649,7 @@ export const tasks = {
       const t = await getTask(i.id);
       // Before anyone is asked to approve what would then be refused.
       if ((await isOfHouse(t)) && (!t.completedAt || (await isCurrentTurn(t)))) requireHouse(ctx, 'deletes it');
-      await workLost(ctx, i.id);
-      return own.consent(ctx, i);
+      return workGoes(await workLost(ctx, i.id));
     },
     input: byId,
     run: async (ctx, i) => {
@@ -726,14 +712,14 @@ export const tasks = {
       const t = await getTask(i.id);
       if (t.completedAt && (await isOfHouse(t)) && !(await elevate('system', () => isLastTurn(t))))
         throw invalid(DONE_SINCE);
-      return quietly(
-        ctx,
-        i.id,
+      const next = t.completedAt ? await nextTurn(t.id) : null;
+      return asksAll(
         (await isFilledIn(t))
           ? drops('Clears what was written down about this time it was done.')
           : (await losesNext(t))
             ? drops('Deletes the next task it made, which was changed since.')
             : null,
+        next ? workGoes(await workLost(ctx, next.id)) : null,
       );
     },
     input: byId,
@@ -815,14 +801,7 @@ export const tasks = {
     effect: 'write',
     mcp: 'open',
     ...own,
-    consent: async (ctx, i) => {
-      const n = i.to.type === 'project' ? await workLost(ctx, i.id, i.to.id) : 0;
-      return quietly(
-        ctx,
-        i.id,
-        n ? drops(`Deletes ${n} work item${n === 1 ? '' : 's'} of this hidden task in that project.`) : null,
-      );
-    },
+    consent: async (ctx, i) => (i.to.type === 'project' ? workGoes(await workLost(ctx, i.id, i.to.id)) : null),
     input: z.strictObject({ id, to: linkRef }),
     run: async (ctx, i) => {
       await getTask(i.id);

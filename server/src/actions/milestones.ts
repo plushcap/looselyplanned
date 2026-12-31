@@ -1,7 +1,7 @@
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksPerson, byId, cents, date, given, id, name, text, type Asks } from '../core/action.ts';
+import { action, asksAll, asksPerson, byId, cents, date, given, id, name, text, type Asks } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { conflict, invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
@@ -17,6 +17,8 @@ import {
   rollUp,
   lockRanks,
   tellReady,
+  workGoes,
+  workLost,
 } from '../services/planning.ts';
 import { rankAfter } from '../services/rank.ts';
 import { getTask, insertTask, placeTask, usualAssignee } from './tasks.ts';
@@ -255,11 +257,6 @@ const shows = async (_ctx: Ctx, i: { id: string }): Promise<Asks | null> => {
     ? asksPerson('Shows this work item to everyone with the project. The task it is part of is hidden.')
     : null;
 };
-/** A Teen is asked about what is in a hidden task, never the adults, who would read it in the question. */
-const teens = async (ctx: Ctx, taskId: string | null | undefined): Promise<Asks | null> =>
-  ctx.access.agent === 'asks' && taskId && (await hiddenTask(taskId))
-    ? asksPerson('This is part of a hidden task, so only you are asked.')
-    : null;
 const workFields = {
   title: name(200),
   details: text(),
@@ -274,7 +271,6 @@ export const workItems = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    consent: (ctx, i) => teens(ctx, i.taskId),
     input: z.strictObject({ projectId: id, ...z.strictObject(workFields).partial().required({ title: true }).shape }),
     run: async (_ctx, i) => {
       await assertVisible({ type: 'project', id: i.projectId });
@@ -292,10 +288,7 @@ export const workItems = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    consent: async (ctx, i) =>
-      (i.milestoneId !== undefined || i.taskId !== undefined ? await shows(ctx, i) : null) ??
-      (await teens(ctx, i.taskId)) ??
-      (await teens(ctx, (await getWork(i.id)).taskId)),
+    consent: async (ctx, i) => (i.milestoneId !== undefined || i.taskId !== undefined ? shows(ctx, i) : null),
     input: z.strictObject({ id, ...z.strictObject(workFields).partial().shape, done: z.boolean().optional() }),
     run: async (_ctx, { id: wid, done, ...i }) => {
       const w = await getWork(wid);
@@ -316,7 +309,6 @@ export const workItems = {
     need: 'all',
     effect: 'delete',
     mcp: 'open',
-    consent: async (ctx, i) => teens(ctx, (await getWork(i.id)).taskId),
     input: byId,
     run: async (_ctx, i) => {
       await getWork(i.id);
@@ -380,9 +372,12 @@ export const workItems = {
     effect: 'delete',
     mcp: 'open',
     // Everyone with the project sees a work item, so a Teen's agent needs an adult for this even with the Teen's own task.
-    consent: async (_ctx, i) =>
+    consent: async (ctx, i) =>
       (await hiddenTask(i.id))
-        ? asksPerson('Shows what this hidden task says to everyone with the project, and deletes the task.')
+        ? asksAll(
+            asksPerson('Shows what this hidden task says to everyone with the project, and deletes the task.'),
+            workGoes(await workLost(ctx, i.id)),
+          )
         : null,
     input: z.strictObject({ id, projectId: id }),
     run: async (ctx, i) => {

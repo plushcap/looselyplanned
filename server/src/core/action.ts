@@ -5,6 +5,7 @@ import { db, withScope } from '../db/db.ts';
 import { recentlyReauthenticated } from '../auth/service.ts';
 import { notify } from '../services/notify.ts';
 import { audit } from '../services/audit.ts';
+import { namesPrivate } from '../services/requests.ts';
 import { requireAccess, type Ctx, type Need } from './context.ts';
 import { hashToken, openSealed, seal } from './crypto.ts';
 import { logger } from './logger.ts';
@@ -21,6 +22,12 @@ export interface Asks {
 type Consent = Asks | null;
 export const asksPerson = (why: string): Asks => ({ for: 'person', why });
 export const drops = (why: string): Asks => ({ for: 'drops', why });
+/** Everything a call is asked about, together: its person decides where any of it is theirs alone. */
+export function asksAll(...asks: Consent[]): Consent {
+  const all = asks.filter((a) => a !== null),
+    why = all.map((a) => a.why).join(' ');
+  return !all.length ? null : all.some((a) => a.for === 'person') ? asksPerson(why) : drops(why);
+}
 /**
  * One thing a person can do. Defined once, served twice: POST /api/actions/<name> for the web
  * app and a tool for MCP. `mcp: 'app_only'` is for what agents must never do, and nothing else.
@@ -123,7 +130,11 @@ async function approver(
   const consent = await a.consent?.(ctx, input),
     why = consent?.why ?? '';
   if (consent?.for === 'person') return { audience: 'person', why };
-  if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) return { audience: 'adults', why };
+  if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input)))
+    // The adults would learn of what is private from being asked about it.
+    return (await namesPrivate(input))
+      ? { audience: 'person', why: `${why} It names something private, so only you are asked.`.trim() }
+      : { audience: 'adults', why };
   return (consent || a.effect === 'delete') && ctx.settings.agentsAskBeforeDelete ? { audience: 'person', why } : null;
 }
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
@@ -191,6 +202,8 @@ export async function runAction(
       // Roles and items change while a request waits, and with them who may say yes.
       if (ask && !(ask.audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId))
         throw conflict('Someone else has to approve this now. Have the agent ask again.');
+      if (ask?.why && ask.why !== ctx.approved!.reason)
+        throw conflict('This would do something else by now than it said. Have the agent ask again.');
       const result = await a.run(ctx, input, prepared);
       if (!ctx.agent) {
         if (name.endsWith('.delete') && !AUDITS_ITSELF.has(name))
@@ -256,7 +269,7 @@ async function requestApproval(
   await sql`select pg_advisory_xact_lock(hashtext('lp-approvals'), hashtext(${ctx.memberId}))`.execute(db());
   const sent = JSON.stringify(input),
     outline = JSON.stringify(input, (k, v: unknown) => (k.endsWith('Base64') && typeof v === 'string' ? v.length : v)),
-    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, audience, sent])),
+    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, audience, why, sent])),
     anHourAgo = new Date(Date.now() - 3_600_000);
   const asked = await db()
       .selectFrom('approvals')
@@ -311,7 +324,8 @@ async function requestApproval(
 }
 
 // ── Inputs most actions share ────────────────────────────────────────────────────────
-export const id = z.uuid();
+/** In lower case, as the database writes one: what is sent is compared with what was read. */
+export const id = z.uuid().toLowerCase();
 export const name = (max = 120) => z.string().trim().min(1, 'Enter a name.').max(max);
 export const text = (max = 10_000) => z.string().max(max);
 /** Within the years the app works in: one further on couldn't be counted from, or shown. */

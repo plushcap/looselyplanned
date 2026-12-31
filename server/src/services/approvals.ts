@@ -70,7 +70,7 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
     if (!agent) throw conflict('That agent is no longer connected, so nothing was changed.');
     await runAction(
       registry,
-      { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx) } },
+      { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx), reason: taken.reason } },
       taken.operation,
       openRequest(taken.inputSealed, taken.agentActivityId),
     );

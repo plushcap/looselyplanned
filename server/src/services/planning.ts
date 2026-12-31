@@ -1,5 +1,6 @@
 import { daysBetween } from '@lp/shared';
 import { sql } from 'kysely';
+import { drops, type Asks } from '../core/action.ts';
 import { requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
@@ -168,6 +169,10 @@ export async function workLost(ctx: Ctx, taskId: string, projectId?: string): Pr
     );
   return n;
 }
+
+/** What an agent's person is told of that. */
+export const workGoes = (n: number): Asks | null =>
+  n ? drops(`Deletes ${n} work item${n === 1 ? '' : 's'} of this hidden task for good.`) : null;
 
 export interface Roll {
   done: number;
