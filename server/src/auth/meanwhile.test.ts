@@ -122,6 +122,13 @@ describe('a sign-in that is ended while it is checked', () => {
       { code: 'SIGN_IN_FAILED' },
     );
   });
+  it('confirms nobody whose session ended while they were asked', async () => {
+    const teen = await join('Wren', 'teen');
+    between = () => auth.revokeSession(teen, teen.session!.id);
+    await expect(auth.reauthWithPassword(teen, { password: PASSWORD })).rejects.toMatchObject({
+      code: 'SIGN_IN_REQUIRED',
+    });
+  });
   it('turns on no agent for a role that may not have one, and turns one off', async () => {
     const adult = await join('Ozzy', 'adult');
     const save = (who: Ctx, enabled: boolean) =>
@@ -132,6 +139,10 @@ describe('a sign-in that is ended while it is checked', () => {
     await expect(save(owner, true)).rejects.toMatchObject({ status: 403, message: 'Their role can’t have an agent.' });
     await save(adult, false);
     await run(owner, 'settings.set_access', { role: 'adult', area: 'agent', level: 'all' });
+    await save(adult, true);
+    await run(owner, 'members.set_role', { id: adult.memberId, role: 'kid' });
+    await expect(save(owner, true)).rejects.toMatchObject({ message: 'Kids can’t have an agent.' });
+    await save(owner, false);
   });
   it('waits its turn with a recovery code too, whatever ends their access', async () => {
     for (let i = 0; i < 8; i++) {

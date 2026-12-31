@@ -500,7 +500,14 @@ export const reauthWithPassword = (ctx: Ctx, input: { password: string; code?: s
   provePassword({ memberId: ctx.memberId }, input.password, input.code, () => markReauthenticated(ctx));
 /** In the 'auth' scope, where what they gave was just proved. */
 async function markReauthenticated(ctx: Ctx): Promise<void> {
-  await db().updateTable('sessions').set({ reauthenticatedAt: new Date() }).where('id', '=', ctx.session!.id).execute();
+  const open = await db()
+    .updateTable('sessions')
+    .set({ reauthenticatedAt: new Date() })
+    .where('id', '=', ctx.session!.id)
+    .where('revokedAt', 'is', null)
+    .returning('id')
+    .executeTakeFirst();
+  if (!open) throw unauthorized();
   await audit('reauthenticated', ctx);
 }
 
@@ -1115,14 +1122,15 @@ export const endExpiredPushes = () =>
 export const sweepAuth = (): Promise<void> =>
   withAuth(async () => {
     const old = new Date(Date.now() - 30 * 86_400_000);
-    await endExpiredPushes();
+    // In the order that ending somebody's access takes them, or each could wait for the other.
     await db()
       .deleteFrom('sessions')
       .where((eb) => eb.or([eb('expiresAt', '<', old), eb('revokedAt', '<', old)]))
       .execute();
-    await db().deleteFrom('authChallenges').where('expiresAt', '<', new Date()).execute();
+    await endExpiredPushes();
     await db().deleteFrom('oauthCodes').where('expiresAt', '<', new Date()).execute();
     await db().deleteFrom('oauthTokens').where('expiresAt', '<', old).execute();
+    await db().deleteFrom('authChallenges').where('expiresAt', '<', new Date()).execute();
     // Clients that registered but nobody ever connected.
     await db()
       .deleteFrom('oauthClients')

@@ -67,7 +67,7 @@ const categoryFields = {
     .enum(['everyone', 'owner'])
     .describe("'owner' hides its tasks from everyone but who made them and who does them."),
 };
-const getAgentFor = async (ctx: Ctx, memberId: string) => {
+const getAgentFor = async (ctx: Ctx, memberId: string, turnsOff = false) => {
   if (memberId !== ctx.memberId && ctx.access.settings !== 'all') throw forbidden();
   const m = await db()
     .selectFrom('members')
@@ -76,7 +76,8 @@ const getAgentFor = async (ctx: Ctx, memberId: string) => {
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!m) throw notFound('person');
-  if (m.role === 'kid') throw invalid('Kids can’t have an agent.');
+  // One they had before they were a kid can still be turned off.
+  if (m.role === 'kid' && !turnsOff) throw invalid('Kids can’t have an agent.');
   return m;
 };
 
@@ -681,7 +682,7 @@ export const settings = {
         await stillSignedIn(ctx);
         return loadCtx(i.memberId);
       });
-      await getAgentFor(ctx, i.memberId);
+      await getAgentFor(ctx, i.memberId, !i.enabled);
       if (i.enabled && theirs) requireAgentAllowed(theirs, i.memberId === ctx.memberId ? 'Your' : 'Their');
       await db()
         .insertInto('agents')
