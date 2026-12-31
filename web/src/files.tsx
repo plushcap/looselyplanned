@@ -55,6 +55,24 @@ const ICON = {
   health: HeartPulse,
   other: FileText,
 } as Record<string, typeof FileText>;
+/** Add files one after another. Each that can't be added is said so; the answer is how many were. */
+export async function uploadAll(
+  files: Iterable<File>,
+  to: Parameters<typeof uploadFile>[1],
+  each?: (f: File) => void,
+): Promise<number> {
+  let added = 0;
+  for (const f of files) {
+    each?.(f);
+    try {
+      await uploadFile(f, to);
+      added++;
+    } catch (e) {
+      toast(`${f.name}: ${errorText(e)}`, { bad: true });
+    }
+  }
+  return added;
+}
 export function Dropzone({
   text,
   kind,
@@ -71,16 +89,9 @@ export function Dropzone({
     [over, setOver] = useState(false),
     [busy, setBusy] = useState('');
   const add = async (files: FileList | null) => {
-    let added = 0;
-    for (const f of files ?? []) {
-      setBusy(`Adding ${f.name}…`);
-      try {
-        await uploadFile(f, { ...to, ...(kind ? { kind } : {}) });
-        added++;
-      } catch (e) {
-        toast(`${f.name}: ${errorText(e)}`, { bad: true });
-      }
-    }
+    const added = await uploadAll(files ?? [], { ...to, ...(kind ? { kind } : {}) }, (f) =>
+      setBusy(`Adding ${f.name}…`),
+    );
     setBusy('');
     if (added) {
       toast(added === 1 ? 'File added' : `${added} files added`);
@@ -293,7 +304,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
       {open === 'move' && <MoveFile f={f} onClose={() => setOpen(null)} />}
       {open === 'link' && (
         <LinkPicker
-          types={['project', 'trip', 'purchase', 'contact', 'person']}
+          types={['project', 'trip', 'purchase', 'auto', 'contact', 'person']}
           onClose={() => setOpen(null)}
           onPick={(to) => go('documents.link', { id: f.id, to }, `${f.name} shows there too`)}
         />
@@ -320,6 +331,7 @@ export function ItemFiles({
   root,
   hint,
   kinds,
+  title = 'Files',
   showLinked = true,
 }: {
   of: OwnerRef;
@@ -328,6 +340,7 @@ export function ItemFiles({
   hint: string;
   /** Ask what each file is, with a property's papers first for one. */
   kinds?: 'item' | 'property';
+  title?: string;
   /** Off where the page lists what is linked itself, as a contact's Documents do. */
   showLinked?: boolean;
 }) {
@@ -339,7 +352,7 @@ export function ItemFiles({
   const files = (data?.files ?? []).filter((f) => showLinked || !f.linked);
   return (
     <section className="card pad stack">
-      <h2>Files</h2>
+      <h2>{title}</h2>
       {folder && (
         <Link className="link" to={`/documents/${folder.id}`} style={{ fontSize: 14 }}>
           <FolderOpen aria-hidden />

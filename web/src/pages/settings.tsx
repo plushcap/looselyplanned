@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   DatabaseBackup,
+  HousePlug,
   KeyRound,
   Lock,
   LogOut,
@@ -42,6 +43,7 @@ import {
   PRIORITY,
   PageHead,
   Problem,
+  moved,
   Ranked,
   RankedList,
   SectionHead,
@@ -54,6 +56,7 @@ import { S3GuidePage } from './s3.tsx';
 import { ThisDevice } from './device.tsx';
 import EmailSettings, { useEmailStatus } from './email.tsx';
 import PurchaseCategories from './purchase-categories.tsx';
+import HomeAssistantSettings from './home-assistant.tsx';
 import WhoopSettings from './whoop-settings.tsx';
 import WithingsSettings from './withings-settings.tsx';
 import { ClientAccess, ClientSetup, daysLeft, ENDING_DAYS, NewToken } from './mcp-tokens.tsx';
@@ -1193,11 +1196,7 @@ function MenuOrder({ onClose }: { onClose: () => void }) {
         name={(p) => p.name}
         move={(id, to) =>
           // The whole order moves on, so a page this person can't open keeps its place for when they can.
-          setOrder((now) => {
-            const rest = now.filter((p) => p !== id),
-              at = 'after' in to ? rest.indexOf(to.after) + 1 : rest.indexOf(to.before);
-            return rest.toSpliced(at, 0, id);
-          })
+          setOrder((now) => moved(now, (p) => p, id, to))
         }
       >
         {({ id, name, icon: I }, handle, className) => (
@@ -1297,6 +1296,7 @@ const TABS: { id: string; name: string; icon: LucideIcon; owner?: boolean }[] = 
   { id: 'email', name: 'Email', icon: Mail, owner: true },
   { id: 'backups', name: 'Backups', icon: DatabaseBackup, owner: true },
   { id: 'whoop', name: 'Whoop', icon: Watch, owner: true },
+  { id: 'home-assistant', name: 'Home Assistant', icon: HousePlug, owner: true },
   { id: 'withings', name: 'Withings', icon: Weight, owner: true },
   { id: 'security', name: 'Security log', icon: ScrollText, owner: true },
 ];
@@ -1318,6 +1318,7 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
   else if (at === 'email') page = <EmailSettings />;
   else if (at === 'purchase-categories') page = <PurchaseCategories />;
   else if (at === 'whoop') page = <WhoopSettings />;
+  else if (at === 'home-assistant') page = <HomeAssistantSettings />;
   else if (at === 'withings') page = <WithingsSettings />;
   else if (at === 'security') page = <SecurityLog />;
   else if (!s) page = error ? <Problem error={error} /> : <Loading />;

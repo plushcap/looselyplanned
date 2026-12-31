@@ -44,6 +44,12 @@ in their own short-lived container, and backups in a worker that answers only th
 in the app can't replace the database or change the schema by itself: that takes a person at the server. It can still ask
 for a backup, as the Owner can, which is why adding a backup key needs a fresh sign-in.
 
+**Home Assistant.** The Owner gives its address and an access token, after a fresh sign-in. The token is sealed, is never shown
+again, and goes with a changed address only when it is typed in again. The app only reads from it, follows no redirect, and
+shows whoever may change the cars the names and values of its odometers, or of its distance sensors where none is called one.
+An agent can't choose what is read. A token from a Home Assistant user who isn't an administrator can do less if it ever gets
+out.
+
 **Copies in S3.** The server signs in to AWS as a role, with a certificate whose private key is sealed. Only the worker does.
 The role adds new backups and lists them, and nothing else, so someone with the whole server can't read, replace or delete
 the copies in the bucket. The authority that issued the certificate is thrown away, so it can issue no other.

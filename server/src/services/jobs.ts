@@ -10,7 +10,9 @@ import { createBackup, pruneBackups } from '../backup/service.ts';
 import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
 import { copyAtStart, halt as haltS3 } from '../backup/s3.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
+import { dateRoutines, holdCar } from './autos.ts';
 import { discard } from './files.ts';
+import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
 import * as hevy from './hevy.ts';
@@ -89,7 +91,7 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, adults, readers, dates, ids, warranties } = await inSystem(householdId, async () => {
+  const { now, here, adults, readers, dates, ids, warranties, cars } = await inSystem(householdId, async () => {
     const now = on ?? (await today());
     const here = await db().selectFrom('members').select(['id', 'role']).where('deletedAt', 'is', null).execute();
     const levels = await db()
@@ -141,6 +143,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         .where('w.coveredUntil', '>=', now)
         .where('w.coveredUntil', '<=', addDays(now, 30))
         .execute(),
+      cars: await db().selectFrom('autos').select('id').where('deletedAt', 'is', null).orderBy('id').execute(),
     };
   });
   for (const d of dates) {
@@ -250,6 +253,11 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         sourceKey: `warranty:${w.id}:${w.coveredUntil}`,
       }),
     );
+  for (const { id } of cars)
+    await alone(householdId, `car ${id}`, async () => {
+      await holdCar(id);
+      await dateRoutines(id);
+    });
 }
 
 /** Activity after 90 days; deleted things, with their files, after 30; read notices after 90. */
@@ -372,6 +380,16 @@ export async function retention(householdId: string): Promise<void> {
       .execute();
     return [...merged, ...purged].map((c) => c.photoKey);
   });
+  await andFiles('autos', async () =>
+    (await db().deleteFrom('autos').where('deletedAt', '<', old).returning('photoKey').execute()).map(
+      (a) => a.photoKey,
+    ),
+  );
+  // Three years of a car's mileage, and its newest however old.
+  await alone(householdId, 'mileage', () =>
+    sql`delete from auto_readings r where r.read_on < (now() - interval '3 years')::date
+      and r.read_on < (select max(n.read_on) from auto_readings n where n.auto_id = r.auto_id)`.execute(db()),
+  );
   await sweepAuth();
 }
 
@@ -398,20 +416,21 @@ export interface JobKinds {
   household: boolean;
   backups: boolean;
 }
-/** Reads of a tracker take minutes the first time: they run beside the clock, never in its way, one round of each at a time. */
-const trackers = { whoop, hevy, withings },
-  rounds = new Map<string, Promise<void>>();
-function readTrackers(householdId: string): void {
-  for (const [job, t] of Object.entries(trackers))
-    if (!rounds.has(job))
-      rounds.set(
-        job,
-        t
-          .syncDue(householdId)
-          .catch((err: unknown) => logger.error({ err, job }, 'A job failed'))
-          .finally(() => rounds.delete(job)),
-      );
-}
+/**
+ * What waits on another service runs beside the clock, never in its way, one round of each at a time: a tracker's first
+ * read takes minutes.
+ */
+const rounds = new Map<string, Promise<void>>();
+const beside = (job: string, fn: () => Promise<void>): void => {
+  if (rounds.has(job)) return;
+  rounds.set(
+    job,
+    fn()
+      .catch((err: unknown) => logger.error({ err, job }, 'A job failed'))
+      .finally(() => rounds.delete(job)),
+  );
+};
+const trackers = { whoop, hevy, withings };
 async function tick(kinds: JobKinds): Promise<void> {
   const h = await withAuth(() => db().selectFrom('households').select(['id', 'timeZone']).executeTakeFirst());
   if (!h) return;
@@ -420,7 +439,8 @@ async function tick(kinds: JobKinds): Promise<void> {
   if (kinds.household) {
     await run('approvals', () => expireApprovals(h.id));
     await run('push', () => sendPushes(h.id));
-    readTrackers(h.id);
+    for (const [job, t] of Object.entries(trackers)) beside(job, () => t.syncDue(h.id));
+    beside('mileage', () => mileageDue(h.id));
   }
   const [day, hour] = new Intl.DateTimeFormat('sv-SE', { timeZone: h.timeZone, dateStyle: 'short', timeStyle: 'short' })
     .format()
@@ -473,6 +493,7 @@ export function startJobs(kinds: JobKinds = { household: true, backups: true }):
     await running;
     await haltS3();
     await Promise.all(Object.values(trackers).map((t) => t.halt()));
+    haltHomeAssistant();
     await Promise.all(rounds.values());
   };
 }

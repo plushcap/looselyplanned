@@ -1,4 +1,5 @@
 import type { Action } from '../core/action.ts';
+import { autos } from './autos.ts';
 import { documents, family } from './library.ts';
 import { health } from './health.ts';
 import { healthDaily } from './health-daily.ts';
@@ -25,6 +26,7 @@ export const actions = {
   ...workItems,
   ...trips,
   ...purchases,
+  ...autos,
   ...contacts,
   ...documents,
   ...family,

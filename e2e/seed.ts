@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { addDays } from '@lp/shared';
 import { expect, type Page } from '@playwright/test';
 
@@ -225,6 +226,151 @@ function seedWorkouts(me: string, on: (days: number) => string) {
   return { lifted: uuid(1, 0), tracked: uuid(2, 0), walked: uuid(2, 101), bench: uuid(3, 1) };
 }
 /** Eleven weeks of a journal, looked over but for today, with a tag that goes with a bad night and one that doesn't. */
+/** Two cars, made up: one with everything on it, and one typed in by hand a while ago. */
+async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: number) => string) {
+  const sharp = createRequire(new URL('../server/package.json', import.meta.url))('sharp') as typeof import('sharp'),
+    photo = (color: string) =>
+      sharp(
+        Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600"><rect width="960" height="600" fill="#bcd4e6"/><rect y="430" width="960" height="170" fill="#6b7280"/><path d="M130 430 L150 330 L300 300 L390 200 L650 200 L760 310 L840 340 L850 430 Z" fill="${color}"/><path d="M330 300 L405 220 L510 220 L510 300 Z M530 300 L530 220 L635 220 L715 300 Z" fill="#1f2937"/><circle cx="280" cy="430" r="66" fill="#111827"/><circle cx="700" cy="430" r="66" fill="#111827"/></svg>`,
+        ),
+      )
+        .png()
+        .toBuffer()
+        .then((b) => b.toString('base64'));
+  const make = async (name: string, input: object = {}) => (await act(page, name, input)).id as string;
+  const car = await make('autos.create', {
+      name: 'Wagon',
+      description: '2022 Example Wagon Hybrid',
+      purchaseId,
+    }),
+    truck = await make('autos.create', { name: 'Truck', description: '2016 Example Pickup' });
+  await act(page, 'autos.set_photo', { id: car, imageBase64: await photo('#7c2d12') });
+  for (const [day, miles] of [
+    [-300, 31_200],
+    [-240, 32_300],
+    [-180, 33_100],
+    [-120, 34_400],
+    [-60, 35_300],
+    [0, 36_420],
+  ] as const)
+    await act(page, 'autos.set_mileage', { id: car, miles, on: on(day) });
+  await act(page, 'autos.set_mileage', { id: truck, miles: 118_000, on: on(-200) });
+  await act(page, 'autos.set_mileage', { id: truck, miles: 121_000, on: on(-40) });
+  await act(page, 'autos.save_specs', {
+    autoId: car,
+    version: (await act(page, 'autos.get', { id: car })).specsVersion,
+    cards: [
+      {
+        name: 'Engine oil',
+        lines: [
+          { name: 'Oil', value: '0W-20 full synthetic' },
+          { name: 'How much', value: '4.8 qt' },
+          { name: 'Drain plug', value: '14 mm socket' },
+          { name: 'Drain plug torque', value: '30 ft-lb' },
+        ],
+      },
+      {
+        name: 'Wheels and tires',
+        lines: [
+          { name: 'Tire size', value: '225/65R17' },
+          { name: 'Pressure, cold', value: '35 psi' },
+          { name: 'Lug nuts', value: '' },
+        ],
+      },
+      { name: 'Wipers', lines: [{ name: 'Driver', value: '26 in' }] },
+    ],
+  });
+  const { specs } = await act(page, 'autos.get', { id: car }),
+    lines = (specs as { lines: { id: string }[] }[])[0]!.lines.map((l) => l.id);
+  const { id: oilChange, taskId: oilTask } = await act(page, 'autos.create_routine', {
+    autoId: car,
+    name: 'Change the oil and filter',
+    everyMiles: 5000,
+    repeat: { every: 12, unit: 'month' },
+    steps:
+      'Warm the engine, then turn it off.\nPut the pan under the drain plug and let it run until it drips.\nNew washer on the plug, then tighten it.\nOil the new gasket and turn the filter on by hand.\nPour in the oil, run it a minute and check the level.',
+    notes: 'The panel under the engine has two bolts and a clip.',
+    links: [
+      { title: 'Oil change, start to finish', url: 'https://www.youtube.com/watch?v=example' },
+      { url: 'https://manuals.example.com/wagon/oil' },
+    ],
+    parts: [{ kind: 'Oil filter' }, { kind: 'Oil', quantity: 5 }],
+    specs: lines,
+  });
+  const filter = await make('autos.create_part', {
+    autoId: car,
+    kind: 'Oil filter',
+    name: 'Example Maker',
+    partNo: '90915-EXMPL',
+    onHand: 2,
+    isUsual: true,
+    stores: [
+      { name: 'Walmart', url: 'https://www.walmart.com/ip/example', priceCents: 897 },
+      { name: 'Amazon', url: 'https://www.amazon.com/dp/example', priceCents: 1099 },
+    ],
+  });
+  for (const [kind, name, partNo, onHand] of [
+    ['Oil filter', 'Second Brand', 'WL-EXMPL', 0],
+    ['Oil filter', 'Third Brand', 'EA-EXMPL', 1],
+    ['Oil', 'Full synthetic 0W-20, 1 qt', '', 1],
+    ['Engine air filter', 'Example Maker', '17801-EXMPL', 0],
+  ] as const)
+    await make('autos.create_part', {
+      autoId: car,
+      kind,
+      name,
+      partNo,
+      onHand,
+      stores: [{ name: 'Amazon', url: 'https://www.amazon.com/dp/example-2', priceCents: 1249 }],
+    });
+  const airFilter = await make('autos.create_routine', {
+    autoId: car,
+    name: 'Replace the engine air filter',
+    everyMiles: 30_000,
+    sinceMiles: 5000,
+    sinceOn: on(-900),
+    parts: [{ kind: 'Engine air filter' }],
+  });
+  await make('autos.create_routine', { autoId: car, name: 'Replace the coolant', onceMiles: 100_000 });
+  await make('autos.create_routine', { autoId: car, name: 'Rotate the tires', everyMiles: 5000, sinceMiles: 34_400 });
+  await make('autos.create_routine', {
+    autoId: truck,
+    name: 'Change the oil and filter',
+    everyMiles: 5000,
+    repeat: { every: 6, unit: 'month' },
+    sinceMiles: 116_500,
+    sinceOn: on(-230),
+  });
+  await make('autos.log_work', {
+    autoId: car,
+    doneOn: on(-200),
+    miles: 32_800,
+    routineIds: [oilChange],
+    memberId: me,
+    costCents: 3895,
+    parts: [{ partId: filter, quantity: 1 }],
+  });
+  const shopWork = await make('autos.log_work', {
+    autoId: car,
+    doneOn: on(-90),
+    miles: 34_900,
+    routineIds: [],
+    other: 'Brake fluid and an inspection',
+    atShop: true,
+    shop: 'Lakeside Garage',
+    costCents: 21_400,
+    notes: 'Front pads have about half left.',
+  });
+  await act(page, 'tasks.create', {
+    title: 'Renew the Wagon’s registration',
+    dueOn: on(40),
+    links: [{ type: 'auto', id: car }],
+  });
+  const repair = await make('projects.create', { name: 'Replace the front struts', status: 'planned' });
+  await act(page, 'projects.link', { id: repair, to: { type: 'auto', id: car } });
+  return { car, truck, oilChange, oilTask, airFilter, shopWork };
+}
 async function seedJournal(page: Page, me: string, on: (days: number) => string) {
   await act(page, 'journal.start');
   const topics = (await act(page, 'journal.list_items')) as { items: { id: string; name: string }[] }[],
@@ -754,8 +900,10 @@ export async function seed(page: Page, today: string) {
   await seedFitness(page, me, on);
   await seedWeighIns(page, me, on);
   const lateCoffee = await seedJournal(page, me, on);
+  const autos = await seedAutos(page, me, purchase, on);
   const { lifted, tracked, walked, bench } = seedWorkouts(me, on);
   return {
+    ...autos,
     lateCoffee,
     lifted,
     tracked,

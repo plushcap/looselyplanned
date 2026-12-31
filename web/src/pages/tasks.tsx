@@ -1,12 +1,13 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { PRIORITIES, describeRepeat, type RepeatRule } from '@lp/shared';
+import { PRIORITIES, mi, type RepeatRule } from '@lp/shared';
 import { ArrowDown, ArrowUp, Check, Link2, Plus, Repeat, SquareCheck, Trash2, X } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { useAct, useAction, useActionPages, useDo, useMe, type OwnerRef } from '../lib/api.ts';
+import { useAct, useAction, useActionPages, useDo, useMe, type LinkRef } from '../lib/api.ts';
+import { carPath } from '../lib/autos.ts';
 import { findContacts, findEach, findPurchases } from '../lib/choices.ts';
 import { byDue } from '../lib/days.ts';
-import { dueText, fullDate, moment, shortDate } from '../lib/format.ts';
+import { dueText, fullDate, moment, plural, shortDate } from '../lib/format.ts';
 import { useKept, useWide } from '../lib/layout.ts';
 import { CloseLink, LAYOUTS, LayoutSwitch, Panes, SortTable, type Column } from '../panes.tsx';
 import { Choose, FindWindow } from '../picker.tsx';
@@ -31,6 +32,7 @@ import {
   TaskOnLine,
   TYPE_NAME,
   TaskRow,
+  repeatsText,
   useComplete,
   useDraft,
   usePeople,
@@ -38,10 +40,11 @@ import {
   type FieldSpec,
   type TaskLine,
 } from '../ui.tsx';
-import { AssigneeSelect, DayInput, MilestoneRows, TaskPlan } from './task-plan.tsx';
+import { AssigneeSelect, MilestoneRows, TaskDates, TaskPlan } from './task-plan.tsx';
 import { TaskSide, TasksOverview } from './tasks-overview.tsx';
 
-type LinkType = OwnerRef['type'];
+const TaskRoutine = lazy(() => import('./auto-routines.tsx').then((m) => ({ default: m.TaskRoutine })));
+type LinkType = LinkRef['type'];
 /** Pick something to link: searched by name, people listed. */
 export function LinkPicker({
   types,
@@ -60,6 +63,7 @@ export function LinkPicker({
       all: true,
     }),
     trips = useAction('trips.list', {}, can('trip', access.trips !== 'none')).data ?? [],
+    cars = useAction('autos.list', {}, can('auto', access.autos !== 'none')).data?.cars ?? [],
     people = usePeople();
   const options = [
     ...(types.includes('person') ? people : []).map((p) => ({ id: `person:${p.id}`, name: p.name, group: 'Family' })),
@@ -75,6 +79,12 @@ export function LinkPicker({
       name: t.name,
       meta: [t.destination, t.startDate && fullDate(t.startDate)].filter(Boolean).join(' · '),
       group: 'Trips',
+    })),
+    ...(can('auto', access.autos !== 'none') ? cars : []).map((c) => ({
+      id: `auto:${c.id}`,
+      name: c.name,
+      meta: c.description,
+      group: 'Autos',
     })),
   ];
   const find = findEach({
@@ -102,7 +112,7 @@ export function AddTask({
   milestoneId,
 }: {
   onClose: () => void;
-  link?: OwnerRef;
+  link?: LinkRef;
   /** Of the project it is linked to. */
   milestoneId?: string | null;
 }) {
@@ -347,6 +357,29 @@ function RepeatEditor({
     </div>
   );
 }
+/** A car's routine maintenance on its task: how often, how to do it and what it takes. The rest is on the car's page. */
+function OfCar({ t }: { t: ActionOutput<'tasks.get'> }) {
+  const r = t.routine;
+  return (
+    <div className="stack">
+      <h3 className="overline">
+        <Repeat aria-hidden />
+        Routine maintenance
+      </h3>
+      <p>{repeatsText(t) ?? `Once, at ${mi(t.dueMiles ?? 0)}`}</p>
+      {r && (
+        <>
+          <Suspense>
+            <TaskRoutine autoId={r.autoId} id={r.id} />
+          </Suspense>
+          <Link className="link" to={carPath(r.autoId, 'maintenance', r.id)}>
+            Open it on the {r.autoName}
+          </Link>
+        </>
+      )}
+    </div>
+  );
+}
 function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mine' | 'everyone' }) {
   const { data: t, error } = useAction('tasks.get', { id }),
     me = useMe(),
@@ -370,7 +403,10 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
   const change = (i: Omit<ActionInput<'tasks.update'>, 'id'>) => go('tasks.update', { id, ...i }),
     save = (i: Omit<ActionInput<'tasks.update'>, 'id'>) => void change(i),
     at = order.indexOf(id),
-    readOnly = me.access.tasks === 'view';
+    readOnly = me.access.tasks === 'view',
+    repeats = repeatsText(t),
+    // A car's routine maintenance: when it is due is worked out from the car.
+    ofCar = !!t.routineId;
   const move = (by: -1 | 1) =>
     void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
   return (
@@ -466,23 +502,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                 ]}
               />
             </div>
-            <div>
-              <label htmlFor="t-start" className="muted">
-                Start
-              </label>
-              <DayInput
-                id="t-start"
-                value={t.startOn}
-                clear="Remove the start date"
-                save={(startOn) => change({ startOn })}
-              />
-            </div>
-            <div>
-              <label htmlFor="t-due" className="muted">
-                Due
-              </label>
-              <DayInput id="t-due" value={t.dueOn} clear="Remove the due date" save={(dueOn) => change({ dueOn })} />
-            </div>
+            <TaskDates t={t} id="t" save={change} />
             {me.access.tasks !== 'own' && (
               <div>
                 <label htmlFor="t-who" className="muted">
@@ -495,7 +515,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
           </div>
           <hr className="hr" />
           <div className="task-more">
-            <RepeatEditor t={t} save={save} />
+            {ofCar ? <OfCar t={t} /> : <RepeatEditor t={t} save={save} />}
             <hr className="hr" />
             <TaskPlan t={t} readOnly={readOnly} />
             <hr className="hr" />
@@ -514,12 +534,12 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                           end={<span />}
                         />
                       </div>
-                      {!readOnly && (
+                      {!readOnly && !(ofCar && l.type === 'auto') && (
                         <button
                           type="button"
                           className="icon-btn"
                           aria-label={`Unlink ${l.name}`}
-                          onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } })}
+                          onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } as LinkRef })}
                         >
                           <X aria-hidden />
                         </button>
@@ -549,9 +569,9 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
               </div>
               <p className="meta">
                 Added by {t.createdByName ?? 'someone who has left'}
-                {rule(t.repeatRule)}
+                {repeats && ` · ${repeats}`}
               </p>
-              {!readOnly && (
+              {!readOnly && (!t.currentTurn || me.access.autos === 'all') && (
                 <button type="button" className="link danger" onClick={() => setOpen('delete')}>
                   <Trash2 aria-hidden />
                   Delete task
@@ -563,7 +583,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
       </section>
       {open === 'link' && (
         <LinkPicker
-          types={['project', 'trip', 'contact', 'person', 'purchase']}
+          types={['project', 'trip', 'contact', 'person', 'purchase', 'auto']}
           onClose={() => setOpen(null)}
           onPick={(to) => go('tasks.link', { id, to })}
         />
@@ -579,13 +599,13 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
           }}
         >
           “{t.title}” leaves every list it is on.
+          {t.currentTurn &&
+            ' It won’t come round again, and its steps and links go. What was done stays in the car’s history.'}
         </Confirm>
       )}
     </div>
   );
 }
-const rule = (r: RepeatRule | null): string => (r ? ` · ${describeRepeat(r)}` : '');
-
 /** Every column of the table, with what it sorts by. */
 function taskColumns(today: string, readOnly: boolean, complete: (t: TaskLine) => Promise<void>): Column<TaskLine>[] {
   const order = { high: 0, medium: 1, low: 2 } as Record<string, number>;
@@ -647,8 +667,8 @@ function taskColumns(today: string, readOnly: boolean, complete: (t: TaskLine) =
     },
     {
       name: 'Repeats',
-      by: (t) => (t.repeatRule ? describeRepeat(t.repeatRule) : null),
-      cell: (t) => t.repeatRule && describeRepeat(t.repeatRule),
+      by: repeatsText,
+      cell: repeatsText,
     },
   ];
 }
@@ -660,6 +680,7 @@ export function Tasks() {
     wide = useWide(),
     complete = useComplete(),
     [adding, setAdding] = useState(false),
+    [later, setLater] = useState(false),
     kid = me.access.tasks === 'own',
     readOnly = me.access.tasks === 'view';
   const [view, setView] = useState<'mine' | 'everyone' | 'done'>('mine'),
@@ -676,7 +697,7 @@ export function Tasks() {
     sort = wide && view === 'done' ? 'rank' : table ? 'due' : picked;
   const { pages, error, more } = useActionPages(
       'tasks.list',
-      { view, sort, ...(categoryId ? { categoryId } : {}), ...(search ? { search } : {}) },
+      { view, sort, ...(later ? { later } : {}), ...(categoryId ? { categoryId } : {}), ...(search ? { search } : {}) },
       (p) => p.tasks.length,
       { all: table },
     ),
@@ -748,6 +769,12 @@ export function Tasks() {
       {view === 'mine' && !search && !categoryId && 'Tasks for you show here.'}
     </Empty>
   );
+  // Routine maintenance that isn't due for months stays out of the way until it is asked for.
+  const hidden = data && data.later > 0 && (
+    <button type="button" className="link" aria-pressed={later} onClick={() => setLater(!later)}>
+      {later ? 'Hide' : 'Show'} {plural(data.later, 'task')} not due for a while
+    </button>
+  );
   const add = adding && <AddTask onClose={() => setAdding(false)} />;
   let page: ReactNode;
   if (table)
@@ -777,6 +804,7 @@ export function Tasks() {
           ) : (
             <div className="card">{none}</div>
           ))}
+        {hidden}
       </>
     );
   const rows = ranked ? (
@@ -858,6 +886,7 @@ export function Tasks() {
           {!data && !error && <Loading />}
           {data && <div className={wide ? '' : 'card'}>{tasks.length ? rows : none}</div>}
           <ShowMore more={more} />
+          {hidden && <div className={wide ? 'line-end' : ''}>{hidden}</div>}
         </>
       }
       side={id && <TaskSide key={id} id={id} />}
@@ -887,11 +916,13 @@ export function LinkedTasks({
   tasks,
   link,
   name,
+  title = 'Linked tasks',
   sub,
 }: {
   tasks: ActionOutput<'tasks.list'>['tasks'];
-  link: OwnerRef;
+  link: LinkRef;
   name: string;
+  title?: string;
   sub?: string;
 }) {
   const { access } = useMe(),
@@ -901,11 +932,11 @@ export function LinkedTasks({
     <section className="card">
       <div className="row between" style={{ padding: '14px 20px' }}>
         <div>
-          <h2>Linked tasks</h2>
+          <h2>{title}</h2>
           {sub && <p className="meta">{sub}</p>}
         </div>
         {access.tasks === 'all' && (
-          <button type="button" className="link" onClick={() => setAdding(true)}>
+          <button type="button" className="link no-wrap" onClick={() => setAdding(true)}>
             <Plus aria-hidden />
             Add task<span className="sr"> for {name}</span>
           </button>

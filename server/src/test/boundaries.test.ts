@@ -8,7 +8,7 @@ import { addRecipient, createBackup, backupPath, restoreBackup } from '../backup
 import { runAction } from '../core/action.ts';
 import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
-import { db, withAuth, withScope } from '../db/db.ts';
+import { db, elevate, withAuth, withScope } from '../db/db.ts';
 import { describeRequest } from '../mcp/oauth.ts';
 import { decideApproval } from '../services/approvals.ts';
 import { dailyRound, retention } from '../services/jobs.ts';
@@ -822,5 +822,22 @@ describe('ending access', () => {
     await restoreBackup(backupPath(fileName), { key: { identities: [key] } });
     await refused(signInWithPassword({ username: 'raerae', password: PASSWORD }), 401);
     expect([await withAuth(() => loadCtx(rae.memberId)), (await fresh(jo)).role]).toEqual([null, 'teen']);
+  });
+});
+
+describe('a wider scope inside a transaction', () => {
+  const scope = async (): Promise<string> =>
+    (await sql<{ s: string }>`select current_setting('app.scope') as s`.execute(db())).rows[0]!.s;
+  it('goes back to the one it was opened in, however they nest or overlap', async () => {
+    const seen = await as(owner, async () => {
+      const inner = await elevate('system', async () => {
+        await elevate('auth', scope);
+        return scope();
+      });
+      await Promise.all([elevate('system', scope), elevate('system', scope)]);
+      await elevate('system', () => Promise.reject(new Error('no'))).catch(() => undefined);
+      return [inner, await scope()];
+    });
+    expect(seen).toEqual(['system', 'member']);
   });
 });

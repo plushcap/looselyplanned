@@ -9,6 +9,7 @@ export const AREAS = {
   projects: { label: 'Projects', levels: ['all', 'view', 'none'] },
   trips: { label: 'Trips', levels: ['all', 'view', 'none'] },
   purchases: { label: 'Purchases', levels: ['all', 'view', 'none'] },
+  autos: { label: 'Autos', levels: ['all', 'view', 'none'] },
   shared_contacts: { label: 'Shared contacts', levels: ['all', 'view', 'none'] },
   private_contacts: { label: 'Private contacts', levels: ['own', 'none'] },
   documents: { label: 'Documents', levels: ['all', 'view', 'own', 'none'] },
@@ -26,6 +27,7 @@ export const DEFAULT_ACCESS: Record<Role, Record<Area, AccessLevel>> = {
     projects: 'all',
     trips: 'all',
     purchases: 'all',
+    autos: 'all',
     shared_contacts: 'all',
     private_contacts: 'own',
     documents: 'all',
@@ -39,6 +41,7 @@ export const DEFAULT_ACCESS: Record<Role, Record<Area, AccessLevel>> = {
     projects: 'all',
     trips: 'all',
     purchases: 'all',
+    autos: 'all',
     shared_contacts: 'all',
     private_contacts: 'own',
     documents: 'all',
@@ -52,6 +55,7 @@ export const DEFAULT_ACCESS: Record<Role, Record<Area, AccessLevel>> = {
     projects: 'all',
     trips: 'all',
     purchases: 'view',
+    autos: 'view',
     shared_contacts: 'all',
     private_contacts: 'own',
     documents: 'own',
@@ -65,6 +69,7 @@ export const DEFAULT_ACCESS: Record<Role, Record<Area, AccessLevel>> = {
     projects: 'none',
     trips: 'all',
     purchases: 'none',
+    autos: 'none',
     shared_contacts: 'none',
     private_contacts: 'none',
     documents: 'none',
@@ -183,6 +188,7 @@ export const MENU = [
   'projects',
   'trips',
   'purchases',
+  'autos',
   'contacts',
   'documents',
   'family',
@@ -201,3 +207,9 @@ export function menuOrder(saved: readonly string[], usual: readonly MenuPage[] =
   });
   return order;
 }
+
+/** A web address as someone types one, with or without its https. "a.test:8443" starts with a host, not a scheme. */
+export const withScheme = (typed: string): string => {
+  const t = typed.trim();
+  return !t || /^(\/|[a-z][a-z0-9+.-]*:(?!\d))/i.test(t) ? t : `https://${t}`;
+};

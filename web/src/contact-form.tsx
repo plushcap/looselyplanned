@@ -1,3 +1,4 @@
+import { changed } from './lib/changed.ts';
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { CARE_ROLES, PROVIDER_KINDS } from '@lp/shared';
 import { useRef, useState } from 'react';
@@ -35,11 +36,6 @@ const part = (prefix: string, v: Values): Values =>
       .filter(([k]) => k.startsWith(prefix))
       .map(([k, x]) => [k.slice(prefix.length), x]),
   );
-/** What of `now` differs from what was there. Empty text and nothing are the same. */
-const changed = (was: Values, now: Values): Values => {
-  const said = (x: unknown) => JSON.stringify(x === '' || x === undefined ? null : x);
-  return Object.fromEntries(Object.entries(now).filter(([k, v]) => said(v) !== said(was[k])));
-};
 
 const careFields = (edit: boolean, section?: string): FieldSpec[] => [
   { name: 'care.role', label: 'Role', type: 'select', half: true, options: opts(CARE_ROLES), section },

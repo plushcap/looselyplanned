@@ -112,6 +112,143 @@ export interface AuthChallenges {
   memberId: string | null;
 }
 
+export interface AutoPartKinds {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+}
+
+export interface AutoParts {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isUsual: Generated<boolean>;
+  kindId: string;
+  name: string;
+  notes: Generated<string>;
+  onHand: Generated<number>;
+  partNo: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AutoPartStores {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  partId: string;
+  position: number;
+  priceCents: Int8 | null;
+  url: string;
+}
+
+export interface AutoReadings {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  miles: number;
+  readOn: string;
+  source: string;
+}
+
+export interface AutoRoutineParts {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  kindId: string;
+  quantity: Generated<number>;
+  routineId: string;
+}
+
+export interface AutoRoutineSpecs {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  lineId: string;
+  routineId: string;
+}
+
+export interface Autos {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  description: Generated<string>;
+  haCheckedAt: Timestamp | null;
+  haEntity: string | null;
+  haProblem: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  photoKey: string | null;
+  purchaseId: string | null;
+  remindDays: Generated<number>;
+  remindMiles: Generated<number>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AutoServiceParts {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  partId: string | null;
+  quantity: number;
+  serviceId: string;
+  taken: Generated<number>;
+}
+
+export interface AutoServiceRoutines {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  routineId: string | null;
+  serviceId: string;
+  taskId: string | null;
+}
+
+export interface AutoServices {
+  atShop: Generated<boolean>;
+  autoId: string;
+  byTick: Generated<boolean>;
+  contactId: string | null;
+  costCents: Int8 | null;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  doneOn: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string | null;
+  miles: number | null;
+  milesGuessed: Generated<boolean>;
+  notes: Generated<string>;
+  other: Generated<string>;
+  shop: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AutoSpecCards {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  position: number;
+}
+
+export interface AutoSpecLines {
+  autoId: string;
+  cardId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  position: number;
+  value: Generated<string>;
+}
+
 export interface BackupRecipients {
   createdAt: Generated<Timestamp>;
   createdBy: string | null;
@@ -387,6 +524,8 @@ export interface DateWishes {
 }
 
 export interface DocumentLinks {
+  autoId: string | null;
+  autoServiceId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   documentId: string;
@@ -395,6 +534,7 @@ export interface DocumentLinks {
   memberId: string | null;
   projectId: string | null;
   purchaseId: string | null;
+  routineId: string | null;
   tripId: string | null;
 }
 
@@ -426,6 +566,7 @@ export interface FilesToReseal {
 }
 
 export interface Folders {
+  autoId: string | null;
   contactId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -1256,6 +1397,13 @@ export interface Passkeys {
   transports: Generated<string[]>;
 }
 
+export interface ProjectAutos {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  projectId: string;
+}
+
 export interface ProjectContacts {
   contactId: string;
   householdId: Generated<string>;
@@ -1359,6 +1507,27 @@ export interface RoleAccess {
   role: MemberRole;
 }
 
+export interface RoutineLinks {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  position: number;
+  routineId: string;
+  title: Generated<string>;
+  url: string;
+}
+
+export interface Routines {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  sinceMiles: number;
+  sinceOn: string;
+  steps: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
 export interface SchemaMigrations {
   appliedAt: Generated<Timestamp>;
   checksum: string;
@@ -1382,6 +1551,13 @@ export interface SystemSettings {
   key: string;
   updatedAt: Generated<Timestamp>;
   value: Json;
+}
+
+export interface TaskAutos {
+  autoId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  taskId: string;
 }
 
 export interface TaskCategories {
@@ -1438,11 +1614,14 @@ export interface TaskRanks {
 export interface Tasks {
   assigneeId: string | null;
   categoryId: string;
+  chosenFrom: string | null;
+  chosenOn: string | null;
   completedAt: Timestamp | null;
   completedBy: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
+  dueMiles: number | null;
   dueOn: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
@@ -1453,8 +1632,10 @@ export interface Tasks {
   rank: string;
   repeatAnchor: Generated<string>;
   repeatLeft: number | null;
+  repeatMiles: number | null;
   repeatRule: Json | null;
   repeatUntil: string | null;
+  routineId: string | null;
   seriesId: string | null;
   sourceKey: string | null;
   startOn: string | null;
@@ -1540,6 +1721,18 @@ export interface DB {
   approvedDevices: ApprovedDevices;
   auditLog: AuditLog;
   authChallenges: AuthChallenges;
+  autoPartKinds: AutoPartKinds;
+  autoParts: AutoParts;
+  autoPartStores: AutoPartStores;
+  autoReadings: AutoReadings;
+  autoRoutineParts: AutoRoutineParts;
+  autoRoutineSpecs: AutoRoutineSpecs;
+  autos: Autos;
+  autoServiceParts: AutoServiceParts;
+  autoServiceRoutines: AutoServiceRoutines;
+  autoServices: AutoServices;
+  autoSpecCards: AutoSpecCards;
+  autoSpecLines: AutoSpecLines;
   backupRecipients: BackupRecipients;
   backupRuns: BackupRuns;
   budgetLines: BudgetLines;
@@ -1608,6 +1801,7 @@ export interface DB {
   onedriveConnection: OnedriveConnection;
   packingItems: PackingItems;
   passkeys: Passkeys;
+  projectAutos: ProjectAutos;
   projectContacts: ProjectContacts;
   projectMembers: ProjectMembers;
   projectPurchases: ProjectPurchases;
@@ -1618,9 +1812,12 @@ export interface DB {
   pushSubscriptions: PushSubscriptions;
   recoveryCodes: RecoveryCodes;
   roleAccess: RoleAccess;
+  routineLinks: RoutineLinks;
+  routines: Routines;
   schemaMigrations: SchemaMigrations;
   sessions: Sessions;
   systemSettings: SystemSettings;
+  taskAutos: TaskAutos;
   taskCategories: TaskCategories;
   taskContacts: TaskContacts;
   taskPeople: TaskPeople;

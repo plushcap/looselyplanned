@@ -1,9 +1,10 @@
 import type { ActionOutput, Chip as ChipData } from '@lp/server/api';
-import { describeRepeat } from '@lp/shared';
+import { everyText, mi, type RepeatRule } from '@lp/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowDown,
   ArrowUp,
+  Car,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -23,6 +24,7 @@ import {
   Settings,
   SquareCheck,
   User,
+  Wrench,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -39,6 +41,7 @@ import {
 import { Link, useNavigate } from 'react-router';
 import { call, errorText, useDo, useMe } from './lib/api.ts';
 import { Choose, Picker, type PickFrom } from './picker.tsx';
+import { carPath } from './lib/autos.ts';
 import { useWide } from './lib/layout.ts';
 import { dueText, fromCents, initials, shortDate, toCents } from './lib/format.ts';
 
@@ -209,7 +212,7 @@ export const SectionHead = ({
   gear?: ReactNode;
   children?: ReactNode;
 }) => (
-  <div className={`row between ${gear ? '' : 'wrap'}`}>
+  <div className={`row between ${gear ? 'geared' : 'wrap'}`}>
     <div>
       <h2>{title}</h2>
       {sub && <p className="meta">{sub}</p>}
@@ -513,6 +516,9 @@ export const TYPE_ICON: Record<string, LucideIcon> = {
   contact: User,
   person: User,
   purchase: Receipt,
+  auto: Car,
+  routine: Wrench,
+  auto_service: Wrench,
   document: FileText,
   folder: FolderIcon,
 };
@@ -523,6 +529,9 @@ export const TYPE_NAME: Record<string, string> = {
   contact: 'Contact',
   person: 'Family',
   purchase: 'Purchase',
+  auto: 'Car',
+  routine: 'Routine maintenance',
+  auto_service: 'Work that was done',
   document: 'Document',
   folder: 'Folder',
 };
@@ -534,18 +543,24 @@ const PATH: Record<string, string> = {
   contact: '/contacts',
   person: '/family',
   purchase: '/purchases',
+  auto: '/autos',
   folder: '/documents',
   visit: '/wellness/visits',
 };
+/** Where an item is. What is part of a car is on the car's page. */
+const pathOf = (type: string, id: string, autoId?: string | null): string =>
+  autoId ? carPath(autoId, type === 'routine' ? 'maintenance' : 'history', id) : `${PATH[type]}/${id}`;
 export function ItemLink({
   type,
   id,
+  autoId,
   className,
   children,
   label,
 }: {
   type: string;
   id: string;
+  autoId?: string | null | undefined;
   className?: string;
   children: ReactNode;
   label?: string;
@@ -559,7 +574,7 @@ export function ItemLink({
       {children}
     </a>
   ) : (
-    <Link className={className} to={`${PATH[type]}/${id}`} aria-label={label}>
+    <Link className={className} to={pathOf(type, id, autoId)} aria-label={label}>
       {children}
     </Link>
   );
@@ -595,7 +610,7 @@ export function Chip({ link, onRemove }: { link: ChipData; onRemove?: () => void
   return (
     <span className={`chip ${link.type === 'person' ? 'person' : ''}`}>
       {link.type === 'person' ? <Avatar name={link.name} tint={link.tint} /> : <I aria-hidden />}
-      <ItemLink type={link.type} id={link.id}>
+      <ItemLink type={link.type} id={link.id} autoId={link.autoId}>
         <span>{link.name}</span>
       </ItemLink>
       {onRemove && (
@@ -824,6 +839,7 @@ export function Form({
   onSubmit,
   children,
   full,
+  more,
   preview,
 }: {
   fields: FieldSpec[];
@@ -832,6 +848,8 @@ export function Form({
   onSubmit: (v: Values) => Promise<unknown>;
   children?: ReactNode;
   full?: boolean;
+  /** What a field can't hold, such as a list to add to. It comes after the fields and keeps its own values. */
+  more?: ReactNode;
   /** What the form would do, as it is filled in. It gets what is typed, before it is checked. */
   preview?: (v: Values) => ReactNode;
 }) {
@@ -868,6 +886,7 @@ export function Form({
           </Fragment>
         ))}
       </div>
+      {more}
       {preview?.(raw)}
       {error !== null && <Problem error={error} />}
       <div className="dlg-foot">
@@ -961,6 +980,20 @@ export const PRIORITY: Record<string, { icon: LucideIcon; tint: Tint; name: stri
   medium: { icon: Equal, tint: 'amber', name: 'Medium' },
   low: { icon: ChevronDown, tint: 'quiet', name: 'Low' },
 };
+/** What ticking a car's routine maintenance wrote in its history. */
+export interface Ticked {
+  autoId: string;
+  serviceId: string;
+}
+/** Asks what was done, once a car's routine maintenance is ticked. The shell sets it. */
+export const askToLog: { open?: (work: Ticked) => void } = {};
+interface Repeats {
+  repeatRule: RepeatRule | null;
+  repeatMiles: number | null;
+}
+/** How often a task comes back, or nothing when it doesn't. */
+export const repeatsText = (t: Repeats): string | null =>
+  t.repeatRule || t.repeatMiles ? everyText({ everyMiles: t.repeatMiles, repeat: t.repeatRule }) : null;
 export function useComplete() {
   const go = useDo();
   return async (t: { id: string; completedAt: string | null }) => {
@@ -969,6 +1002,7 @@ export function useComplete() {
       return;
     }
     const r = await go('tasks.complete', { id: t.id });
+    if (r?.work) askToLog.open?.(r.work);
     if (r)
       toast(r.nextDueOn ? `Done. The next one is due ${r.nextDueOn}` : 'Done', {
         undo: () => void go('tasks.reopen', { id: t.id }),
@@ -1057,10 +1091,11 @@ export function TaskRow({
               </>
             )}
           </span>
-          {t.repeatRule && (
+          {t.dueMiles && !t.completedAt && <span>At {mi(t.dueMiles)}</span>}
+          {repeatsText(t) && (
             <span className="rep">
               <Repeat aria-hidden />
-              {describeRepeat(t.repeatRule)}
+              {repeatsText(t)}
             </span>
           )}
           {!t.completedAt && t.startOn && t.startOn > today && <span>Starts {shortDate(t.startOn, today)}</span>}
@@ -1092,6 +1127,8 @@ export function TaskOnLine({
 }) {
   const { today, access } = useMe(),
     complete = useComplete(),
+    // Two cars can each want their oil changed.
+    car = t.routineId && t.links.find((l) => l.type === 'auto'),
     late = !t.completedAt && t.dueOn && t.dueOn < today;
   return (
     <div className={`line task-line ${on ? 'on' : ''} ${t.completedAt ? 'done' : ''} ${className}`} data-rank={t.id}>
@@ -1104,6 +1141,7 @@ export function TaskOnLine({
       />
       <Link className="title grow" to={`/tasks/${t.id}`} aria-current={on ? 'true' : undefined}>
         {t.title}
+        {car && <span className="meta"> · {car.name}</span>}
       </Link>
       {!t.completedAt && t.waitingOn.length > 0 && (
         <span title={`Waiting on ${waitsText(t.waitingOn)}`} className="waits-on">
@@ -1121,6 +1159,14 @@ export function TaskOnLine({
       {t.assigneeName && <Avatar name={t.assigneeName} tint={t.assigneeTint} />}
     </div>
   );
+}
+/** A list with one put next to another. */
+export function moved<T>(list: T[], at: (t: T) => string, id: string, to: { after: string } | { before: string }): T[] {
+  const one = list.find((x) => at(x) === id),
+    rest = list.filter((x) => at(x) !== id),
+    by = 'after' in to ? to.after : to.before,
+    n = rest.findIndex((x) => at(x) === by);
+  return one && n >= 0 ? rest.toSpliced('after' in to ? n + 1 : n, 0, one) : list;
 }
 /** Drag by the handle, or use the arrow keys on it. `move` gets the neighbour to go after or before. */
 export function Ranked<T extends { id: string }>({

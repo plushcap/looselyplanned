@@ -14,6 +14,8 @@ import { setCardPhoto } from '../actions/health-insurance.ts';
 import { addHealthDocument, healthDocumentInput, readHealthDocument, type FileRecord } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
+import * as homeAssistant from '../services/home-assistant.ts';
+import { OWNER_TYPES } from '../services/links.ts';
 import * as hevy from '../services/hevy.ts';
 import * as whoop from '../services/whoop.ts';
 import * as withings from '../services/withings.ts';
@@ -556,7 +558,7 @@ export function createApp(): express.Express {
         z.strictObject({
           name: name(200),
           kind: z.enum([...FILE_KINDS, 'id']).optional(),
-          forType: z.enum(['project', 'trip', 'contact', 'purchase', 'person']).optional(),
+          forType: z.enum(OWNER_TYPES).optional(),
           forId: z.uuid().optional(),
           folderId: z.uuid().optional(),
           identityDocumentId: z.uuid().optional(),
@@ -640,31 +642,36 @@ export function createApp(): express.Express {
   api.get('/health-files/:id', async (req, res) =>
     sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
   );
-  api.get('/contacts/:id/photo', async (req, res) => {
-    const key = await member(
-      req,
-      async () =>
-        (
-          await db()
-            .selectFrom('contacts')
-            .select('photoKey')
-            .where('id', '=', parse(z.uuid(), req.params['id']))
-            .where('deletedAt', 'is', null)
-            .executeTakeFirst()
-        )?.photoKey,
-    );
-    if (!key) throw notFound('photo');
-    res.setHeader('Content-Type', 'image/webp');
-    // Asked for again each time, so a new photo shows at once and none outlives a sign-out; answered without it when unchanged.
-    const etag = `"${createHash('sha256').update(key).digest('base64url').slice(0, 22)}"`;
-    res.setHeader('Cache-Control', 'private, no-cache');
-    res.setHeader('ETag', etag);
-    if (req.headers['if-none-match'] === etag) {
-      res.status(304).end();
-      return;
-    }
-    res.end(await loadPhoto(key, req.query['size'] === 'small' ? 'small' : 'large'));
-  });
+  /** A contact's photo, or a car's, by its row's key: what the policies let this person see. */
+  const photoOf =
+    (table: 'contacts' | 'autos'): RequestHandler =>
+    async (req, res) => {
+      const key = await member(
+        req,
+        async () =>
+          (
+            await db()
+              .selectFrom(table)
+              .select('photoKey')
+              .where('id', '=', parse(z.uuid(), req.params['id']))
+              .where('deletedAt', 'is', null)
+              .executeTakeFirst()
+          )?.photoKey,
+      );
+      if (!key) throw notFound('photo');
+      res.setHeader('Content-Type', 'image/webp');
+      // Asked for again each time, so a new photo shows at once and none outlives a sign-out; answered without it when unchanged.
+      const etag = `"${createHash('sha256').update(key).digest('base64url').slice(0, 22)}"`;
+      res.setHeader('Cache-Control', 'private, no-cache');
+      res.setHeader('ETag', etag);
+      if (req.headers['if-none-match'] === etag) {
+        res.status(304).end();
+        return;
+      }
+      res.end(await loadPhoto(key, req.query['size'] === 'small' ? 'small' : 'large'));
+    };
+  api.get('/contacts/:id/photo', photoOf('contacts'));
+  api.get('/autos/:id/photo', photoOf('autos'));
 
   // ── Backups: the Owner's alone ───────────────────────────────────────────────────
   const b = express.Router();
@@ -839,6 +846,51 @@ export function createApp(): express.Express {
   );
   api.use('/email', m);
 
+  // ── Home Assistant: the Owner's connection, and what whoever keeps the cars reads through it ─
+  const ha = express.Router();
+  ha.get(
+    '/',
+    ownerOnly,
+    ok((r) => homeAssistant.status(ctxOf(r).householdId)),
+  );
+  ha.put(
+    '/',
+    ownerOnly,
+    recent,
+    small,
+    ok((r) =>
+      homeAssistant.save(
+        ctxOf(r),
+        parse(
+          z.strictObject({
+            url: z.string().trim().min(1).max(500),
+            // One line of a header: a token pasted with anything else in it is refused here.
+            token: z
+              .string()
+              .trim()
+              .regex(/^[A-Za-z0-9._~+/=-]{1,2000}$/, 'Paste the whole token, and nothing else.')
+              .optional(),
+          }),
+          r.body,
+        ),
+      ),
+    ),
+  );
+  ha.delete(
+    '/',
+    ownerOnly,
+    recent,
+    ok((r) => homeAssistant.remove(ctxOf(r))),
+  );
+  ha.get(
+    '/odometers',
+    ok((r) => homeAssistant.odometers(ctxOf(r))),
+  );
+  ha.post(
+    '/cars/:id/read',
+    ok((r) => homeAssistant.readNow(ctxOf(r), parse(z.uuid(), r.params['id']))),
+  );
+  api.use('/home-assistant', ha);
   /** What a person does with a tracker of theirs once it is connected, the same for each. */
   function connectionRoutes(
     r: express.Router,

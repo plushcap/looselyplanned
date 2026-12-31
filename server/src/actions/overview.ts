@@ -5,6 +5,7 @@ import { action, date, like, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
+import { turnsOf } from '../services/autos.ts';
 import { tasksOnHold } from '../services/planning.ts';
 import { listIds } from './library.ts';
 import { trips } from './plans.ts';
@@ -24,6 +25,8 @@ export interface CalendarItem {
   /** Whose it is: a task's assignee, or the person an ID or a visit belongs to. */
   memberId: string | null;
 }
+/** A task `t` by its name, and the car it is for when it is routine maintenance: two cars each want their oil changed. */
+const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join autos a on a.id = r.auto_id where r.id = t.routine_id), '')`;
 /** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
 export async function calendarItems(
   from: string,
@@ -35,7 +38,7 @@ export async function calendarItems(
   const { rows } = await sql<CalendarItem>`
     with range as (select ${from}::date as a, ${to}::date as b)
     select * from (
-      select t.due_on as "on", 'task' as kind, t.title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until, t.assignee_id as member_id from tasks t, range where t.deleted_at is null and t.due_on between a and b and t.id <> all(${held}::uuid[])
+      select t.due_on as "on", 'task' as kind, ${taskName} as title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until, t.assignee_id as member_id from tasks t, range where t.deleted_at is null and t.due_on between a and b and t.id <> all(${held}::uuid[])
       union all select greatest(t.start_date, a), 'trip', t.name, false, 'trip', t.id, null, coalesce(t.end_date, t.start_date), null from trips t, range where t.deleted_at is null and t.start_date <= b and coalesce(t.end_date, t.start_date) >= a
       union all select i.day, 'trip', i.title, false, 'trip', i.trip_id, i.starts_at, null, null from itinerary_items i join trips t on t.id = i.trip_id, range where t.deleted_at is null and i.day between a and b
       union all select d.on_day, 'date', d.title, false, 'contact', d.contact_id, null, null, null from (
@@ -238,23 +241,26 @@ export const overview = {
     },
   }),
   'search.all': action({
-    summary: 'Search everything: tasks, projects, trips, purchases, contacts, documents and folders',
+    summary: 'Search everything: tasks, projects, trips, purchases, cars, contacts, documents and folders',
     area: null,
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({ search: text(200).min(1) }),
     run: async (_ctx, i) => {
-      const q = like(i.search.trim());
+      const q = like(i.search.trim()),
+        turns = await turnsOf();
       const { rows } = await sql<{
-        type: 'task' | 'project' | 'trip' | 'purchase' | 'contact' | 'document' | 'folder';
+        type: 'task' | 'project' | 'trip' | 'purchase' | 'auto' | 'contact' | 'document' | 'folder';
         id: string;
         title: string;
         detail: string;
       }>`
-        (select 'task' as type, id, title, case when completed_at is null then '' else 'Done' end as detail from tasks where deleted_at is null and (title ilike ${q} or notes ilike ${q}) order by completed_at nulls first, rank limit 10) union all
+        (select 'task' as type, t.id, ${taskName} as title, case when t.completed_at is null then '' else 'Done' end as detail from tasks t where t.deleted_at is null and (t.title ilike ${q} or t.notes ilike ${q}) order by t.completed_at nulls first, t.rank limit 10) union all
         (select 'project', id, name, '' from projects where deleted_at is null and (name ilike ${q} or notes ilike ${q}) limit 10) union all
         (select 'trip', id, name, destination from trips where deleted_at is null and (name ilike ${q} or destination ilike ${q}) limit 10) union all
         (select 'purchase', id, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
+        (select 'auto', a.id, a.name, a.description from autos a where a.deleted_at is null and (a.name ilike ${q} or a.description ilike ${q} or exists (select 1 from routines r where r.auto_id = a.id and r.steps ilike ${q} and exists (select 1 from tasks t where t.routine_id = r.id and t.id = any(${turns}::uuid[])))
+          or exists (select 1 from auto_parts p where p.auto_id = a.id and (p.name ilike ${q} or p.part_no ilike ${q})) or exists (select 1 from auto_spec_lines l where l.auto_id = a.id and (l.name ilike ${q} or l.value ilike ${q}))) limit 10) union all
         (select 'contact', c.id, c.display_name, coalesce(c.nickname, '') from contacts c where c.deleted_at is null and c.status <> 'merged' and (c.display_name ilike ${q} or c.nickname ilike ${q} or c.notes ilike ${q} or exists (select 1 from contact_methods m where m.contact_id = c.id and m.value ilike ${q})) limit 10) union all
         (select 'document', id, name, kind from documents where deleted_at is null and identity_document_id is null and name ilike ${q} limit 10) union all
         (select 'folder', id, name, '' from folders where deleted_at is null and root is null and name ilike ${q} limit 10)`.execute(

@@ -36,7 +36,7 @@ interface Hooks {
   committed: (() => Promise<void>)[];
   rolledBack: (() => Promise<void>)[];
 }
-const current = new AsyncLocalStorage<{ trx: Transaction<DB>; scope: Scope; hooks: Hooks }>();
+const current = new AsyncLocalStorage<{ trx: Transaction<DB>; scope: Scope; hooks: Hooks; as: string }>();
 
 /**
  * Run `fn` in a transaction whose settings the row-level security policies read. They are
@@ -81,7 +81,7 @@ function inTransaction<T>(scope: Scope, hooks: Hooks, fn: () => Promise<T>): Pro
     await sql`select start_scope(${scope.kind}, ${scope.kind === 'auth' ? '' : scope.householdId},
       ${scope.kind === 'member' ? scope.memberId : ''},
       ${scope.kind === 'member' && scope.agentScopes ? scope.agentScopes.join(' ') || 'nothing' : ''})`.execute(trx);
-    return current.run({ trx, scope, hooks }, fn);
+    return current.run({ trx, scope, hooks, as: scope.kind }, fn);
   });
 }
 export const withAuth = <T>(fn: () => Promise<T>): Promise<T> => withScope({ kind: 'auth' }, fn);
@@ -96,10 +96,12 @@ export async function elevate<T>(kind: 'system' | 'auth', fn: () => Promise<T>):
   const become = (k: string) => sql`select set_config('app.scope', ${k}, true)`.execute(store.trx);
   await become(kind);
   try {
-    return await fn();
+    // One inside another goes back to that one, not to the person. What is kept is this call's own, so two at once
+    // can't leave the wider scope behind.
+    return await current.run({ ...store, as: kind }, fn);
   } finally {
     // After a database error the whole transaction is lost anyway, and this fails with it.
-    await become(store.scope.kind).catch(() => undefined);
+    await become(store.as).catch(() => undefined);
   }
 }
 

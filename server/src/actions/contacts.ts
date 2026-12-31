@@ -1,4 +1,4 @@
-import { addDays, daysBetween, nextOccurrence } from '@lp/shared';
+import { addDays, daysBetween, nextOccurrence, withScheme } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
@@ -62,8 +62,7 @@ export function normalizeMethod(kind: (typeof METHOD_KINDS)[number], value: stri
 }
 /** A website or booking link opens in a browser, so it is a web address: brightsmiles.com is https://brightsmiles.com. */
 export function webAddress(value: string): string {
-  const v = value.trim();
-  const full = /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(v) ? v : `https://${v}`;
+  const full = withScheme(value);
   const at = URL.canParse(full) ? new URL(full) : null;
   if (!at || !/^https?:$/.test(at.protocol) || !at.hostname.includes('.') || /\s/.test(full) || full.length > 500)
     throw invalid('Give a web address, such as https://brightsmiles.com.');
@@ -1848,6 +1847,7 @@ async function mergeContacts(keep: Contact, loser: Contact) {
     await sql`delete from contact_dates l using contact_dates k where l.contact_id = ${from} and k.contact_id = ${to}
       and k.kind = l.kind and l.kind in ('birthday', 'anniversary', 'death')`.execute(q);
     await q.updateTable('contactDates').set({ contactId: to }).where('contactId', '=', from).execute();
+    await q.updateTable('autoServices').set({ contactId: to }).where('contactId', '=', from).execute();
     // Relationships: none between the two, none twice.
     await q
       .deleteFrom('contactRelationships')

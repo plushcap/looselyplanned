@@ -10,7 +10,7 @@ import { menuFor } from './lib/menu.ts';
 import { signOut } from './lib/offline.ts';
 import { Menu } from './panes.tsx';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
-import { Avatar, Empty, Loading, Modal, Problem, Toasts, toast } from './ui.tsx';
+import { Avatar, Empty, Loading, Modal, Problem, Toasts, askToLog, toast, type Ticked } from './ui.tsx';
 import { Home } from './pages/home.tsx';
 import { Tasks } from './pages/tasks.tsx';
 
@@ -18,6 +18,8 @@ const CalendarPage = lazy(() => import('./pages/calendar.tsx')),
   Projects = lazy(() => import('./pages/projects.tsx')),
   Trips = lazy(() => import('./pages/trips.tsx')),
   Purchases = lazy(() => import('./pages/purchases.tsx')),
+  Autos = lazy(() => import('./pages/autos.tsx')),
+  LogAfter = lazy(() => import('./pages/auto-routines.tsx').then((m) => ({ default: m.LogAfter }))),
   Health = lazy(() => import('./pages/health.tsx'));
 const Contacts = lazy(() => import('./pages/contacts.tsx')),
   Documents = lazy(() => import('./pages/documents.tsx')),
@@ -250,6 +252,23 @@ const ProfileMenu = ({ me }: { me: SignedIn }) => (
     )}
   </Menu>
 );
+/** A car's routine maintenance was ticked: ask what was done, over whatever page it was ticked on. */
+function LogHost() {
+  const [work, setWork] = useState<Ticked | null>(null);
+  useEffect(() => {
+    askToLog.open = setWork;
+    return () => {
+      delete askToLog.open;
+    };
+  }, []);
+  return (
+    work && (
+      <Suspense>
+        <LogAfter key={work.serviceId} {...work} onClose={() => setWork(null)} />
+      </Suspense>
+    )
+  );
+}
 function Shell({ me }: { me: SignedIn }) {
   const { pathname } = useLocation(),
     main = useRef<HTMLElement>(null),
@@ -350,6 +369,7 @@ function Shell({ me }: { me: SignedIn }) {
                   <Route path="/projects/:id?" element={<Projects />} />
                   <Route path="/trips/:id?" element={<Trips />} />
                   <Route path="/purchases/:id?" element={<Purchases />} />
+                  <Route path="/autos/:id?/:tab?/:part?" element={<Autos />} />
                   <Route path="/contacts/:id?" element={<Contacts />} />
                   <Route path="/documents/:id?" element={<Documents />} />
                   <Route path="/family/:id?" element={<Family />} />
@@ -395,6 +415,7 @@ function Shell({ me }: { me: SignedIn }) {
           More
         </button>
       </nav>
+      <LogHost />
       {more && (
         <Modal title="More" narrow onClose={() => setMore(false)}>
           <nav className="list" aria-label="More">
