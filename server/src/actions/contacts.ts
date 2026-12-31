@@ -292,14 +292,33 @@ const anyContacts = (ctx: Ctx) => {
 const keepsLists = (ctx: Ctx) => mayChange(ctx, { visibility: 'everyone' });
 /** Whether any of these is private, of those there are. */
 const isPrivate = async (...cids: (string | null | undefined)[]): Promise<boolean> => {
-  for (const cid of cids) if (cid && (await visible.contact(cid)).visibility === 'only_me') return true;
-  return false;
+  const ids = cids.filter((c) => !!c) as string[];
+  // One that is deleted counts too, and one that isn't there is nobody's.
+  return (
+    ids.length > 0 &&
+    !!(await db()
+      .selectFrom('contacts')
+      .select('id')
+      .where('id', 'in', ids)
+      .where('visibility', '=', 'only_me')
+      .limit(1)
+      .executeTakeFirst())
+  );
 };
 export const changeable = async (ctx: Ctx, cid: string) => {
   const c = await visible.contact(cid);
   mayChange(ctx, c);
   return c;
 };
+
+function canMerge(keep: Contact, loser: Contact): void {
+  if (keep.id === loser.id) throw invalid('Choose two different contacts.');
+  if (keep.status === 'merged' || loser.status === 'merged') throw conflict('One of these was already merged.');
+  if (keep.kind !== loser.kind) throw invalid('A person and an organization can’t be merged.');
+  // A shared contact merged into a private one would vanish for everyone else, and take their details with it.
+  if (keep.visibility === 'only_me' && loser.visibility === 'everyone')
+    throw invalid('Keep the shared contact, or share the one to keep first.');
+}
 
 async function assertTags(tags: string[] | undefined) {
   if (!tags?.length) return;
@@ -979,21 +998,21 @@ export const contacts = {
     input: z.strictObject({ keepId: id, mergeId: id.describe('The duplicate. It is marked merged, never deleted.') }),
     ownOnly: async (_ctx, i) => (await isPrivate(i.keepId)) && (await isPrivate(i.mergeId)),
     // A private duplicate's details become as visible as the contact kept.
-    consent: async (ctx, i) =>
-      (await isPrivate(i.mergeId)) && !(await isPrivate(i.keepId))
+    consent: async (ctx, i) => {
+      const keep = await changeable(ctx, i.keepId),
+        loser = await changeable(ctx, i.mergeId);
+      // Before anyone is asked to approve what would then be refused.
+      canMerge(keep, loser);
+      return loser.visibility === 'only_me' && keep.visibility !== 'only_me'
         ? asksToAdd(ctx, 'Shows everyone what is on the private duplicate, on the contact that is kept.')
-        : null,
+        : null;
+    },
     run: async (ctx, i) => {
-      if (i.keepId === i.mergeId) throw invalid('Choose two different contacts.');
       await Promise.all([changeable(ctx, i.keepId), changeable(ctx, i.mergeId)]);
       await holdContacts([i.keepId, i.mergeId], 'change');
       const keep = await changeable(ctx, i.keepId),
         loser = await changeable(ctx, i.mergeId);
-      if (keep.status === 'merged' || loser.status === 'merged') throw conflict('One of these was already merged.');
-      if (keep.kind !== loser.kind) throw invalid('A person and an organization can’t be merged.');
-      // A shared contact merged into a private one would vanish for everyone else, and take their details with it.
-      if (keep.visibility === 'only_me' && loser.visibility === 'everyone')
-        throw invalid('Keep the shared contact, or share the one to keep first.');
+      canMerge(keep, loser);
       return mergeContacts(keep, loser);
     },
   }),

@@ -26,7 +26,6 @@ import {
   holdRoutineOf,
   isCurrentTurn,
   isLastTurn,
-  lockRoutineCategories,
   logTick,
   moveDue,
   untick,
@@ -55,6 +54,7 @@ import {
   workLost,
   tasksOnHold,
   waitsOf,
+  lockRoutineCategories,
 } from '../services/planning.ts';
 import { DONE_SINCE, reopenTurn } from '../services/house.ts';
 import { usesParts } from '../services/parts.ts';
@@ -590,7 +590,7 @@ export const tasks = {
         house = setsPace(i) && (await isOfHouse(t));
       // Before anyone is asked to approve what would then be refused.
       if (house) requireHouse(ctx, 'sets how often');
-      const hidden = !!(i.categoryId || i.assigneeId) && (await hiddenTask(i.id)),
+      const hidden = !!(i.categoryId || i.assigneeId !== undefined) && (await hiddenTask(i.id)),
         toHidden = await isHidden(i.categoryId ?? undefined),
         sharing = hidden && asksToShare(ctx);
       const ends = i.repeat === null || !!i.repeatUntil || typeof i.repeatTimes === 'number';
@@ -607,6 +607,13 @@ export const tasks = {
           : null,
         toHidden && !hidden
           ? drops('Hides this task, with any work items in it, from everyone else: the category it goes to is hidden.')
+          : null,
+        hidden &&
+          (t.private || toHidden || !i.categoryId) &&
+          i.assigneeId !== undefined &&
+          t.assigneeId &&
+          ![t.createdBy, i.assigneeId].includes(t.assigneeId)
+          ? drops('Hides this task, with any work items in it, from the person who has it now.')
           : null,
         house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null,
       );

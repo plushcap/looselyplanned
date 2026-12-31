@@ -9,9 +9,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   each thing it would remove from a list, and why you are asked. It is read afresh each time you look, and names nothing
   you can't see yourself. If it would delete or show something else by the time you approve, nothing happens and the
   assistant has to ask again.
-- An assistant now also asks before it gives a hidden task to someone else, lets more people see a health record or a
-  file, hides a contact, file, task, work item, health record or category from others, replaces or removes a contact's or a car's photo,
-  swaps a file on a contact, or reopens a task whose next turn someone has changed since.
+- An assistant now also asks before it gives a hidden task to someone else or takes it from whoever has it, lets more
+  people see a health record or a file, hides a contact, file, task, work item, health record or category from people
+  who see it, replaces or removes a contact's or a car's photo, swaps a file on a contact, reopens a task whose next
+  turn someone has changed since, or takes back work on a car that such a turn came from.
 - What a Teen's assistant asks about something private goes to the Teen, never to the adults. A change to something
   shared that involves something private is refused, since nobody could be asked about it: the Teen makes it in the app.
 - A request to delete something with its files, or a lab test with its results, names each of them.

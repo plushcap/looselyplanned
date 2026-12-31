@@ -4,7 +4,7 @@ import { MCP_BLOCKED_KEYS, openGoes, openRequest } from '../core/action.ts';
 import { notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 import { isPrivateFolder } from './folders.ts';
-import { hiddenTasks } from './planning.ts';
+import { hiddenTasks, lockRoutineCategories } from './planning.ts';
 
 const of = (table: string, name: string, key: string): string => `(select ${name} from ${table} where id = x.${key})`;
 const whose = of('members', 'name', 'member_id');
@@ -121,21 +121,37 @@ async function namesOf(ids: string[]): Promise<Map<string, Name>> {
   return new Map(rows.map(({ id, ...n }) => [id, n]));
 }
 
-/** What a request names has to be there, for the agent too: nobody is asked about nothing. */
+/**
+ * What a request is about has to be there, for the agent too: nobody is asked about nothing. That is its `id`, or what
+ * it names where it has none. Not what else it names: a job stays after its organization is deleted, and can still go.
+ */
 export async function assertNamed(input: Record<string, unknown>): Promise<void> {
-  const ids = idsIn(input),
+  const ids = (
+      'id' in input ? [input['id']] : Object.entries(input).flatMap(([k, v]) => (pointsAt(k) ? [v] : []))
+    ).filter(isId),
     there = await namesOf(ids);
   if (ids.some((id) => !there.has(id.toLowerCase()))) throw notFound('item');
 }
 const EVERY_TABLE = Object.keys(NAMED)
   .map((table) => `select '${table}' as name from ${table} x, asked where x.id = asked.id`)
   .join(' union ');
+/** The car or the house that each of these belongs to: whatever changes one of them holds that first. */
+const KEEPERS = [
+  'select r.owner_id as id from routines r join tasks x on x.routine_id = r.id',
+  ...['routines', 'parts', 'part_kinds', 'spec_cards', 'spec_lines'].map((t) => `select x.owner_id from ${t} x`),
+  ...['auto_services', 'auto_readings'].map((t) => `select x.auto_id from ${t} x`),
+  'select x.home_id from rooms x',
+  'select r.home_id from rooms r join paints x on x.room_id = r.id',
+]
+  .map((q) => `${q} join asked on asked.id = x.id`)
+  .join(' union ');
 /**
- * Keep what a call names, and what would go with it, as it is until the transaction ends, and add no task to a category
- * it names. Held in one order, so that two of these never wait for each other. The locks an action takes come after, so
- * someone's change and this can: one of them is then told to try again.
+ * Keep what a call names, and what would go with it, as it is until the transaction ends. Nothing is put in a category
+ * it names, or in anything it names when it `deletes`. Held in the order the actions take: the routine categories, the
+ * car or the house, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
+ * told to try again.
  */
-export async function holdNamed(input: Record<string, unknown>, gone: string[] = []): Promise<void> {
+export async function holdNamed(input: Record<string, unknown>, gone: string[] = [], deletes = false): Promise<void> {
   const ids = [...idsIn(input), ...gone.filter(isId)];
   if (!ids.length) return;
   await elevate('system', async () => {
@@ -144,10 +160,22 @@ export async function holdNamed(input: Record<string, unknown>, gone: string[] =
     }>`with asked as materialized (select unnest(${ids}::uuid[]) as id) ${sql.raw(EVERY_TABLE)} order by name`.execute(
       db(),
     );
-    for (const { name } of rows)
-      await sql`select from ${sql.table(name)} where id = any(${ids}::uuid[]) order by id ${name === 'task_categories' ? sql`for update` : sql`for no key update`}`.execute(
+    const tables = new Set(rows.map((r) => r.name));
+    if (tables.has('task_categories')) await lockRoutineCategories();
+    const keepers = (
+      await sql<{
+        id: string | null;
+      }>`with asked as materialized (select unnest(${ids}::uuid[]) as id) ${sql.raw(KEEPERS)}`.execute(db())
+    ).rows.flatMap((r) => r.id ?? []);
+    const hold = (name: string, those: string[], whole: boolean) =>
+      sql`select from ${sql.table(name)} where id = any(${those}::uuid[]) order by id ${whole ? sql`for update` : sql`for no key update`}`.execute(
         db(),
       );
+    for (const name of ['autos', 'purchases']) {
+      if (tables.delete(name)) await hold(name, [...ids, ...keepers], deletes);
+      else if (keepers.length) await hold(name, keepers, false);
+    }
+    for (const name of tables) await hold(name, ids, deletes || name === 'task_categories');
   });
 }
 
@@ -191,14 +219,18 @@ async function anyPrivate(ids: string[]): Promise<boolean> {
   for (const folder of new Set(rows.map((r) => r.folder))) if (await isPrivateFolder(folder)) return true;
   return false;
 }
-/** Text someone else wrote, on one line, with nothing in it that hides or turns round what is beside it. */
+/** Text someone else wrote, on one line, with nothing in it that hides, covers or turns round what is beside it. */
 const plain = (v: string, most: number): string => {
   const one = v
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\u2800]+/gu, ' ')
-    .replace(/\p{Default_Ignorable_Code_Point}+/gu, '')
+    .replace(/[\p{Default_Ignorable_Code_Point}\u{1D159}\uFFF9-\uFFFB]+/gu, '')
+    .replace(/(\p{M}{4})\p{M}+/gu, '$1')
     .replace(/\s+/g, ' ')
     .trim();
-  return one.length > most ? `${one.slice(0, most)}… (${one.length.toLocaleString('en-US')} characters in all)` : one;
+  // Never half of a character at the end.
+  return one.length > most
+    ? `${one.slice(0, most).replace(/[\uD800-\uDBFF]$/, '')}… (${one.length.toLocaleString('en-US')} characters in all)`
+    : one;
 };
 const SEES: Record<string, string> = {
   everyone: 'everyone in the household',
@@ -218,7 +250,8 @@ const MOST = 20,
   LONGEST = 600;
 type Called = (id: string) => Name | undefined;
 /** Its quotes are what tells a text from what stands beside it, so it has none of its own. */
-const quoted = (v: string, most = LONGEST): string => `“${plain(v, most).replace(/[“”„‟❝❞〝〞＂]/g, '"')}”`;
+const quoted = (v: string, most = LONGEST): string =>
+  `“${plain(v, most).replace(/[“”„‟❝❞〝〞＂\u{1F676}-\u{1F678}]/gu, '"')}”`;
 const nameOf = (id: string, called: Called): string => {
   const n = called(id);
   return n
@@ -233,6 +266,7 @@ const goes = (gone: string[], called: Called): string =>
       return isId(g.slice(0, 36)) ? `${nameOf(g.slice(0, 36), called)}${at && ` ${quoted(at)}`}` : quoted(g.trim());
     })
     .join('; ');
+const CHOICE = /^(?!(none|nothing|yes|no)$)[a-z]+(_[a-z]+)*$|^\d{4}-\d\d-\d\d$/;
 /** One value as whoever decides reads it. `key` is ours, from the action's schema, and `v` is the agent's. */
 function show(key: string, v: unknown, called: Called, inside = false): string {
   if (v === null) return 'none';
@@ -265,9 +299,9 @@ function show(key: string, v: unknown, called: Called, inside = false): string {
   }
   const text = String(v);
   if (pointsAt(key) && isId(text)) return nameOf(text, called);
-  if (key === 'visibility') return SEES[text] ?? text;
-  // One with quotes of its own could pass for a name found here.
-  return inside || /[“”]/.test(text) ? quoted(text) : plain(text, LONGEST) || 'nothing';
+  if (key === 'visibility') return SEES[text] ?? quoted(text);
+  // A choice from a list of ours, or a day. Anything else is in quotes, so that it can't pass for what we say.
+  return !inside && CHOICE.test(text) ? text : plain(text, 1) ? quoted(text) : 'nothing';
 }
 /** What is changed comes first, then who will see it, then what else it touches. */
 const rank = (k: string): number =>
@@ -281,7 +315,10 @@ export const describeInput = (input: Record<string, unknown>, called: Called): [
       k === 'id' ? capital((isId(v) && called(v)?.kind) || 'item') : capital(words(k)),
       show(k, v, called),
     ]);
-/** What each request would do, with the names its reader may see. Read each time, so that it says what is true now. */
+/**
+ * What each request would do, with the names its reader may see. Read each time, so that it says what is true now. Of one
+ * about something its reader can't see, nothing else is said: what was sent can say what that is.
+ */
 export async function describeRequests(
   requests: { agentActivityId: string; sealed: string; goneSealed: string | null }[],
 ): Promise<[label: string, value: string][][]> {
@@ -289,16 +326,26 @@ export async function describeRequests(
       input: openRequest(r.sealed, r.agentActivityId),
       gone: openGoes(r.goneSealed, r.agentActivityId).gone,
     })),
-    describe = (called: Called) =>
-      opened.map(({ input, gone }): [string, string][] => [
-        ...(gone.length ? [['Removes', goes(gone, called)] as [string, string]] : []),
-        ...describeInput(input, called),
-      ]);
+    describe = (called: Called, whole: (id: unknown) => boolean) =>
+      opened.map(({ input, gone }): [string, string][] =>
+        whole(input['id'])
+          ? [
+              ...(gone.length ? [['Removes', goes(gone, called)] as [string, string]] : []),
+              ...describeInput(input, called),
+            ]
+          : describeInput({ id: input['id'] }, called),
+      );
   // Once to find out which names it takes, and once with them.
   const ids = new Set<string>();
-  describe((id) => void ids.add(id));
+  describe(
+    (id) => void ids.add(id),
+    () => true,
+  );
   const names = await namesOf([...ids]);
-  return describe((id) => names.get(id));
+  return describe(
+    (id) => names.get(id),
+    (id) => !isId(id) || names.has(id),
+  );
 }
 
 /** Requests that can't be given any more: a day old, or of an agent that isn't connected now. For the system scope. */

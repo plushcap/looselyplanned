@@ -118,6 +118,17 @@ async function hideWhatNamesIt(ctx: Ctx, d: Parameters<typeof renewalTask>[0]): 
   });
   if (none && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId);
 }
+/** Only whoever added a file keeps it from others, however it is done. */
+async function mayHide(
+  ctx: Ctx,
+  d: { createdBy: string | null },
+  i: { visibility?: string | undefined; folderId?: string | null | undefined },
+): Promise<void> {
+  if (d.createdBy === ctx.memberId) return;
+  if (i.visibility === 'only_me') throw forbidden('Only the person who added this file can make it private.');
+  if (i.folderId && (await isPrivateFolder(i.folderId)))
+    throw forbidden('Only the person who added this file can move it to a private folder.');
+}
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
@@ -543,8 +554,10 @@ export const documents = {
     // Moving a file out of a private folder shares it as much as changing who sees it.
     consent: async (ctx, i) => {
       if (!i.visibility && i.folderId === undefined) return null;
-      const d = await getDocument(i.id),
-        was = await isPrivateFile(d.id),
+      const d = await getDocument(i.id);
+      // Before anyone is asked to approve what would then be refused.
+      await mayHide(ctx, d, i);
+      const was = await isPrivateFile(d.id),
         now =
           (i.visibility ?? d.visibility) === 'only_me' ||
           (await isPrivateFolder(i.folderId === undefined ? d.folderId : i.folderId));
@@ -569,10 +582,7 @@ export const documents = {
       }
       if (i.folderId && (await healthPersonOf(i.folderId)))
         throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
-      if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId)
-        throw forbidden('Only the person who added this file can make it private.');
-      if (i.folderId && d.createdBy !== ctx.memberId && (await isPrivateFolder(i.folderId)))
-        throw forbidden('Only the person who added this file can move it to a private folder.');
+      await mayHide(ctx, d, i);
       if (i.folderId && (await getFolder(i.folderId)).root)
         throw invalid('Open an item, or one of your own folders, to add a file there.');
       const set = given(i);

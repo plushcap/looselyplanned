@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
 import { drops, type Asks } from '../core/action.ts';
+import type { Ctx } from '../core/context.ts';
 import { invalid, notFound } from '../core/errors.ts';
 
 /** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
@@ -176,23 +177,34 @@ const filesToGo = async (inside: string[], linkedElsewhere: string[]): Promise<s
 /** For an agent that asks to delete an item with its files: each file that would go, of those its person sees. */
 export const dropsFiles =
   (type: Owner['type']) =>
-  async (_ctx: unknown, i: { id: string; files: 'keep' | 'delete' }): Promise<Asks | null> => {
+  async (ctx: Ctx, i: { id: string; files: 'keep' | 'delete' }): Promise<Asks | null> => {
     if (i.files === 'keep') return null;
+    if (ctx.approved) await holdFolders({ type, id: i.id });
     const { inside, linkedElsewhere } = await filesIn({ type, id: i.id });
     const go = inside.length ? await filesToGo(inside, linkedElsewhere) : [];
     return go.length ? drops('Deletes the files in its folder too.', go) : null;
   };
+const foldersOf = async (o: Owner): Promise<string[]> =>
+  (
+    await sql<{
+      id: string;
+    }>`with recursive f as (select id from folders where ${sql.ref(FOLDER_COLUMN[o.type])} = ${o.id} and deleted_at is null
+    union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`.execute(
+      db(),
+    )
+  ).rows.map((r) => r.id);
+/** Let nothing more into the folders of an item until the transaction ends: one that was added meanwhile is held too. */
+const holdFolders = (o: Owner): Promise<void> =>
+  elevate('system', async () => {
+    for (let held = 0, all = await foldersOf(o); all.length > held; all = await foldersOf(o)) {
+      held = all.length;
+      await sql`select from folders where id = any(${all}::uuid[]) order by id for update`.execute(db());
+    }
+  });
 /** The folders of an item, and the files in them that something else has too, so they stay. */
 const filesIn = (o: Owner) =>
   elevate('system', async () => {
-    const folders = (
-      await sql<{
-        id: string;
-      }>`with recursive f as (select id from folders where ${sql.ref(FOLDER_COLUMN[o.type])} = ${o.id} and deleted_at is null
-    union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`.execute(
-        db(),
-      )
-    ).rows.map((r) => r.id);
+    const folders = await foldersOf(o);
     const linked = folders.length
       ? (
           await sql<{
@@ -268,6 +280,11 @@ export const getDocument = async (did: string) =>
   })();
 /** Whether a file is one person's alone: marked so, or in the folder of a private contact. */
 export async function isPrivateFile(did: string): Promise<boolean> {
-  const d = await getDocument(did);
-  return d.visibility === 'only_me' || isPrivateFolder(d.folderId);
+  // One that was deleted is still on what it was put on.
+  const d = await db()
+    .selectFrom('documents')
+    .select(['visibility', 'folderId'])
+    .where('id', '=', did)
+    .executeTakeFirst();
+  return !!d && (d.visibility === 'only_me' || (await isPrivateFolder(d.folderId)));
 }

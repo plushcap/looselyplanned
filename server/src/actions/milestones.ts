@@ -4,12 +4,13 @@ import { z } from 'zod';
 import {
   action,
   asksAll,
-  asksOnMove,
+  asksPerson,
   asksToAdd,
   asksToShare,
   byId,
   cents,
   date,
+  drops,
   given,
   id,
   name,
@@ -265,11 +266,30 @@ async function assertPlace(
   if (!there) throw invalid('Choose a task of this project.');
 }
 /** Taking a work item out of a hidden task shows it to everyone with the project, and putting it in one hides it. */
-const movesWork = async (ctx: Ctx, w: { taskId: string | null }, now: boolean): Promise<Asks | null> =>
-  asksOnMove(ctx, !!w.taskId && (await hiddenTask(w.taskId)), now, {
-    hides: 'Hides this work item from everyone else with the project: the task it goes to is hidden.',
-    shows: 'Shows this work item to everyone with the project. The task it is part of is hidden.',
-  });
+async function movesWork(ctx: Ctx, w: { taskId: string | null }, now: Readers): Promise<Asks | null> {
+  const was = await readersOf(w.taskId),
+    beyond = (a: Readers, b: Readers) => !!b && (!a || a.some((m) => m && !b.includes(m)));
+  return asksAll(
+    beyond(was, now)
+      ? drops('Hides this work item from people with the project who see it now: the task it goes to is hidden.')
+      : null,
+    !beyond(now, was) || !asksToShare(ctx)
+      ? null
+      : now
+        ? asksPerson('Shows this work item, which is hidden, to someone else: whoever sees the task it goes to.')
+        : asksToAdd(ctx, 'Shows this work item to everyone with the project. The task it is part of is hidden.'),
+  );
+}
+/** Who reads a work item in this task: everyone with the project, or whoever made a hidden one and whoever it is for. */
+type Readers = (string | null)[] | null;
+const readersOf = async (taskId: string | null | undefined): Promise<Readers> => {
+  if (!taskId || !(await hiddenTask(taskId))) return null;
+  const t = await getTask(taskId);
+  return [t.createdBy, t.assigneeId];
+};
+/** Whom the task made from a work item is for. */
+const assigneeOf = async (ctx: Ctx, projectId: string, sent: string | null | undefined): Promise<string | null> =>
+  ctx.access.tasks === 'own' || sent === undefined ? usualAssignee(ctx, [projectId]) : sent;
 /** The project's own category, while it is still one a task can be in. */
 const categoryOf = async (projectId: string): Promise<string | undefined> =>
   (
@@ -315,9 +335,7 @@ export const workItems = {
     effect: 'write',
     mcp: 'open',
     consent: async (ctx, i) =>
-      i.milestoneId || i.taskId !== undefined
-        ? movesWork(ctx, await getWork(i.id), !!i.taskId && (await hiddenTask(i.taskId)))
-        : null,
+      i.milestoneId || i.taskId !== undefined ? movesWork(ctx, await getWork(i.id), await readersOf(i.taskId)) : null,
     input: z.strictObject({ id, ...z.strictObject(workFields).partial().shape, done: z.boolean().optional() }),
     run: async (_ctx, { id: wid, done, ...i }) => {
       const w = await getWork(wid);
@@ -351,8 +369,13 @@ export const workItems = {
     effect: 'write',
     mcp: 'open',
     consent: async (ctx, i) => {
-      const w = await getWork(i.id);
-      return movesWork(ctx, w, (await categoryFor(await categoryOf(w.projectId))).visibility === 'owner');
+      const w = await getWork(i.id),
+        { visibility } = await categoryFor(await categoryOf(w.projectId));
+      return movesWork(
+        ctx,
+        w,
+        visibility === 'owner' ? [ctx.memberId, await assigneeOf(ctx, w.projectId, i.assigneeId)] : null,
+      );
     },
     input: z.strictObject({
       id,
@@ -379,10 +402,7 @@ export const workItems = {
         title: w.title,
         notes: w.details,
         categoryId: await categoryOf(w.projectId),
-        assigneeId:
-          ctx.access.tasks === 'own' || i.assigneeId === undefined
-            ? await usualAssignee(ctx, [w.projectId])
-            : i.assigneeId,
+        assigneeId: await assigneeOf(ctx, w.projectId, i.assigneeId),
       });
       await placeTask(taskId, w.projectId, w.milestoneId ?? from?.milestoneId ?? null);
       await db().deleteFrom('workItems').where('id', '=', wid).execute();

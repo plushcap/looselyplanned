@@ -5,7 +5,7 @@ import { action, byId, date, dropsAny, given, id, name, some, text } from '../co
 import type { Ctx } from '../core/context.ts';
 import { forbidden, invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { deleteRoutine, holdRoutineOf, lockRoutineCategories, sharedCategory, turnsOf } from '../services/autos.ts';
+import { deleteRoutine, holdRoutineOf, sharedCategory, turnsOf } from '../services/autos.ts';
 import { findFolder } from '../services/folders.ts';
 import { correctTurn, finishTurn, getHome, holdHomeOf, homes, routinesOf, upcomingOf } from '../services/house.ts';
 import { assertMembers, linkTask } from '../services/links.ts';
@@ -26,7 +26,7 @@ import {
   webLinks,
   webLinksOf,
 } from '../services/parts.ts';
-import { requireTasks } from '../services/planning.ts';
+import { lockRoutineCategories, requireTasks } from '../services/planning.ts';
 import { spending } from './milestones.ts';
 import { allTasksOf, progress } from './plans.ts';
 import { coverage } from './records.ts';

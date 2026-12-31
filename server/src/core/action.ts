@@ -230,7 +230,7 @@ export async function runAction(
       fields: parsed.error.issues.map((i) => i.path.join('.')),
     });
   }
-  if (hasNul(parsed.data)) throw invalid('Text can’t have a null character in it.');
+  if (cantKeep(parsed.data)) throw invalid('Text can’t have a null character or half of a character in it.');
   const input = parsed.data as never;
   try {
     if (a.area) requireAccess(ctx, a.area, a.need ?? (a.effect === 'read' ? 'some' : 'change'));
@@ -240,7 +240,7 @@ export async function runAction(
     const prepared = await a.prepare?.(ctx, input);
     return await withScope(memberScope(ctx), async () => {
       // Checked and done with nobody changing it, or adding to it, in between.
-      if (ctx.approved) await holdNamed(input, ctx.approved.goes?.gone);
+      if (ctx.approved) await holdNamed(input, ctx.approved.goes?.gone, a.effect === 'delete');
       const ask = await approver(ctx, a, input);
       if (ask && !ctx.approved) {
         await assertNamed(input);
@@ -299,11 +299,11 @@ const sameAsk = (ask: Ask, was: { reason: string; goes?: Goes }): boolean =>
   !ask.why ||
   (ask.why === was.reason &&
     JSON.stringify([ask.gone, ask.same]) === JSON.stringify([was.goes?.gone ?? [], was.goes?.same ?? '']));
-/** Whether any text in this has the one character the database can't keep. */
-const hasNul = (v: unknown): boolean =>
+/** Whether any text in this, the names of its fields included, has what the database can't keep. */
+const cantKeep = (v: unknown): boolean =>
   typeof v === 'string'
-    ? v.includes('\0')
-    : v !== null && typeof v === 'object' && Object.values(v).some((x) => hasNul(x));
+    ? v.includes('\0') || !v.isWellFormed()
+    : v !== null && typeof v === 'object' && Object.entries(v).flat().some(cantKeep);
 /** What an approval's input is sealed to: its own request. */
 const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
 /** What an agent asked for, opened. */

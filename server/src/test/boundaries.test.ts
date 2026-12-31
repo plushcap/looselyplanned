@@ -634,7 +634,7 @@ describe('a Teen’s agent', () => {
     const shown = (await run(adult, 'approvals.list')).find((a: { id: string }) => a.id === asked.approvalId);
     expect(shown.details).toEqual(
       expect.arrayContaining([
-        ['Name', 'diary.pdf'],
+        ['Name', '“diary.pdf”'],
         ['For', '“Shared trip” (trip)'],
         ['Visibility', 'everyone in the household'],
         ['Content', 'a file of 1 KB'],

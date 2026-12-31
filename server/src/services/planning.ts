@@ -115,6 +115,13 @@ export function requireTasks(ctx: Ctx): void {
   requireWriteScope(ctx, 'tasks');
 }
 
+/**
+ * Whoever may see a car or a house sees what is due on it, so a routine's task is never in a category that hides it. Take this
+ * before anything else that a change of either side holds, so neither slips past the other.
+ */
+export const lockRoutineCategories = async (): Promise<void> => {
+  await sql`select pg_advisory_xact_lock(hashtext('lp-routine-categories'))`.execute(db());
+};
 /** The tasks, of these, that show only to some: a private one to its maker and its assignee, others to the Owner. */
 export async function hiddenTasks(taskIds: string[]): Promise<Set<string>> {
   if (!taskIds.length) return new Set();

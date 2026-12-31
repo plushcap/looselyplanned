@@ -9,6 +9,7 @@ import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
 import { decideApproval } from '../services/approvals.ts';
 import { prepareUpload } from '../services/files.ts';
+import { dropsFiles } from '../services/folders.ts';
 import { expireApprovals } from '../services/jobs.ts';
 import { NAMED, holdNamed, pointsAt } from '../services/requests.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
@@ -26,7 +27,14 @@ async function asks(agent: Ctx, name: string, input: object, of: Ctx = owner) {
   expect(shown, `${name} waits for ${of.memberName}`).toBeTruthy();
   return shown as { id: string; does: string; reason: string; details: [string, string][] };
 }
-const clear = () => system(() => db().updateTable('approvals').set({ status: 'declined' }).execute());
+// Long enough ago not to count towards how many are asked for in an hour.
+const clear = () =>
+  system(() =>
+    db()
+      .updateTable('approvals')
+      .set({ status: 'declined', createdAt: new Date(Date.now() - 7_200_000) })
+      .execute(),
+  );
 const png = async () =>
   (
     await sharp({ create: { width: 20, height: 20, channels: 3, background: 'red' } })
@@ -110,7 +118,7 @@ describe('a request', () => {
       notes: `Fine\nVisibility: only the person\u202E${'x'.repeat(900)}`,
     });
     const notes = Object.fromEntries(asked.details)['Notes']!;
-    expect(notes).toMatch(/^Fine Visibility: only the person x+… \(93\d characters in all\)$/);
+    expect(notes).toMatch(/^“Fine Visibility: only the person x+… \(93\d characters in all\)”$/);
   });
   it('tells an adult no name they can’t see', async () => {
     const agent = await agentFor(teen),
@@ -413,9 +421,9 @@ describe('a Teen’s private things', () => {
       db().updateTable('taskCategories').set({ createdBy: teen.memberId }).where('id', '=', hidden).execute(),
     );
     const asked = await asks(agent, 'tasks.update', { id: job, notes: friend }, adult);
-    expect(asked.details).toContainEqual(['Notes', friend]);
+    expect(asked.details).toContainEqual(['Notes', `“${friend}”`]);
     await refused(run(agent, 'tasks.update', { id: job, categoryId: hidden, assigneeId: teen.memberId }));
-    await refused(run(agent, 'contacts.merge', { keepId: friend, mergeId: shared }));
+    await refused(run(agent, 'contacts.merge', { keepId: friend, mergeId: shared }), 400);
     await clear();
     // A surprise for one adult, made by another and given to the Teen, goes back to who made it.
     const { id: categoryId } = await run(owner, 'categories.create', { name: 'Presents', visibility: 'owner' }),
@@ -640,6 +648,12 @@ describe('what a request says', () => {
     expect((await run(agent, 'work_items.update', { id, taskId: plain })).ok).toBe(true);
     expect((await asks(agent, 'work_items.update', { id, taskId: secret })).reason).toMatch(/^Hides this work item/);
     expect((await asks(agent, 'work_items.make_task', { id: await item('Paint') })).reason).toMatch(/^Hides this work/);
+    // Hidden before and after, but for someone else to do, who would see it.
+    const given = await item('Varnish');
+    await run(owner, 'work_items.update', { id: given, taskId: secret });
+    const gives = await asks(agent, 'work_items.make_task', { id: given, assigneeId: adult.memberId });
+    expect(gives.reason).toMatch(/^Shows this work item, which is hidden, to someone else/);
+    expect((await run(agent, 'work_items.make_task', { id: given })).status).toBeUndefined();
     await clear();
   });
   it('is asked of nobody when a Teen’s agent would add something private to what is shared', async () => {
@@ -659,7 +673,7 @@ describe('what a request says', () => {
     const agent = await agentFor(owner);
     await clear();
     await refused(run(agent, 'contacts.delete', { id: '01900000-0000-7000-8000-000000000000' }), 404);
-    await refused(run(agent, 'contacts.create', { displayName: 'a\0b' }), 400);
+    for (const displayName of ['a\0b', 'a\uD83D']) await refused(run(agent, 'contacts.create', { displayName }), 400);
     expect(await run(owner, 'approvals.list')).toEqual([]);
   });
   it('is held as it was while it is checked and done', async () => {
@@ -758,6 +772,153 @@ describe('what a request says', () => {
     const less = await done();
     await run(owner, 'tasks.unlink', { id: less.next, to: link });
     await asks(agent, 'tasks.reopen', { id: less.id });
+    await clear();
+  });
+  it('is that a hidden work item or task has other people who see it', async () => {
+    const agent = await agentFor(owner),
+      { id: categoryId } = await run(owner, 'categories.create', { name: 'Between us', visibility: 'owner' }),
+      { id: projectId } = await run(owner, 'projects.create', { name: 'Surprise' }),
+      task = async (assigneeId: string) => {
+        const { id } = await run(owner, 'tasks.create', { title: 'Hush', categoryId, assigneeId });
+        await run(owner, 'tasks.link', { id, to: { type: 'project', id: projectId } });
+        return id as string;
+      },
+      [alex, theo, mineOnly] = [await task(adult.memberId), await task(teen.memberId), await task(owner.memberId)],
+      { id } = await run(owner, 'work_items.create', { projectId, title: 'Cake', taskId: alex });
+    expect((await asks(agent, 'work_items.update', { id, taskId: theo })).reason).toMatch(
+      /^Hides this work item from people.* Shows this work item, which is hidden, to someone else/,
+    );
+    expect((await asks(agent, 'work_items.update', { id, taskId: mineOnly })).reason).toMatch(/^Hides[^.]*\.$/);
+    for (const assigneeId of [null, owner.memberId])
+      expect((await asks(agent, 'tasks.update', { id: alex, assigneeId })).reason).toMatch(
+        /from the person who has it/,
+      );
+    expect((await run(agent, 'tasks.update', { id: mineOnly, assigneeId: null })).ok).toBe(true);
+    await clear();
+  });
+  it('is held to what is in it while something is deleted', async () => {
+    const { id } = await run(owner, 'projects.create', { name: 'Going' }),
+      done: string[] = [];
+    let other: Promise<unknown> | undefined;
+    await withScope({ kind: 'member', householdId: owner.householdId, memberId: owner.memberId }, async () => {
+      await holdNamed({ id }, [], true);
+      other = run(owner, 'work_items.create', { projectId: id, title: 'Late' }).then(() => done.push('added'));
+      await new Promise((r) => setTimeout(r, 300));
+      done.push('deleted');
+    });
+    await other;
+    expect(done).toEqual(['deleted', 'added']);
+  });
+  it('takes no more files into a folder that is about to go', async () => {
+    const { id } = await run(owner, 'projects.create', { name: 'Full' }),
+      on = { for: { type: 'project', id }, visibility: 'everyone' },
+      { id: first } = await file(owner, on, 'first.pdf'),
+      approved = { ...owner, approved: {} } as Ctx,
+      done: string[] = [];
+    let other: Promise<unknown> | undefined;
+    await as(approved, async () => {
+      expect((await dropsFiles('project')(approved, { id, files: 'delete' }))!.gone).toEqual([first]);
+      other = file(owner, on, 'second.pdf').then(() => done.push('added'));
+      await new Promise((r) => setTimeout(r, 300));
+      done.push('deleted');
+    });
+    await other;
+    expect(done).toEqual(['deleted', 'added']);
+  });
+  it('holds the car of a task before the task, as a change of the car does', async () => {
+    const { id: autoId } = await run(owner, 'autos.create', { name: 'Wagon', miles: 100 }),
+      { id: routineId } = await run(owner, 'autos.create_routine', { autoId, name: 'Oil', everyMiles: 5000 }),
+      find = () =>
+        system(() =>
+          db()
+            .selectFrom('tasks')
+            .select('id')
+            .where('routineId', '=', routineId)
+            .where('completedAt', 'is', null)
+            .where('deletedAt', 'is', null)
+            .executeTakeFirstOrThrow(),
+        ),
+      { id } = await find();
+    let approving: Promise<unknown> | undefined;
+    await system(async () => {
+      await sql`select from autos where id = ${autoId} for no key update`.execute(db());
+      approving = as(owner, () => holdNamed({ id }));
+      await new Promise((r) => setTimeout(r, 300));
+      // Free still: with the task held first, each would wait for the other.
+      await sql`select from tasks where id = ${id} for update nowait`.execute(db());
+    });
+    await approving;
+    // What someone put on the next turn is said before the work that made it is taken back.
+    const agent = await agentFor(owner),
+      work = await run(owner, 'autos.log_work', { autoId, miles: 200, routineIds: [routineId] });
+    expect((await asks(agent, 'autos.delete_work', { id: work.id })).reason).toBe('');
+    const next = await find();
+    await run(owner, 'tasks.link', { id: next.id, to: { type: 'contact', id: await contact(owner, 'Mechanic') } });
+    for (const [name, more] of [
+      ['autos.delete_work', {}],
+      ['autos.update_work', { routineIds: [], other: 'Washed' }],
+    ] as const) {
+      const { reason, details } = await asks(agent, name, { id: work.id, ...more });
+      expect(reason, name).toContain('Deletes the next task of its routine maintenance');
+      expect(details[0]![1], name).toContain('“Oil');
+    }
+    await clear();
+  });
+  it('says nothing else about what its reader can’t see', async () => {
+    const agent = await agentFor(teen),
+      id = await contact(teen, 'Friend');
+    await asks(agent, 'contacts.update', { id, notes: 'Met at the lake' }, adult);
+    await run(teen, 'contacts.update', { id, ...mine });
+    const [left] = await run(adult, 'approvals.list');
+    expect(left.details).toEqual([['Item', 'something you can’t see, or that isn’t here any more']]);
+    await clear();
+  });
+  it('can be about what is left of something deleted', async () => {
+    const agent = await agentFor(teen),
+      contactId = await contact(owner, 'Worker'),
+      organizationId = await contact(owner, 'Old shop', { kind: 'organization' }),
+      { id } = await run(owner, 'contacts.add_job', { contactId, organizationId });
+    await run(owner, 'contacts.delete', { id: organizationId, files: 'keep' });
+    expect((await asks(agent, 'contacts.remove_job', { id }, adult)).details).toHaveLength(1);
+    await clear();
+  });
+  it('is not that a next turn left a milestone that is complete by now', async () => {
+    const agent = await agentFor(owner),
+      { id: projectId } = await run(owner, 'projects.create', { name: 'Stages' }),
+      { id: milestoneId } = await run(owner, 'milestones.create', { projectId, name: 'Stage' }),
+      { id } = await run(owner, 'tasks.create', {
+        title: 'Sweep',
+        dueOn: '2026-06-01',
+        repeat: { every: 1, unit: 'week' },
+        milestoneId,
+      });
+    await run(owner, 'tasks.complete', { id });
+    await run(owner, 'milestones.complete', { id: milestoneId });
+    expect((await run(agent, 'tasks.reopen', { id })).ok).toBe(true);
+  });
+  it('is never made for what would be refused', async () => {
+    const agent = await agentFor(owner),
+      keepId = await contact(owner, 'Hidden one', mine),
+      mergeId = await contact(owner, 'Shared one'),
+      { id } = await file(adult, {}, 'theirs.pdf');
+    await clear();
+    await refused(run(agent, 'contacts.merge', { keepId, mergeId }), 400);
+    await refused(run(agent, 'documents.update', { id, ...mine }));
+    expect(await run(owner, 'approvals.list')).toEqual([]);
+  });
+  it('puts what the agent wrote in quotes, and nothing over them', async () => {
+    const agent = await agentFor(owner),
+      id = await contact(owner, 'Quoted', mine),
+      said = async (notes: string) =>
+        Object.fromEntries((await asks(agent, 'contacts.update', { id, visibility: 'everyone', notes })).details)[
+          'Notes'
+        ];
+    expect(await said('none')).toBe('“none”');
+    expect(await said('Shared with nobody')).toBe('“Shared with nobody”');
+    expect(await said('a\u{1F676}b\uFFF9c')).toBe('“a"bc”');
+    expect(await said(`x${'\u0301'.repeat(50)}`)).toBe(`“x${'\u0301'.repeat(4)}”`);
+    expect((await said('😀'.repeat(400) + 'x'))!.isWellFormed()).toBe(true);
+    expect((await said('x' + '😀'.repeat(400)))!.isWellFormed()).toBe(true);
     await clear();
   });
   it('waits to be approved again when a change at the same time won', async () => {

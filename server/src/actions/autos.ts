@@ -2,7 +2,21 @@ import { isDeepStrictEqual } from 'node:util';
 import { addMonths, milesByMonth, repeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, drops, dropsAny, given, id, name, some, text } from '../core/action.ts';
+import {
+  action,
+  asksAll,
+  byId,
+  cents,
+  date,
+  drops,
+  dropsAny,
+  given,
+  id,
+  name,
+  some,
+  text,
+  type Asks,
+} from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, today } from '../db/db.ts';
@@ -13,11 +27,11 @@ import {
   deleteRoutine,
   dropRoutines,
   finishRoutines,
-  lockRoutineCategories,
   photoVersion,
   readingsOf,
   saveReading,
   sharedCategory,
+  turnsLost,
   undoRoutines,
   type Car,
 } from '../services/autos.ts';
@@ -47,7 +61,7 @@ import {
   webLinks,
   webLinksOf,
 } from '../services/parts.ts';
-import { requireTasks } from '../services/planning.ts';
+import { lockRoutineCategories, requireTasks } from '../services/planning.ts';
 import { addTurn } from '../services/repeats.ts';
 import { allTasksOf } from './plans.ts';
 import { getTask, insertTask } from './tasks.ts';
@@ -263,6 +277,9 @@ const routinesOfWork = async (serviceId: string): Promise<string[]> =>
   ).map((r) => r.routineId!);
 const routinesOfCar = async (autoId: string): Promise<string[]> =>
   (await db().selectFrom('routines').select('id').where('autoId', '=', autoId).execute()).map((r) => r.id);
+/** What an agent's person is told of the next tasks that go when work is taken back. */
+const turnsGo = (next: string[]): Asks | null =>
+  next.length ? drops('Deletes the next task of its routine maintenance, which was changed since.', next) : null;
 const differing = (a: string[], b: string[]): string[] => [
   ...a.filter((x) => !b.includes(x)),
   ...b.filter((x) => !a.includes(x)),
@@ -807,10 +824,13 @@ export const autos = {
     consent: async (ctx, i) => {
       // What it takes off opens again, and what it puts on is done.
       if (i.routineIds) mayChangeTasksOf(ctx, differing(i.routineIds, await routinesOfWork(i.id)));
-      return dropsAny(ctx, [
-        ['kinds of maintenance', i.routineIds, () => routinesOfWork(i.id)],
-        ['parts', i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
-      ]);
+      return asksAll(
+        await dropsAny(ctx, [
+          ['kinds of maintenance', i.routineIds, () => routinesOfWork(i.id)],
+          ['parts', i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
+        ]),
+        i.routineIds ? turnsGo(await turnsLost(i.id, i.routineIds)) : null,
+      );
     },
     run: async (ctx, { id: serviceId, routineIds, parts, ...i }) => {
       const { autoId } = await holdOf('autoServices', serviceId, 'work');
@@ -870,7 +890,7 @@ export const autos = {
     input: byId,
     consent: async (ctx, i) => {
       mayChangeTasksOf(ctx, await routinesOfWork(i.id));
-      return null;
+      return turnsGo(await turnsLost(i.id));
     },
     run: async (ctx, i) => {
       const { autoId } = await holdOf('autoServices', i.id, 'work');
