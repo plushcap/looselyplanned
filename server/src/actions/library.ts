@@ -16,6 +16,7 @@ import {
   FOLDER_COLUMN,
   ensureFolder,
   findFolder,
+  assertRoomBelow,
   healthPersonOf,
   isPrivateFolder,
   renameFolder,
@@ -28,17 +29,6 @@ import { insertTask } from './tasks.ts';
 
 const owner = z.strictObject({ type: z.enum(OWNER_TYPES), id });
 const visibility = z.enum(['everyone', 'adults', 'only_me']);
-/** Folders go so deep and no deeper: who may see one is worked out from those above it, one by one. */
-const DEEPEST = 20;
-async function assertRoomBelow(folderId: string): Promise<void> {
-  const { rows } = await elevate('system', () =>
-    sql<{ depth: number }>`with recursive above as (
-        select parent_id, 1 as depth from folders where id = ${folderId}
-        union all select f.parent_id, a.depth + 1 from folders f join above a on f.id = a.parent_id where a.depth < ${DEEPEST}
-      ) select max(depth) as depth from above`.execute(db()),
-  );
-  if (rows[0]!.depth >= DEEPEST) throw invalid('Folders can only go so deep. Add this one higher up.');
-}
 const getFolder = async (fid: string) =>
   (await db()
     .selectFrom('folders')
@@ -351,7 +341,7 @@ export const documents = {
         (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())
           ?.visibility === 'only_me'),
     prepare: (i) => prepareUpload(Buffer.from(i.contentBase64, 'base64')),
-    run: (ctx, { contentBase64: _c, ...i }, file) => addDocument(ctx, i, file),
+    run: addDocument,
   }),
   'documents.of_item': action({
     summary:

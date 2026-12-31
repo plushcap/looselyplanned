@@ -24,7 +24,7 @@ import { s3Commands } from '../backup/s3.ts';
 import { askS3, checkBackup, makeBackup } from '../backup/worker-client.ts';
 import { date, runAction, timeZone } from '../core/action.ts';
 import { config, isProduction, mcpUrl } from '../core/config.ts';
-import type { Ctx } from '../core/context.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
@@ -82,35 +82,26 @@ const limiter = (limit: number, minutes: number, key?: (req: Request) => string)
  * so many wait, too.
  */
 const turns = (most: number): RequestHandler => {
-  const going = new Map<string, number>(),
-    waiting = new Map<string, (() => void)[]>();
+  const people = new Map<string, { going: number; waiting: Set<() => void> }>();
   return (req, res, next) => {
     const who = ctxOf(req).memberId,
-      line = waiting.get(who) ?? [];
+      mine = people.get(who) ?? { going: 0, waiting: new Set() };
+    people.set(who, mine);
     const start = (): void => {
-      going.set(who, (going.get(who) ?? 0) + 1);
+      mine.waiting.delete(start);
+      mine.going++;
       res.once('close', () => {
-        going.set(who, going.get(who)! - 1);
-        waiting.get(who)?.shift()?.();
+        mine.going--;
+        for (const first of mine.waiting) return first();
       });
       next();
     };
-    if ((going.get(who) ?? 0) < most) {
-      start();
-      return;
-    }
-    if (line.length >= 100)
+    if (mine.going < most) return start();
+    if (mine.waiting.size >= 100)
       throw new AppError(429, 'TOO_MANY_REQUESTS', 'Too many files at once. Try again in a minute.');
-    waiting.set(who, [...line, start]);
+    mine.waiting.add(start);
     // One that leaves while it waits gives up its place.
-    res.once('close', () => {
-      const now = waiting.get(who) ?? [];
-      if (now.includes(start))
-        waiting.set(
-          who,
-          now.filter((x) => x !== start),
-        );
-    });
+    res.once('close', () => mine.waiting.delete(start));
   };
 };
 
@@ -654,6 +645,7 @@ export function createApp(): express.Express {
         }),
         r.query,
       );
+      requireAccess(ctxOf(r), 'health', 'change');
       const file = await prepareUpload(bodyBytes(r));
       const { isPrimary, testId, visitId, medicationCourseId, visionPrescriptionId, ...meta } = q;
       const all = (type: FileRecord['type'], v: string | string[] | undefined) =>
@@ -675,8 +667,9 @@ export function createApp(): express.Express {
     rawUpload,
     ok(async (r) => {
       const p = parse(z.strictObject({ id: z.uuid(), side: z.enum(['front', 'back']) }), r.params),
-        q = parse(z.strictObject({ name: name(200) }), r.query),
-        file = await prepareUpload(bodyBytes(r));
+        q = parse(z.strictObject({ name: name(200) }), r.query);
+      requireAccess(ctxOf(r), 'health', 'change');
+      const file = await prepareUpload(bodyBytes(r));
       return member(r, (ctx) => setCardPhoto(ctx, p.id, p.side, q.name, file));
     }),
   );
