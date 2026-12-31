@@ -309,7 +309,7 @@ export const house = {
       await elevate('system', async () => {
         await sql`insert into task_purchases (task_id, purchase_id) select task_id, ${homeId}::uuid from task_rooms where room_id = ${i.id}::uuid
           on conflict do nothing`.execute(db());
-        await sql`insert into project_purchases (project_id, purchase_id, is_about) select project_id, ${homeId}::uuid, true from project_rooms where room_id = ${i.id}::uuid
+        await sql`insert into project_purchases (project_id, purchase_id) select project_id, ${homeId}::uuid from project_rooms where room_id = ${i.id}::uuid
           on conflict do nothing`.execute(db());
         // Those in the house's own folder are there already.
         await sql`insert into document_links (document_id, purchase_id) select l.document_id, ${homeId}::uuid

@@ -313,13 +313,12 @@ export async function holdPlace(i: { homeId?: string | null | undefined; roomId?
     : i.homeId;
   if (homeId) await holdHome(homeId);
 }
-/** Where a purchase is: in a house, and in one of its rooms. A room says which house, and another house empties the room. */
+/** Where a purchase is: in a house, and in one of its rooms. A room says which house, and another house empties the room. holdPlace first. */
 export async function placeIn(
   purchaseId: string | null,
   i: { homeId?: string | null | undefined; roomId?: string | null | undefined },
 ): Promise<{ homeId?: string | null; roomId?: string | null }> {
   if (i.homeId === undefined && i.roomId === undefined) return {};
-  await holdPlace(i);
   let homeId = i.homeId;
   if (i.roomId) {
     const room = await db().selectFrom('rooms').select('homeId').where('id', '=', i.roomId).executeTakeFirst();

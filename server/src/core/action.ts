@@ -105,7 +105,7 @@ async function approver(ctx: Ctx, a: Action, input: never): Promise<'person' | '
   const consent = await a.consent?.(ctx, input);
   if (consent === 'person') return 'person';
   if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) return 'adults';
-  return consent === 'drops' || (a.effect === 'delete' && ctx.settings.agentsAskBeforeDelete) ? 'person' : null;
+  return (consent === 'drops' || a.effect === 'delete') && ctx.settings.agentsAskBeforeDelete ? 'person' : null;
 }
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
 export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';

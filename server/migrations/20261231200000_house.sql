@@ -127,10 +127,9 @@ CREATE TABLE project_rooms (
 );
 CREATE INDEX project_rooms_room ON project_rooms (room_id);
 
--- The house or the appliance that a project's work is on, rather than something bought for it: its price isn't spent there.
+-- What a project's work is on, such as an appliance, rather than something bought for it: its price isn't spent there. A
+-- house never needs it: the server knows one.
 ALTER TABLE project_purchases ADD COLUMN is_about boolean NOT NULL DEFAULT false;
-UPDATE project_purchases l SET is_about = true FROM purchases p JOIN purchase_categories c ON c.id = p.category_id
-  WHERE p.id = l.purchase_id AND c.kind = 'property';
 
 -- What was learned the time a task was done, which the next one doesn't start with.
 ALTER TABLE tasks ADD COLUMN done_notes text NOT NULL DEFAULT '';

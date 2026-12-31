@@ -1,4 +1,4 @@
-import { addDays } from '@lp/shared';
+import { addDays, toUtc } from '@lp/shared';
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { runAction } from '../core/action.ts';
@@ -464,7 +464,7 @@ describe('routine maintenance', () => {
   it('for a weekday always shows half its wait before it is due', async () => {
     const id = await home(),
       repeat = { unit: 'week', every: 2, weekday: 1 },
-      saturday = [0, 1, 2, 3, 4, 5, 6].map(on).find((d) => new Date(`${d}T00:00:00Z`).getUTCDay() === 6)!,
+      saturday = [0, 1, 2, 3, 4, 5, 6].map(on).find((d) => toUtc(d).getUTCDay() === 6)!,
       j = await routine(id, { repeat, repeatAnchor: 'due', dueOn: saturday });
     const { nextId, nextDueOn } = await run(owner, 'house.log_routine', { id: j.id });
     expect(await run(owner, 'tasks.get', { id: nextId })).toMatchObject({

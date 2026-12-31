@@ -8,7 +8,7 @@ import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { dropRoutines } from '../services/autos.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
-import { holdPlace, homes, isWorkedOn, placeIn, routineIdsOf } from '../services/house.ts';
+import { holdPlace, homes, placeIn, routineIdsOf } from '../services/house.ts';
 import {
   linksKept,
   saveSpecs,
@@ -247,7 +247,8 @@ export const purchases = {
       const addedBy =
         p.createdBy &&
         (await db().selectFrom('members').select('name').where('id', '=', p.createdBy).executeTakeFirst());
-      const category = (await listCategories()).find((c) => c.id === p.categoryId);
+      const category = (await listCategories()).find((c) => c.id === p.categoryId),
+        isHome = (await homes([p.id])).length > 0;
       return {
         ...p,
         categoryId: category?.id ?? null,
@@ -259,7 +260,7 @@ export const purchases = {
           daysLeft: daysBetween(now, w.coveredUntil),
         })),
         tasks: await allTasksOf(ctx, 'purchase', p.id),
-        isHome: (await homes([p.id])).length > 0,
+        isHome,
         home: p.homeId
           ? ((await db()
               .selectFrom('purchases')
@@ -278,8 +279,14 @@ export const purchases = {
         projects: await db()
           .selectFrom('projectPurchases as l')
           .innerJoin('projects as x', 'x.id', 'l.projectId')
-          .innerJoin('purchases as p', 'p.id', 'l.purchaseId')
-          .select(['x.id', 'x.name', 'x.status', 'x.startedOn', 'x.targetDate', isWorkedOn.as('isAbout')])
+          .select([
+            'x.id',
+            'x.name',
+            'x.status',
+            'x.startedOn',
+            'x.targetDate',
+            sql<boolean>`l.is_about or ${isHome}`.as('isAbout'),
+          ])
           .where('l.purchaseId', '=', p.id)
           .where('x.deletedAt', 'is', null)
           .orderBy('x.startedOn', 'desc')
@@ -301,6 +308,7 @@ export const purchases = {
       links: purchaseLinks,
     }),
     run: async (_ctx, { links, ...i }) => {
+      await holdPlace(i);
       await checkCategory(i.categoryId);
       const row = await db()
         .insertInto('purchases')

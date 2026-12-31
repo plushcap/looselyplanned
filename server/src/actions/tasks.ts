@@ -38,7 +38,7 @@ import {
 } from '../services/planning.ts';
 import { reopenTurn } from '../services/house.ts';
 import { usesParts } from '../services/parts.ts';
-import { finishTask, reopenTask } from '../services/repeats.ts';
+import { finishTask, reopenTask, type Task } from '../services/repeats.ts';
 
 const fields = {
   title: name(200),
@@ -96,26 +96,31 @@ const own = {
   consent: async (ctx: Ctx, i: { id: string }) =>
     ctx.access.agent === 'asks' && !(await isOwn(ctx, i.id)) && (await hiddenTask(i.id)) ? ('person' as const) : null,
 };
-/** The house's routine maintenance this task is a time of, whoever may see the house, and whether that time is filled in. */
-const houseTurn = async (taskId: string): Promise<{ done: boolean; filledIn: boolean } | undefined> => {
-  await getTask(taskId);
-  const { rows } = await elevate('system', () =>
-    sql<{ done: boolean; filledIn: boolean }>`select t.completed_at is not null as done,
-        t.done_notes <> '' or exists (select 1 from task_parts p where p.task_id = t.id) as filled_in
-      from tasks t join routines r on r.id = t.routine_id where t.id = ${taskId} and r.purchase_id is not null`.execute(
-      db(),
-    ),
-  );
-  return rows[0];
-};
-/** How often a house's routine maintenance comes round is the house's: to end it is to delete it. */
-const requirePace = (ctx: Ctx): void => {
+/** Whether what a time of a house's maintenance used or taught is written down, whoever may see the house. */
+const isFilledIn = async (t: Task): Promise<boolean> =>
+  !!t.routineId &&
+  (t.doneNotes !== '' ||
+    !!(await elevate('system', () =>
+      db().selectFrom('taskParts').select('id').where('taskId', '=', t.id).limit(1).executeTakeFirst(),
+    )));
+const isOfHouse = async (t: Task): Promise<boolean> =>
+  !!t.routineId &&
+  !!(await elevate('system', () =>
+    db()
+      .selectFrom('routines')
+      .select('id')
+      .where('id', '=', t.routineId)
+      .where('purchaseId', 'is not', null)
+      .executeTakeFirst(),
+  ));
+/** A house's routine maintenance is ended, or comes round more or less often, for whoever may change the house. */
+const requireHouse = (ctx: Ctx, does: string): void => {
   if (ctx.access.purchases !== 'all')
-    throw forbidden('This is a house’s routine maintenance. Someone who can change purchases sets how often.');
+    throw forbidden(`This is a house’s routine maintenance. Someone who can change purchases ${does}.`);
   requireWriteScope(ctx, 'purchases');
 };
-const setsPace = (i: { repeat?: unknown; repeatTimes?: unknown; repeatAnchor?: unknown; repeatUntil?: unknown }) =>
-  [i.repeat, i.repeatTimes, i.repeatAnchor, i.repeatUntil].some((x) => x !== undefined);
+const PACE = ['repeat', 'repeatTimes', 'repeatAnchor', 'repeatUntil'] as const;
+const setsPace = (i: { [K in (typeof PACE)[number]]?: unknown }): boolean => PACE.some((k) => i[k] !== undefined);
 const waitRef = z.strictObject({ type: z.enum(['task', 'milestone']), id });
 const inOrder = (startOn: string | null | undefined, dueOn: string | null | undefined): void => {
   if (startOn && dueOn && startOn > dueOn) throw invalid('A task can’t start after it is due.');
@@ -373,7 +378,7 @@ export const tasks = {
               homeId: of.homeId,
               homeName: of.homeName!,
               /** Whether what was used or learned this time is written down, which opening it again clears. */
-              filledIn: !!(await houseTurn(t.id))?.filledIn,
+              filledIn: !!t.completedAt && (await isFilledIn(t)),
             }
           : null,
         /** Whether it is the one its routine is at, which goes with it. */
@@ -477,16 +482,14 @@ export const tasks = {
     input: z.strictObject({ id, ...z.strictObject(fields).partial().shape }),
     ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) && (!i.assigneeId || i.assigneeId === ctx.memberId),
     consent: async (ctx, i) => {
-      const turn = setsPace(i) ? await houseTurn(i.id) : undefined;
+      const t = setsPace(i) ? await getTask(i.id) : null,
+        house = !!t && (await isOfHouse(t));
       // Before anyone is asked to approve what would then be refused.
-      if (turn) requirePace(ctx);
+      if (house) requireHouse(ctx, 'sets how often');
       if (asksToShare(ctx) && i.categoryId && (await hiddenTask(i.id)) && !(await isHidden(i.categoryId)))
         return 'person';
       const ends = i.repeat === null || !!i.repeatUntil || typeof i.repeatTimes === 'number';
-      return (
-        (await own.consent(ctx, i)) ??
-        (turn && !turn.done && ends && ctx.settings.agentsAskBeforeDelete ? 'drops' : null)
-      );
+      return (await own.consent(ctx, i)) ?? (house && !t.completedAt && ends ? 'drops' : null);
     },
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
       if (i.categoryId) await lockRoutineCategories();
@@ -495,7 +498,7 @@ export const tasks = {
       if (of && i.categoryId && (await isCurrentTurn(was))) await assertShowsRoutines(i.categoryId);
       if (of && i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
       const pace = setsPace({ ...i, repeat, repeatTimes });
-      if (of?.homeId && pace) requirePace(ctx);
+      if (of?.homeId && pace) requireHouse(ctx, 'sets how often');
       if (car) {
         if (pace || i.startOn !== undefined) throw invalid('How often this comes round is set on the car’s page.');
         if (i.dueOn && i.dueOn !== was.dueOn && (was.repeatMiles || was.dueMiles))
@@ -542,9 +545,8 @@ export const tasks = {
         // It would only come back, or leave the car with maintenance nobody is told of.
         if (of.autoId && ctx.access.autos !== 'all')
           throw forbidden('This is a car’s routine maintenance. Someone who keeps the cars deletes it.');
-        if (of.homeId && ctx.access.purchases !== 'all')
-          throw forbidden('This is a house’s routine maintenance. Someone who can change purchases deletes it.');
-        requireWriteScope(ctx, of.autoId ? 'autos' : 'purchases');
+        if (of.autoId) requireWriteScope(ctx, 'autos');
+        else requireHouse(ctx, 'deletes it');
         await deleteRoutine(of.routineId);
         if (!t.completedAt) return;
       }
@@ -593,8 +595,7 @@ export const tasks = {
     mcp: 'open',
     ...own,
     consent: async (ctx, i) =>
-      (await own.consent(ctx, i)) ??
-      (ctx.settings.agentsAskBeforeDelete && (await houseTurn(i.id))?.filledIn ? 'drops' : null),
+      (await own.consent(ctx, i)) ?? ((await isFilledIn(await getTask(i.id))) ? 'drops' : null),
     input: byId,
     run: async (_ctx, i) => {
       const { of, t } = await holdTask(i.id, true);

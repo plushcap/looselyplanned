@@ -415,10 +415,11 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
     repeats = repeatsText(t),
     // A car's routine maintenance: when it is due is worked out from the car.
     ofCar = !!t.routine,
-    // How often routine maintenance comes round goes with the car or the house, and only a house's is set here.
-    setsRepeat = !t.routineId || (!!t.house && me.access.purchases === 'all'),
     // Routine maintenance goes with the car's or the house's area too.
-    keeps = !t.currentTurn || (t.house ? me.access.purchases : t.routine ? me.access.autos : 'none') === 'all';
+    itsArea = t.house ? me.access.purchases : t.routine ? me.access.autos : 'none',
+    // How often routine maintenance comes round goes with the car or the house, and only a house's is set here.
+    setsRepeat = !t.routineId || (!!t.house && itsArea === 'all'),
+    keeps = !t.currentTurn || itsArea === 'all';
   const move = (by: -1 | 1) =>
     void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
   return (
