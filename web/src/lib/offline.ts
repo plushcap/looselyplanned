@@ -2,28 +2,6 @@ import { dehydrate, hydrate, type DehydratedState } from '@tanstack/react-query'
 import { queryClient, send, tellOtherTabs, type SignedIn, type SignedOut } from './api.ts';
 import { badge, turnOffPush } from './device.ts';
 
-/**
- * The lists and items last looked at, kept in this browser so they can be read without a
- * connection. Never IDs, files, people's details or health, private contacts' details, full serial numbers, settings
- * or backups. They are encrypted with a key the browser can't export, are readable offline for
- * three days after this device last reached the server, and signing out deletes them.
- */
-const KEPT = new Set([
-  'home.get',
-  'calendar.list',
-  'tasks.list',
-  'tasks.get',
-  'projects.list',
-  'projects.get',
-  'trips.list',
-  'trips.get',
-  'purchases.list',
-  'contacts.list',
-  'dates.upcoming',
-  'family.list',
-  'categories.list',
-]);
-export const mayKeep = (key: readonly unknown[]): boolean => KEPT.has(String(key[0]));
 /** How long what was kept can be read with no connection. */
 export const OFFLINE_FOR_MS = 3 * 86_400_000;
 /** Moves on when an answer that is kept changes shape, so a new page never reads an old one. */
@@ -86,8 +64,16 @@ type Calendar = { items?: { kind?: string; type?: string }[] };
 type Home = { birthdays?: Seen; dates?: Seen; needsAttention?: { type?: string }[]; recent?: { type?: string }[] };
 const open = (d: { visibility?: string }): boolean => d.visibility !== 'only_me';
 const shared = (page: Contacts): Contacts => (page.contacts ? { ...page, contacts: page.contacts.filter(open) } : page);
-/** What each kept answer leaves out. An ID that expires is listed under its person. */
-const CLEAN: Record<string, (data: never) => unknown> = {
+/** An answer with nothing to leave out. */
+const whole = (data: never): unknown => data;
+/**
+ * The lists and items last looked at, kept in this browser so they can be read without a
+ * connection. Never IDs, files, people's details or health, private contacts' details, full serial numbers, settings
+ * or backups. They are encrypted with a key the browser can't export, are readable offline for
+ * three days after this device last reached the server, and signing out deletes them.
+ * Each says what it leaves out. An ID that expires is listed under its person.
+ */
+const KEPT: Record<string, (data: never) => unknown> = {
   'calendar.list': (d: Calendar) => ({
     ...d,
     items: d.items?.filter(
@@ -104,12 +90,22 @@ const CLEAN: Record<string, (data: never) => unknown> = {
   'dates.upcoming': (d: Seen) => d.filter(open),
   'contacts.list': (d: Contacts & { pages?: Contacts[] }) =>
     d.pages ? { ...d, pages: d.pages.map(shared) } : shared(d),
+  'tasks.list': whole,
+  'tasks.get': whole,
+  'projects.list': whole,
+  'projects.get': whole,
+  'trips.list': whole,
+  'trips.get': whole,
+  'purchases.list': whole,
+  'family.list': whole,
+  'categories.list': whole,
 };
-/** Private contacts stay out of what is kept, as one person's alone, and so do files, IDs and health visits. */
+export const mayKeep = (key: readonly unknown[]): boolean => Object.hasOwn(KEPT, String(key[0]));
+/** Private contacts' own entries stay out of what is kept, as one person's alone, and so do files, IDs and health visits. */
 export const withoutPrivate = (state: DehydratedState): DehydratedState => ({
   ...state,
   queries: state.queries.map((q) => {
-    const clean = CLEAN[String(q.queryKey[0])];
+    const clean = KEPT[String(q.queryKey[0])];
     return clean && q.state.data ? { ...q, state: { ...q.state, data: clean(q.state.data as never) } } : q;
   }),
 });

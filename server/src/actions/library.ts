@@ -22,7 +22,7 @@ import {
   renameFolder,
 } from '../services/folders.ts';
 import { OWNER_TYPES, assertVisible, homeOf, isPart, linkTask, ownFolder, type Chip } from '../services/links.ts';
-import { adultsWhoSee } from '../services/readers.ts';
+import { adultsWhoSee, whoSeesHidden } from '../services/readers.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import {
   addHealthDocument,
@@ -99,7 +99,7 @@ async function hideWhatNamesIt(
 ): Promise<void> {
   if (!isHidden(d.visibility)) return;
   const went = await elevate('system', async () => {
-    const sees = d.visibility === 'only_me' ? [d.memberId] : await adultsWhoSee('family');
+    const sees = await whoSeesHidden('family', d);
     await db()
       .deleteFrom('notifications')
       .where('sourceKey', 'like', `id:${d.id}:%`)

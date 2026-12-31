@@ -16,3 +16,11 @@ export async function adultsWhoSee(area: 'health' | 'family'): Promise<string[]>
     .execute();
   return rows.map((r) => r.id);
 }
+/** Who still sees something hidden: its person alone, or the adults. For the system scope. */
+export const whoSeesHidden = async (
+  area: 'health' | 'family',
+  item: { memberId: string; visibility: string },
+): Promise<string[]> => (item.visibility === 'only_me' ? [item.memberId] : adultsWhoSee(area));
+/** Whether the adults' health records about someone are kept from them. For the system scope. */
+export const keptFromPerson = async (memberId: string): Promise<boolean> =>
+  !(await adultsWhoSee('health')).includes(memberId);

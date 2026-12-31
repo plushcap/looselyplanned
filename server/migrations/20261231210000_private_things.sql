@@ -20,6 +20,9 @@ CREATE UNIQUE INDEX health_tests_import_key ON health_tests (household_id, membe
 DROP INDEX health_notes_import_key;
 CREATE UNIQUE INDEX health_notes_import_key ON health_notes (household_id, member_id, import_key, visibility)
   WHERE import_key IS NOT NULL AND deleted_at IS NULL;
+-- An import looks a key up among the deleted ones too.
+CREATE INDEX health_tests_import_lookup ON health_tests (member_id, import_key) WHERE import_key IS NOT NULL;
+CREATE INDEX health_notes_import_lookup ON health_notes (member_id, import_key) WHERE import_key IS NOT NULL;
 -- A record that is made more or less private may meet another with its key or number there. That never keeps it from
 -- changing: the one already there keeps it, and it goes on without.
 CREATE FUNCTION settle_import_key() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -201,6 +204,8 @@ CREATE FUNCTION pg_temp.sees_adults_only(person uuid, what text) RETURNS boolean
   RETURN EXISTS (SELECT 1 FROM public.members m JOIN public.role_access a ON a.household_id = m.household_id
     AND a.role = m.role AND a.area = what WHERE m.id = person AND m.deleted_at IS NULL AND m.role IN ('owner', 'adult')
     AND a.level IN ('all', 'view'));
+CREATE FUNCTION pg_temp.sees(who uuid, person uuid, vis public.item_visibility, what text) RETURNS boolean LANGUAGE sql STABLE
+  RETURN CASE vis WHEN 'only_me' THEN who = person ELSE pg_temp.sees_adults_only(who, what) END;
 CREATE FUNCTION pg_temp.kept_from(person uuid) RETURNS boolean LANGUAGE sql STABLE
   RETURN NOT pg_temp.sees_adults_only(person, 'health');
 DO $$
@@ -262,7 +267,7 @@ BEGIN
     CONTINUE WHEN r.completed_at IS NOT NULL;
     -- Who has it now, and sees what it is for: whoever is to do it, before whoever made it.
     heir := (SELECT m.id FROM members m WHERE m.id IN (r.created_by, r.assignee_id) AND m.deleted_at IS NULL
-      AND CASE r.visibility WHEN 'only_me' THEN m.id = r.member_id ELSE pg_temp.sees_adults_only(m.id, r.area) END
+      AND pg_temp.sees(m.id, r.member_id, r.visibility, r.area)
       ORDER BY m.id IS NOT DISTINCT FROM r.assignee_id DESC LIMIT 1);
     theirs := heir IS NOT NULL;
     IF heir IS NULL AND r.visibility = 'only_me' THEN
@@ -271,16 +276,16 @@ BEGIN
     IF heir IS NULL THEN
       UPDATE tasks SET deleted_at = now() WHERE id = r.id;
     ELSIF NOT theirs OR EXISTS (SELECT 1 FROM members m WHERE m.id IN (r.created_by, r.assignee_id) AND m.deleted_at IS NULL
-        AND NOT CASE r.visibility WHEN 'only_me' THEN m.id = r.member_id ELSE pg_temp.sees_adults_only(m.id, r.area) END) THEN
+        AND NOT pg_temp.sees(m.id, r.member_id, r.visibility, r.area)) THEN
       UPDATE tasks SET created_by = heir, assignee_id = heir, notes = CASE WHEN theirs THEN notes ELSE '' END WHERE id = r.id;
     END IF;
     DELETE FROM notifications n WHERE n.source_key LIKE 'ready:' || r.id || ':%' AND n.member_id IS DISTINCT FROM heir
-      AND NOT CASE r.visibility WHEN 'only_me' THEN n.member_id = r.member_id ELSE pg_temp.sees_adults_only(n.member_id, r.area) END;
+      AND NOT pg_temp.sees(n.member_id, r.member_id, r.visibility, r.area);
   END LOOP;
 END $$;
 -- And so do the notices that an ID expires.
 DELETE FROM notifications n USING identity_documents i WHERE n.source_key LIKE 'id:' || i.id || ':%'
-  AND CASE i.visibility WHEN 'only_me' THEN n.member_id <> i.member_id
-    WHEN 'adults' THEN NOT pg_temp.sees_adults_only(n.member_id, 'family') ELSE false END;
+  AND i.visibility IN ('only_me', 'adults') AND NOT pg_temp.sees(n.member_id, i.member_id, i.visibility, 'family');
 DROP FUNCTION pg_temp.kept_from(uuid);
+DROP FUNCTION pg_temp.sees(uuid, uuid, public.item_visibility, text);
 DROP FUNCTION pg_temp.sees_adults_only(uuid, text);

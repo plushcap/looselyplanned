@@ -215,25 +215,30 @@ export const mayHaveTask = (ctx: Ctx): boolean =>
 export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promise<boolean> {
   const task = await db()
     .selectFrom('tasks')
-    .select(['createdBy', 'assigneeId', 'completedAt'])
+    .select('completedAt')
     .where('id', '=', taskId)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!task) return false;
-  // Someone who has left has nothing any more.
-  const named = [task.assigneeId, task.createdBy].filter((m) => m !== null),
-    left = await db()
-      .selectFrom('members')
-      .select('id')
-      .where('id', 'in', [...named, ctx.memberId])
-      .where('deletedAt', 'is not', null)
-      .execute(),
-    have = named.filter((m) => !left.some((x) => x.id === m)),
+  // Whoever is to do it, before whoever made it. Someone who has left has nothing any more.
+  const have = (
+      await db()
+        .selectFrom('tasks as t')
+        .innerJoin('members as m', (j) =>
+          j.on((eb) => eb.or([eb('m.id', '=', eb.ref('t.assigneeId')), eb('m.id', '=', eb.ref('t.createdBy'))])),
+        )
+        .select('m.id')
+        .where('t.id', '=', taskId)
+        .where('m.deletedAt', 'is', null)
+        .orderBy(sql`m.id is not distinct from t.assignee_id`, 'desc')
+        .execute()
+    ).map((m) => m.id),
     others = have.filter((m) => !sees.includes(m)),
     heir = have.find((m) => sees.includes(m)),
     // Whoever has it keeps it where nobody else could take its place, and where an agent asks, whose deletes wait for its
     // person: what it was for just no longer names it.
-    stays = !!task.completedAt || (others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)));
+    left = !task.completedAt && others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)),
+    stays = !!task.completedAt || left;
   await db()
     .deleteFrom('notifications')
     .where('sourceKey', 'like', `ready:${taskId}:%`)
@@ -251,7 +256,7 @@ export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promis
     })
     .where('id', '=', taskId)
     .execute();
-  return gone || (stays && !task.completedAt);
+  return gone || left;
 }
 /** What is linked to a room is linked to its house as well. */
 const isLinkedTo = ({ type, id: item }: z.infer<typeof linkRef>) =>
