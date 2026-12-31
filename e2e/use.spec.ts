@@ -880,8 +880,16 @@ test('an insurance card is kept in Healthcare with its photos, and Family links 
   await page.goto('/family');
   await expect(page.getByRole('heading', { name: 'IDs' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add insurance card' })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Cards in Healthcare' }).click();
-  await expect(page).toHaveURL(/\/healthcare\/insurance\?p=/);
+  const main = page.getByRole('main'),
+    link = main.getByRole('link', { name: 'Cards in Healthcare' });
+  await main.getByRole('link', { name: 'Noah' }).click();
+  await expect(main.getByRole('heading', { name: 'Noah' })).toBeVisible();
+  await link.click();
+  await expect(main.getByText('Noah’s records')).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'Insurance' })).toBeVisible();
+  await page.goto('/family');
+  await link.click();
+  await expect(main.getByText('Your records')).toBeVisible();
   const photo = { name: 'IMG_0001.png', mimeType: 'image/png', buffer: await page.screenshot() };
   await page.getByRole('button', { name: 'Add insurance card' }).click();
   const form = page.getByRole('dialog');

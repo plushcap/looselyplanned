@@ -1572,6 +1572,10 @@ a.card:hover {
 .facts-grid dd {
   font-weight: 500;
 }
+/* As high as a finger needs, without moving the line it is on. */
+.facts-grid dd .inline-link {
+  padding-block: calc((var(--tap) - 1lh) / 2);
+}
 .kv > div {
   display: flex;
   justify-content: space-between;
