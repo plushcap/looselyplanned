@@ -785,18 +785,16 @@ describe('uploads and devices', () => {
     await Promise.all(line);
     expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
   });
-  it('can be approved again when the database had no connection free', async () => {
+  // The approval takes the first connection, its agent the second and its work the third.
+  it.each([2, 3])('can be approved again when connection %i was never free', async (n) => {
     const { id } = await run(owner, 'contacts.create', { displayName: 'Busy' }),
       asked = await run(await agentFor(teen), 'contacts.update', { id, displayName: 'Busier' });
     const connect = pool.connect.bind(pool),
-      none = () => Promise.reject(new Error('timeout exceeded when trying to connect'));
-    // The first two take the approval and look up the agent. The next are its work, and writing down how that went.
-    const spy = vi
-      .spyOn(pool, 'connect')
-      .mockImplementationOnce(connect)
-      .mockImplementationOnce(connect)
-      .mockImplementationOnce(none)
-      .mockImplementationOnce(none);
+      none = () => Promise.reject(new Error('timeout exceeded when trying to connect')),
+      spy = vi.spyOn(pool, 'connect');
+    for (let i = 1; i < n; i++) spy.mockImplementationOnce(connect);
+    // That one, and the next: writing down how it went.
+    spy.mockImplementationOnce(none).mockImplementationOnce(none);
     try {
       await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ status: 503, code: 'BUSY' });
     } finally {
