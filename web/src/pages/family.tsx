@@ -568,7 +568,7 @@ function Person({ id }: { id: string }) {
             <div>
               <dt>Insurance</dt>
               <dd>
-                <Link className="link" to={`/healthcare/insurance?p=${id}`}>
+                <Link className="inline-link" to={`/healthcare/insurance?p=${id}`}>
                   Cards in Healthcare
                 </Link>
               </dd>
