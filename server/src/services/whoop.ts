@@ -1,11 +1,11 @@
-import { fromUtc } from '@lp/shared';
+import { fromUtc, inUnit } from '@lp/shared';
 import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { AppError } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, today } from '../db/db.ts';
 import { oauthDevice, type App, type Token, type Tokens } from './device-oauth.ts';
-import { BODY_WEIGHT, inUnit, markerIds, saveReadings, type DeviceReading, type FedMarker } from './device-readings.ts';
+import { BODY_WEIGHT, markerIds, saveReadings, type DeviceReading, type FedMarker } from './device-readings.ts';
 import { device, deviceClient, NeedsReconnect, system, visibilityNow, type DeviceConnection } from './devices.ts';
 
 /**
@@ -511,8 +511,12 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
     if (!visibility) return;
     // Weight has no history at Whoop, only today's: kept as a reading each day it changes.
     const m = markers.get('weight')!,
-      value = b.weightKg === null ? null : inUnit(Math.round(b.weightKg * 2.20462 * 10) / 10, 'lb', m.unit);
-    if (value !== null) {
+      lb = b.weightKg === null ? null : Math.round(b.weightKg * 2.20462 * 10) / 10;
+    if (lb !== null) {
+      // In pounds where the marker's unit is one they can't be turned into, as saveReadings does.
+      const turned = inUnit(lb, 'lb', m.unit),
+        value = turned ?? lb,
+        unit = turned === null ? 'lb' : (m.unit ?? 'lb');
       const last = await db()
         .selectFrom('healthReadings')
         .select(['value', 'unit'])
@@ -523,9 +527,9 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
         .limit(1)
         .executeTakeFirst();
       // One from before the household changed the marker's unit is in the old one.
-      if (!last || inUnit(Number(last.value), last.unit, m.unit) !== value) {
+      if (!last || inUnit(Number(last.value), last.unit, unit) !== value) {
         const on = await today(),
-          now = { value: String(value), unit: m.unit ?? 'lb' };
+          now = { value: String(value), unit };
         await db()
           .insertInto('healthReadings')
           .values({

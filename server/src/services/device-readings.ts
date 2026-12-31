@@ -1,4 +1,4 @@
-import { BODY_MEASURES, isFitness, plainUnit, sameUnit } from '@lp/shared';
+import { BODY_MEASURES, inUnit, sameUnit } from '@lp/shared';
 import { sql } from 'kysely';
 import { db } from '../db/db.ts';
 import { system, visibilityNow, type DeviceConnection } from './devices.ts';
@@ -69,8 +69,8 @@ export async function markerIds<K extends string>(
     const hit = found.find((f) => f.key === k) ?? found.find((f) => f.name.toLowerCase() === m.name.toLowerCase());
     if (hit) {
       out.set(k, { id: hit.id, unit: hit.canonicalUnit });
-      // Added by hand among the rest of Fitness, before what a scale measures had a tab of its own.
-      if (m.domain === 'body_composition' && hit.domain !== m.domain && isFitness(hit.domain))
+      // Added by hand somewhere else, where what a scale measures wouldn't be found.
+      if (m.domain === 'body_composition' && hit.domain !== m.domain)
         await db().updateTable('healthBiomarkers').set({ domain: m.domain }).where('id', '=', hit.id).execute();
       continue;
     }
@@ -97,25 +97,6 @@ export async function markerIds<K extends string>(
   }
   return out;
 }
-const round = (v: number, places = 100) => Math.round(v * places) / places;
-/** How a value goes from one unit to another. Each has its way back, for a household that changes its mind. */
-const TURNS: Record<string, (v: number) => number> = {
-  'c f': (v) => round((v * 9) / 5 + 32),
-  'f c': (v) => round(((v - 32) * 5) / 9),
-  'lb kg': (v) => round(v / 2.20462),
-  // As a scale shows it.
-  'kg lb': (v) => round(v * 2.20462, 10),
-  'min h': (v) => round(v / 60),
-  'h min': (v) => round(v * 60),
-  'kcal kj': (v) => round(v * 4.184),
-  'kj kcal': (v) => round(v / 4.184),
-};
-/** A tracker's value in the catalogue's unit, where the household keeps that marker in another one; null when there's no way. */
-export function inUnit(value: number, from: string | null, to: string | null): number | null {
-  if (!from || !to || sameUnit(from, to)) return value;
-  return TURNS[`${plainUnit(from)} ${plainUnit(to)}`]?.(value) ?? null;
-}
-
 const CHUNK = 500;
 /**
  * Saves a tracker's readings, each under the visibility the person has chosen by then. One that was there is updated.

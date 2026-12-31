@@ -434,12 +434,41 @@ describe('the reads after the first', () => {
       { measures: undefined },
       { measures: [{ type: 1, value: '79500', unit: -3 }] },
       { date: String(kept.date) },
+      { category: '1' },
+      { attrib: '1' },
+      { measures: [] },
+      { measures: [{ type: 1, value: 80_000, unit: 0 }] },
     ]) {
       fake.groups[at] = { ...kept, ...(odd as object) };
       await read(adult);
       expect(await weighIns(adult), JSON.stringify(odd)).toEqual(before);
     }
     fake.groups[at] = kept;
+  });
+  it('trusts an empty last month only where Withings still lists what is older', async () => {
+    const before = await weighIns(adult),
+      kept = fake.groups,
+      ids = async () => (await weighIns(adult)).map((w: { id: string }) => w.id);
+    fake.answer = { status: 0, body: { measuregrps: [] } };
+    await read(adult);
+    expect(await weighIns(adult)).toEqual(before);
+    fake.answer = null;
+    fake.groups = kept.filter((g) => dayOf(g.date) < dayOf(daysAgo(60)));
+    await read(adult);
+    expect(await ids()).toEqual(['2', '1']);
+    fake.groups = kept.map((g) => ({ ...g, modified: daysAgo(0) }));
+    await read(adult);
+    expect(await weighIns(adult)).toEqual(before);
+    fake.groups = kept;
+  });
+  it('keeps one whose scale had its clock days ahead, and says when each was where it was', async () => {
+    fake.groups.push(weighIn(10, -5, 79, { modified: daysAgo(0), timezone: 'Asia/Tokyo' }));
+    await read(adult);
+    Object.assign(fake.groups.at(-1)!, { modified: daysAgo(3) });
+    await read(adult);
+    expect((await weighIns(adult))[0]).toMatchObject({ id: '10', timeZone: 'Asia/Tokyo' });
+    fake.groups.pop();
+    await system(() => db().deleteFrom('healthReadings').where('externalId', '=', '10').execute());
   });
   it('writes with the visibility the person has chosen by then', async () => {
     fake.before = async (action) => {
@@ -558,6 +587,22 @@ describe('ending it', () => {
     await connect(adult);
     expect(await ids()).toEqual(['21', '30', '5', '1', '31']);
   });
+  it('on connecting again, drops the oldest deleted there, but nothing when Withings lists nothing', async () => {
+    const ids = async () => (await weighIns(adult)).map((w: { id: string }) => w.id);
+    await disconnect(adult);
+    fake.answer = { status: 0, body: { measuregrps: [] } };
+    await connect(adult);
+    expect(await ids()).toEqual(['21', '30', '5', '1', '31']);
+    await disconnect(adult);
+    fake.answer = null;
+    fake.groups = [weighIn(5, 10, 80), weighIn(30, 5, 79)];
+    await connect(adult);
+    // The oldest of this account goes, and the one that is this account's now goes when it does.
+    expect(await ids()).toEqual(['21', '30', '5', '31']);
+    fake.groups = [weighIn(5, 10, 80)];
+    await read(adult);
+    expect(await ids()).toEqual(['21', '5', '31']);
+  });
   it('shows every reading in the marker’s unit, after the household changes it', async () => {
     const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker;
     await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'kg' });
@@ -579,7 +624,9 @@ describe('ending it', () => {
     fake.groups = [weighIn(5, 10, 80), weighIn(40, 4, 80)];
     await read(adult);
     expect((await values()).every((v: number) => v > 7000)).toBe(true);
+    const days = (await values()).length;
     await set('kcal');
+    expect(await values()).toHaveLength(days);
     expect((await values()).every((v: number) => v > 1500 && v < 2000)).toBe(true);
     // Without a unit, all of it is in the newest reading's.
     await set(null);
@@ -627,9 +674,9 @@ describe('ending it', () => {
       'kg',
     ]);
   });
-  it('moves a marker added on the Fitness tab to the Body tab', async () => {
+  it.each(['vital_sign', 'other'])('moves a marker added as %s to the Body tab', async (domain) => {
     const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker;
-    await run(owner, 'health.save_biomarker', { id, domain: 'vital_sign' });
+    await run(owner, 'health.save_biomarker', { id, domain });
     const keys = async () =>
       (await run(adult, 'health.daily', { tab: 'body' })).markers.map((m: { key: string }) => m.key);
     expect(await keys()).not.toContain('weight');

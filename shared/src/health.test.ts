@@ -72,6 +72,7 @@ describe('units', () => {
     expect(sameUnit('µg/L', 'μg / l')).toBe(true);
     expect(sameUnit(null, 'mg/dL')).toBe(true);
     expect(sameUnit('Lbs', 'lb')).toBe(true);
+    expect(sameUnit('Hours', 'h')).toBe(true);
     expect(sameUnit('mmol/L', 'mg/dL')).toBe(false);
   });
 });

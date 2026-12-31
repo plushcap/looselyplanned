@@ -15,7 +15,7 @@ export const WITHINGS: Tracker = {
       'Withings didn’t accept this server’s app. The Owner can check its client ID and secret in Settings.',
     WITHINGS_UNAVAILABLE: 'Withings didn’t answer the last time. The next read tries again.',
   },
-  hint: 'A weigh-in from the last 30 days that you delete in Withings goes here too. For older ones, disconnect and connect again.',
+  hint: 'A weigh-in from the last 30 days that you delete in Withings goes here too. For older ones, disconnect and connect again. If you delete all of them there, delete them here too.',
   seenBy: 'Assistants never see it, whatever you choose here.',
   leaves: 'To take this app off your Withings account too, remove it in the Withings app.',
   Connect: ({ text }) => <SignIn path="withings" text={text} />,

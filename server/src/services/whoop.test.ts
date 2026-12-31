@@ -413,6 +413,29 @@ describe('the hourly read', () => {
     await settled();
     expect(await latest()).toBe(176.4);
   });
+  it('keeps a weight in pounds where the marker is in a unit it can’t be turned into, and says so', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker,
+      daily = () => run(adult, 'health.daily', { key: 'weight' });
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'st' });
+    fake.weightKg = 70;
+    await syncNow(adult);
+    await settled();
+    expect((await daily()).otherUnit).toEqual([expect.objectContaining({ unit: 'st', measuredIn: 'lb' })]);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'lb' });
+    expect((await daily()).markers[0].latest.value).toBe(154.3);
+    fake.weightKg = 80;
+    await syncNow(adult);
+    await settled();
+  });
+  it('says how long a night was in the journal in minutes, whatever unit the household keeps it in', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'sleep-duration' })).biomarker,
+      slept = async () => (await run(adult, 'journal.get_day', { date: '2026-12-10' })).lastNight.sleepMinutes,
+      before = await slept();
+    expect(before).toBeGreaterThan(60);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'hours' });
+    expect(Math.abs((await slept()) - before)).toBeLessThan(1);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'min' });
+  });
   it('keeps one weight a day it changes', async () => {
     const weights = () =>
       system(() =>

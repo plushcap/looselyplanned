@@ -1,4 +1,4 @@
-import { byWeek, daysBetween, fromUtc } from '@lp/shared';
+import { byWeek, daysBetween, fromUtc, inUnit, type DayValue } from '@lp/shared';
 import { ResponsiveLine } from '@nivo/line';
 import { Activity, Plus, Watch } from 'lucide-react';
 import { useState, type PointerEvent, type ReactNode } from 'react';
@@ -484,18 +484,19 @@ function Swaps({
     .toSorted((a, b) => b.x - a.x)
     .map(({ name, on, x }) => {
       const text = `${name} from here`,
-        // About as wide as it is drawn at this size.
+        // At least as wide as it is drawn at this size.
         wide = text.length * 6.2,
-        at = Math.max(0, Math.min(x - wide / 2, free - wide)),
-        fits = wide <= free && at + wide >= x;
-      if (fits) free = at - 8;
+        // Beside its own line: after it, else before it.
+        after = x + wide <= free,
+        fits = after || (x <= free && x >= wide);
+      if (fits) free = (after ? x : x - wide) - 8;
       return (
         <g key={`${name} ${on}`}>
           <line x1={x} x2={x} y1={0} y2={height} stroke={color} strokeWidth={1.5} strokeDasharray="6 4">
             {!fits && <title>{text}</title>}
           </line>
           {fits && (
-            <text x={at} y={-8} fill={color} fontSize={11}>
+            <text x={x} y={-8} textAnchor={after ? 'start' : 'end'} fill={color} fontSize={11}>
               {text}
             </text>
           )}
@@ -514,11 +515,16 @@ function Stages({
   link: (t: string) => string;
 }) {
   const { today } = useMe(),
+    // Drawn in minutes, whatever unit the household keeps it in.
+    inMinutes = (m: Marker | undefined, days = m?.days ?? []): DayValue[] =>
+      days.map((d) => ({ ...d, value: inUnit(d.value, m!.unit, 'min') ?? d.value })),
     total = of('sleep-duration'),
-    split = STAGES.map(([k]) => of(k)?.days ?? []),
+    whole = inMinutes(total),
+    latest = inMinutes(total, total && [total.latest])[0],
+    split = STAGES.map(([k]) => inMinutes(of(k))),
     staged = new Set(split.flat().map((d) => d.on)),
     // A night whose tracker didn't tell the stages apart is one bar, of the whole.
-    raw = [...split, (total?.days ?? []).filter((d) => !staged.has(d.on))],
+    raw = [...split, whole.filter((d) => !staged.has(d.on))],
     shades = raw[3]!.length ? [...STAGES, ['', 'Asleep', 'whole'] as const] : STAGES,
     nights = raw.flat().map((d) => d.on),
     // More nights than there is room for become weeks here too.
@@ -538,7 +544,7 @@ function Stages({
       className="fit-two"
       title={byWeeks ? 'Sleep a night, by week' : 'Sleep each night'}
       {...(total && { to: link('fitness/sleep-duration') })}
-      value={total ? `${valueOf(total.latest.value, 'min')}${old ? ` · ${old}` : ''}` : ''}
+      value={latest ? `${valueOf(latest.value, 'min')}${old ? ` · ${old}` : ''}` : ''}
       summary={`${plural(known.length, byWeeks ? 'week' : 'night')} from ${fullDate(known[0]!)} to ${fullDate(known.at(-1)!)}, split into deep, REM and light sleep where the tracker told them apart.`}
       table={{
         head: [byWeeks ? 'Week of' : 'Night', ...shades.map(([, name]) => name)],

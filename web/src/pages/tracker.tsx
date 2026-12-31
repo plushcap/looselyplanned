@@ -76,16 +76,20 @@ export function useTrackerNews(t: Pick<Tracker, 'path'>, enabled: boolean) {
   const client = useQueryClient(),
     { data: w } = useTracker(t, enabled),
     read = w && !w.syncing ? w.lastSyncedAt : undefined,
-    seen = useRef<string | null>(undefined);
+    seen = useRef<string | null>(undefined),
+    [opened] = useState(() => Date.now());
   useEffect(() => {
     if (!w) return;
-    // What the page shows was asked for as it opened: only a read that ends after that brings more.
-    if (seen.current === undefined) seen.current = w.syncing ? null : w.lastSyncedAt;
-    else if (read && read !== seen.current) {
+    if (seen.current === undefined) {
+      seen.current = w.syncing ? null : w.lastSyncedAt;
+      // The data was asked for as the page opened, and a read may have ended before this first answer. A minute, for a
+      // clock that isn't quite the server's.
+      if (read && Date.parse(read) > opened - 60_000) void seeNew(client);
+    } else if (read && read !== seen.current) {
       seen.current = read;
       void seeNew(client);
     }
-  }, [w, read, client]);
+  }, [w, read, client, opened]);
   return w;
 }
 /** Runs one change at a time, says how it went, and reads the connection again. */

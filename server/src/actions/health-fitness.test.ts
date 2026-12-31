@@ -196,4 +196,11 @@ describe('blood work without the tracker', () => {
     expect(after.outOfRange.map((r: { biomarkerKey: string }) => r.biomarkerKey)).toEqual(['sugar']);
     expect(after.markers).toBe(4);
   });
+  it('gives a result in the unit its marker has now, whichever it was kept in', async () => {
+    const mass = await marker('Lean mass', 'body_composition', { canonicalUnit: 'kg' });
+    await draw(ago(3), [[mass, { value: 132.3, unit: 'lb', valueCanonical: 60, canonicalUnit: 'kg' }]]);
+    expect((await fitness(owner, 'lean-mass')).days).toEqual([{ on: ago(3), value: 60 }]);
+    await run(owner, 'health.save_biomarker', { id: mass, canonicalUnit: 'lb' });
+    expect(await fitness(owner, 'lean-mass')).toMatchObject({ unit: 'lb', days: [{ on: ago(3), value: 132.3 }] });
+  });
 });

@@ -78,6 +78,13 @@ const SPELLINGS: Record<string, string> = {
   kilograms: 'kg',
   '\u00b0c': 'c',
   '\u00b0f': 'f',
+  hours: 'h',
+  hour: 'h',
+  hrs: 'h',
+  hr: 'h',
+  minutes: 'min',
+  minute: 'min',
+  mins: 'min',
 };
 /** A unit as it is compared: "LBS" and "lb" are one. */
 export function plainUnit(unit: string): string {
@@ -86,6 +93,24 @@ export function plainUnit(unit: string): string {
     .replace(/\s/g, '')
     .replace(/[\u00b5\u03bc]/g, 'u');
   return SPELLINGS[u] ?? u;
+}
+const rounded = (v: number, places = 100) => Math.round(v * places) / places;
+/** How a value goes from one unit to another. Each has its way back, for a household that changes its mind. */
+const TURNS: Record<string, (v: number) => number> = {
+  'c f': (v) => rounded((v * 9) / 5 + 32),
+  'f c': (v) => rounded(((v - 32) * 5) / 9),
+  'lb kg': (v) => rounded(v / 2.20462),
+  // As a scale shows it.
+  'kg lb': (v) => rounded(v * 2.20462, 10),
+  'min h': (v) => rounded(v / 60),
+  'h min': (v) => rounded(v * 60),
+  'kcal kj': (v) => rounded(v * 4.184),
+  'kj kcal': (v) => rounded(v / 4.184),
+};
+/** A value in another unit, such as the one the household keeps a marker in; null when there's no way. */
+export function inUnit(value: number, from: string | null, to: string | null): number | null {
+  if (!from || !to || sameUnit(from, to)) return value;
+  return TURNS[`${plainUnit(from)} ${plainUnit(to)}`]?.(value) ?? null;
 }
 
 /** A marker's value on a day. */

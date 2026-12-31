@@ -1365,6 +1365,32 @@ for (const [tab, path, action] of [
     await expect.poll(() => asked, { timeout: 10_000 }).toBeGreaterThan(1);
     await expect(page.getByRole('main').getByRole('figure').or(page.locator('.wk-side')).first()).toBeVisible();
   });
+test('Body shows what a read brought in that ended before the page heard of it', async ({ page }) => {
+  let asked = 0;
+  await page.route('**/api/withings', async (route) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await route.fulfill({
+      json: {
+        configured: true,
+        connected: true,
+        status: 'active',
+        visibility: 'only_me',
+        lastSyncedAt: new Date().toISOString(),
+        backfilled: true,
+        lastErrorCode: null,
+        connectedAt: '2026-12-01T12:00:00.000Z',
+        syncing: false,
+        schedule: { everyMinutes: 60, times: [] },
+        timeZone: 'America/New_York',
+      },
+    });
+  });
+  await page.route('**/api/actions/health.daily', (route) => (asked++, route.continue()));
+  await page.goto('/wellness/body');
+  await expect.poll(() => asked, { timeout: 10_000 }).toBe(2);
+  await page.waitForTimeout(1000);
+  expect(asked).toBe(2);
+});
 test('Body counts back from the last weigh-in when that was long ago', async ({ page }) => {
   const main = page.getByRole('main');
   await page.route('**/api/actions/health.daily', async (route) => {

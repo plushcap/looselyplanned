@@ -1,9 +1,8 @@
-import { addDays, average, bodyMeasure, byWeek, isFitness, sameUnit } from '@lp/shared';
+import { addDays, average, bodyMeasure, byWeek, inUnit, isFitness, sameUnit } from '@lp/shared';
 import { z } from 'zod';
 import { action, page } from '../core/action.ts';
 import { forbidden } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
-import { inUnit } from '../services/device-readings.ts';
 import { key, num, person, personOf } from './health.ts';
 
 /** How far back a marker's usual value looks: the days before its latest one. */
@@ -24,12 +23,13 @@ const ofDay = (values: number[], how: string | null): number =>
  * What a tracker, a scale or a cuff measured, one value a marker a day, from the two places it is kept: the readings a
  * connected tracker brings in, and results, where an imported tracker's history and anything added by hand are. On a day
  * with both, the reading counts. From the first day on a Withings scale, what Whoop says of the same marker doesn't: its
- * weight is the one typed into its profile, the same every day. A result counts only as a number in its marker's unit: not text, a bound such as
- * "<0.2", or a value in another unit that was never converted. Given two dates, only the days from one to the other.
+ * weight is the one typed into its profile, the same every day. A result counts only as a number in its marker's unit:
+ * not text, a bound such as "<0.2", or a value in another unit that was never converted. Given two dates, only the days from one to the other. `as` asks
+ * for a unit other than the marker's own.
  */
 export async function measuredDays(
   memberId: string,
-  markers: { id: string; domain: string; unit: string | null; defaultAggregation: string | null }[],
+  markers: { id: string; domain: string; unit: string | null; defaultAggregation: string | null; as?: string }[],
   between?: { from: string; to: string },
 ) {
   const all = markers.map((m) => m.id),
@@ -55,6 +55,7 @@ export async function measuredDays(
             't.collectedOn as on',
             'r.valueNumeric',
             'r.valueCanonical',
+            'r.canonicalUnit',
             'r.unit',
             'r.comparator',
           ])
@@ -84,18 +85,23 @@ export async function measuredDays(
           );
       },
       mine = read.get(m.id) ?? [],
-      other = resulted.get(m.id) ?? [];
+      other = resulted.get(m.id) ?? [],
+      // A marker without a unit is in that of its newest reading.
+      unit = m.as ?? m.unit ?? mine.at(-1)?.unit ?? null;
     fill(
       other.flatMap((r) => {
-        const value = num(r.valueCanonical) ?? (sameUnit(r.unit, m.unit) ? num(r.valueNumeric) : null);
+        // Each in the unit it was kept in, which the household may have changed since.
+        const [kept, from] =
+            r.valueCanonical !== null
+              ? [num(r.valueCanonical), r.canonicalUnit]
+              : [sameUnit(r.unit, m.unit) ? num(r.valueNumeric) : null, r.unit],
+          value = kept === null ? null : inUnit(kept, from ?? m.unit, unit);
         return value === null || (r.comparator ?? 'eq') !== 'eq' ? [] : [{ on: r.on, value }];
       }),
     );
     const weighedFrom = mine.find((r) => r.source === 'withings')?.on,
       counted = mine.filter((r) => r.source !== 'whoop' || !weighedFrom || r.on < weighedFrom);
-    // One from before the household changed the marker's unit is in the old one, and a marker without a unit is in that of
-    // its newest reading.
-    const unit = m.unit ?? mine.at(-1)?.unit ?? null;
+    // One from before the household changed the marker's unit is in the old one.
     const turned = counted.map((r) => ({ on: r.on, unit: r.unit, value: inUnit(num(r.value)!, r.unit, unit) }));
     fill(turned.flatMap(({ on, value }) => (value === null ? [] : [{ on, value }])));
     const list = [...days].map(([on, value]) => ({ on, value })).sort((a, b) => (a.on < b.on ? -1 : 1)),
@@ -191,7 +197,7 @@ export const healthDaily = {
         // Measured, but in a unit that can't be turned into the one the marker is set to: its unit has to be mended.
         otherUnit: found
           .filter((f) => f.otherUnit)
-          .map((f) => ({ ...named(f), unit: f.m.unit!, measuredIn: f.otherUnit! })),
+          .map((f) => ({ ...named(f), unit: f.unit!, measuredIn: f.otherUnit! })),
         notMeasured: found
           .filter((f) => !f.days.length && !f.latestOther && !f.otherUnit && f.m.active && isFitness(f.m.domain))
           .map(named),

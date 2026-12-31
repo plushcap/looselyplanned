@@ -1,4 +1,4 @@
-import { addDays, bodyMeasure, byWeek, type DayValue } from '@lp/shared';
+import { addDays, bodyMeasure, byWeek, sameUnit, type DayValue } from '@lp/shared';
 import { Weight } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -158,7 +158,7 @@ function Trends({
         : [];
     }),
     // A part missing, or one kept in another unit, and they add up to nothing.
-    whole = parts.length === PARTS.length && parts.every((p) => p.unit === parts[0]!.unit);
+    whole = parts.length === PARTS.length && parts.every((p) => sameUnit(p.unit, parts[0]!.unit));
   return (
     <>
       <div className="row between wrap">

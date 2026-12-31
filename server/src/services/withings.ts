@@ -1,9 +1,10 @@
 import { BODY_MEASURES } from '@lp/shared';
-import { sql } from 'kysely';
+import { sql, type ExpressionBuilder } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { AppError } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db } from '../db/db.ts';
+import type { DB } from '../db/schema.generated.ts';
 import { oauthDevice, type App, type Token, type Tokens } from './device-oauth.ts';
 import {
   BODY_WEIGHT,
@@ -175,24 +176,40 @@ export interface Group {
   date: number;
   model?: string | null;
   timezone?: string;
-  measures?: { type: number; value: number; unit: number }[];
+  measures?: Measure[];
+}
+interface Measure {
+  type: number;
+  value: number;
+  unit: number;
 }
 const idOf = (g: Group): string | null => {
   const id = typeof g.grpid === 'number' && Number.isSafeInteger(g.grpid) ? String(g.grpid) : g.grpid;
   return typeof id === 'string' && /^[\w-]{1,100}$/.test(id) ? id : null;
 };
 /** Surely not theirs, which Withings can say of one it had given them before. */
-const notTheirs = (g: Group) => g.attrib === UNSURE_WHOSE || (g.category ?? REAL) !== REAL;
+const notTheirs = (g: Group) => g.attrib === UNSURE_WHOSE || (typeof g.category === 'number' && g.category !== REAL);
 const timeOf = (g: Group) => (typeof g.date === 'number' ? momentOf(g.date * 1000) : null);
 /** Whether all of a weigh-in is in the shape Withings gives: what isn't there in one that isn't may still be there. */
-const understood = (g: Group): boolean => !!timeOf(g) && Array.isArray(g.measures) && g.measures.every(isMeasure);
-const isMeasure = (m: { type: number; value: number; unit: number } | null): boolean =>
+const understood = (g: Group): boolean =>
+  !!timeOf(g) &&
+  typeof (g.category ?? REAL) === 'number' &&
+  typeof (g.attrib ?? 0) === 'number' &&
+  Array.isArray(g.measures) &&
+  g.measures.length > 0 &&
+  g.measures.every((m) => isMeasure(m) && (!MEASURES[m.type] || valueOf(m) !== null));
+const isMeasure = (m: Measure | null): boolean =>
   typeof m?.type === 'number' && typeof m.value === 'number' && Number.isInteger(m.unit);
+/** What a measure says, where it makes sense. 72500 and -3 are 72.5: to a hundredth, which drops what a power of ten adds. */
+function valueOf(m: Measure): number | null {
+  const value = Math.round(m.value * 10 ** m.unit * 100) / 100;
+  return value > 0 && value <= MEASURES[m.type]!.most ? value : null;
+}
 /** The readings of one weigh-in, on its day where the person was: none for one that isn't surely theirs. */
 export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker>[] {
   const externalId = idOf(g),
     measuredAt = timeOf(g);
-  if (!externalId || !measuredAt || notTheirs(g)) return [];
+  if (!externalId || !measuredAt || notTheirs(g) || typeof (g.category ?? REAL) !== 'number') return [];
   const there = typeof g.timezone === 'string' ? dayIn(measuredAt, g.timezone) : null,
     timeZone = there ? g.timezone! : zone,
     measuredOn = there ?? dayIn(measuredAt, zone)!,
@@ -201,9 +218,8 @@ export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker
   for (const m of Array.isArray(g.measures) ? g.measures : []) {
     const is = isMeasure(m) && MEASURES[m.type];
     if (!is) continue;
-    // 72500 and -3 are 72.5. To a hundredth, which drops what a power of ten adds.
-    const value = Math.round(m.value * 10 ** m.unit * 100) / 100;
-    if (!(value > 0 && value <= is.most)) continue;
+    const value = valueOf(m);
+    if (value === null) continue;
     out.set(is.key, {
       key: is.key,
       externalId,
@@ -264,38 +280,60 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
   const readings = [...groups.values()].flatMap((g) => toReadings(g, zone)),
     markers = await system(householdId, () => markerIds(WITHINGS_MARKERS, 'Read from Withings.'));
   await saveReadings(householdId, c, 'withings', readings, WITHINGS_MARKERS, markers);
-  const gone = await drop(householdId, c, { listed: [...groups.keys()], odd }, readings, markers, {
-    // A little after the window's start, as Withings may draw its edge a little differently.
-    since: c.readUpTo ? new Date(now - RECHECK_MS + 43_200_000) : null,
-  });
+  // The days it listed in full: after a first read, all of them. A little inside the window that was asked for, as
+  // Withings may draw its edges a little differently.
+  let full = c.readUpTo
+    ? { from: new Date(now - RECHECK_MS + 43_200_000), to: new Date(now + 43_200_000) }
+    : { from: new Date(0), to: new Date(8.64e15) };
+  // Nothing where there was something is more likely Withings having a bad moment, unless it still lists what is older.
+  if (!(c.readUpTo ? recent : changed).length) {
+    const all = c.readUpTo && (await anyIn(householdId, c, full)) ? await list(token, {}) : [],
+      inside = (at: Date | null) => !at || (at >= full.from && at < full.to);
+    if (!all.length || all.some((g) => inside(timeOf(g)))) full = { from: new Date(0), to: new Date(0) };
+  }
+  const gone = await drop(householdId, c, { listed: [...groups.keys()], odd, full }, readings, markers);
   if (gone) logger.info({ connectionId: c.id, readings: gone }, 'Withings readings no longer there were deleted');
   return { weighIns: groups.size, readings: readings.length };
 }
+type Days = { from: Date; to: Date };
+/** What this account brought in. */
+const broughtIn = (c: DeviceConnection) => (eb: ExpressionBuilder<DB, 'healthReadings'>) =>
+  eb.and({ memberId: c.memberId, source: 'withings', account: c.account });
+const anyIn = (householdId: string, c: DeviceConnection, { from, to }: Days): Promise<boolean> =>
+  system(
+    householdId,
+    async () =>
+      !!(await db()
+        .selectFrom('healthReadings')
+        .select('id')
+        .where(broughtIn(c))
+        .where('measuredAt', '>=', from)
+        .where('measuredAt', '<', to)
+        .limit(1)
+        .executeTakeFirst()),
+  );
 /**
  * Deletes what Withings no longer has: a measure taken out of a weigh-in it listed or moved to someone else, and a
- * weigh-in missing from the days it listed in full, which after a first read is all of them. Only what this account
- * brought in: another one's stays. So does a weigh-in in a shape this doesn't know.
+ * weigh-in missing from the days it listed in full. Only what this account brought in: another one's stays. So does a weigh-in in a shape this doesn't know.
  */
 async function drop(
   householdId: string,
   c: DeviceConnection,
-  { listed, odd }: { listed: string[]; odd: string[] },
+  { listed, odd, full }: { listed: string[]; odd: string[]; full: Days },
   readings: readonly DeviceReading<WithingsMarker>[],
   markers: MarkerIds<WithingsMarker>,
-  { since }: { since: Date | null },
 ): Promise<number> {
-  // A whole history with nothing in it is more likely Withings having a bad moment.
-  const from = since ?? (readings.length ? new Date(0) : null),
-    has = readings.map((r) => `${r.externalId} ${markers.get(r.key)!.id}`);
+  const has = readings.map((r) => `${r.externalId} ${markers.get(r.key)!.id}`);
   return system(householdId, async () => {
     if (!(await visibilityNow(c.id))) return 0;
     const { numDeletedRows } = await db()
       .deleteFrom('healthReadings')
-      .where('memberId', '=', c.memberId)
-      .where('source', '=', 'withings')
-      .where('account', '=', c.account)
+      .where(broughtIn(c))
       .where((eb) =>
-        eb.or([sql<boolean>`external_id = any(${listed}::text[])`, ...(from ? [eb('measuredAt', '>=', from)] : [])]),
+        eb.or([
+          sql<boolean>`external_id = any(${listed}::text[])`,
+          eb.and([eb('measuredAt', '>=', full.from), eb('measuredAt', '<', full.to)]),
+        ]),
       )
       .where(sql<boolean>`external_id <> all(${odd}::text[])`)
       .where(sql<boolean>`external_id || ' ' || biomarker_id <> all(${has}::text[])`)
