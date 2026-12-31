@@ -16,15 +16,14 @@ import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, ti
 import {
   SCOPE_AREAS,
   isAdult,
-  mayHaveAgent,
-  NO_AGENT,
+  requireAgentAllowed,
   requireAccess,
   requireWriteScope,
   type Ctx,
 } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
-import { endAccess, endDevices, recentlyReauthenticated, stillSignedIn } from '../auth/service.ts';
+import { endAccess, endDevices, loadCtx, recentlyReauthenticated, stillSignedIn } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
@@ -678,9 +677,12 @@ export const settings = {
     reauth: true,
     input: z.strictObject({ memberId: id, name: name(40), enabled: z.boolean().default(true) }),
     run: async (ctx, i) => {
-      const now = await elevate('auth', () => stillSignedIn(ctx));
-      if (i.enabled && i.memberId === ctx.memberId && !mayHaveAgent(now)) throw forbidden(NO_AGENT);
+      const theirs = await elevate('auth', async () => {
+        await stillSignedIn(ctx);
+        return loadCtx(i.memberId);
+      });
       await getAgentFor(ctx, i.memberId);
+      if (i.enabled && theirs) requireAgentAllowed(theirs, i.memberId === ctx.memberId ? 'Your' : 'Their');
       await db()
         .insertInto('agents')
         .values(i)
@@ -754,7 +756,7 @@ export const settings = {
     }),
     run: async (ctx, i) => {
       const now = await elevate('auth', () => stillSignedIn(ctx));
-      if (!mayHaveAgent(now)) throw forbidden(NO_AGENT);
+      requireAgentAllowed(now);
       const scopes = grantable(now, i.scopes);
       // Upserted as the person, so the policy that lets them name only their own agent decides.
       const agent = await db()

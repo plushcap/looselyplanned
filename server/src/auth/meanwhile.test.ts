@@ -108,6 +108,31 @@ describe('a sign-in that is ended while it is checked', () => {
     ).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
     expect(await tries(teen)).toMatchObject({ failedAttempts: 0, wrongCodes: 0 });
   });
+  it('asks for the code of an authenticator app set up meanwhile, and takes no passkey removed meanwhile', async () => {
+    const teen = await join('Ivy', 'teen');
+    const { secret } = await auth.startTotp(teen);
+    between = () => auth.confirmTotp(teen, new TOTP({ secret }).generate());
+    await expect(auth.signInWithPassword({ username: 'ivy', password: PASSWORD })).rejects.toMatchObject({
+      code: 'CODE_REQUIRED',
+    });
+    await addPasskey(teen, 'ivy');
+    const { challengeId } = await auth.passkeySignInOptions(teen);
+    between = () => withAuth(() => db().deleteFrom('passkeys').where('memberId', '=', teen.memberId).execute());
+    await expect(auth.reauthWithPasskey(teen, { challengeId, response: { id: 'ivy' } as never })).rejects.toMatchObject(
+      { code: 'SIGN_IN_FAILED' },
+    );
+  });
+  it('turns on no agent for a role that may not have one, and turns one off', async () => {
+    const adult = await join('Ozzy', 'adult');
+    const save = (who: Ctx, enabled: boolean) =>
+      run(who, 'agents.save', { memberId: adult.memberId, name: 'Bot', enabled });
+    await save(adult, true);
+    await run(owner, 'settings.set_access', { role: 'adult', area: 'agent', level: 'none' });
+    await expect(save(adult, true)).rejects.toMatchObject({ status: 403, message: 'Your role can’t have an agent.' });
+    await expect(save(owner, true)).rejects.toMatchObject({ status: 403, message: 'Their role can’t have an agent.' });
+    await save(adult, false);
+    await run(owner, 'settings.set_access', { role: 'adult', area: 'agent', level: 'all' });
+  });
   it('waits its turn with a recovery code too, whatever ends their access', async () => {
     for (let i = 0; i < 8; i++) {
       const name = `rae${i}`,

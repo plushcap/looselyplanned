@@ -49,7 +49,9 @@ export function narrowAccess(access: Ctx['access'], scopes: readonly string[]): 
 export const isAdult = (ctx: Ctx): boolean => ctx.role === 'owner' || ctx.role === 'adult';
 /** Whether this person's role may have an agent at all. */
 export const mayHaveAgent = (ctx: Ctx): boolean => ctx.role !== 'kid' && ctx.access.agent !== 'none';
-export const NO_AGENT = 'Your role can’t have an agent.';
+export function requireAgentAllowed(ctx: Ctx, whose = 'Your'): void {
+  if (!mayHaveAgent(ctx)) throw forbidden(`${whose} role can’t have an agent.`);
+}
 const RANK: Record<AccessLevel, number> = { none: 0, own: 1, view: 1, asks: 2, all: 3 };
 export type Need = 'some' | 'change' | 'all';
 /** 'some': any access. 'change': may change at least their own. 'all': may change everything. */

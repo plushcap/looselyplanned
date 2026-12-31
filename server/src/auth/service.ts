@@ -164,13 +164,19 @@ async function lacksSecondFactor(memberId: string): Promise<boolean> {
  * has yet to join has no other. That order is the same everywhere, and all else of theirs is changed while they are held.
  */
 async function holdCredentials(memberId: string) {
-  await db().selectFrom('members').select('id').where('id', '=', memberId).forNoKeyUpdate().execute();
-  return db()
+  const person = await db()
+    .selectFrom('members')
+    .select('role')
+    .where('id', '=', memberId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  const held = await db()
     .selectFrom('credentials')
-    .select(['passwordHash', 'pinHash'])
+    .select(['passwordHash', 'pinHash', 'totpConfirmedAt', 'totpSecretSealed'])
     .where('memberId', '=', memberId)
     .forUpdate()
     .executeTakeFirst();
+  return person && held && { ...held, role: person.role };
 }
 /**
  * For work that makes or changes a way in, first in its transaction: whoever asked must be signed in still, and is held so
@@ -416,12 +422,16 @@ async function useSecondFactor(memberId: string, sealed: string, code: string): 
     .executeTakeFirst();
   return spent.numUpdatedRows === 1n;
 }
-/** Password, then the second factor. Answers a wrong username and a wrong password alike, in the same time. */
-async function provePassword(
+/**
+ * Password, then the second factor, then the work that is for, while their credentials are held. Answers a wrong username
+ * and a wrong password alike, in the same time.
+ */
+async function provePassword<T>(
   who: Account,
   password: string,
   code: string | undefined,
-): Promise<{ memberId: string; passwordHash: string | null }> {
+  work: (memberId: string) => Promise<T>,
+): Promise<T> {
   const account = await takeAttempt(who);
   const right = await verifyPassword(password, account && !account.locked ? account.passwordHash : null);
   if (!account || account.locked || !right) {
@@ -430,14 +440,15 @@ async function provePassword(
   }
   return withAuth(async () => {
     // Changed or ended while it was checked, so nothing of this try counts against the new one.
-    if ((await holdCredentials(account.memberId))?.passwordHash !== account.passwordHash) return 'wrong' as const;
-    const adult = account.role === 'owner' || account.role === 'adult';
-    if (account.totpConfirmedAt && account.totpSecretSealed) {
+    const now = await holdCredentials(account.memberId);
+    if (!now || now.passwordHash !== account.passwordHash) return 'wrong' as const;
+    const adult = now.role === 'owner' || now.role === 'adult';
+    if (now.totpConfirmedAt && now.totpSecretSealed) {
       if (!code) {
         await clearAttemptOnce(account);
         return 'code' as const;
       }
-      if (!(await useSecondFactor(account.memberId, account.totpSecretSealed, code))) {
+      if (!(await useSecondFactor(account.memberId, now.totpSecretSealed, code))) {
         await db()
           .updateTable('credentials')
           .set((eb) => ({ wrongCodes: eb('wrongCodes', '+', 1) }))
@@ -453,7 +464,7 @@ async function provePassword(
       return 'passkey' as const;
     }
     await clearAttempts(account.memberId);
-    return 'ok' as const;
+    return { done: await work(account.memberId) };
   }).then(async (outcome) => {
     if (outcome === 'code') throw unauthorized('Enter the code from your authenticator app.', 'CODE_REQUIRED');
     if (outcome === 'passkey') throw unauthorized('Use your passkey to sign in.', 'PASSKEY_REQUIRED');
@@ -461,7 +472,7 @@ async function provePassword(
       await auditFailure(account, 'password');
       throw WRONG();
     }
-    return { memberId: account.memberId, passwordHash: account.passwordHash };
+    return outcome.done;
   });
 }
 /**
@@ -478,32 +489,20 @@ const clearAttemptOnce = ({ memberId, lockedUntil }: { memberId: string; lockedU
     .where('memberId', '=', memberId)
     .execute();
 
-export async function signInWithPassword(
+export const signInWithPassword = (
   input: { username: string; password: string; code?: string | undefined },
   userAgent?: string,
-): Promise<NewSession> {
-  const who = await provePassword({ username: input.username.trim().toLowerCase() }, input.password, input.code);
-  return withAuth(async () => {
-    if ((await holdCredentials(who.memberId))?.passwordHash !== who.passwordHash) throw WRONG();
-    return startSession(who.memberId, 'password', userAgent, true);
-  });
+): Promise<NewSession> =>
+  provePassword({ username: input.username.trim().toLowerCase() }, input.password, input.code, (memberId) =>
+    startSession(memberId, 'password', userAgent, true),
+  );
+export const reauthWithPassword = (ctx: Ctx, input: { password: string; code?: string | undefined }): Promise<void> =>
+  provePassword({ memberId: ctx.memberId }, input.password, input.code, () => markReauthenticated(ctx));
+/** In the 'auth' scope, where what they gave was just proved. */
+async function markReauthenticated(ctx: Ctx): Promise<void> {
+  await db().updateTable('sessions').set({ reauthenticatedAt: new Date() }).where('id', '=', ctx.session!.id).execute();
+  await audit('reauthenticated', ctx);
 }
-export async function reauthWithPassword(
-  ctx: Ctx,
-  input: { password: string; code?: string | undefined },
-): Promise<void> {
-  await provePassword({ memberId: ctx.memberId }, input.password, input.code);
-  await markReauthenticated(ctx);
-}
-const markReauthenticated = (ctx: Ctx): Promise<void> =>
-  withAuth(async () => {
-    await db()
-      .updateTable('sessions')
-      .set({ reauthenticatedAt: new Date() })
-      .where('id', '=', ctx.session!.id)
-      .execute();
-    await audit('reauthenticated', ctx);
-  });
 
 export const startTotp = (ctx: Ctx): Promise<{ secret: string; uri: string }> =>
   withAuth(async () => {
@@ -751,10 +750,12 @@ export const passkeySignInOptions = (ctx?: Ctx) =>
       options,
     };
   });
-async function provePasskey(
+/** A passkey's answer, then the work that is for, while the passkey is held. */
+async function provePasskey<T>(
   input: { challengeId: string; response: AuthenticationResponseJSON },
-  ctx?: Ctx,
-): Promise<{ id: string; memberId: string }> {
+  ctx: Ctx | undefined,
+  work: (memberId: string) => Promise<T>,
+): Promise<T> {
   const expectedChallenge = await takeChallenge(input.challengeId, ctx ? 'reauth' : 'sign_in', ctx?.memberId ?? null);
   const key =
     expectedChallenge &&
@@ -787,34 +788,31 @@ async function provePasskey(
     await auditFailure(null, 'passkey');
     throw WRONG();
   }
-  await withAuth(async () => {
-    await clearAttempts(key.memberId);
-    await db()
+  return withAuth(async () => {
+    await holdCredentials(key.memberId);
+    const there = await db()
       .updateTable('passkeys')
       .set({ counter: result.authenticationInfo.newCounter, lastUsedAt: new Date() })
       .where('id', '=', key.id)
-      .execute();
+      .returning('id')
+      .executeTakeFirst();
+    // Removed while its answer was checked.
+    if (!there) throw WRONG();
+    await clearAttempts(key.memberId);
+    return work(key.memberId);
   });
-  return key;
 }
 export async function signInWithPasskey(
   input: { challengeId: string; response: AuthenticationResponseJSON },
   userAgent?: string,
 ): Promise<NewSession> {
-  const { id, memberId } = await provePasskey(input);
-  return withAuth(async () => {
-    await holdCredentials(memberId);
-    if (!(await db().selectFrom('passkeys').select('id').where('id', '=', id).forUpdate().executeTakeFirst()))
-      throw WRONG();
-    return startSession(memberId, 'passkey', userAgent, true);
-  });
+  return provePasskey(input, undefined, (memberId) => startSession(memberId, 'passkey', userAgent, true));
 }
 export async function reauthWithPasskey(
   ctx: Ctx,
   input: { challengeId: string; response: AuthenticationResponseJSON },
 ): Promise<void> {
-  await provePasskey(input, ctx);
-  await markReauthenticated(ctx);
+  await provePasskey(input, ctx, () => markReauthenticated(ctx));
 }
 export const removePasskey = (ctx: Ctx, id: string): Promise<void> =>
   withAuth(async () => {
@@ -1123,8 +1121,8 @@ export const sweepAuth = (): Promise<void> =>
       .where((eb) => eb.or([eb('expiresAt', '<', old), eb('revokedAt', '<', old)]))
       .execute();
     await db().deleteFrom('authChallenges').where('expiresAt', '<', new Date()).execute();
-    await db().deleteFrom('oauthTokens').where('expiresAt', '<', old).execute();
     await db().deleteFrom('oauthCodes').where('expiresAt', '<', new Date()).execute();
+    await db().deleteFrom('oauthTokens').where('expiresAt', '<', old).execute();
     // Clients that registered but nobody ever connected.
     await db()
       .deleteFrom('oauthClients')
