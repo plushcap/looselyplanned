@@ -338,7 +338,8 @@ describe('who may import', () => {
     expect(again.tests).toMatchObject({ unchanged: 1, failed: 0 });
     const sick = (await testsOf(adult, owner.memberId)).filter((t) => t.collectedOn === '2025-10-09');
     expect(sick).toHaveLength(1);
-    expect(JSON.stringify(await run(adult, 'health.get_test', { id: sick[0]!.id }))).not.toContain('51');
+    const { results } = await run(adult, 'health.get_test', { id: sick[0]!.id });
+    expect(results.map((r: any) => r.value)).toEqual([58]);
   });
   it('never puts what was meant for one person on a record others read', async () => {
     await days(adult, [plain('wide:1', '2025-10-11')]);
@@ -348,6 +349,44 @@ describe('who may import', () => {
     expect(out.tests).toMatchObject({ failed: 1, problems: [{ code: 'SEEN_BY_MORE' }] });
     const [t] = (await testsOf(owner, adult.memberId)).filter((x) => x.collectedOn === '2025-10-11');
     expect(JSON.stringify(await run(owner, 'health.get_test', { id: t!.id }))).not.toContain('Mine');
+  });
+  it('goes on with a person’s own draw when an adult has made one of the same day', async () => {
+    const day = '2024-03-01';
+    await days(owner, [garminDay(day, [rhr(day, 50)])]);
+    const theirs = garminDay(day, [rhr(day, 51)], { visibility: undefined, notes: 'From Alex' });
+    expect((await days(adult, [theirs], { memberId: owner.memberId })).results).toMatchObject({
+      created: 1,
+      failed: 0,
+    });
+    const again = await days(owner, [garminDay(day, [rhr(day, 52)])]);
+    expect(again.results).toMatchObject({ updated: 1, failed: 0 });
+    const seen = (await testsOf(owner)).filter((t) => t.collectedOn === day);
+    expect(seen).toHaveLength(2);
+  });
+  it('never keeps a draw from being made private', async () => {
+    const keysOn = async (day: string) =>
+      withScope({ kind: 'system', householdId: owner.householdId }, () =>
+        db()
+          .selectFrom('healthTests')
+          .select(['id', 'importKey', 'visibility', 'deletedAt'])
+          .where('collectedOn', '=', day)
+          .execute(),
+      );
+    for (const [day, gone] of [
+      ['2024-03-02', true],
+      ['2024-03-03', false],
+    ] as const) {
+      await days(owner, [garminDay(day, [])]);
+      const [mine] = (await testsOf(owner)).filter((t) => t.collectedOn === day);
+      if (gone) await run(owner, 'health.delete_test', { id: mine!.id });
+      await days(adult, [garminDay(day, [], { visibility: undefined })], { memberId: owner.memberId });
+      const other = (await keysOn(day)).find((t) => t.id !== mine!.id)!;
+      await run(owner, 'health.save_test', { id: other.id, visibility: 'only_me' });
+      const after = await keysOn(day);
+      // A deleted one gives its key up, and beside a living one the draw goes on without.
+      expect(after.find((t) => t.id === (gone ? other.id : mine!.id))!.importKey).toBe(`garmin:day:${day}`);
+      expect(after.find((t) => t.id === (gone ? mine!.id : other.id))!.importKey).toBeNull();
+    }
   });
   it('tells only those who could see a deleted record that it was deleted, for good too', async () => {
     const mine = { ...garminDay('2025-10-12', [rhr('2025-10-12', 50)]) };

@@ -238,10 +238,10 @@ export const useSessionQuery = () =>
       try {
         const before = whoIsHere(),
           now = await send<SignedIn | SignedOut>('GET', '/session', { read: true });
-        if (!now.signedIn) await forget();
+        const changed = before && (!now.signedIn || now.member.id !== before);
         // What one person opened is never left for the next, in memory or on the device.
-        if (before && (!now.signedIn || now.member.id !== before)) {
-          await forget();
+        if (!now.signedIn || changed) await forget();
+        if (changed) {
           if (now.signedIn) location.reload();
           else queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
         }

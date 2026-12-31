@@ -15,6 +15,7 @@ import { discard } from './files.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
+import { adultsWhoSee } from './readers.ts';
 import * as hevy from './hevy.ts';
 import * as whoop from './whoop.ts';
 import * as withings from './withings.ts';
@@ -91,7 +92,7 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, adults, readers, idReaders, dates, ids, warranties, cars } = await inSystem(
+  const { now, here, adults, readers, familyAdults, family, dates, ids, warranties, cars } = await inSystem(
     householdId,
     async () => {
       const now = on ?? (await today());
@@ -110,18 +111,8 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         here: new Set(here.map((m) => m.id)),
         adults: here.filter((m) => m.role === 'owner' || m.role === 'adult').map((m) => m.id),
         readers,
-        /** Who sees an ID, so may be told that it expires: the adults who have everyone's, and its holder. */
-        idReaders: (holder: string, visibility: string) => {
-          const family = new Map(levels.filter((l) => l.area === 'family').map((l) => [l.role, l.level]));
-          return here
-            .filter((m) => {
-              const level = family.get(m.role),
-                adult = (m.role === 'owner' || m.role === 'adult') && (level === 'all' || level === 'view');
-              if (!level) return false;
-              return visibility === 'only_me' ? m.id === holder : adult || (visibility !== 'adults' && m.id === holder);
-            })
-            .map((m) => m.id);
-        },
+        familyAdults: await adultsWhoSee('family'),
+        family: here.filter((m) => levels.some((l) => l.role === m.role && l.area === 'family')).map((m) => m.id),
         dates: await db()
           .selectFrom('contactDates as d')
           .innerJoin('contacts as c', 'c.id', 'd.contactId')
@@ -152,6 +143,11 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
       };
     },
   );
+  /** Who sees an ID, so may be told that it expires: the adults who have everyone's, and its holder. */
+  const idReaders = (holder: string, visibility: string): string[] => {
+    const own = visibility === 'adults' ? [] : family.filter((m) => m === holder);
+    return visibility === 'only_me' ? own : [...new Set([...familyAdults, ...own])];
+  };
   for (const d of dates) {
     // A private contact's dates are its owner's business alone, and nobody's once its owner has gone. A shared one's are
     // everyone's who can open it, or only theirs who were chosen.
@@ -312,15 +308,18 @@ export async function retention(householdId: string): Promise<void> {
     ).map((d) => d.storageKey),
   );
   // An import never brings back what was deleted, so the keys it knows them by outlast the records.
-  await alone(householdId, 'health import keys', () =>
-    sql`insert into health_deleted_import_keys (member_id, kind, import_key, visibility)
+  // Together, so none goes whose key wasn't kept.
+  await alone(householdId, 'imported health records', async () => {
+    await sql`insert into health_deleted_import_keys (member_id, kind, import_key, visibility)
       select member_id, 'test', import_key, visibility from health_tests where deleted_at < ${old} and import_key is not null
       union all select member_id, 'note', import_key, visibility from health_notes
         where deleted_at < ${old} and import_key is not null
       union all select r.member_id, 'result', r.import_key, t.visibility from health_results r
         join health_tests t on t.id = r.test_id where t.deleted_at < ${old} and r.import_key is not null
-      on conflict do nothing`.execute(db()),
-  );
+      on conflict do nothing`.execute(db());
+    for (const t of ['healthNotes', 'healthTests'] as const)
+      await db().deleteFrom(t).where('deletedAt', '<', old).execute();
+  });
   for (const t of [
     'identityDocuments',
     'healthInsurance',
@@ -330,12 +329,10 @@ export async function retention(householdId: string): Promise<void> {
     'trips',
     'purchases',
     'purchaseCategories',
-    'healthNotes',
     'healthVisits',
     'healthConditions',
     'healthVisionPrescriptions',
     'healthMedicationCourses',
-    'healthTests',
     'healthProviders',
   ] as const)
     await alone(householdId, t, () => db().deleteFrom(t).where('deletedAt', '<', old).execute());

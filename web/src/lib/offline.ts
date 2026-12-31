@@ -27,7 +27,7 @@ export const mayKeep = (key: readonly unknown[]): boolean => KEPT.has(String(key
 /** How long what was kept can be read with no connection. */
 export const OFFLINE_FOR_MS = 3 * 86_400_000;
 /** Moves on when an answer that is kept changes shape, so a new page never reads an old one. */
-const SHAPE = 7;
+const SHAPE = 8;
 interface Plain {
   shape: number;
   at: number;
@@ -76,36 +76,36 @@ async function deviceKey(): Promise<CryptoKey> {
   return key;
 }
 
-type Contacts = { contacts?: { visibility?: string }[] };
+type Seen = { visibility?: string }[];
+type Contacts = { contacts?: Seen };
 type Calendar = { items?: { kind?: string; type?: string }[] };
-type Home = { birthdays?: { visibility?: string }[]; dates?: { visibility?: string }[] };
-/** Private contacts stay out of what is kept, as one person's alone, and so do health visits and IDs on the calendar. */
-export function withoutPrivate(state: DehydratedState): DehydratedState {
-  const shared = (page: Contacts): Contacts =>
-    page.contacts ? { ...page, contacts: page.contacts.filter((c) => c.visibility !== 'only_me') } : page;
-  return {
-    ...state,
-    queries: state.queries.map((q) => {
-      if (q.queryKey[0] === 'calendar.list' && q.state.data) {
-        const data = q.state.data as Calendar;
-        const items = data.items?.filter((i) => i.kind !== 'health' && !(i.kind === 'expiry' && i.type === 'person'));
-        return { ...q, state: { ...q.state, data: { ...data, items } } };
-      }
-      if (q.queryKey[0] === 'home.get' && q.state.data) {
-        const data = q.state.data as Home,
-          open = (d: { visibility?: string }): boolean => d.visibility !== 'only_me';
-        const kept = { ...data, birthdays: data.birthdays?.filter(open), dates: data.dates?.filter(open) };
-        return { ...q, state: { ...q.state, data: kept } };
-      }
-      if (q.queryKey[0] !== 'contacts.list' || !q.state.data) return q;
-      const data = q.state.data as Contacts & { pages?: Contacts[] };
-      return {
-        ...q,
-        state: { ...q.state, data: data.pages ? { ...data, pages: data.pages.map(shared) } : shared(data) },
-      };
-    }),
-  };
-}
+type Home = { birthdays?: Seen; dates?: Seen; needsAttention?: { type?: string }[]; recent?: { type?: string }[] };
+const open = (d: { visibility?: string }): boolean => d.visibility !== 'only_me';
+const shared = (page: Contacts): Contacts => (page.contacts ? { ...page, contacts: page.contacts.filter(open) } : page);
+/** What each kept answer leaves out. An ID that expires is listed under its person. */
+const CLEAN: Record<string, (data: never) => unknown> = {
+  'calendar.list': (d: Calendar) => ({
+    ...d,
+    items: d.items?.filter((i) => i.kind !== 'health' && !(i.kind === 'expiry' && i.type === 'person')),
+  }),
+  'home.get': (d: Home) => ({
+    ...d,
+    birthdays: d.birthdays?.filter(open),
+    dates: d.dates?.filter(open),
+    needsAttention: d.needsAttention?.filter((i) => i.type !== 'person' && i.type !== 'document'),
+    recent: d.recent?.filter((i) => i.type !== 'contact' && i.type !== 'document'),
+  }),
+  'contacts.list': (d: Contacts & { pages?: Contacts[] }) =>
+    d.pages ? { ...d, pages: d.pages.map(shared) } : shared(d),
+};
+/** Private contacts stay out of what is kept, as one person's alone, and so do files, IDs and health visits. */
+export const withoutPrivate = (state: DehydratedState): DehydratedState => ({
+  ...state,
+  queries: state.queries.map((q) => {
+    const clean = CLEAN[String(q.queryKey[0])];
+    return clean && q.state.data ? { ...q, state: { ...q.state, data: clean(q.state.data as never) } } : q;
+  }),
+});
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** Save what is loaded, a few seconds after it last changed. */

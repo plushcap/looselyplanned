@@ -7,6 +7,7 @@ import { db, today } from '../db/db.ts';
 import {
   coursesOf,
   freeKey,
+  isHidden,
   medicalContact,
   notes,
   ownRecord,
@@ -162,7 +163,7 @@ export const healthVaccines = {
       if (givenOn && !given && givenOn !== same?.givenOn)
         throw invalid('Record a vaccine once it has been given. For one to come, plan a visit.');
       const vis = (await privateWith({ visitId: v.visitId }, v.visibility, same?.visibility)) ?? same?.visibility,
-        hidden = vis === 'only_me' || vis === 'adults';
+        hidden = isHidden(vis);
       if (organization && sameButCase(organization, same?.organization))
         throw invalid('Change how a place’s name is written on its contact.');
       let medicationId: string | undefined;

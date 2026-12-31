@@ -203,6 +203,31 @@ export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}
     .executeTakeFirstOrThrow();
   return row.id;
 }
+/** Whether this person, or this client of theirs, can be given a task of their own. */
+export const mayHaveTask = (ctx: Ctx): boolean =>
+  (ctx.access.tasks === 'all' || ctx.access.tasks === 'own') &&
+  (!ctx.agent || ctx.agent.scopes.includes('tasks:write'));
+/**
+ * What an open task was made for is now for fewer people, `sees`: the task is private from now on, and goes when someone
+ * else has it. Answers what it was due when whatever it was for has to let go of it. For the system scope.
+ */
+export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promise<{ dueOn: string | null } | null> {
+  const task = await db()
+    .updateTable('tasks')
+    .set({ private: true })
+    .where('id', '=', taskId)
+    .where('completedAt', 'is', null)
+    .where('deletedAt', 'is', null)
+    .returning(['createdBy', 'assigneeId', 'dueOn'])
+    .executeTakeFirst();
+  if (!task || [task.createdBy, task.assigneeId].every((m) => m === null || sees.includes(m))) return null;
+  // Whoever has it keeps it when nobody else could take its place: what it was for just no longer names it.
+  if (mayHaveTask(ctx)) {
+    await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', taskId).execute();
+    await releaseWork(taskId);
+  }
+  return { dueOn: task.dueOn };
+}
 /** What is linked to a room is linked to its house as well. */
 const isLinkedTo = ({ type, id: item }: z.infer<typeof linkRef>) =>
   sql<boolean>`t.id in (select task_id from ${sql.table(TASK_LINKS[type].table)} where ${sql.ref(TASK_LINKS[type].column)} = ${item}::uuid
@@ -324,7 +349,7 @@ export async function placeTask(taskId: string, projectId: string, milestoneId: 
     .where('taskId', '=', taskId)
     .where('projectId', '=', projectId)
     .execute();
-  await assertNoCircle(taskId);
+  await assertNoCircle(taskId, 'This can’t go in that milestone. Choose another, or none.');
 }
 
 export const tasks = {

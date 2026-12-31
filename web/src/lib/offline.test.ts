@@ -9,15 +9,26 @@ const kept = (queryKey: unknown[], data: unknown): unknown =>
   } as unknown as DehydratedState).queries[0]!.state.data;
 
 describe('what is kept for offline', () => {
-  it('leaves private contacts out of Home', () => {
+  it('leaves private contacts, IDs and files out of Home', () => {
     const [open, mine] = [
       { name: 'Ann', visibility: 'everyone', phone: '1' },
       { name: 'Bo', visibility: 'only_me', phone: '2' },
     ];
-    expect(kept(['home.get', {}], { tasks: [1], birthdays: [open, mine], dates: [mine, open] })).toEqual({
+    const types = (...t: string[]) => t.map((type) => ({ type }));
+    expect(
+      kept(['home.get', {}], {
+        tasks: [1],
+        birthdays: [open, mine],
+        dates: [mine, open],
+        needsAttention: types('person', 'purchase', 'document'),
+        recent: types('contact', 'trip', 'document'),
+      }),
+    ).toEqual({
       tasks: [1],
       birthdays: [open],
       dates: [open],
+      needsAttention: types('purchase'),
+      recent: types('trip'),
     });
   });
   it('leaves visits and IDs out of the calendar', () => {
