@@ -468,6 +468,22 @@ export function Specs({ of: c, can }: { of: Measured; can: boolean }) {
   if (editing) return <SpecsEdit of={c} start={editing} onDone={() => setEditing(null)} />;
   const edit = () =>
     setEditing(c.specs.map((s) => ({ ...s, key: s.id, lines: s.lines.map((l) => ({ ...l, key: l.id })) })));
+  // On a purchase it is one card among others, so an empty one takes little room.
+  if (c.type === 'appliance' && !c.specs.length)
+    return (
+      <section className="card pad stack sm">
+        <div className="row between wrap">
+          <h2>Sizes and specs</h2>
+          {can && (
+            <button type="button" className="link" onClick={() => setEditing(blank(STARTERS[c.type]))}>
+              <Plus aria-hidden />
+              Add some
+            </button>
+          )}
+        </div>
+        <p className="muted">{ABOUT[c.type]}.</p>
+      </section>
+    );
   return (
     <>
       <SectionHead title="Sizes and specs" sub={ABOUT[c.type]}>

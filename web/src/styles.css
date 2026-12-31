@@ -4216,6 +4216,13 @@ button.paint {
     width: 104px;
     aspect-ratio: 16 / 10;
   }
+  /* Clear of the camera. */
+  .car-head.house .car-photo > svg {
+    justify-self: start;
+    width: 32px;
+    height: 32px;
+    margin-left: 14px;
+  }
   .upkeep td:nth-child(2),
   .upkeep td:nth-child(3) {
     display: none;

@@ -281,7 +281,7 @@ function Routines({ h, list, can }: { h: House; list: Routine[]; can: boolean })
             </td>
             <td data-label="Repeats">{r.repeat ? everyText({ everyMiles: null, repeat: r.repeat }) : 'Once'}</td>
             <td data-label="Last done">
-              {r.times[0] ? fullDate(r.times[0].doneOn) : <span className="muted">Not logged yet</span>}
+              {r.lastDoneOn ? fullDate(r.lastDoneOn) : <span className="muted">Not logged yet</span>}
             </td>
             <td data-label="Next due">
               {r.state === 'done' ? (

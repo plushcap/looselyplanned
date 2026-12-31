@@ -228,6 +228,9 @@ describe('routine maintenance', () => {
       roomIds: [r],
       applianceIds: [a],
       steps: 'Turn it off\nSlide them out',
+      // As said when it was added, though no time was logged.
+      lastDoneOn: on(-10),
+      times: [],
       links: [{ url: 'https://example.com/how' }],
       needs: [
         { kind: 'Filter 16x25x1', place: 'Hall', quantity: 1, onHand: 0 },
@@ -256,6 +259,13 @@ describe('routine maintenance', () => {
     await refused(run(owner, 'tasks.update', { id: j.taskId, dueOn: null }), 400);
     await refused(run(owner, 'tasks.unlink', { id: j.taskId, to: { type: 'purchase', id } }), 400);
     expect(await run(owner, 'search.all', { search: 'slide them' })).toMatchObject([{ type: 'house', id }]);
+  });
+  it('says nothing was done before when nobody said so', async () => {
+    const id = await home(),
+      j = await routine(id);
+    expect((await routineOf(id, j.id)).lastDoneOn).toBeNull();
+    await run(owner, 'tasks.complete', { id: j.taskId });
+    expect((await routineOf(id, j.id)).lastDoneOn).toBe(on(0));
   });
   it('done says when, by whom, with what, and what to know next time', async () => {
     const id = await home(),

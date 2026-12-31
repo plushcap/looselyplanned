@@ -13,6 +13,7 @@ the server enforces.
   numbers and warranties that warn before they end
 - **Autos** with maintenance by miles or date, how to do it, parts and where to buy them, sizes and specs, and mileage
   read from Home Assistant
+- **House** with rooms and paint colors, routine maintenance, supplies on hand, appliances and projects
 - **Contacts**, people and organizations, shared or private: ways to reach them, addresses, jobs, households,
   relationships, notes, birthdays and reminders
 - **Documents** that file themselves with the item they belong to

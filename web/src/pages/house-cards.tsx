@@ -1,9 +1,9 @@
 import { nextDate } from '@lp/shared';
-import { Check, Layers, Minus, Package, Pencil, Plus, Repeat, X } from 'lucide-react';
+import { Check, Layers, Minus, Package, Pencil, Plus, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ItemFiles } from '../files.tsx';
-import { PartForm, Specs, State, Steps, StoreLinks, WebLinks, stepsOf } from '../kept.tsx';
+import { PartForm, Specs, Steps, StoreLinks, WebLinks, stepsOf } from '../kept.tsx';
 import { useAct, useAction, useDo, useMe, type SignedIn } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
 import { NEW } from '../lib/choices.ts';
@@ -11,7 +11,6 @@ import { fullDate, money, shortDate } from '../lib/format.ts';
 import {
   housePath,
   lastChanged,
-  leftText,
   linesOf,
   usedText,
   type House,
@@ -411,7 +410,7 @@ export function TaskHouse({ homeId, id }: { homeId: string; id: string }) {
                       <td data-label="" className="lead">
                         <span className="title">{n.place || 'Anywhere'}</span>
                       </td>
-                      <td data-label="What goes there" className="strong">
+                      <td data-label="Takes" className="strong">
                         {n.quantity > 1 ? `${n.kind}, ${n.quantity}` : n.kind}
                       </td>
                       <td data-label="Last changed">
@@ -558,7 +557,7 @@ export function PurchaseHouse({ p, homeId, can }: { p: Bought; homeId: string; c
     <>
       <section className="card pad stack sm">
         <div className="row between">
-          <h2>In the house</h2>
+          <h2>{isHome ? 'House' : 'In the house'}</h2>
           {can && !isHome && (
             <button type="button" className="link" onClick={() => setOpen('place')}>
               <Pencil aria-hidden />
@@ -569,16 +568,10 @@ export function PurchaseHouse({ p, homeId, can }: { p: Bought; homeId: string; c
         <Fact icon={Package} meta={isHome ? 'Its maintenance, rooms, paint and supplies' : (p.room?.name ?? 'No room')}>
           <Link to={p.room ? housePath(h.id, 'rooms', p.room.id) : housePath(h.id)}>{h.name}</Link>
         </Fact>
-        {routines.map((r) => (
-          <Fact key={r.id} icon={Repeat} meta="Routine maintenance" end={<State r={r} />}>
-            <Link to={`/tasks/${r.taskId}`}>{r.name}</Link>
-            <span className="meta">{leftText(r)}</span>
-          </Fact>
-        ))}
       </section>
-      {(can || p.specs.length > 0) && <Specs of={{ type: isHome ? 'house' : 'appliance', ...p }} can={can} />}
       {!isHome && (
         <>
+          {(can || p.specs.length > 0) && <Specs of={{ type: 'appliance', ...p }} can={can} />}
           {access.projects !== 'none' && (
             <section className="card pad stack sm">
               <div className="row between wrap">

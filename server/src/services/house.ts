@@ -85,6 +85,8 @@ export interface HouseRoutine extends HouseDue {
   assigneeName: string | null;
   steps: string;
   needs: { kindId: string; kind: string; place: string; quantity: number; onHand: number }[];
+  /** When it was last done: as logged, or as said when it was added. */
+  lastDoneOn: string | null;
   /** The times it was done, newest first. */
   times: Time[];
 }
@@ -95,7 +97,16 @@ export async function routinesOf(homeIds: string[]): Promise<HouseRoutine[]> {
   if (!homeIds.length) return [];
   const routines = await db()
     .selectFrom('routines')
-    .select(['id', 'ownerId as homeId', 'sinceOn', 'steps'])
+    .select([
+      'id',
+      'ownerId as homeId',
+      'sinceOn',
+      'steps',
+      // It counts from the day it was added when nobody said it was done before.
+      sql<boolean>`since_on < (created_at at time zone (select h.time_zone from households h limit 1))::date`.as(
+        'said',
+      ),
+    ])
     .where('purchaseId', 'in', homeIds)
     .orderBy('id')
     .execute();
@@ -147,7 +158,7 @@ export async function routinesOf(homeIds: string[]): Promise<HouseRoutine[]> {
       .execute(),
     needs = await needsOf(homeIds);
   return routines
-    .flatMap(({ sinceOn, ...r }): HouseRoutine[] => {
+    .flatMap(({ sinceOn, said, ...r }): HouseRoutine[] => {
       const t = tasks.find((x) => x.routineId === r.id);
       if (!t) return [];
       const times = done
@@ -173,6 +184,7 @@ export async function routinesOf(homeIds: string[]): Promise<HouseRoutine[]> {
           assigneeName: t.assigneeName,
           ...houseDue({ dueOn: t.dueOn, startOn: t.startOn, done: !!t.completedAt }, times[0]?.doneOn ?? sinceOn, now),
           needs: needs.filter((n) => n.routineId === r.id).map(({ routineId: _r, ...n }) => n),
+          lastDoneOn: times[0]?.doneOn ?? (said ? sinceOn : null),
           times,
         },
       ];
