@@ -4726,12 +4726,12 @@ button.paint {
   padding: 5px 10px;
   vertical-align: middle;
 }
-.docs-table th:first-child,
-.docs-table td:first-child {
+.docs-table.ticks th:first-child,
+.docs-table.ticks td:first-child {
   width: calc(var(--small-tap) + 6px);
   padding: 0 0 0 6px;
 }
-.docs-table :is(th, td):last-child {
+.docs-table.ticks :is(th, td):last-child {
   width: 44px;
   text-align: right;
 }
@@ -4792,6 +4792,13 @@ button.paint {
 .docs-pick {
   display: grid;
   gap: 8px;
+}
+/* A folder is chosen by its whole path, which is cut rather than widen the page. */
+.docs-pick,
+.docs > aside > .card,
+.docs .field {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
 }
 /* In a narrow column the folders are a list to pick from, on a computer too */
 @container (width >= 720px) {

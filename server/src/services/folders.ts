@@ -99,8 +99,13 @@ export const foldersOf = (column: ItemColumn, ids: string[]) =>
 export const foldersIn = (folderId: string) =>
   sql<{ id: string }>`with recursive f as (select id from folders where id = ${folderId} and deleted_at is null
       union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`;
-/** One change to where folders are at a time: two together could put each inside the other. */
+/**
+ * One change to the folders at a time: two together could put each inside the other, or something in one just deleted.
+ * Taken before looking at any, since what was seen before may have changed.
+ */
 export const lockFolders = () => sql`select pg_advisory_xact_lock(hashtext('lp-folders'))`.execute(db());
+/** Putting a file in a folder: many at a time, but not while the folders change. */
+export const holdFolders = () => sql`select pg_advisory_xact_lock_shared(hashtext('lp-folders'))`.execute(db());
 /** Renaming an item, or changing its date, renames its folder. */
 export const renameFolder = (o: Owner): Promise<void> =>
   elevate('system', async () => {
@@ -127,6 +132,7 @@ export const DOCUMENT_LINK_COLUMN = {
  * and so does a file linked to another item, which still shows there.
  */
 export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<void> {
+  await lockFolders();
   const { inside, linkedElsewhere } = await elevate('system', async () => {
     // Its links go with it, those to files this person can't see included.
     if (o.type in DOCUMENT_LINK_COLUMN)

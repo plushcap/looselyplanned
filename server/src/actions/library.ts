@@ -19,6 +19,7 @@ import {
   assertRoomBelow,
   contentsOf,
   foldersIn,
+  holdFolders,
   healthPersonOf,
   isPrivateFolder,
   lockFolders,
@@ -115,6 +116,27 @@ async function hideWhatNamesIt(ctx: Ctx, d: Parameters<typeof renewalTask>[0]): 
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
+/** In a private contact's folder, or added for one. */
+const isPrivatePlace = async (folderId: string | undefined, of: z.infer<typeof owner> | undefined): Promise<boolean> =>
+  (await isPrivateFolder(folderId ?? null)) ||
+  (of?.type === 'contact' &&
+    (await db().selectFrom('contacts').select('visibility').where('id', '=', of.id).executeTakeFirst())?.visibility ===
+      'only_me');
+/** What a request to move or delete is about, for the person who decides. */
+async function namesOf(files: string[], folders: string[], to?: string | null): Promise<[string, string][]> {
+  const named = async (table: 'documents' | 'folders', ids: string[]) =>
+    ids.length ? (await db().selectFrom(table).select('name').where('id', 'in', ids).execute()).map((x) => x.name) : [];
+  const [file, folder, into] = [
+    await named('documents', files),
+    await named('folders', folders),
+    await named('folders', to ? [to] : []),
+  ];
+  return [
+    ...file.map((n): [string, string] => ['file', n]),
+    ...folder.map((n): [string, string] => ['folder', n]),
+    ...(to === undefined ? [] : [['to', into[0] ?? 'no folder'] as [string, string]]),
+  ];
+}
 /** Files as the lists show them. ID scans show only on their ID. */
 const fileLines = () =>
   db()
@@ -206,7 +228,9 @@ async function filesOf(of: ForItem) {
   ).map((r) => r.documentId);
   /** In its folder, or one inside it. */
   const kept = sql<boolean>`coalesce(d.folder_id = any(${inside}::uuid[]), false)`;
-  return { folder, inside, kept, shown: sql<boolean>`(${kept} or d.id = any(${linked}::uuid[]))` };
+  // Bare, so the indexes serve it: without them every file of the library is read, and who sees each worked out.
+  const shown = sql<boolean>`(d.folder_id = any(${inside}::uuid[]) or d.id = any(${linked}::uuid[]))`;
+  return { folder, inside, kept, shown };
 }
 type Line = { id: string; folderId: string | null; kept: boolean; links: Chip[] };
 /** Files as an item's page shows them: one linked here from elsewhere says where it lives. */
@@ -230,6 +254,7 @@ async function onItem<T extends Line>(files: T[], of: ForItem | undefined) {
 }
 /** What putting a file in a folder comes to. A section of the app holds folders, never a file. */
 async function destination(folderId: string | null) {
+  await holdFolders();
   if (folderId && (await getFolder(folderId)).root)
     throw invalid('Open an item, or one of your own folders, to add a file there.');
   return { folderId, healthPerson: await healthPersonOf(folderId), isPrivate: await isPrivateFolder(folderId) };
@@ -267,7 +292,8 @@ const inOrder = (a: Beside, b: Beside): number => {
     SECTIONS.indexOf(a.root ?? '') - SECTIONS.indexOf(b.root ?? '') ||
     (a.position ?? Infinity) - (b.position ?? Infinity) ||
     // The newest first.
-    (rank === 3 ? -1 : 1) * a.name.localeCompare(b.name, 'en', { numeric: true })
+    (rank === 3 ? -1 : 1) * a.name.localeCompare(b.name, 'en', { numeric: true }) ||
+    (a.id < b.id ? -1 : 1)
   );
 };
 
@@ -291,6 +317,7 @@ export async function addDocument(
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     await getId(i.identityDocumentId!);
   } else if (ctx.access.documents !== 'all' && ctx.access.documents !== 'own') throw forbidden();
+  if (!i.identityDocumentId) await holdFolders();
   if (i.for) await addsTo(ctx, i.for);
   const folderId = i.identityDocumentId
     ? null
@@ -478,12 +505,7 @@ export const documents = {
       expiresOn: date.optional(),
       visibility: visibility.optional(),
     }),
-    ownOnly: async (_ctx, i) =>
-      i.visibility === 'only_me' ||
-      (await isPrivateFolder(i.folderId ?? null)) ||
-      (i.for?.type === 'contact' &&
-        (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())
-          ?.visibility === 'only_me'),
+    ownOnly: async (_ctx, i) => i.visibility === 'only_me' || (await isPrivatePlace(i.folderId, i.for)),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: addDocument,
   }),
@@ -684,6 +706,7 @@ export const documents = {
       visibility: visibility.optional(),
     }),
     ownOnly: (_ctx, i) => isPrivate(i.id),
+    names: (_ctx, i) => namesOf([i.id], [], i.folderId),
     // Moving a file out of a private folder shares it as much as changing who sees it.
     consent: async (ctx, i) =>
       asksToShare(ctx) &&
@@ -719,6 +742,7 @@ export const documents = {
       for (const did of i.ids) if (!(await isPrivate(did))) return false;
       return true;
     },
+    names: (_ctx, i) => namesOf(i.ids, [], i.folderId),
     consent: async (ctx, i) => {
       if (asksToShare(ctx)) for (const did of i.ids) if (await sharesByMoving(did, i.folderId)) return 'person';
       return null;
@@ -754,8 +778,10 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ name: name(200), parentId: id.optional(), for: owner.optional() }),
+    ownOnly: (_ctx, i) => isPrivatePlace(i.parentId, i.for),
     run: async (ctx, i) => {
       if (i.parentId && i.for) throw invalid('Choose a folder or an item, not both.');
+      await lockFolders();
       if (i.for) await addsTo(ctx, i.for);
       const parentId = i.for ? await ensureFolder(await homeOf(i.for)) : (i.parentId ?? null);
       if (parentId) {
@@ -775,6 +801,7 @@ export const documents = {
     mcp: 'open',
     input: z.strictObject({ id, parentId: id.nullable(), before: id.nullable().optional() }),
     ownOnly: (_ctx, i) => isPrivateFolder(i.id),
+    names: (_ctx, i) => namesOf([], [i.id], i.parentId),
     // Out of a private contact's folder, everyone would see it.
     consent: async (ctx, i) =>
       asksToShare(ctx) && (await isPrivateFolder(i.id)) && !(await isPrivateFolder(i.parentId)) ? 'person' : null,
@@ -846,6 +873,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(200) }),
+    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
     run: async (ctx, i) => {
       if (isAutomatic(await getFolder(i.id)))
         throw invalid('This folder is named after its item. Rename the item instead.');
@@ -859,6 +887,8 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
+    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
+    names: (_ctx, i) => namesOf([], [i.id]),
     run: async (ctx, i) => {
       await lockFolders();
       const folder = await getFolder(i.id);

@@ -28,6 +28,8 @@ export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown, P = un
   consent?: (ctx: Ctx, input: z.output<I>) => Promise<Consent> | Consent;
   /** Whether this touches only the person's own things, so a Teen's agent needs no adult. */
   ownOnly?: (ctx: Ctx, input: z.output<I>) => Promise<boolean> | boolean;
+  /** What it is about, by name, where the input has only ids. Shown to the agent's own person, never to the adults. */
+  names?: (ctx: Ctx, input: z.output<I>) => Promise<[string, string][]>;
   /** Slow work on what was sent, such as opening a picture, done before the transaction so none waits on it. */
   prepare?: (ctx: Ctx, input: z.output<I>) => Promise<P>;
   run: (ctx: Ctx, input: z.output<I>, prepared: P) => Promise<O>;
@@ -248,7 +250,10 @@ async function requestApproval(
       audience,
       operation: name,
       inputSealed: seal(JSON.stringify(input), approvalContext(activityId)),
-      summary: JSON.stringify(summarize(input)),
+      summary: JSON.stringify([
+        ...summarize(input),
+        ...(audience === 'person' ? ((await a.names?.(ctx, input as never)) ?? []) : []),
+      ]),
       expiresAt: new Date(Date.now() + 86_400_000),
     })
     .returning('id')

@@ -52,6 +52,7 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['practice-contact', `/contacts/${ids['practice']}`],
   ['documents', '/documents'],
   ['documents-folder', `/documents/${ids['papers']}`],
+  ['documents-deep', `/documents/${ids['deep']}`],
   ['family', '/family'],
   ['health', '/healthcare'],
   ['health-fitness', '/fitness'],

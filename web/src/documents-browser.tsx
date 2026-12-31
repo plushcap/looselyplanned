@@ -109,6 +109,8 @@ interface Node {
   total: number;
   path: string;
   kids: boolean;
+  /** It is an item's own, or one is in it. */
+  items: boolean;
 }
 /** Every folder below one, each followed by what is in it. */
 function nodesOf(folders: DocFolder[], top: string | null): Node[] {
@@ -118,7 +120,14 @@ function nodesOf(folders: DocFolder[], top: string | null): Node[] {
       const path = before ? `${before} › ${f.name}` : f.name,
         inside = walk(f.id, [...up, f.id], path);
       return [
-        { f, up, path, kids: inside.length > 0, total: f.files + inside.reduce((a, n) => a + n.f.files, 0) },
+        {
+          f,
+          up,
+          path,
+          kids: inside.length > 0,
+          items: !!f.item || inside.some((n) => n.f.item),
+          total: f.files + inside.reduce((a, n) => a + n.f.files, 0),
+        },
         ...inside,
       ];
     });
@@ -285,7 +294,8 @@ function Browser({
     onAt?.(p);
   };
   const move = async (list: DocFile[], to: string | null) => {
-    const ids = list.map((f) => f.id);
+    const ids = list.filter((f) => f.folderId !== (to ?? home)).map((f) => f.id);
+    if (!ids.length) return;
     try {
       for (let n = 0; n < ids.length; n += AT_ONCE)
         await call('documents.move', { ids: ids.slice(n, n + AT_ONCE), folderId: to ?? home });
@@ -334,7 +344,7 @@ function Browser({
     // Health folders stay with their person, and nothing else goes in one.
     if (f.item?.type === 'health' || p?.root === 'health' || healthOf(id) !== healthOf(parent)) return false;
     return (
-      !f.item ||
+      !byId.get(id)!.items ||
       (!!p && !p.item && sectionOf(parent) === sectionOf(id) && !above(parent).some((x) => byId.get(x)?.f.item))
     );
   };
@@ -364,11 +374,13 @@ function Browser({
     // Files from another window aren't known here, so where they may go isn't either.
     (what === 'upload' || carrying.length > 0) &&
     mayHold(what === 'files' ? carrying : [], key === 'loose' ? null : key);
+  /** What isn't a folder leaves a file from the computer to the page, which puts it in the folder chosen there. */
+  const passes = (key: string, what: string) => what === 'upload' && (key === 'all' || key === 'elsewhere');
   const dropOn = (key: string) =>
     can && {
       onDragOver: (e: DragEvent) => {
         const what = carried(e);
-        if (!what) return;
+        if (!what || passes(key, what)) return;
         e.stopPropagation();
         let zone: Zone = what === 'folder' && byId.has(key) ? zoneOf(e) : 'into';
         if (what === 'folder' && (byId.get(key)?.f.root || byId.get(key)?.f.item)) zone = 'into';
@@ -389,7 +401,7 @@ function Browser({
       },
       onDrop: (e: DragEvent) => {
         const what = carried(e);
-        if (!what) return;
+        if (!what || passes(key, what)) return;
         e.preventDefault();
         e.stopPropagation();
         const zone = over?.key === key ? over.zone : 'into';
@@ -399,8 +411,9 @@ function Browser({
           const p = placeOf(key, zone);
           if (dragging && p) void moveFolder(dragging, p);
           setDragging(null);
-        } else if (!takes(key, what)) return;
-        else if (what === 'files') {
+        } else if (!takes(key, what)) {
+          if (what === 'upload') toast('Open an item, or one of your own folders, to add a file there.', { bad: true });
+        } else if (what === 'files') {
           void move(carrying, to);
           setCarrying([]);
         } else void upload([...e.dataTransfer.files], to);
@@ -698,7 +711,7 @@ function Browser({
                 <Loading />
               )
             ) : shown.length + subs.length ? (
-              <table className="docs-table">
+              <table className={`docs-table ${can ? 'ticks' : ''}`}>
                 <thead>
                   <tr>
                     {can && (

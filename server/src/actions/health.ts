@@ -32,7 +32,7 @@ import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { DB } from '../db/schema.generated.ts';
 import { load, prepareUpload, store, type Upload } from '../services/files.ts';
-import { ensureFolder, healthPersonOf } from '../services/folders.ts';
+import { ensureFolder, healthPersonOf, holdFolders } from '../services/folders.ts';
 import { insertContact, slugify } from './contacts.ts';
 import { holdContacts, providersInUse } from '../services/providers.ts';
 import { keptFromPerson } from '../services/readers.ts';
@@ -748,6 +748,7 @@ export async function insertHealthFile(
   documentId: string = randomUUID(),
   records: FileRecord[] = [],
 ): Promise<{ id: string }> {
+  if (file.folderId) await holdFolders();
   const folderId = file.folderId ?? (await ensureFolder({ type: 'health', id: values.memberId }));
   if (file.folderId && (await healthPersonOf(file.folderId)) !== values.memberId)
     throw invalid('Choose a folder in this person’s Health folder.');
@@ -823,6 +824,7 @@ export async function refileHealthFile(
   did: string,
   to: { name?: string | undefined; folderId?: string | undefined },
 ): Promise<void> {
+  if (to.folderId) await holdFolders();
   const { memberId } = await recordOf('healthDocuments', did);
   if (to.folderId && (await healthPersonOf(to.folderId)) !== memberId)
     throw invalid('A health file stays in its person’s Health folder.');

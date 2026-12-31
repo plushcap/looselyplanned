@@ -1,7 +1,9 @@
+import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
+import { db, withScope } from '../db/db.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // People arrange files in folders of their own, in the library and inside an item's folder.
@@ -161,6 +163,13 @@ describe('moving folders', () => {
     await folder(owner, 'A', { parentId: top });
     expect(await order()).toEqual(['Y', 'X', 'Z', 'A']);
     await refused(run(owner, 'documents.move_folder', { id: z, parentId: top, before: top }), 404);
+    // Alike in name, they still have one order, whatever the database gives first.
+    const alike = await folder(owner, 'Alike'),
+      twins = [];
+    for (let n = 0; n < 4; n++) twins.push(await folder(owner, 'Same', { parentId: alike }));
+    await run(owner, 'documents.rename_folder', { id: twins[0], name: 'Other' });
+    await run(owner, 'documents.rename_folder', { id: twins[0], name: 'Same' });
+    expect((await tree(owner)).folders.filter((f: any) => f.parentId === alike).map((f: any) => f.id)).toEqual(twins);
     // Put where it already is, it keeps its place.
     const before = (await tree(owner)).folders.map((f: any) => f.id);
     await run(owner, 'documents.move_folder', { id: before.find((f: string) => [x, y, z].includes(f)), parentId: top });
@@ -298,5 +307,59 @@ describe('the folders the app keeps', () => {
     const people = await under('family');
     expect(people).toEqual(people.toSorted((a: string, b: string) => a.localeCompare(b, 'en')));
     expect(people).toHaveLength(3);
+  });
+});
+
+describe('two changes at the same time', () => {
+  it('never leave anything in a folder that is gone', async () => {
+    for (let n = 0; n < 8; n++) {
+      const of = await purchase(`Race ${n}`),
+        top = await folder(owner, 'Top', { for: of }),
+        loose = await upload(owner, 'loose.pdf'),
+        other = await folder(owner, 'Other');
+      await Promise.allSettled([
+        run(owner, 'documents.delete_folder', { id: top }),
+        folder(owner, 'Late', { parentId: top }),
+        upload(owner, 'late.pdf', { folderId: top }),
+        run(owner, 'documents.move', { ids: [loose], folderId: top }),
+      ]);
+      const next = await folder(owner, 'Next', { for: of });
+      await Promise.allSettled([
+        run(owner, 'purchases.delete', { id: of.id, files: 'delete' }),
+        run(owner, 'documents.move_folder', { id: other, parentId: next }),
+      ]);
+    }
+    const lost = await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      sql`select f.name from folders f join folders p on p.id = f.parent_id where f.deleted_at is null and p.deleted_at is not null
+        union all select d.name from documents d join folders p on p.id = d.folder_id where d.deleted_at is null and p.deleted_at is not null`.execute(
+        db(),
+      ),
+    );
+    expect(lost.rows).toEqual([]);
+  });
+});
+
+describe('what an agent asks', () => {
+  it('about a Teen’s private folder goes to the Teen, never to the adults', async () => {
+    const agent = await agentFor(teen),
+      { id } = await run(teen, 'contacts.create', { displayName: 'Crush', visibility: 'only_me' });
+    const poems = await folder(agent, 'Love poems', { for: { type: 'contact', id } });
+    await run(agent, 'documents.rename_folder', { id: poems, name: 'Poems' });
+    await run(agent, 'documents.create_folder', { name: 'Drafts', parentId: poems });
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toMatch(/poems|drafts/i);
+    expect(await run(agent, 'documents.delete_folder', { id: poems })).toMatchObject({ status: 'pending_approval' });
+    expect(JSON.stringify(await run(teen, 'approvals.list'))).toContain('Poems');
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain('documents.delete_folder');
+  });
+  it('names the files that would be shared, to its own person', async () => {
+    const agent = await agentFor(adult),
+      { id } = await run(adult, 'contacts.create', { displayName: 'Hush', visibility: 'only_me' }),
+      [a, b] = [
+        await upload(adult, 'letter one.pdf', { for: { type: 'contact', id } }),
+        await upload(adult, 'letter two.pdf', { for: { type: 'contact', id } }),
+      ];
+    await run(agent, 'documents.move', { ids: [a, b], folderId: null });
+    const asked = JSON.stringify(await run(adult, 'approvals.list'));
+    for (const said of ['letter one.pdf', 'letter two.pdf', 'no folder']) expect(asked).toContain(said);
   });
 });

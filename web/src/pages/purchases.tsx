@@ -175,7 +175,8 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
 }
 function Purchase({ id }: { id: string }) {
   const { search } = useLocation(),
-    { tab = 'overview' } = useParams(),
+    { tab: given = '' } = useParams(),
+    tab = ['documents', 'warranty', 'links'].includes(given) ? given : 'overview',
     { data: p, error } = useAction('purchases.get', { id }),
     me = useMe(),
     go = useDo(),
