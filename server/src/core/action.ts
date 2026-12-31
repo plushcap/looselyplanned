@@ -29,7 +29,7 @@ export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown, P = un
   /** Whether this touches only the person's own things, so a Teen's agent needs no adult. */
   ownOnly?: (ctx: Ctx, input: z.output<I>) => Promise<boolean> | boolean;
   /** Slow work on what was sent, such as opening a picture, done before the transaction so none waits on it. */
-  prepare?: (input: z.output<I>) => Promise<P>;
+  prepare?: (ctx: Ctx, input: z.output<I>) => Promise<P>;
   run: (ctx: Ctx, input: z.output<I>, prepared: P) => Promise<O>;
 }
 export const action = <I extends z.ZodObject, O, P = void>(a: Action<I, O, P>): Action<I, O, P> => a;
@@ -166,7 +166,7 @@ export async function runAction(
     // An area read only, by scope: 'own' looks the same for reading and writing, so writes are checked here.
     if (ctx.agent && a.effect !== 'read' && a.area && !ctx.agent.scopes.includes(`${a.area}:write`))
       throw forbidden('This client may only read that.');
-    const prepared = await a.prepare?.(input);
+    const prepared = await a.prepare?.(ctx, input);
     return await withScope(memberScope(ctx), async () => {
       const audience = await approver(ctx, a, input);
       if (audience && !ctx.approved) return requestApproval(ctx, name, a, input, audience);

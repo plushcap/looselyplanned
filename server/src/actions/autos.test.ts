@@ -993,7 +993,7 @@ describe('its files', () => {
   });
   it('are never an ID scan’s', async () => {
     const id = await car(),
-      file = await prepareUpload(Buffer.from('%PDF-1.4'));
+      file = await prepareUpload(owner, Buffer.from('%PDF-1.4'));
     await expect(
       as(owner, () =>
         addDocument(

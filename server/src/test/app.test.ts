@@ -1010,7 +1010,7 @@ describe('the MCP blocklist', () => {
     for (const [k, v] of Object.entries(secrets))
       ids[k] = (await run(owner, 'ids.create', { memberId: adult.memberId, ...v, expiresOn: '2027-01-15' })).id;
     const { addDocument } = await import('../actions/library.ts'),
-      file = await prepareUpload(Buffer.from('%PDF-1.7 SCANBYTES-XQ'));
+      file = await prepareUpload(owner, Buffer.from('%PDF-1.7 SCANBYTES-XQ'));
     scan = (
       await as(owner, () =>
         addDocument(

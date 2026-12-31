@@ -37,7 +37,7 @@ const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatch
 const add = async (who: Ctx, input: object = {}) =>
   (await run(who, 'health.save_insurance', { ...CARD, ...input })).id as string;
 const snap = async (who: Ctx, id: string, side: 'front' | 'back' = 'front') => {
-  const file = await prepareUpload(photo);
+  const file = await prepareUpload(who, photo);
   return (await as(who, () => setCardPhoto(who, id, side, `Insurance card ${side}.png`, file))).id;
 };
 const cardOf = async (who: Ctx, id: string, memberId?: string) =>
@@ -125,7 +125,7 @@ describe('the photos of a card', () => {
 
   it('are pictures, added by someone who may change the card', async () => {
     const id = await add(owner),
-      pdf = await prepareUpload(Buffer.from('%PDF-1.7 x'));
+      pdf = await prepareUpload(owner, Buffer.from('%PDF-1.7 x'));
     await refused(
       as(owner, () => setCardPhoto(owner, id, 'front', 'card.pdf', pdf)),
       400,

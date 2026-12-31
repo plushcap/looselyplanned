@@ -720,7 +720,7 @@ describe('uploads and devices', () => {
         (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length,
       before = await count();
     const { addDocument } = await import('../actions/library.ts'),
-      file = await prepareUpload(Buffer.from('%PDF-1.7 gone'));
+      file = await prepareUpload(owner, Buffer.from('%PDF-1.7 gone'));
     await expect(
       as(owner, async () => {
         await addDocument(owner, { name: 'gone.pdf' }, file);
@@ -758,13 +758,32 @@ describe('uploads and devices', () => {
       ),
     ).toHaveLength(6);
   });
-  it('are refused while too many pictures wait already', async () => {
+  it('wait in their person’s own line, which only gets so long', async () => {
     const png = await sharp({ create: { width: 1500, height: 1500, channels: 3, background: 'blue' } })
+      .png()
+      .toBuffer();
+    const mine = Array.from({ length: 30 }, () => prepareUpload(owner, png)),
+      theirs = prepareUpload(adult, png);
+    const all = await Promise.allSettled(mine);
+    expect((await theirs).mime).toBe('image/png');
+    expect(all.filter((r) => r.status === 'fulfilled')).toHaveLength(22);
+    for (const r of all) if (r.status === 'rejected') expect(r.reason).toMatchObject({ status: 503, code: 'BUSY' });
+  });
+  it('are opened only for a client that may save them, and can be approved again when the server was busy', async () => {
+    const reader = await agentFor(owner, ['shared_contacts:read']);
+    await refused(run(reader, 'contacts.set_photo', { id: crypto.randomUUID(), imageBase64: 'AAAA' }));
+    const png = await sharp({ create: { width: 1500, height: 1500, channels: 3, background: 'red' } })
         .png()
         .toBuffer(),
-      all = await Promise.allSettled(Array.from({ length: 30 }, () => prepareUpload(png)));
-    expect(all.filter((r) => r.status === 'fulfilled')).toHaveLength(12);
-    for (const r of all) if (r.status === 'rejected') expect(r.reason).toMatchObject({ status: 503, code: 'BUSY' });
+      { id } = await run(owner, 'contacts.create', { displayName: 'Shared face' }),
+      asked = await run(await agentFor(teen), 'contacts.set_photo', { id, imageBase64: png.toString('base64') });
+    const large = await sharp({ create: { width: 3500, height: 3500, channels: 3, background: 'red' } })
+        .png()
+        .toBuffer(),
+      line = Array.from({ length: 22 }, () => prepareUpload(teen, large));
+    await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ code: 'BUSY' });
+    await Promise.all(line);
+    expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
   });
   it('send a shared device’s notices to whoever turned them on last', async () => {
     const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'x', auth: 'y' } };
@@ -780,7 +799,8 @@ describe('uploads and devices', () => {
   });
   it('go to a person’s newest devices, at a push service’s usual address', async () => {
     const at = (endpoint: string) => ({ subscription: { endpoint, keys: { p256dh: 'x', auth: 'y' } } });
-    await refused(run(adult, 'notifications.subscribe', at('https://fcm.googleapis.com:8443/fcm/send/abc')), 400);
+    for (const bad of ['https://fcm.googleapis.com:8443/fcm/send/abc', 'nope'])
+      await refused(run(adult, 'notifications.subscribe', at(bad)), 400);
     await run(owner, 'notifications.subscribe', at('https://fcm.googleapis.com/fcm/send/mine'));
     for (let i = 0; i < 22; i++)
       await run(adult, 'notifications.subscribe', at(`https://fcm.googleapis.com/fcm/send/${i}`));

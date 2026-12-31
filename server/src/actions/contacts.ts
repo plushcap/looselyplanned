@@ -932,7 +932,10 @@ export const contacts = {
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
     ownOnly: async (_ctx, i) => isPrivate(i.id),
-    prepare: async (i) => (i.imageBase64 ? cutPhoto(Buffer.from(i.imageBase64, 'base64'), 'person') : null),
+    prepare: async (ctx, i) => {
+      requireWriteScope(ctx, 'shared_contacts', 'private_contacts');
+      return i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'person') : null;
+    },
     run: async (ctx, i, photo) => {
       const c = await changeable(ctx, i.id);
       const photoKey = photo && (await storePhoto(photo));

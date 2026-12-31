@@ -340,7 +340,7 @@ export const documents = {
       (i.for?.type === 'contact' &&
         (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())
           ?.visibility === 'only_me'),
-    prepare: (i) => prepareUpload(Buffer.from(i.contentBase64, 'base64')),
+    prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: addDocument,
   }),
   'documents.of_item': action({

@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { config } from '../core/config.ts';
 import { openFile, sealFile, deriveSeed } from '../core/crypto.ts';
+import type { Ctx } from '../core/context.ts';
 import { AppError, invalid } from '../core/errors.ts';
+import { turns } from '../core/turns.ts';
 import { onRollback } from '../db/db.ts';
 
 /** Files on disk are sealed, each with its own key, under a random name in two-letter folders. */
@@ -47,25 +49,23 @@ export function sniff(b: Buffer): string {
   if (starts(b, '504b0304')) return 'application/zip';
   return 'application/octet-stream';
 }
-// Two pictures at a time: one of the largest allowed takes some 400 MB to open.
-// Only so many wait: each holds its whole picture meanwhile.
-const MOST_WAITING = 10;
-let free = 2;
-const waiting: (() => void)[] = [];
-async function oneOfTwo<T>(work: () => Promise<T>): Promise<T> {
-  if (free > 0) free--;
-  else if (waiting.length >= MOST_WAITING)
-    throw new AppError(503, 'BUSY', 'The server is busy with other pictures. Try again in a minute.');
-  else
-    await new Promise<void>((go) => {
-      waiting.push(go);
-    });
+// Two pictures at a time: one of the largest allowed takes some 400 MB to open. A person's own wait in their own line, so
+// many at once from one of them hold up nobody else's, and only so many do, since each is held whole meanwhile.
+const busy = () =>
+    new AppError(503, 'BUSY', 'The server is still busy with your other pictures. Try again in a minute.'),
+  ofOne = turns(2, 20, busy),
+  ofAll = turns(2, Infinity, busy);
+async function openPicture<T>(memberId: string, work: () => Promise<T>): Promise<T> {
+  const mine = await ofOne(memberId);
   try {
-    return await work();
+    const done = await ofAll('all');
+    try {
+      return await work();
+    } finally {
+      done();
+    }
   } finally {
-    const next = waiting.shift();
-    if (next) next();
-    else free++;
+    mine();
   }
 }
 /** Only a picture that can't be read is the sender's to fix. */
@@ -86,14 +86,14 @@ const LIMITS = { limitInputPixels: 100_000_000, failOn: 'error' } as const;
  * JPEG, PNG and WebP are written again without their metadata: a phone's says where it was taken. HEIC can't be
  * rewritten here, so it is kept as it came. It takes seconds and may wait its turn, so it runs before the transaction that saves the file, never inside one.
  */
-export async function prepareUpload(plain: Buffer): Promise<Upload> {
+export async function prepareUpload({ memberId }: Pick<Ctx, 'memberId'>, plain: Buffer): Promise<Upload> {
   if (!plain.length) throw invalid('That file is empty.');
   if (plain.length > config().MAX_UPLOAD_MB * 1024 * 1024)
     throw new AppError(413, 'FILE_TOO_LARGE', `Files can be up to ${config().MAX_UPLOAD_MB} MB.`);
   const mime = sniff(plain);
   if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp') return { bytes: plain, mime } as Upload;
   const image = sharp(plain, LIMITS).rotate();
-  const bytes = await oneOfTwo(() =>
+  const bytes = await openPicture(memberId, () =>
     (mime === 'image/png'
       ? image.png()
       : mime === 'image/webp'
@@ -113,11 +113,15 @@ const PHOTO = {
   car: { large: [1440, 900], small: [256, 160] },
 } as const;
 /** Cut a photo to those sizes. As prepareUpload, before the transaction that keeps it. */
-export async function cutPhoto(plain: Buffer, of: keyof typeof PHOTO): Promise<Photo> {
+export async function cutPhoto(
+  { memberId }: Pick<Ctx, 'memberId'>,
+  plain: Buffer,
+  of: keyof typeof PHOTO,
+): Promise<Photo> {
   if (!sniff(plain).startsWith('image/')) throw invalid('Choose a photo: JPEG, PNG or WebP.');
   const cut = ([width, height]: readonly [number, number]) =>
     sharp(plain, LIMITS).rotate().resize(width, height, { fit: 'cover' }).webp({ quality: 85 }).toBuffer();
-  const [large, small]: Buffer[] = await oneOfTwo(() =>
+  const [large, small]: Buffer[] = await openPicture(memberId, () =>
     Promise.all([cut(PHOTO[of].large), cut(PHOTO[of].small)]),
   ).catch(unreadable("That image can't be read. Try a JPEG or PNG."));
   return { large: large!, small: small! };

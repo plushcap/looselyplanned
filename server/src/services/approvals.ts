@@ -75,9 +75,21 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
     );
     return { status: 'approved' };
   } catch (error) {
-    await withScope(system, () =>
-      db().updateTable('approvals').set({ status: 'failed' }).where('id', '=', approvalId).execute(),
-    );
+    // What only has to wait for a moment can be approved again.
+    const later = error instanceof AppError && ['BUSY', 'DISK_FULL'].includes(error.code);
+    await withScope(system, async () => {
+      await db()
+        .updateTable('approvals')
+        .set(later ? { status: 'pending', decidedBy: null, decidedAt: null } : { status: 'failed' })
+        .where('id', '=', approvalId)
+        .execute();
+      if (later)
+        await db()
+          .updateTable('agentActivity')
+          .set({ outcome: 'pending' })
+          .where('id', '=', taken.agentActivityId)
+          .execute();
+    });
     throw error instanceof AppError
       ? error
       : new AppError(500, 'APPROVAL_FAILED', 'The change could not be made. Nothing was changed.');

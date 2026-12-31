@@ -2394,7 +2394,7 @@ export const health = {
     mcp: 'open',
     input: healthDocumentInput.extend({ contentBase64: z.base64().max(14_000_000) }),
     ownOnly: (ctx, i) => (i.memberId ?? ctx.memberId) === ctx.memberId,
-    prepare: (i) => prepareUpload(Buffer.from(i.contentBase64, 'base64')),
+    prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: (ctx, { contentBase64: _c, ...i }, file) => addHealthDocument(ctx, i, file),
   }),
   'health.download_document': action({

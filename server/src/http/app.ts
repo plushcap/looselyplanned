@@ -28,13 +28,14 @@ import { requireAccess, type Ctx } from '../core/context.ts';
 import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
+import { turns } from '../core/turns.ts';
 import { db, ping, today, withScope } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
 import * as oauth from '../mcp/oauth.ts';
 import { bearer, mcpHandler, metadataRouter, oneMessage } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
 import * as mail from '../services/email.ts';
-import { loadPhoto, prepareUpload } from '../services/files.ts';
+import { loadPhoto, prepareUpload, type Upload } from '../services/files.ts';
 import { pushPublicKey, sendTestPush } from '../services/push.ts';
 
 declare module 'express-serve-static-core' {
@@ -76,34 +77,6 @@ const limiter = (limit: number, minutes: number, key?: (req: Request) => string)
     handler: (_req, _res, next) =>
       next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a few minutes, then try again.')),
   });
-
-/**
- * How many of these one person may have going at once, since each holds a whole file: the rest wait their turn, unread. Only
- * so many wait, too.
- */
-const turns = (most: number): RequestHandler => {
-  const people = new Map<string, { going: number; waiting: Set<() => void> }>();
-  return (req, res, next) => {
-    const who = ctxOf(req).memberId,
-      mine = people.get(who) ?? { going: 0, waiting: new Set() };
-    people.set(who, mine);
-    const start = (): void => {
-      mine.waiting.delete(start);
-      mine.going++;
-      res.once('close', () => {
-        mine.going--;
-        for (const first of mine.waiting) return first();
-      });
-      next();
-    };
-    if (mine.going < most) return start();
-    if (mine.waiting.size >= 100)
-      throw new AppError(429, 'TOO_MANY_REQUESTS', 'Too many files at once. Try again in a minute.');
-    mine.waiting.add(start);
-    // One that leaves while it waits gives up its place.
-    res.once('close', () => mine.waiting.delete(start));
-  };
-};
 
 const parse = <T extends z.ZodType>(schema: T, value: unknown): z.output<T> => {
   const r = schema.safeParse(value);
@@ -569,21 +542,42 @@ export function createApp(): express.Express {
     return withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, () => fn(ctx));
   };
   /** A file's bytes as the body, up to the upload limit. */
-  const rawUpload = [
-    turns(3),
-    express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024, inflate: false }),
-  ];
-  const download = turns(4);
+  const rawBody = express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024, inflate: false });
+  const tooMany = () => new AppError(429, 'TOO_MANY_REQUESTS', 'Too many files at once. Try again in a minute.');
+  /**
+   * Each file is held whole, so one person has only so many going at once: the rest wait, unread. A turn lasts until the
+   * work is over and the answer has gone, even when whoever asked has left.
+   */
+  const turnsOf = (most: number) => {
+    const take = turns(most, 100, tooMany);
+    return (handler: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
+      async (req, res) => {
+        const closed = new Promise<void>((done) => res.once('close', done));
+        const free = await take(ctxOf(req).memberId, (leave) => void closed.then(leave));
+        try {
+          await handler(req, res);
+        } finally {
+          void closed.then(free);
+        }
+      };
+  };
   /** express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out. */
   const bodyBytes = (req: Request): Buffer => {
     const body: unknown = req.body;
     if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
     return Buffer.from(body);
   };
+  const uploads = turnsOf(3),
+    downloads = turnsOf(4);
+  /** A file sent as the body. `open` checks and prepares it, once what was asked for is known to be allowed. */
+  const upload = (fn: (req: Request, open: () => Promise<Upload>) => Promise<unknown>): RequestHandler =>
+    uploads(async (req, res) => {
+      await new Promise<void>((done, fail) => rawBody(req, res, (e?: unknown) => (e ? fail(e as Error) : done())));
+      res.json(await fn(req, () => prepareUpload(ctxOf(req), bodyBytes(req))));
+    });
   api.post(
     '/files',
-    rawUpload,
-    ok(async (r) => {
+    upload(async (r, open) => {
       const q = parse(
         z.strictObject({
           name: name(200),
@@ -597,7 +591,7 @@ export function createApp(): express.Express {
         }),
         r.query,
       );
-      const file = await prepareUpload(bodyBytes(r));
+      const file = await open();
       return member(r, (ctx) =>
         addDocument(ctx, { ...q, for: q.forType && q.forId ? { type: q.forType, id: q.forId } : undefined }, file),
       );
@@ -625,14 +619,16 @@ export function createApp(): express.Express {
     res.setTimeout(60_000, () => res.destroy());
     res.end(d.bytes);
   };
-  api.get('/files/:id', download, async (req, res) =>
-    sendFile(req, res, await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])))),
+  api.get(
+    '/files/:id',
+    downloads(async (req, res) =>
+      sendFile(req, res, await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])))),
+    ),
   );
   // Health reports and scans: filed in Documents, in the person's Health folder, and shown by Health's rules.
   api.post(
     '/health-files',
-    rawUpload,
-    ok(async (r) => {
+    upload(async (r, open) => {
       // A query string carries the records as one list each of ids: ?testId=…&visitId=…
       const ids = z.union([z.uuid(), z.array(z.uuid()).max(50)]).optional();
       const q = parse(
@@ -646,7 +642,7 @@ export function createApp(): express.Express {
         r.query,
       );
       requireAccess(ctxOf(r), 'health', 'change');
-      const file = await prepareUpload(bodyBytes(r));
+      const file = await open();
       const { isPrimary, testId, visitId, medicationCourseId, visionPrescriptionId, ...meta } = q;
       const all = (type: FileRecord['type'], v: string | string[] | undefined) =>
         (v === undefined ? [] : [v].flat()).map((x) => ({ type, id: x }));
@@ -664,17 +660,19 @@ export function createApp(): express.Express {
   // One side of an insurance card, as a photo.
   api.post(
     '/insurance-cards/:id/:side',
-    rawUpload,
-    ok(async (r) => {
+    upload(async (r, open) => {
       const p = parse(z.strictObject({ id: z.uuid(), side: z.enum(['front', 'back']) }), r.params),
         q = parse(z.strictObject({ name: name(200) }), r.query);
       requireAccess(ctxOf(r), 'health', 'change');
-      const file = await prepareUpload(bodyBytes(r));
+      const file = await open();
       return member(r, (ctx) => setCardPhoto(ctx, p.id, p.side, q.name, file));
     }),
   );
-  api.get('/health-files/:id', download, async (req, res) =>
-    sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
+  api.get(
+    '/health-files/:id',
+    downloads(async (req, res) =>
+      sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
+    ),
   );
   /** A contact's photo, or a car's, by its row's key: what the policies let this person see. */
   const photoOf =

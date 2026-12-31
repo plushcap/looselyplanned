@@ -569,7 +569,7 @@ export const autos = {
       id,
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
-    prepare: async (i) => (i.imageBase64 ? cutPhoto(Buffer.from(i.imageBase64, 'base64'), 'car') : null),
+    prepare: async (ctx, i) => (i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'car') : null),
     run: async (_ctx, i, photo) => {
       const car = await getCar(i.id);
       const photoKey = photo && (await storePhoto(photo));

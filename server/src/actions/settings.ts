@@ -290,7 +290,7 @@ export const settings = {
         endpoint: z
           .url({ protocol: /^https$/, hostname: PUSH_HOSTS })
           .max(2000)
-          .refine((u) => !new URL(u).port),
+          .refine((u) => !URL.parse(u)?.port),
         expirationTime: z.number().nullable().optional(),
         keys: z.strictObject({ p256dh: z.string().max(200), auth: z.string().max(100) }),
       }),

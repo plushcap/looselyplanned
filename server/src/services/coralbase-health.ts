@@ -165,7 +165,7 @@ export async function importCoralbaseHealth(
     const a = registry[name]!;
     if (a.area) requireAccess(ctx, a.area, a.need ?? 'change');
     const parsed = a.input.parse(input);
-    return (await a.run(ctx, parsed, await a.prepare?.(parsed))) as { id: string };
+    return (await a.run(ctx, parsed, await a.prepare?.(ctx, parsed))) as { id: string };
   };
 
   // People.
@@ -345,7 +345,7 @@ export async function importCoralbaseHealth(
     ];
     await insertHealthFile(
       values as Parameters<typeof insertHealthFile>[0],
-      { ...(await prepareUpload(plain)), name: name.slice(0, 200) },
+      { ...(await prepareUpload(ctx, plain)), name: name.slice(0, 200) },
       row['id'] as string,
       records,
     );
