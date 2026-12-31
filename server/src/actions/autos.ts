@@ -572,7 +572,7 @@ export const autos = {
       const routines = await routinesOfCar(i.id);
       mayChangeTasksOf(ctx, routines);
       await dropRoutines(routines);
-      await settleFiles({ type: 'auto', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'auto', id: i.id }, i.files);
       await db().updateTable('autos').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),

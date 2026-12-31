@@ -9,7 +9,7 @@ import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
 import { decideApproval } from '../services/approvals.ts';
 import { prepareUpload } from '../services/files.ts';
-import { dropsFiles } from '../services/folders.ts';
+import { dropsFiles, settleFiles } from '../services/folders.ts';
 import { expireApprovals } from '../services/jobs.ts';
 import { NAMED, holdNamed, pointsAt } from '../services/requests.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
@@ -64,7 +64,7 @@ describe('a request', () => {
       does: 'Delete a contact. Their tasks stay. A doctor on anyone’s health records can’t be deleted',
       details: [
         ['Contact', '“Dana Reyes” (contact)'],
-        ['Files', 'keep'],
+        ['Files', '“keep”'],
       ],
     });
     const hidden = await contact(owner, 'Kept quiet', mine);
@@ -825,6 +825,23 @@ describe('what a request says', () => {
     await other;
     expect(done).toEqual(['deleted', 'added']);
   });
+  it('deletes only the files a request named', async () => {
+    const { id } = await run(owner, 'projects.create', { name: 'Two files' }),
+      on = { for: { type: 'project', id }, visibility: 'everyone' },
+      { id: named } = await file(owner, on, 'named.pdf'),
+      { id: other } = await file(owner, on, 'other.pdf');
+    const approved = { ...owner, approved: { goes: { gone: [named], same: '' } } } as unknown as Ctx;
+    await as(approved, () => settleFiles(approved, { type: 'project', id }, 'delete'));
+    const left = await system(() =>
+      db()
+        .selectFrom('documents')
+        .select('id')
+        .where('id', 'in', [named, other])
+        .where('deletedAt', 'is', null)
+        .execute(),
+    );
+    expect(left).toEqual([{ id: other }]);
+  });
   it('holds the car of a task before the task, as a change of the car does', async () => {
     const { id: autoId } = await run(owner, 'autos.create', { name: 'Wagon', miles: 100 }),
       { id: routineId } = await run(owner, 'autos.create_routine', { autoId, name: 'Oil', everyMiles: 5000 }),
@@ -868,9 +885,15 @@ describe('what a request says', () => {
     const agent = await agentFor(teen),
       id = await contact(teen, 'Friend');
     await asks(agent, 'contacts.update', { id, notes: 'Met at the lake' }, adult);
+    await asks(agent, 'contacts.add_note', { contactId: id, body: 'Met at the lake' }, adult);
     await run(teen, 'contacts.update', { id, ...mine });
-    const [left] = await run(adult, 'approvals.list');
-    expect(left.details).toEqual([['Item', 'something you can’t see, or that isn’t here any more']]);
+    const left = await run(adult, 'approvals.list');
+    expect(left.map((a: { details: unknown }) => a.details)).toEqual(
+      expect.arrayContaining(
+        ['Item', 'Contact'].map((what) => [[what, 'something you can’t see, or that isn’t here any more']]),
+      ),
+    );
+    expect(JSON.stringify(left)).not.toContain('lake');
     await clear();
   });
   it('can be about what is left of something deleted', async () => {
@@ -904,6 +927,14 @@ describe('what a request says', () => {
     await clear();
     await refused(run(agent, 'contacts.merge', { keepId, mergeId }), 400);
     await refused(run(agent, 'documents.update', { id, ...mine }));
+    // Nor about what is deleted.
+    const gone = await contact(owner, 'Gone');
+    await run(owner, 'contacts.delete', { id: gone, files: 'keep' });
+    await refused(run(agent, 'contacts.delete', { id: gone }), 404);
+    const { id: projectId } = await run(owner, 'projects.create', { name: 'Ended' }),
+      { id: work } = await run(owner, 'work_items.create', { projectId, title: 'Finished' });
+    await run(owner, 'work_items.update', { id: work, done: true });
+    await refused(run(agent, 'work_items.make_task', { id: work }), 409);
     expect(await run(owner, 'approvals.list')).toEqual([]);
   });
   it('puts what the agent wrote in quotes, and nothing over them', async () => {
@@ -914,9 +945,10 @@ describe('what a request says', () => {
           'Notes'
         ];
     expect(await said('none')).toBe('“none”');
+    expect(await said('unchanged')).toBe('“unchanged”');
     expect(await said('Shared with nobody')).toBe('“Shared with nobody”');
     expect(await said('a\u{1F676}b\uFFF9c')).toBe('“a"bc”');
-    expect(await said(`x${'\u0301'.repeat(50)}`)).toBe(`“x${'\u0301'.repeat(4)}”`);
+    expect(await said(`x${'\u0301'.repeat(50)}`)).toBe(`“x${'\u0301'.repeat(8)}”`);
     expect((await said('😀'.repeat(400) + 'x'))!.isWellFormed()).toBe(true);
     expect((await said('x' + '😀'.repeat(400)))!.isWellFormed()).toBe(true);
     await clear();

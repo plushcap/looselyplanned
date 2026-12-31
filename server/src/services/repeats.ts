@@ -126,10 +126,12 @@ export async function losesNext(t: Task, next: Task): Promise<boolean> {
         sql`select project_id from task_projects where task_id = ${next.id}`,
         sql`select project_id from task_projects where task_id = ${t.id}`,
       ),
-      // It was put in no milestone if that was complete by then.
+      // It was put in no milestone if that was complete by then. One that was reopened since says no more when.
       sql`exists (select 1 from task_projects n join task_projects l using (project_id)
         left join milestones m on m.id = l.milestone_id where n.task_id = ${next.id} and l.task_id = ${t.id}
-          and n.milestone_id is distinct from l.milestone_id and (n.milestone_id is not null or m.completed_at is null))`,
+          and n.milestone_id is distinct from l.milestone_id
+          and (n.milestone_id is not null or m.completed_at is null
+            or m.completed_at > (select created_at from tasks where id = ${next.id})))`,
       ...Object.values(others).map(({ table, column }) => {
         const of = (id: string) => sql`select ${sql.ref(column)} from ${sql.table(table)} where task_id = ${id}`;
         return differ(of(next.id), of(t.id));

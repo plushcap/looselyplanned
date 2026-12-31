@@ -77,10 +77,10 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   its items are asked about by name, and a field that holds ids is one `pointsAt` knows. A write that deletes something
   on the way asks as a delete does, and one that hides something shared too. Taking off a link, a tag or an owner isn't
   one: what it joined is still there. What joins two things is as private as the more private one (`ownOnly`). A
-  `consent` refuses first what `run` would refuse. `namesPrivate` finds what is private among the ids sent: a new kind
-  of private item goes there. A Teen's agent that changes something shared and names something private is refused, as is
-  one that would add something private to what is shared (`asksToAdd`). So is an approval once its reason, what would go
-  (`gone`) or what else must be the same (`same`, never shown) has changed.
+  `consent` refuses first what `run` would refuse, where nobody should be asked for nothing. `namesPrivate` finds what
+  is private among the ids sent: a new kind of private item goes there. A Teen's agent that changes something shared and
+  names something private is refused, as is one that would add something private to what is shared (`asksToAdd`). So is
+  an approval once its reason, what would go (`gone`) or what else must be the same (`same`, never shown) has changed.
 - Tool names use underscores (`tasks_create`): clients refuse dots.
 
 ### Money, dates and identifiers

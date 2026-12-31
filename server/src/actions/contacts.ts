@@ -982,7 +982,7 @@ export const contacts = {
               'DOCTOR_IN_USE',
             );
       await retireProviders(i.id);
-      await settleFiles({ type: 'contact', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'contact', id: i.id }, i.files);
       for (const t of ['taskContacts', 'projectContacts', 'tripContacts'] as const)
         await db().deleteFrom(t).where('contactId', '=', i.id).execute();
       await db().updateTable('contacts').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();

@@ -113,9 +113,10 @@ export const DOCUMENT_LINK_COLUMN = {
 /**
  * When an item goes, its files go with it, or stay in a folder of their own. 'delete' takes only
  * files this person could delete one by one: someone else's private file stays, and so does its folder,
- * and so does a file linked to another item, which still shows there.
+ * and so does a file linked to another item, which still shows there. What an agent was allowed takes only the files that
+ * its request named.
  */
-export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<void> {
+export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'): Promise<void> {
   await elevate('system', async () => {
     // Its links go with it, those to files this person can't see included.
     if (o.type in DOCUMENT_LINK_COLUMN)
@@ -134,7 +135,8 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
   if (!inside.length) return;
   const now = new Date();
   if (files === 'delete') {
-    const go = await filesToGo(inside, linkedElsewhere);
+    const named = ctx.approved && (ctx.approved.goes?.gone ?? []),
+      go = (await filesToGo(inside, linkedElsewhere)).filter((id) => !named || named.includes(id));
     if (go.length) await db().updateTable('documents').set({ deletedAt: now }).where('id', 'in', go).execute();
   }
   await elevate('system', async () => {

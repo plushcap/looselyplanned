@@ -360,7 +360,7 @@ export const purchases = {
       if (routines.length) requireWriteScope(ctx, 'tasks');
       await dropRoutines(routines);
       await db().updateTable('purchases').set({ homeId: null, roomId: null }).where('homeId', '=', i.id).execute();
-      await settleFiles({ type: 'purchase', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'purchase', id: i.id }, i.files);
       for (const t of ['taskPurchases', 'projectPurchases'] as const)
         await db().deleteFrom(t).where('purchaseId', '=', i.id).execute();
       await db().deleteFrom('rooms').where('homeId', '=', i.id).execute();

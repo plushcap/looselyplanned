@@ -122,16 +122,24 @@ async function namesOf(ids: string[]): Promise<Map<string, Name>> {
 }
 
 /**
- * What a request is about has to be there, for the agent too: nobody is asked about nothing. That is its `id`, or what
- * it names where it has none. Not what else it names: a job stays after its organization is deleted, and can still go.
+ * What a request is about has to be there, for the agent too: nobody is asked about nothing. Not what else it names: a job stays after its organization is deleted, and can still go.
  */
 export async function assertNamed(input: Record<string, unknown>): Promise<void> {
-  const ids = (
-      'id' in input ? [input['id']] : Object.entries(input).flatMap(([k, v]) => (pointsAt(k) ? [v] : []))
-    ).filter(isId),
-    there = await namesOf(ids);
+  const ids = Object.values(subjectOf(input)) as string[];
+  if (!ids.length) return;
+  const { rows } = await sql<{
+    id: string;
+  }>`with asked as materialized (select unnest(${ids}::uuid[]) as id) ${sql.raw(EVERY_LIVE)}`.execute(db());
+  const there = new Set(rows.map((r) => r.id));
   if (ids.some((id) => !there.has(id.toLowerCase()))) throw notFound('item');
 }
+/** What a call is about: its `id`, or what it names where it has none, such as the contact a note is for. */
+const subjectOf = (input: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(input).filter(([k, v]) => ('id' in input ? k === 'id' : pointsAt(k)) && isId(v)));
+/** Those of them that aren't deleted. */
+const EVERY_LIVE = Object.keys(NAMED)
+  .map((table) => `select x.id from ${table} x, asked where x.id = asked.id and to_jsonb(x)->>'deleted_at' is null`)
+  .join(' union all ');
 const EVERY_TABLE = Object.keys(NAMED)
   .map((table) => `select '${table}' as name from ${table} x, asked where x.id = asked.id`)
   .join(' union ');
@@ -161,12 +169,13 @@ export async function holdNamed(input: Record<string, unknown>, gone: string[] =
       db(),
     );
     const tables = new Set(rows.map((r) => r.name));
-    if (tables.has('task_categories')) await lockRoutineCategories();
     const keepers = (
       await sql<{
         id: string | null;
       }>`with asked as materialized (select unnest(${ids}::uuid[]) as id) ${sql.raw(KEEPERS)}`.execute(db())
     ).rows.flatMap((r) => r.id ?? []);
+    if (keepers.length || ['autos', 'purchases', 'task_categories'].some((t) => tables.has(t)))
+      await lockRoutineCategories();
     const hold = (name: string, those: string[], whole: boolean) =>
       sql`select from ${sql.table(name)} where id = any(${those}::uuid[]) order by id ${whole ? sql`for update` : sql`for no key update`}`.execute(
         db(),
@@ -224,7 +233,7 @@ const plain = (v: string, most: number): string => {
   const one = v
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\u2800]+/gu, ' ')
     .replace(/[\p{Default_Ignorable_Code_Point}\u{1D159}\uFFF9-\uFFFB]+/gu, '')
-    .replace(/(\p{M}{4})\p{M}+/gu, '$1')
+    .replace(/(\p{M}{8})\p{M}+/gu, '$1')
     .replace(/\s+/g, ' ')
     .trim();
   // Never half of a character at the end.
@@ -251,7 +260,7 @@ const MOST = 20,
 type Called = (id: string) => Name | undefined;
 /** Its quotes are what tells a text from what stands beside it, so it has none of its own. */
 const quoted = (v: string, most = LONGEST): string =>
-  `“${plain(v, most).replace(/[“”„‟❝❞〝〞＂\u{1F676}-\u{1F678}]/gu, '"')}”`;
+  `“${plain(v, most).replace(/[“”„‟❝❞〝〞＂ˮ″‶\u{1F676}-\u{1F678}]/gu, '"')}”`;
 const nameOf = (id: string, called: Called): string => {
   const n = called(id);
   return n
@@ -266,7 +275,7 @@ const goes = (gone: string[], called: Called): string =>
       return isId(g.slice(0, 36)) ? `${nameOf(g.slice(0, 36), called)}${at && ` ${quoted(at)}`}` : quoted(g.trim());
     })
     .join('; ');
-const CHOICE = /^(?!(none|nothing|yes|no)$)[a-z]+(_[a-z]+)*$|^\d{4}-\d\d-\d\d$/;
+const DAY = /^\d{4}-\d\d-\d\d$/;
 /** One value as whoever decides reads it. `key` is ours, from the action's schema, and `v` is the agent's. */
 function show(key: string, v: unknown, called: Called, inside = false): string {
   if (v === null) return 'none';
@@ -294,14 +303,14 @@ function show(key: string, v: unknown, called: Called, inside = false): string {
     if (typeof type === 'string' && isId(id)) return nameOf(id, called);
     return `(${Object.entries(v)
       .filter(([, x]) => x !== undefined)
-      .map(([k, x]) => `${words(k)}: ${show(k, x, called, true)}`)
+      .map(([k, x]) => `${/^[a-z]+$/i.test(k) ? words(k) : quoted(k)}: ${show(k, x, called, true)}`)
       .join(', ')})`;
   }
   const text = String(v);
   if (pointsAt(key) && isId(text)) return nameOf(text, called);
   if (key === 'visibility') return SEES[text] ?? quoted(text);
-  // A choice from a list of ours, or a day. Anything else is in quotes, so that it can't pass for what we say.
-  return !inside && CHOICE.test(text) ? text : plain(text, 1) ? quoted(text) : 'nothing';
+  // In quotes, so that it can't pass for what we say.
+  return !inside && DAY.test(text) ? text : plain(text, 1) ? quoted(text) : 'nothing';
 }
 /** What is changed comes first, then who will see it, then what else it touches. */
 const rank = (k: string): number =>
@@ -326,14 +335,14 @@ export async function describeRequests(
       input: openRequest(r.sealed, r.agentActivityId),
       gone: openGoes(r.goneSealed, r.agentActivityId).gone,
     })),
-    describe = (called: Called, whole: (id: unknown) => boolean) =>
+    describe = (called: Called, whole: (about: unknown[]) => boolean) =>
       opened.map(({ input, gone }): [string, string][] =>
-        whole(input['id'])
+        whole(Object.values(subjectOf(input)))
           ? [
               ...(gone.length ? [['Removes', goes(gone, called)] as [string, string]] : []),
               ...describeInput(input, called),
             ]
-          : describeInput({ id: input['id'] }, called),
+          : describeInput(subjectOf(input), called),
       );
   // Once to find out which names it takes, and once with them.
   const ids = new Set<string>();
@@ -344,7 +353,7 @@ export async function describeRequests(
   const names = await namesOf([...ids]);
   return describe(
     (id) => names.get(id),
-    (id) => !isId(id) || names.has(id),
+    (about) => about.every((id) => names.has(id as string)),
   );
 }
 

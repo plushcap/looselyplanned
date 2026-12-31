@@ -118,6 +118,10 @@ async function hideWhatNamesIt(ctx: Ctx, d: Parameters<typeof renewalTask>[0]): 
   });
   if (none && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId);
 }
+async function notToHealth(folderId: string | null | undefined): Promise<void> {
+  if (folderId && (await healthPersonOf(folderId)))
+    throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
+}
 /** Only whoever added a file keeps it from others, however it is done. */
 async function mayHide(
   ctx: Ctx,
@@ -557,6 +561,7 @@ export const documents = {
       const d = await getDocument(i.id);
       // Before anyone is asked to approve what would then be refused.
       await mayHide(ctx, d, i);
+      if (!d.healthDocumentId) await notToHealth(i.folderId);
       const was = await isPrivateFile(d.id),
         now =
           (i.visibility ?? d.visibility) === 'only_me' ||
@@ -580,8 +585,7 @@ export const documents = {
         await refileHealthFile(d.healthDocumentId, { name: i.name, folderId: i.folderId });
         return;
       }
-      if (i.folderId && (await healthPersonOf(i.folderId)))
-        throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
+      await notToHealth(i.folderId);
       await mayHide(ctx, d, i);
       if (i.folderId && (await getFolder(i.folderId)).root)
         throw invalid('Open an item, or one of your own folders, to add a file there.');

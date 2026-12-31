@@ -287,6 +287,9 @@ const readersOf = async (taskId: string | null | undefined): Promise<Readers> =>
   const t = await getTask(taskId);
   return [t.createdBy, t.assigneeId];
 };
+const notDone = (w: { doneAt: Date | null }): void => {
+  if (w.doneAt) throw conflict('This work item is done already.');
+};
 /** Whom the task made from a work item is for. */
 const assigneeOf = async (ctx: Ctx, projectId: string, sent: string | null | undefined): Promise<string | null> =>
   ctx.access.tasks === 'own' || sent === undefined ? usualAssignee(ctx, [projectId]) : sent;
@@ -334,8 +337,13 @@ export const workItems = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    consent: async (ctx, i) =>
-      i.milestoneId || i.taskId !== undefined ? movesWork(ctx, await getWork(i.id), await readersOf(i.taskId)) : null,
+    consent: async (ctx, i) => {
+      if (!i.milestoneId && i.taskId === undefined) return null;
+      const w = await getWork(i.id);
+      // Before anyone is asked to approve what would then be refused.
+      await assertPlace(w.projectId, i);
+      return movesWork(ctx, w, await readersOf(i.taskId));
+    },
     input: z.strictObject({ id, ...z.strictObject(workFields).partial().shape, done: z.boolean().optional() }),
     run: async (_ctx, { id: wid, done, ...i }) => {
       const w = await getWork(wid);
@@ -369,8 +377,10 @@ export const workItems = {
     effect: 'write',
     mcp: 'open',
     consent: async (ctx, i) => {
-      const w = await getWork(i.id),
-        { visibility } = await categoryFor(await categoryOf(w.projectId));
+      requireTasks(ctx);
+      const w = await getWork(i.id);
+      notDone(w);
+      const { visibility } = await categoryFor(await categoryOf(w.projectId));
       return movesWork(
         ctx,
         w,
@@ -388,7 +398,7 @@ export const workItems = {
       // Held, so that asking twice at once makes one task.
       await db().selectFrom('workItems').select('id').where('id', '=', wid).forUpdate().execute();
       const w = await getWork(wid);
-      if (w.doneAt) throw conflict('This work item is done already.');
+      notDone(w);
       const from = w.taskId
         ? await db()
             .selectFrom('taskProjects')

@@ -638,9 +638,9 @@ export const projects = {
     mcp: 'open',
     input: z.strictObject({ id, files }),
     consent: dropsFiles('project'),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       await getProject(i.id);
-      await settleFiles({ type: 'project', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'project', id: i.id }, i.files);
       // Nothing waits for a milestone that is gone, whoever's task it was.
       await elevate('system', () =>
         sql`delete from task_waits w using milestones m where m.id = w.on_milestone_id and m.project_id = ${i.id}`.execute(
@@ -903,7 +903,7 @@ export const trips = {
     run: async (ctx, i) => {
       if (ctx.role === 'kid') throw forbidden('Kids can change trips but not delete them.');
       await getTrip(i.id);
-      await settleFiles({ type: 'trip', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'trip', id: i.id }, i.files);
       for (const t of ['taskTrips', 'tripContacts', 'projectTrips'] as const)
         await db().deleteFrom(t).where('tripId', '=', i.id).execute();
       await db().updateTable('trips').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
