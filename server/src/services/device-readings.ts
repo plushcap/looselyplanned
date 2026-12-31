@@ -1,8 +1,7 @@
-import { sameUnit } from '@lp/shared';
+import { plainUnit, sameUnit } from '@lp/shared';
 import { sql } from 'kysely';
-import { logger } from '../core/logger.ts';
 import { db } from '../db/db.ts';
-import { system, visibilityNow } from './devices.ts';
+import { system, visibilityNow, type DeviceConnection } from './devices.ts';
 
 // Readings from any tracker: the marker of the household's catalogue each one is kept under, in the unit the household
 // keeps it in.
@@ -93,42 +92,45 @@ export async function markerIds<K extends string>(
   }
   return out;
 }
+const round = (v: number, places = 100) => Math.round(v * places) / places;
+/** How a value goes from one unit to another. Each has its way back, for a household that changes its mind. */
+const TURNS: Record<string, (v: number) => number> = {
+  'c f': (v) => round((v * 9) / 5 + 32),
+  'f c': (v) => round(((v - 32) * 5) / 9),
+  'lb kg': (v) => round(v / 2.20462),
+  // As a scale shows it.
+  'kg lb': (v) => round(v * 2.20462, 10),
+  'min h': (v) => round(v / 60),
+  'h min': (v) => round(v * 60),
+  'kcal kj': (v) => round(v * 4.184),
+  'kj kcal': (v) => round(v / 4.184),
+};
 /** A tracker's value in the catalogue's unit, where the household keeps that marker in another one; null when there's no way. */
 export function inUnit(value: number, from: string | null, to: string | null): number | null {
-  const round = (v: number, places = 100) => Math.round(v * places) / places;
-  if (!to || sameUnit(from, to)) return value;
-  if (from === 'C' && to === 'F') return round((value * 9) / 5 + 32);
-  if (from === 'lb' && to === 'kg') return round(value / 2.20462);
-  // As a scale shows it.
-  if (from === 'kg' && to === 'lb') return round(value * 2.20462, 10);
-  if (from === 'min' && to === 'h') return round(value / 60);
-  if (from === 'kcal' && to === 'kJ') return round(value * 4.184);
-  return null;
+  if (!from || !to || sameUnit(from, to)) return value;
+  return TURNS[`${plainUnit(from)} ${plainUnit(to)}`]?.(value) ?? null;
 }
 
 const CHUNK = 500;
 /**
  * Saves a tracker's readings, each under the visibility the person has chosen by then. One that was there is updated.
- * A marker the household keeps in a unit the tracker's can't be turned into is left alone rather than mislabelled.
+ * One that can't be turned into the marker's unit keeps its own: what reads them says so, and shows it once that is mended.
  */
 export async function saveReadings<K extends string>(
   householdId: string,
-  c: { id: string; memberId: string },
+  c: DeviceConnection,
   source: 'whoop' | 'withings',
   readings: readonly DeviceReading<K>[],
   fed: Record<K, FedMarker>,
   markers: MarkerIds<K>,
 ): Promise<void> {
-  const skipped = new Set<string>();
-  const rows = readings.flatMap((r) => {
+  const rows = readings.map((r) => {
     const m = markers.get(r.key)!,
-      unit = r.unit ?? fed[r.key].unit,
-      value = inUnit(r.value, unit, m.unit);
-    if (value !== null) return [{ r, m, unit, value }];
-    skipped.add(r.key);
-    return [];
+      own = r.unit ?? fed[r.key].unit,
+      unit = m.unit ?? fed[r.key].unit,
+      value = inUnit(r.value, own, unit);
+    return value === null ? { r, m, unit: own, value: r.value } : { r, m, unit, value };
   });
-  if (skipped.size) logger.warn({ markers: [...skipped], source }, 'Readings left out: the marker keeps another unit');
   for (let i = 0; i < rows.length; i += CHUNK)
     await system(householdId, async () => {
       const visibility = await visibilityNow(c.id);
@@ -142,9 +144,9 @@ export async function saveReadings<K extends string>(
             measuredOn: r.measuredOn,
             measuredAt: r.measuredAt,
             value: String(value),
-            unit: m.unit ?? unit,
+            unit,
             source,
-            connectionId: c.id,
+            account: c.account,
             externalId: r.externalId,
             device: r.device ?? null,
             visibility,
@@ -159,13 +161,13 @@ export async function saveReadings<K extends string>(
               value: eb.ref('excluded.value'),
               unit: eb.ref('excluded.unit'),
               device: eb.ref('excluded.device'),
-              connectionId: eb.ref('excluded.connectionId'),
+              account: eb.ref('excluded.account'),
               visibility: eb.ref('excluded.visibility'),
             }))
             // Each read lists the last days again: a row that says the same already isn't written again.
             .where(
-              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.visibility, health_readings.connection_id)
-              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.visibility, excluded.connection_id)`,
+              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.visibility, health_readings.account)
+              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.visibility, excluded.account)`,
             ),
         )
         .execute();

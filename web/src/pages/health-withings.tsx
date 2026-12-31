@@ -11,8 +11,11 @@ export const WITHINGS: Tracker = {
   history: 'Reading every weigh-in you have made. This can take a few minutes…',
   errors: {
     WITHINGS_RECONNECT: 'Withings stopped accepting this server’s access. Connect again to keep weigh-ins coming.',
+    WITHINGS_APP_REFUSED:
+      'Withings didn’t accept this server’s app. The Owner can check its client ID and secret in Settings.',
     WITHINGS_UNAVAILABLE: 'Withings didn’t answer the last time. The next read tries again.',
   },
+  hint: 'A weigh-in from the last 30 days that you delete in Withings goes here too. For older ones, disconnect and connect again.',
   seenBy: 'Assistants never see it, whatever you choose here.',
   leaves: 'To take this app off your Withings account too, remove it in the Withings app.',
   Connect: ({ text }) => <SignIn path="withings" text={text} />,

@@ -1272,7 +1272,7 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(workout).not.toHaveClass(/offered/);
 });
 
-test('Body shows what a scale measures, and says when nothing new has come', async ({ page }) => {
+test('Body shows what a scale measures, and its settings are behind the gear', async ({ page }) => {
   const main = page.getByRole('main');
   // Not connected yet, though the Owner has saved an app: the readings are there, and the gear offers to connect.
   let connected = false;
@@ -1331,6 +1331,40 @@ test('Body shows what a scale measures, and says when nothing new has come', asy
   await main.getByRole('button', { name: 'Withings settings' }).click();
   await expect(page.getByText('Assistants never see it, whatever you choose here.')).toBeVisible();
 });
+for (const [tab, path, action] of [
+  ['body', 'withings', 'health.daily'],
+  ['fitness', 'whoop', 'health.daily'],
+  ['workouts', 'hevy', 'health.list_workouts'],
+] as const)
+  test(`${tab} shows what a read brought in that ended while the page was still loading`, async ({ page }) => {
+    let asked = 0,
+      statuses = 0;
+    await page.route(`**/api/${path}`, (route) =>
+      route.fulfill({
+        json: {
+          configured: true,
+          connected: true,
+          status: 'active',
+          visibility: 'only_me',
+          lastSyncedAt: statuses++ ? '2026-12-02T12:00:00.000Z' : '2026-12-01T12:00:00.000Z',
+          backfilled: true,
+          lastErrorCode: null,
+          connectedAt: '2026-12-01T12:00:00.000Z',
+          syncing: statuses === 1,
+          schedule: { everyMinutes: 60, times: [] },
+          timeZone: 'America/New_York',
+        },
+      }),
+    );
+    await page.route(`**/api/actions/${action}`, async (route) => {
+      // The first answer is from before the read ended, and arrives after it.
+      if (!asked++) await new Promise((done) => setTimeout(done, 3000));
+      await route.continue().catch(() => undefined);
+    });
+    await page.goto(`/wellness/${tab}`);
+    await expect.poll(() => asked, { timeout: 10_000 }).toBeGreaterThan(1);
+    await expect(page.getByRole('main').getByRole('figure').or(page.locator('.wk-side')).first()).toBeVisible();
+  });
 test('Body counts back from the last weigh-in when that was long ago', async ({ page }) => {
   const main = page.getByRole('main');
   await page.route('**/api/actions/health.daily', async (route) => {

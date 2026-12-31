@@ -803,8 +803,8 @@ export interface HealthProviders {
 }
 
 export interface HealthReadings {
+  account: string | null;
   biomarkerId: string;
-  connectionId: string | null;
   createdAt: Generated<Timestamp>;
   device: string | null;
   externalId: string | null;

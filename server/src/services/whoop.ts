@@ -465,7 +465,7 @@ interface Batch {
   /** Rows from here on that Whoop no longer has are deleted; null for the whole history. */
   since: Date | null;
 }
-async function write(householdId: string, c: { id: string; memberId: string }, b: Batch) {
+async function write(householdId: string, c: DeviceConnection, b: Batch) {
   const markers = await system(householdId, () => markerIds(WHOOP_MARKERS, 'Read from Whoop each day.'));
   await saveReadings(householdId, c, 'whoop', b.readings, WHOOP_MARKERS, markers);
   for (let i = 0; i < b.workouts.length; i += CHUNK)

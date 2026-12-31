@@ -48,12 +48,25 @@ export const markerTab = (domain: string): 'body' | 'fitness' | 'blood' =>
  * with no unit is taken to be in its marker's.
  */
 export function sameUnit(a: string | null | undefined, b: string | null | undefined): boolean {
-  const plain = (u: string) =>
-    u
-      .toLowerCase()
-      .replace(/\s/g, '')
-      .replace(/[\u00b5\u03bc]/g, 'u');
-  return !a || !b || plain(a) === plain(b);
+  return !a || !b || plainUnit(a) === plainUnit(b);
+}
+const SPELLINGS: Record<string, string> = {
+  lbs: 'lb',
+  pound: 'lb',
+  pounds: 'lb',
+  kgs: 'kg',
+  kilogram: 'kg',
+  kilograms: 'kg',
+  '\u00b0c': 'c',
+  '\u00b0f': 'f',
+};
+/** A unit as it is compared: "LBS" and "lb" are one. */
+export function plainUnit(unit: string): string {
+  const u = unit
+    .toLowerCase()
+    .replace(/\s/g, '')
+    .replace(/[\u00b5\u03bc]/g, 'u');
+  return SPELLINGS[u] ?? u;
 }
 
 /** A marker's value on a day. */

@@ -64,7 +64,8 @@ const BAD_PARAMS = 503;
 interface Answer {
   status: number;
   body: Record<string, unknown>;
-  invalid: boolean;
+  /** What it said was invalid, where it said so: the server's own app, or what the person gave. */
+  invalid: 'app' | 'access' | null;
 }
 const unavailable = (what: string) => new AppError(502, 'WITHINGS_UNAVAILABLE', what);
 async function ask(path: string, params: Record<string, string>, token?: string, attempts?: number): Promise<Answer> {
@@ -87,7 +88,8 @@ async function ask(path: string, params: Record<string, string>, token?: string,
     status: a.status,
     body: typeof a.body === 'object' && a.body !== null ? (a.body as Record<string, unknown>) : {},
     // The text itself isn't logged or shown: it can repeat parts of the request.
-    invalid: typeof a.error === 'string' && /invalid/i.test(a.error),
+    invalid:
+      typeof a.error !== 'string' || !/invalid/i.test(a.error) ? null : /client/i.test(a.error) ? 'app' : 'access',
   };
 }
 async function tokenRequest(app: App, params: Record<string, string>): Promise<Tokens> {
@@ -98,6 +100,9 @@ async function tokenRequest(app: App, params: Record<string, string>): Promise<T
     undefined,
     1,
   );
+  // The Owner's to mend, and then every connection works again: no reason for anyone to sign in anew.
+  if (status === BAD_PARAMS && invalid === 'app' && params['grant_type'] === 'refresh_token')
+    throw new AppError(502, 'WITHINGS_APP_REFUSED', 'Withings didn’t accept the client ID and secret in Settings.');
   if (ENDED.has(status) || (status === BAD_PARAMS && invalid))
     throw new AppError(409, 'WITHINGS_REFUSED', `Withings refused the connection (${status}).`);
   if (status !== 0) throw unavailable(`Withings didn’t answer (${status}).`);
@@ -174,13 +179,23 @@ const idOf = (g: Group): string | null => {
   const id = typeof g.grpid === 'number' && Number.isSafeInteger(g.grpid) ? String(g.grpid) : g.grpid;
   return typeof id === 'string' && /^[\w-]{1,100}$/.test(id) ? id : null;
 };
+/** Surely not theirs, which Withings can say of one it had given them before. */
+const notTheirs = (g: Group) => g.attrib === UNSURE_WHOSE || (g.category ?? REAL) !== REAL;
+const timeOf = (g: Group): Date | null => {
+  const at = new Date(typeof g.date === 'number' ? g.date * 1000 : NaN),
+    year = at.getUTCFullYear();
+  return year >= 1970 && year < 2100 ? at : null;
+};
+/** Whether all of a weigh-in is in the shape Withings gives: what isn't there in one that isn't may still be there. */
+const understood = (g: Group): boolean =>
+  !!timeOf(g) &&
+  Array.isArray(g.measures) &&
+  g.measures.every((m) => typeof m?.type === 'number' && typeof m.value === 'number' && Number.isInteger(m.unit));
 /** The readings of one weigh-in, on its day where the person was: none for one that isn't surely theirs. */
 export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker>[] {
   const externalId = idOf(g),
-    measuredAt = new Date(typeof g.date === 'number' ? g.date * 1000 : NaN),
-    year = measuredAt.getUTCFullYear();
-  if (!externalId || !(year >= 1970 && year < 2100)) return [];
-  if (g.attrib === UNSURE_WHOSE || (g.category ?? REAL) !== REAL) return [];
+    measuredAt = timeOf(g);
+  if (!externalId || !measuredAt || notTheirs(g)) return [];
   const measuredOn = (typeof g.timezone === 'string' && dayIn(measuredAt, g.timezone)) || dayIn(measuredAt, zone)!,
     device = typeof g.model === 'string' && /^[\p{L}\p{N} .+()-]{1,100}$/u.test(g.model.trim()) ? g.model.trim() : null,
     out = new Map<WithingsMarker, DeviceReading<WithingsMarker>>();
@@ -220,8 +235,10 @@ async function list(token: Token, which: Record<string, string>): Promise<Group[
     }
     // An answer in another shape is a failed read, never "there is nothing": that could pass for everything deleted.
     if (status !== 0) throw unavailable(`Withings didn’t answer (${status}).`);
-    if (!Array.isArray(b['measuregrps'])) throw unavailable('Withings’ answer wasn’t understood.');
-    out.push(...(b['measuregrps'] as unknown[]).filter((g): g is Group => typeof g === 'object' && g !== null));
+    const groups = b['measuregrps'];
+    if (!Array.isArray(groups) || !groups.every((g: Group | null) => g && idOf(g)))
+      throw unavailable('Withings’ answer wasn’t understood.');
+    out.push(...(groups as Group[]));
     if (!b['more']) return out;
     const next = String(b['offset']);
     if (!/^\d+$/.test(next) || next === offset) throw unavailable('Withings’ answer wasn’t understood.');
@@ -241,15 +258,13 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
     changed = await list(token, { lastupdate: seconds(c.readUpTo.getTime() - LOOK_BACK_MS) });
     recent = await list(token, { startdate: seconds(now - RECHECK_MS), enddate: seconds(now + 86_400_000) });
   } else changed = await list(token, {});
-  const groups = new Map<string, Group>();
-  for (const g of [...changed, ...recent]) {
-    const id = idOf(g);
-    if (id) groups.set(id, g);
-  }
+  const groups = new Map([...changed, ...recent].map((g) => [idOf(g)!, g])),
+    odd = [...groups].filter(([, g]) => !notTheirs(g) && !understood(g)).map(([id]) => id);
+  if (odd.length) logger.warn({ connectionId: c.id, weighIns: odd.length }, 'Withings weigh-ins not understood');
   const readings = [...groups.values()].flatMap((g) => toReadings(g, zone)),
     markers = await system(householdId, () => markerIds(WITHINGS_MARKERS, 'Read from Withings.'));
   await saveReadings(householdId, c, 'withings', readings, WITHINGS_MARKERS, markers);
-  const gone = await drop(householdId, c, [...groups.keys()], readings, markers, {
+  const gone = await drop(householdId, c, { listed: [...groups.keys()], odd }, readings, markers, {
     // A little after the window's start, as Withings may draw its edge a little differently.
     since: c.readUpTo ? new Date(now - RECHECK_MS + 43_200_000) : null,
   });
@@ -258,13 +273,13 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
 }
 /**
  * Deletes what Withings no longer has: a measure taken out of a weigh-in it listed or moved to someone else, and a
- * weigh-in missing from the days it listed in full. After a first read, that is from the earliest one it has, and later
- * only what this connection brought in, so what another account brought in before stays.
+ * weigh-in missing from the days it listed in full, which after a first read is from the earliest one it has. Only what
+ * this account brought in: another one's stays. So does a weigh-in in a shape this doesn't know.
  */
 async function drop(
   householdId: string,
   c: DeviceConnection,
-  listed: string[],
+  { listed, odd }: { listed: string[]; odd: string[] },
   readings: readonly DeviceReading<WithingsMarker>[],
   markers: MarkerIds<WithingsMarker>,
   { since }: { since: Date | null },
@@ -278,12 +293,11 @@ async function drop(
       .deleteFrom('healthReadings')
       .where('memberId', '=', c.memberId)
       .where('source', '=', 'withings')
+      .where('account', '=', c.account)
       .where((eb) =>
-        eb.or([
-          sql<boolean>`external_id = any(${listed}::text[])`,
-          ...(from ? [eb.and([eb('measuredAt', '>=', from), ...(since ? [eb('connectionId', '=', c.id)] : [])])] : []),
-        ]),
+        eb.or([sql<boolean>`external_id = any(${listed}::text[])`, ...(from ? [eb('measuredAt', '>=', from)] : [])]),
       )
+      .where(sql<boolean>`external_id <> all(${odd}::text[])`)
       .where(sql<boolean>`external_id || ' ' || biomarker_id <> all(${has}::text[])`)
       .executeTakeFirstOrThrow();
     return Number(numDeletedRows);

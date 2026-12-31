@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
 import type { SyncSchedule } from '@lp/shared';
 import { RefreshCw, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
@@ -62,12 +62,19 @@ export const useTracker = (t: Pick<Tracker, 'path'>, enabled = true) =>
     refetchInterval: (q) => (q.state.data?.syncing ? (q.state.data.backfilled ? 1500 : 5000) : false),
   });
 /** Shows what a read brought in. */
-const seeNew = (client: QueryClient) =>
-  client.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('health.') });
-/** Keeps a page that shows a tracker's data up to date with each read that ends. */
-export function useTrackerNews(t: Tracker) {
+async function seeNew(client: QueryClient) {
+  const health = (q: Query) => String(q.queryKey[0]).startsWith('health.');
+  // One still waiting for its first answer isn't asked again by itself, and that answer may be from before the read.
+  await client.cancelQueries({ predicate: (q) => health(q) && q.isActive() && q.state.data === undefined });
+  await client.invalidateQueries({ predicate: health });
+}
+/**
+ * The person's connection, for a page that shows what it brings in, which is kept up to date with each read that ends.
+ * Called as the page opens, before it waits for its data: what ends after that is new.
+ */
+export function useTrackerNews(t: Pick<Tracker, 'path'>, enabled: boolean) {
   const client = useQueryClient(),
-    { data: w } = useTracker(t),
+    { data: w } = useTracker(t, enabled),
     read = w && !w.syncing ? w.lastSyncedAt : undefined,
     seen = useRef<string | null>(undefined);
   useEffect(() => {
@@ -79,6 +86,7 @@ export function useTrackerNews(t: Tracker) {
       void seeNew(client);
     }
   }, [w, read, client]);
+  return w;
 }
 /** Runs one change at a time, says how it went, and reads the connection again. */
 export function useRun(path: string) {
@@ -125,7 +133,6 @@ export function SyncNow({ t }: { t: Tracker }) {
 /** Above the data, and only when there is something to do or wait for: the rest is behind the gear. */
 export function TrackerNotice({ t }: { t: Tracker }) {
   const { data: w } = useTracker(t);
-  useTrackerNews(t);
   if (!w?.connected) return null;
   const reconnect = w.status === 'needs_reconnect',
     // A failed read is tried again by itself: worth a word only once that has gone on.
@@ -161,7 +168,6 @@ export function TrackerGear({ t }: { t: Tracker }) {
 }
 /** On a page with nothing to show yet, connecting is what there is to do: the connection has the page. */
 export function TrackerCard({ t }: { t: Tracker }) {
-  useTrackerNews(t);
   return (
     <section className="card pad">
       <Connection t={t} />

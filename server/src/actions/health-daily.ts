@@ -93,11 +93,16 @@ export async function measuredDays(
     );
     const weighedFrom = mine.find((r) => r.source === 'withings')?.on,
       counted = mine.filter((r) => r.source !== 'whoop' || !weighedFrom || r.on < weighedFrom);
+    // A marker without a unit is in that of its newest reading.
+    const unit = m.unit ?? mine.at(-1)?.unit ?? null;
+    let otherUnit: string | null = null;
     fill(
       counted.flatMap((r) => {
         // One from before the household changed the marker's unit is in the old one.
-        const value = inUnit(num(r.value)!, r.unit, m.unit);
-        return value === null ? [] : [{ on: r.on, value }];
+        const value = inUnit(num(r.value)!, r.unit, unit);
+        if (value !== null) return [{ on: r.on, value }];
+        otherUnit = r.unit;
+        return [];
       }),
     );
     const list = [...days].map(([on, value]) => ({ on, value })).sort((a, b) => (a.on < b.on ? -1 : 1)),
@@ -109,6 +114,9 @@ export async function measuredDays(
     }
     return {
       days: list,
+      unit,
+      /** The unit of readings left out because they can't be turned into the marker's. */
+      otherUnit: otherUnit as string | null,
       // Where a tracker or a scale took over from what measured it before: no two quite agree.
       takeovers: [...firsts].map(([name, on]) => ({ name, on })).filter((t) => list[0] && t.on > list[0].on),
       latestOther: other.reduce<string | null>((last, r) => (!last || r.on > last ? r.on : last), null),
@@ -166,7 +174,7 @@ export const healthDaily = {
         by: i.by,
         markers: found
           .filter((f) => f.days.length)
-          .map(({ m, days: all, takeovers }) => {
+          .map(({ m, days: all, takeovers, unit }) => {
             const latest = all.at(-1)!,
               before = all.filter((d) => d.on < latest.on && d.on >= addDays(latest.on, -BASELINE_DAYS)),
               shown = all.filter((d) => d.on >= start);
@@ -176,7 +184,7 @@ export const healthDaily = {
               name: m.name,
               category: m.category,
               direction: m.direction,
-              unit: m.unit,
+              unit,
               latest,
               usual: before.length ? round(average(before.map((d) => d.value))) : null,
               takeovers,
@@ -187,8 +195,12 @@ export const healthDaily = {
         notNumeric: found
           .filter((f) => !f.days.length && f.latestOther)
           .map((f) => ({ ...named(f), latestOn: f.latestOther! })),
+        // Measured, but in a unit that can't be turned into the one the marker is set to: its unit has to be mended.
+        otherUnit: found
+          .filter((f) => f.otherUnit)
+          .map((f) => ({ ...named(f), unit: f.m.unit!, measuredIn: f.otherUnit! })),
         notMeasured: found
-          .filter((f) => !f.days.length && !f.latestOther && f.m.active && isFitness(f.m.domain))
+          .filter((f) => !f.days.length && !f.latestOther && !f.otherUnit && f.m.active && isFitness(f.m.domain))
           .map(named),
       };
     },

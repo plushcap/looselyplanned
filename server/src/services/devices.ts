@@ -118,6 +118,8 @@ export async function visibilityNow(id: string): Promise<DeviceVisibility | null
 export interface DeviceConnection {
   id: string;
   memberId: string;
+  /** Whose account it is, by the provider's own id. */
+  account: string;
   /** Null until the whole history has been read once. */
   readUpTo: Date | null;
 }
@@ -251,7 +253,7 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
     const c = await system(householdId, () =>
       db()
         .selectFrom('healthDeviceConnections')
-        .select(['id', 'memberId', 'lastSyncedAt', 'backfilledAt', 'status'])
+        .select(['id', 'memberId', 'externalUserId', 'lastSyncedAt', 'backfilledAt', 'status'])
         .where('id', '=', id)
         .executeTakeFirst(),
     );
@@ -261,6 +263,7 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
       const counts = await read(householdId, {
         id,
         memberId: c.memberId,
+        account: c.externalUserId,
         readUpTo: c.backfilledAt && c.lastSyncedAt,
       });
       await system(householdId, () =>

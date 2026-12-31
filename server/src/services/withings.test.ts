@@ -409,6 +409,9 @@ describe('the reads after the first', () => {
       { status: 601, body: {}, error: 'Too Many Requests' },
       { status: 2556, body: {} },
       { nothing: true },
+      // Entries that aren't weigh-ins, whose place in the list may be that of ones that are still there.
+      { status: 0, body: { measuregrps: [null, 5, 'x'] } },
+      { status: 0, body: { measuregrps: [{ date: daysAgo(1), measures: [] }] } },
       // The same page over and over.
       { status: 0, body: { measuregrps: [], more: 1, offset: 5 } },
     ]) {
@@ -421,6 +424,22 @@ describe('the reads after the first', () => {
     }
     fake.answer = null;
     expect(await weighIns(adult)).toEqual(before);
+  });
+  it('leaves a weigh-in as it was when it comes in a shape it doesn’t know', async () => {
+    const before = await weighIns(adult),
+      at = fake.groups.findIndex((g) => g.grpid === 8),
+      kept = fake.groups[at]!;
+    for (const odd of [
+      { measures: null },
+      { measures: undefined },
+      { measures: [{ type: 1, value: '79500', unit: -3 }] },
+      { date: String(kept.date) },
+    ]) {
+      fake.groups[at] = { ...kept, ...(odd as object) };
+      await read(adult);
+      expect(await weighIns(adult), JSON.stringify(odd)).toEqual(before);
+    }
+    fake.groups[at] = kept;
   });
   it('writes with the visibility the person has chosen by then', async () => {
     fake.before = async (action) => {
@@ -471,6 +490,18 @@ describe('access', () => {
       });
     }
   });
+  it('keeps the connection when the saved client secret is wrong, which is the Owner’s to mend', async () => {
+    await saveApp(owner, { clientId: 'client-1', clientSecret: 'mistyped' });
+    await expire(adult.memberId);
+    await read(adult);
+    expect(await connection(adult.memberId)).toMatchObject({
+      status: 'active',
+      lastErrorCode: 'WITHINGS_APP_REFUSED',
+    });
+    await saveApp(owner, { clientId: 'client-1', clientSecret: 'secret' });
+    await read(adult);
+    expect(await connection(adult.memberId)).toMatchObject({ status: 'active', lastErrorCode: null });
+  });
   it('asks the person to connect again when Withings ends the access, and goes on from there', async () => {
     fake.refresh = { status: 503, error: 'Invalid Params: invalid refresh_token' };
     await expire(adult.memberId);
@@ -504,16 +535,28 @@ describe('ending it', () => {
     await disconnect(adult);
     expect(await myStatus(adult)).toMatchObject({ connected: false });
     expect(await weighIns(adult)).toHaveLength(5);
-    // An account whose first weigh-in is newer leaves the older ones of the account before it.
+    // Another account leaves all of the account before it.
     fake.groups = [weighIn(20, 3, 79)];
     fake.userId = '777';
     await connect(adult);
-    expect((await weighIns(adult)).map((w: { id: string }) => w.id)).toEqual(['20', '5', '2', '1']);
+    expect((await weighIns(adult)).map((w: { id: string }) => w.id)).toEqual(['9', '8', '20', '5', '2', '1']);
     expect(await weighIns(owner, { memberId: adult.memberId })).toEqual([]);
     // Nor do the reads after it take those away, though this account never lists them. Its own it does.
     fake.groups = [weighIn(21, 2, 79)];
     await read(adult);
-    expect((await weighIns(adult)).map((w: { id: string }) => w.id)).toEqual(['21', '5', '2', '1']);
+    expect((await weighIns(adult)).map((w: { id: string }) => w.id)).toEqual(['9', '8', '21', '5', '2', '1']);
+  });
+  it('keeps both accounts’ weigh-ins, whichever goes back further, and when the person returns to the first', async () => {
+    const ids = async () => (await weighIns(adult)).map((w: { id: string }) => w.id);
+    fake.groups = [weighIn(30, 5, 79), weighIn(31, 900, 88)];
+    fake.userId = '778';
+    await connect(adult);
+    expect(await ids()).toEqual(['9', '8', '21', '30', '5', '2', '1', '31']);
+    // Back to the first account, which has three of its own no more.
+    fake.groups = [weighIn(5, 10, 80), weighIn(1, 400, 84.5, {}, false)];
+    fake.userId = '501';
+    await connect(adult);
+    expect(await ids()).toEqual(['21', '30', '5', '1', '31']);
   });
   it('shows every reading in the marker’s unit, after the household changes it', async () => {
     const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker;
@@ -526,6 +569,42 @@ describe('ending it', () => {
         (x: { measures: { key: string; unit: string }[] }) => x.measures.find((m) => m.key === 'weight')!.unit === 'kg',
       ),
     ).toBe(true);
+  });
+  it('shows them again when the household goes back to the first unit', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'basal-metabolic-rate' })).biomarker,
+      set = (canonicalUnit: string | null) => run(owner, 'health.save_biomarker', { id, canonicalUnit }),
+      values = async () => (await markerOf(adult, 'basal-metabolic-rate')).days.map((d: { value: number }) => d.value);
+    await set('kJ');
+    fake.userId = '501';
+    fake.groups = [weighIn(5, 10, 80), weighIn(40, 4, 80)];
+    await read(adult);
+    expect((await values()).every((v: number) => v > 7000)).toBe(true);
+    await set('kcal');
+    expect((await values()).every((v: number) => v > 1500 && v < 2000)).toBe(true);
+    // Without a unit, all of it is in the newest reading's.
+    await set(null);
+    expect((await values()).every((v: number) => v > 1500 && v < 2000)).toBe(true);
+    await set('kcal');
+  });
+  it('says so when the marker is in a unit it can’t be turned into, and keeps what comes in', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker,
+      set = (canonicalUnit: string) => run(owner, 'health.save_biomarker', { id, canonicalUnit });
+    await set('furlongs');
+    fake.groups.push(weighIn(41, 1, 78));
+    await read(adult);
+    expect(await markerOf(adult, 'weight')).toBeUndefined();
+    const { otherUnit, notMeasured } = await run(adult, 'health.daily', { tab: 'body' });
+    expect(otherUnit).toEqual([expect.objectContaining({ key: 'weight', unit: 'furlongs', measuredIn: 'kg' })]);
+    expect(notMeasured.map((m: { key: string }) => m.key)).not.toContain('weight');
+    // An agent isn't told that there is anything to show.
+    expect((await run(await agentFor(adult), 'health.daily', { tab: 'body' })).otherUnit).toEqual([]);
+    await set('lbs');
+    expect((await markerOf(adult, 'weight')).unit).toBe('lbs');
+    expect((await weighIns(adult)).find((w: { id: string }) => w.id === '41').measures).toContainEqual({
+      key: 'weight',
+      value: 172,
+      unit: 'lbs',
+    });
   });
   it('moves a marker added on the Fitness tab to the Body tab', async () => {
     const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker;

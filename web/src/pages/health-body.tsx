@@ -12,6 +12,7 @@ import {
   Line,
   lineSays,
   NotMeasured,
+  OtherUnit,
   RangeChoice,
   tableOf,
   type Marker,
@@ -19,7 +20,7 @@ import {
 } from './health-fitness.tsx';
 import { WITHINGS } from './health-withings.tsx';
 import { SignInGear, useOutcome } from './tracker-oauth.tsx';
-import { SyncNow, TrackerCard, TrackerNotice, useConnects, useTracker } from './tracker.tsx';
+import { SyncNow, TrackerCard, TrackerNotice, useConnects, useTrackerNews } from './tracker.tsx';
 
 /** The measures a scale makes, in the order they are shown, with their short names. Any other marker comes after. */
 const NAMES: Record<string, string> = {
@@ -56,22 +57,24 @@ interface View {
 export function BodyTab({ memberId, id, link }: View & { id: string | undefined }) {
   const navigate = useNavigate(),
     connects = useConnects(memberId),
-    connected = useTracker(WITHINGS, connects).data?.connected,
+    tracker = useTrackerNews(WITHINGS, connects),
     view = id === 'weigh-ins' ? 'weigh-ins' : 'trends',
     // All of it at once, by the day: a range is chosen from it, and the last weigh-in may be years ago.
     { data, error } = useAction('health.daily', { memberId, tab: 'body', days: 36_500 }, view === 'trends');
   useOutcome(WITHINGS);
   if (view === 'trends' && !data) return error ? <Problem error={error} /> : <Loading />;
-  if (view === 'trends' && data && !data.markers.length && !data.notNumeric.length)
+  if (view === 'trends' && data && !data.markers.length && !data.notNumeric.length && !data.otherUnit.length)
     return (
       <div className="stack lg">
         {connects && <TrackerCard t={WITHINGS} />}
         <Empty icon={Weight} title="No weigh-ins yet">
           {!connects
             ? 'Nothing shared here.'
-            : connected
+            : tracker?.connected
               ? 'Withings is connected. Your weigh-ins show here after the next read.'
-              : 'Connect Withings above, and your weight, body fat and muscle show here with every weigh-in you have ever made.'}
+              : tracker?.configured === false
+                ? 'Your weight, body fat and muscle show here with every weigh-in, once Withings is set up.'
+                : 'Connect Withings above, and your weight, body fat and muscle show here with every weigh-in you have ever made.'}
         </Empty>
         <NotMeasured list={data.notMeasured} tab="body" link={link} />
       </div>
@@ -100,6 +103,7 @@ export function BodyTab({ memberId, id, link }: View & { id: string | undefined 
       </div>
       {view === 'trends' && data ? (
         <>
+          <OtherUnit list={data.otherUnit} tab="body" link={link} />
           <Trends markers={data.markers} words={data.notNumeric} link={link} />
           <NotMeasured list={data.notMeasured} tab="body" link={link} />
         </>
@@ -207,9 +211,9 @@ function WeightCard({ m, weekly, today, link }: { m: Shown; weekly: boolean; tod
       <div className="body-now">
         <div>
           <p className="meta">
-            {m.latest.on < addDays(today, -7)
-              ? `Weight, average of the 7 days to ${shortDate(m.latest.on, today)}`
-              : 'Weight, average of the last 7 days'}
+            {m.latest.on === today
+              ? 'Weight, average of the last 7 days'
+              : `Weight, average of the 7 days to ${shortDate(m.latest.on, today)}`}
           </p>
           <p className="body-hero">{valueOf(week, m.unit)}</p>
         </div>

@@ -13,7 +13,15 @@ import { distanceText, figuresOf, muscleName, setText, totalText, whole, type Fi
 import { Back, Badge, Empty, Loading, Problem, SearchBox, SectionHead, Segmented, ShowMore, Tile } from '../ui.tsx';
 import { Bars } from './health-fitness.tsx';
 import { HEVY } from './health-hevy.tsx';
-import { SyncNow, TrackerCard, TrackerGear, TrackerNotice, useTracker, useConnects } from './tracker.tsx';
+import {
+  SyncNow,
+  TrackerCard,
+  TrackerGear,
+  TrackerNotice,
+  useConnects,
+  useTracker,
+  useTrackerNews,
+} from './tracker.tsx';
 
 type LinkTo = (t: string) => string;
 type Unit = ActionOutput<'health.list_workouts'>['unit'];
@@ -39,6 +47,7 @@ export function WorkoutsTab({ memberId, id, link }: { memberId: string; id: stri
     open = id === 'exercises' || id === 'trends' ? undefined : id,
     wide = useWide(),
     shown = { memberId, id: open?.replace(/^x-/, ''), link, connects };
+  useTrackerNews(HEVY, connects);
   return (
     <div className="stack lg workouts">
       {connects && <TrackerNotice t={HEVY} />}
