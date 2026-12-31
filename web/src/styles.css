@@ -4582,3 +4582,213 @@ button.paint {
 .body-parts .meta {
   text-align: end;
 }
+
+/* Documents: folders beside the files of the one that is open */
+.docs {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  container-type: inline-size;
+}
+.docs > aside {
+  display: grid;
+  gap: var(--gap);
+  order: 1;
+}
+.docs .tree {
+  display: none;
+  padding: 6px;
+}
+.docs .tree li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+.docs .tree li:hover {
+  background: var(--sunken);
+}
+.docs .tree li.on {
+  background: var(--accent-soft);
+  color: var(--accent-on-soft);
+}
+.docs .tree .twist {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 32px;
+  color: var(--muted);
+}
+.docs .tree .twist svg {
+  width: 14px;
+  height: 14px;
+  transition: rotate 0.12s;
+}
+.docs .tree .twist[aria-expanded='true'] svg {
+  rotate: 90deg;
+}
+.docs .tree .name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  text-align: left;
+}
+.docs .tree .name svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.docs .tree .name span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.docs .tree .name i {
+  font: 400 var(--fine) var(--sans);
+  font-size: var(--fine);
+  color: var(--muted);
+}
+.docs .tree .link {
+  padding-left: 22px;
+}
+.docs .no-menu {
+  width: 28px;
+}
+.icon-btn.slim {
+  width: 28px;
+  height: 28px;
+}
+@media (hover: hover) {
+  .docs li:not(:hover, :focus-within) > .menu .icon-btn {
+    opacity: 0;
+  }
+}
+.docs .drop-into {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+  background: var(--accent-soft);
+}
+.docs [draggable='true'] {
+  cursor: grab;
+}
+.docs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: var(--tap);
+}
+.docs-head h2 .meta {
+  font-weight: 400;
+  margin-left: 6px;
+}
+.docs-head > :first-child {
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+.docs-head > :last-child {
+  flex: 0 1 260px;
+}
+.crumb {
+  color: var(--accent);
+}
+.docs-table td,
+.docs-table th {
+  padding: 5px 10px;
+  vertical-align: middle;
+}
+.docs-table th:first-child,
+.docs-table td:first-child {
+  width: 34px;
+  padding-right: 0;
+}
+.docs-table :is(th, td):last-child {
+  width: 44px;
+  text-align: right;
+}
+.docs-table th:first-child {
+  border-top-left-radius: 12px;
+}
+.docs-table th:last-child {
+  border-top-right-radius: 12px;
+}
+.docs-table tr {
+  position: relative;
+}
+.docs-table tbody tr:hover {
+  background: light-dark(#fffaf7, #2a1b3a);
+}
+.docs-table tr.on {
+  background: var(--accent-soft);
+}
+.docs-table .doc-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+}
+.docs-table .chips {
+  margin: 2px 0 2px 42px;
+}
+.docs-table :is(.k, .w, .d, .s) {
+  display: none;
+  white-space: nowrap;
+}
+.docs .menu-item.danger {
+  color: var(--danger);
+}
+.docs-table input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+.drag-pill {
+  position: fixed;
+  top: -200px;
+  left: 0;
+  max-width: 280px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+}
+.docs-pick {
+  display: grid;
+  gap: 8px;
+}
+@media (width >= 1024px) {
+  .docs {
+    grid-template-columns: clamp(230px, 24%, 320px) minmax(0, 1fr);
+  }
+  .docs > aside {
+    order: 0;
+  }
+  .docs .tree {
+    display: block;
+  }
+  .docs-pick {
+    display: none;
+  }
+}
+/* What the table has room for depends on the tab it is in, not on the screen */
+@container (width >= 860px) {
+  .docs-table .small-only {
+    display: none;
+  }
+  .docs-table :is(.k, .d, .s) {
+    display: table-cell;
+  }
+}
+@container (width >= 1040px) {
+  .docs-table .w {
+    display: table-cell;
+  }
+}

@@ -67,6 +67,8 @@ export function toast(text: string, o: { bad?: boolean; undo?: () => void } = {}
   setNotices([...notices.slice(-2), n]);
   setTimeout(() => setNotices(notices.filter((x) => x.id !== n.id)), o.bad || o.undo ? 8000 : 4000);
 }
+export const errorToast = (e: unknown): void =>
+  toast(e instanceof Error ? e.message : 'Something went wrong. Try again.', { bad: true });
 export function Toasts() {
   const list = useSyncExternalStore(
     (w) => {

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useLocation, useParams, useSearchParams } from 'react-router';
-import { ItemFiles } from '../files.tsx';
+import { DocumentBrowser } from '../documents-browser.tsx';
 import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { findContacts } from '../lib/choices.ts';
 import { fullDate, money, plural } from '../lib/format.ts';
@@ -27,6 +27,7 @@ import {
   Badge,
   Confirm,
   Empty,
+  Folder,
   FormDialog,
   Loading,
   PageHead,
@@ -174,6 +175,8 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
 }
 function Purchase({ id }: { id: string }) {
   const { search } = useLocation(),
+    { tab = 'overview' } = useParams(),
+    [at, setAt] = useState('all'),
     { data: p, error } = useAction('purchases.get', { id }),
     me = useMe(),
     go = useDo(),
@@ -202,6 +205,7 @@ function Purchase({ id }: { id: string }) {
     ['Category', p.category?.name ?? 'None'],
     ['Bought', fullDate(p.purchasedOn)],
     ['Price', money(p.priceCents)],
+    ['Warranty', best ? `Covered to ${fullDate(best.coveredUntil)}` : p.warranties.length ? 'Ended' : 'None'],
     [property ? 'Bought from' : 'Store', p.store || 'None'],
     // A property has none of these, but one filed as something else before may.
     ...codes.filter(([, v]) => !property || v !== 'None'),
@@ -239,19 +243,31 @@ function Purchase({ id }: { id: string }) {
           </PageHead>
         </div>
       </div>
-      <div className="split">
-        <div className="stack">
-          <section className="card pad stack">
-            <h2>Details</h2>
-            <dl className="facts-grid">
-              {facts.map(([k, v, mono]) => (
-                <div key={k}>
-                  <dt>{k}</dt>
-                  <dd className={mono && v !== 'None' ? 'mono' : ''}>{v}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
+      <Folder
+        label="Sections"
+        value={tab}
+        tabs={[
+          ['overview', 'Overview'],
+          [
+            'documents',
+            `Documents${(p as { documentCount?: number }).documentCount ? ` (${(p as { documentCount?: number }).documentCount})` : ''}`,
+          ],
+          ['warranty', `Warranty${p.warranties.length ? ` (${p.warranties.length})` : ''}`],
+        ].map(([t, name]) => ({
+          id: t!,
+          name: name!,
+          to: `/purchases/${id}${t === 'overview' ? '' : `/${t}`}${search}`,
+        }))}
+      >
+        {tab === 'documents' ? (
+          <DocumentBrowser
+            of={{ type: 'purchase', id }}
+            at={at}
+            onAt={setAt}
+            property={property}
+            hint="Drop files here, or on a folder"
+          />
+        ) : tab === 'warranty' ? (
           <section className="card clip">
             <div className="row between wrap" style={{ padding: '14px 20px' }}>
               <div className="row">
@@ -334,32 +350,37 @@ function Purchase({ id }: { id: string }) {
               </p>
             )}
           </section>
-          {p.isHome && <PurchaseIsHouse p={p} />}
-          {!p.isHome && p.home && <PurchaseHouse p={p} homeId={p.home.id} can={can} />}
-          <LinkedTasks tasks={p.tasks} link={{ type: 'purchase', id }} name={p.item} />
-          <Notes value={p.notes} canEdit={can} save={(notes) => void go('purchases.update', { id, notes })} />
-        </div>
-        <div className="stack">
-          <ItemFiles
-            kinds={property ? 'property' : 'item'}
-            of={{ type: 'purchase', id }}
-            folder={p.folder}
-            root="Purchases"
-            hint={
-              property
-                ? 'Drop closing papers, the deed, inspections, the mortgage or insurance'
-                : 'Drop receipts, warranty cards or photos'
-            }
-          />
-          <WebLinks links={p.links} can={can} save={(links) => act('purchases.update', { id, links })} />
-          {can && (
-            <button type="button" className="link danger" onClick={() => setOpen('delete')}>
-              <Trash2 aria-hidden />
-              Delete purchase
-            </button>
-          )}
-        </div>
-      </div>
+        ) : (
+          <div className="split">
+            <div className="stack">
+              <section className="card pad stack">
+                <h2>Details</h2>
+                <dl className="facts-grid">
+                  {facts.map(([k, v, mono]) => (
+                    <div key={k}>
+                      <dt>{k}</dt>
+                      <dd className={mono && v !== 'None' ? 'mono' : ''}>{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+              {p.isHome && <PurchaseIsHouse p={p} />}
+              {!p.isHome && p.home && <PurchaseHouse p={p} homeId={p.home.id} can={can} />}
+              <LinkedTasks tasks={p.tasks} link={{ type: 'purchase', id }} name={p.item} />
+              <Notes value={p.notes} canEdit={can} save={(notes) => void go('purchases.update', { id, notes })} />
+            </div>
+            <div className="stack">
+              <WebLinks links={p.links} can={can} save={(links) => act('purchases.update', { id, links })} />
+              {can && (
+                <button type="button" className="link danger" onClick={() => setOpen('delete')}>
+                  <Trash2 aria-hidden />
+                  Delete purchase
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </Folder>
       {open === 'edit' && <PurchaseForm id={id} initial={p} onClose={() => setOpen(null)} />}
       {open === 'warranty' && <WarrantyForm purchaseId={id} onClose={() => setOpen(null)} />}
       {open && typeof open === 'object' && <WarrantyForm purchaseId={id} w={open} onClose={() => setOpen(null)} />}

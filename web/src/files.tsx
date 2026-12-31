@@ -43,7 +43,7 @@ export const kindOptions = (property = false): (readonly [FileKind, string])[] =
   const kinds = Object.keys(KIND_NAME) as FileKind[];
   return (property ? ['other' as const, ...PROPERTY_KINDS, ...kinds.slice(1, 5)] : kinds).map((k) => [k, KIND_NAME[k]]);
 };
-const ICON = {
+export const KIND_ICON = {
   receipt: ReceiptText,
   warranty: Shield,
   manual: FileText,
@@ -193,7 +193,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
   const unlink = (from: OwnerRef) => void go('documents.unlink', { id: f.id, from }, 'Link removed');
   return (
     <div>
-      <Tile icon={ICON[f.kind] ?? FileText} />
+      <Tile icon={KIND_ICON[f.kind] ?? FileText} />
       <span className="grow stack sm">
         <a href={fileHref(f.id)} target="_blank" rel="noreferrer">
           <span className="title">{f.name}</span>
