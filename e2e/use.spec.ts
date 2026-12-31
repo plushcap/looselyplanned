@@ -860,7 +860,12 @@ test('Blood work has only lab results, and takes a new draw', async ({ page }) =
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(main.getByRole('cell', { name: '164 lb' })).toBeVisible();
   await expect(page).toHaveURL(/\/healthcare\/draws\//);
-  await page.reload();
+  // Opened again, from Body, it is a weigh-in.
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Fitness' }).click();
+  await main.getByRole('link', { name: 'Body', exact: true }).click();
+  await main.getByRole('button', { name: 'Weigh-ins' }).click();
+  await main.getByRole('link', { name: /^Old panel/ }).click();
+  await expect(main.getByRole('button', { name: 'Delete this weigh-in' })).toBeVisible();
   await expect(page).toHaveURL(/\/fitness\/weigh-in\//);
   await main.getByRole('button', { name: 'Delete this weigh-in' }).click();
   await page

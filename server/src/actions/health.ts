@@ -605,7 +605,7 @@ const notTrackerDay = (memberId: string) => (eb: OnTests) => {
   ]);
 };
 /**
- * A weigh-in someone typed in: nothing on it but what a scale measures, and no visit, lab or doctor it is from. Its results are looked up a draw at a time,
+ * A weigh-in typed in or imported: nothing on it but what a scale measures, and no visit, lab or doctor it is from. Its results are looked up a draw at a time,
  * since few are left once the days a tracker saved are out: all of a person's results at once is far slower.
  */
 const isWeighIn = (eb: OnTests) => {
@@ -1307,7 +1307,7 @@ export const health = {
       weighIns: z
         .boolean()
         .optional()
-        .describe('Only weigh-ins someone typed in: nothing on them but body composition'),
+        .describe('Only weigh-ins: nothing on them but body composition, and no visit, lab or doctor they are from'),
     }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);

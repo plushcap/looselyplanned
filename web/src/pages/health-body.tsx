@@ -378,7 +378,7 @@ function WeighIns({ memberId }: { memberId: string }) {
     </section>
   );
 }
-/** Weigh-ins typed in by hand, each opening to correct or delete it. */
+/** Weigh-ins kept as results rather than a scale's readings: typed in, or imported from somewhere but a tracker. */
 function TypedIn({ memberId, link }: View) {
   const { pages, error, more } = useActionPages('health.list_tests', { memberId, weighIns: true }, (p) => p.length),
     list = pages?.flat() ?? [];
@@ -386,14 +386,22 @@ function TypedIn({ memberId, link }: View) {
   if (!list.length) return null;
   return (
     <section className="stack">
-      <SectionHead title="Typed in" sub="Open one to correct or delete it" />
+      <SectionHead title="Typed in or imported" sub="Each opens with its notes and reports" />
       <div className="card list">
         {list.map((t) => (
           <Link key={t.id} className="item" to={link(`weigh-in/${t.id}`)}>
             <Tile icon={Weight} />
             <span className="grow">
               <span className="title">{t.name ?? 'Weigh-in'}</span>
-              <span className="meta">{[fullDate(t.collectedOn), plural(t.results, 'measure')].join(' · ')}</span>
+              <span className="meta">
+                {[
+                  fullDate(t.collectedOn),
+                  plural(t.results, 'measure'),
+                  t.documents > 0 && plural(t.documents, 'report'),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
             </span>
           </Link>
         ))}

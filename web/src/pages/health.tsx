@@ -722,14 +722,14 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
 
 /** A lab draw, or a weigh-in someone typed in, which is kept the same way and opens from Body. */
 function Draw({ id, can, tab }: { id: string; can: boolean; tab: string }) {
-  const { data: t, error } = useAction('health.get_test', { id }),
+  const { data: t, error, isFetching } = useAction('health.get_test', { id }),
     act = useAct(),
     nav = useNavigate(),
     [opened, setOpened] = useState<boolean>(),
     [open, setOpen] = useState<'edit' | 'result' | 'delete' | 'upload' | 'note' | Result | null>(null);
   if (!t) return error ? <Problem error={error} /> : <Loading />;
   // What is on it says which it is, wherever the link to it was. While it is open it stays put, as results go in.
-  if (opened === undefined) setOpened(t.weighIn);
+  if (opened === undefined && !isFetching) setOpened(t.weighIn);
   const home = (opened ?? t.weighIn) ? 'weigh-in' : 'draws';
   if (tab !== home) return <Navigate replace to={healthPath(`${home}/${id}`, t.memberId)} />;
   const weighIn = tab === 'weigh-in',
@@ -1551,7 +1551,7 @@ function Documents({ memberId, can }: { memberId: string; can: boolean }) {
     <div className="stack lg">
       <SectionHead
         title="Documents"
-        sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder, and shows by Health’s rules"
+        sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder, and shows by Healthcare’s rules"
       >
         {can && (
           <button type="button" className="btn primary" onClick={() => setOpen(true)}>
