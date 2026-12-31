@@ -5,7 +5,7 @@ is `POST /api/actions/<name>` and, for a person's agent, an MCP tool with the do
 order, so the days can name the markers:
 
 1. `health.import_biomarkers` with `{ markers: [...] }`: `health.save_biomarker`'s fields plus `importKey`. Needs the
-   right to keep Health's lists (Owner and Adults).
+   right to keep Healthcare's lists (Owner and Adults).
 2. `health.import_results` with `{ memberId?, days: [...] }`: at most 100 days and 2,000 results in one call.
 3. `health.import_notes` with `{ memberId?, notes: [...] }`: `health.save_note`'s fields plus `importKey`, without the
    fields that tie a note to one record. At most 1,000 in one call.

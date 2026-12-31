@@ -803,6 +803,8 @@ test('links to the one Health page there was lead to where each tab is now', asy
     // And so does a tab asked for on the other page.
     ['/fitness/insurance', '/healthcare/insurance'],
     ['/healthcare/workouts', '/fitness/workouts'],
+    // One that never was opens the page itself.
+    ['/wellness/a%3Fb%23c?p=me', '/healthcare?p=me'],
   ] as const) {
     await page.goto(old);
     await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe(now);
@@ -848,6 +850,24 @@ test('Blood work has only lab results, and takes a new draw', async ({ page }) =
   await dialog.getByLabel('What it was').fill('Old panel');
   await dialog.getByRole('button', { name: 'Add draw' }).click();
   await expect(main.getByRole('heading', { name: 'Old panel' })).toBeVisible();
+  // A weight put on it first makes it a weigh-in, but it stays put while open: more may be coming.
+  await main.getByRole('button', { name: 'Add result' }).click();
+  await dialog.getByRole('button', { name: /^Marker/ }).click();
+  await page.getByRole('combobox', { name: 'Search by name' }).fill('Weight');
+  await page.getByRole('option', { name: /^Weight/ }).click();
+  await dialog.getByLabel('Value').fill('164');
+  await dialog.getByLabel('Unit').fill('lb');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(main.getByRole('cell', { name: '164 lb' })).toBeVisible();
+  await expect(page).toHaveURL(/\/healthcare\/draws\//);
+  await page.reload();
+  await expect(page).toHaveURL(/\/fitness\/weigh-in\//);
+  await main.getByRole('button', { name: 'Delete this weigh-in' }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: /^Delete/ })
+    .click();
+  await expect(page).toHaveURL(/\/fitness\/body\/weigh-ins/);
 });
 test('an insurance card is added in Family with its photos, and shows in Health', async ({ page }) => {
   await page.goto('/family');
@@ -1363,7 +1383,7 @@ test('Body shows what a scale measures, and its settings are behind the gear', a
     .first()
     .click();
   await expect(main.getByRole('heading', { name: 'Home scale', level: 2 })).toBeVisible();
-  // So does a link to it as a draw, such as a visit's.
+  // So does a link to it as a draw, such as a file's.
   await page.goto(new URL(page.url()).pathname.replace('/fitness/weigh-in/', '/healthcare/draws/'));
   await expect(page).toHaveURL(/\/fitness\/weigh-in\//);
   await expect(main.getByRole('button', { name: 'Edit', exact: true }).first()).toBeVisible();

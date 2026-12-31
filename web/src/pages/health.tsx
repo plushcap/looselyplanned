@@ -181,6 +181,8 @@ export default function Health({ page }: { page?: HealthPage }) {
       me.access.health === 'all' ||
       (me.access.health === 'own' && (memberId === me.member.id || people.some((p) => p.id === memberId)));
   const now = Object.hasOwn(MOVED, tab) ? MOVED[tab]! : tab;
+  if (![...FITNESS_TABS, ...HEALTHCARE_TABS].some(([t]) => t === tabOf(now)))
+    return <Navigate replace to={`/${page ?? 'healthcare'}${search}`} />;
   if (now !== tab || page !== pageOf(tab))
     return <Navigate replace to={pagePath(id ? `${now}/${encodeURIComponent(id)}` : now) + search} />;
   const fitness = page === 'fitness';
@@ -231,7 +233,7 @@ export default function Health({ page }: { page?: HealthPage }) {
           ) : (
             <BloodWork memberId={memberId} can={can} link={link} />
           ))}
-        {tabOf(tab) !== tab && id && <Draw id={id} can={can} tab={tab} />}
+        {tabOf(tab) !== tab && id && <Draw key={id} id={id} can={can} tab={tab} />}
         {tab === 'medications' && <Medications memberId={memberId} can={can} />}
         {tab === 'vaccines' && <Vaccines memberId={memberId} can={can} link={link} />}
         {tab === 'eyes' && <Eyes memberId={memberId} can={can} />}
@@ -723,12 +725,13 @@ function Draw({ id, can, tab }: { id: string; can: boolean; tab: string }) {
   const { data: t, error } = useAction('health.get_test', { id }),
     act = useAct(),
     nav = useNavigate(),
-    { state } = useLocation(),
+    [opened, setOpened] = useState<boolean>(),
     [open, setOpen] = useState<'edit' | 'result' | 'delete' | 'upload' | 'note' | Result | null>(null);
   if (!t) return error ? <Problem error={error} /> : <Loading />;
-  // What is on it says which it is, wherever the link to it was. One just added stays put while its results go in.
-  const home = t.weighIn ? 'weigh-in' : 'draws';
-  if (tab !== home && !state?.fresh) return <Navigate replace to={healthPath(`${home}/${id}`, t.memberId)} />;
+  // What is on it says which it is, wherever the link to it was. While it is open it stays put, as results go in.
+  if (opened === undefined) setOpened(t.weighIn);
+  const home = (opened ?? t.weighIn) ? 'weigh-in' : 'draws';
+  if (tab !== home) return <Navigate replace to={healthPath(`${home}/${id}`, t.memberId)} />;
   const weighIn = tab === 'weigh-in',
     [name, list, listName] = weighIn ? ['weigh-in', 'body/weigh-ins', 'Weigh-ins'] : ['draw', 'blood', 'Blood work'],
     panels = Map.groupBy(t.results, (r) => r.panel ?? 'Results');

@@ -1361,7 +1361,7 @@ export const health = {
           providerName('t.performingLabId').as('performingLab'),
           providerName('t.orderingProviderId').as('orderingProvider'),
         ])
-        .select((eb) => isWeighIn(eb).as('weighIn'))
+        .select((eb) => isWeighIn(eb).$castTo<boolean>().as('weighIn'))
         .where('t.id', '=', i.id)
         .where('t.deletedAt', 'is', null)
         .executeTakeFirst();
@@ -1870,7 +1870,8 @@ export const health = {
     },
   }),
   'health.delete_provider': action({
-    summary: 'Take a provider out of Health. Its contact stays. One on anyone’s doctors or records can’t be deleted',
+    summary:
+      'Take a provider out of Healthcare. Its contact stays. One on anyone’s doctors or records can’t be deleted',
     area: 'health',
     need: 'all',
     effect: 'delete',

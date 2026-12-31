@@ -6,7 +6,7 @@ import type { Ctx } from '../core/context.ts';
 import { db, today, withScope } from '../db/db.ts';
 import { addMember, freshHousehold } from '../test/helpers.ts';
 
-// A tracker's history is saved as results on one draw a day, and a connected tracker's days as readings. The Fitness tab
+// A tracker's history is saved as results on one draw a day, and a connected tracker's days as readings. The Activity tab
 // reads both as one, and Blood work reads neither. Every value here is made up.
 let owner: Ctx, adult: Ctx, now: string;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
@@ -195,11 +195,15 @@ describe('blood work without the tracker', () => {
     expect((await run(owner, 'health.get_test', { id: scan })).weighIn).toBe(false);
     for (const id of [scan, day]) await run(owner, 'health.delete_test', { id });
   });
-  it('leaves a weight from a visit or a clinic among the draws', async () => {
+  it('leaves a weight from a visit, a clinic, a lab or a doctor among the draws', async () => {
     const office = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { sourceType: 'in_office' }),
       visitId = (await run(owner, 'health.save_visit', { visitOn: ago(3), reason: 'Checkup' })).id,
-      visit = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { visitId });
-    for (const id of [office, visit]) {
+      visit = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { visitId }),
+      lab = (await run(owner, 'health.save_provider', { name: 'Scan Lab', kind: 'performing_lab' })).id,
+      doctor = (await run(owner, 'health.save_provider', { name: 'Dr. Scale', kind: 'physician' })).id,
+      scan = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { performingLabId: lab }),
+      ordered = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { orderingProviderId: doctor });
+    for (const id of [office, visit, scan, ordered]) {
       expect((await run(owner, 'health.list_tests', { bloodWork: true })).map((t: { id: string }) => t.id)).toContain(
         id,
       );

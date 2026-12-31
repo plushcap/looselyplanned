@@ -459,7 +459,7 @@ export const contacts = {
       kind: z.enum(['person', 'organization']).optional(),
       tag: slug(40).optional(),
       favorites: z.boolean().default(false),
-      doctors: z.boolean().default(false).describe('Only the doctors, clinics, labs and programs in Health.'),
+      doctors: z.boolean().default(false).describe('Only the doctors, clinics, labs and programs in Healthcare.'),
       search: text(200)
         .optional()
         .describe('Matches names, nicknames, employers, notes and any phone, email or handle.'),

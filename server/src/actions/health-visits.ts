@@ -572,7 +572,7 @@ export const healthVisits = {
     mcp: 'open',
     input: z
       .strictObject({
-        contactId: id.describe('The doctor’s contact. Someone who isn’t a doctor in Health yet becomes one.'),
+        contactId: id.describe('The doctor’s contact. Someone who isn’t a doctor in Healthcare yet becomes one.'),
         practiceId: id
           .nullable()
           .optional()
@@ -670,7 +670,7 @@ export const healthVisits = {
   }),
   'health.save_care_team': action({
     summary:
-      'Add a doctor to a person’s care team, from their contact or a provider already in Health, or change their place on it',
+      'Add a doctor to a person’s care team, from their contact or a provider already in Healthcare, or change their place on it',
     area: 'health',
     effect: 'write',
     mcp: 'open',
