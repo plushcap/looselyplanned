@@ -176,7 +176,6 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
 function Purchase({ id }: { id: string }) {
   const { search } = useLocation(),
     { tab: given = '' } = useParams(),
-    tab = ['documents', 'warranty', 'links'].includes(given) ? given : 'overview',
     { data: p, error } = useAction('purchases.get', { id }),
     me = useMe(),
     go = useDo(),
@@ -184,6 +183,7 @@ function Purchase({ id }: { id: string }) {
     nav = useNavigate(),
     can = me.access.purchases === 'all',
     sees = me.access.documents !== 'none',
+    tab = ['warranty', 'links', ...(sees ? ['documents'] : [])].includes(given) ? given : 'overview',
     files = useAction('documents.tree', { for: { type: 'purchase', id } }, sees).data?.all,
     [open, setOpen] = useState<'edit' | 'delete' | 'warranty' | Warranty | null>(null);
   if (!p)

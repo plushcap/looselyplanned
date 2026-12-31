@@ -123,6 +123,23 @@ describe('moving files', () => {
   });
 });
 
+describe('a contact made private', () => {
+  it('takes nobody else’s files with it', async () => {
+    const { id } = await run(adult, 'contacts.create', { displayName: 'Plumber' }),
+      of = { type: 'contact', id },
+      taxes = await folder(owner, 'Taxes of ours');
+    await upload(owner, 'return.pdf', { folderId: taxes });
+    await upload(adult, 'quote.pdf', { for: of });
+    await run(adult, 'documents.move_folder', { id: taxes, parentId: (await tree(adult, of)).home });
+    await refused(run(adult, 'contacts.update', { id, visibility: 'only_me' }), 409);
+    await refused(run(await agentFor(adult), 'contacts.update', { id, visibility: 'only_me' }), 409);
+    expect(await names(owner, { search: 'return.pdf' })).toEqual(['return.pdf']);
+    await run(owner, 'documents.move_folder', { id: taxes, parentId: null });
+    await run(adult, 'contacts.update', { id, visibility: 'only_me' });
+    expect(await names(owner, { search: 'quote.pdf' })).toEqual([]);
+  });
+});
+
 describe('moving folders', () => {
   it('takes what is in them, and never inside themselves', async () => {
     const [a, b] = [await folder(owner, 'Outer'), await folder(owner, 'Inner')];
@@ -452,6 +469,28 @@ describe('what an agent asks', () => {
     const again = await run(agent, 'documents.move_folder', { id: inside, parentId: null });
     await decideApproval(adult, again.approvalId, true);
     expect(await place(owner, inside)).toMatchObject({ parentId: null, files: 1 });
+  });
+  it('asks nobody for what would be refused, and says a folder private itself stays so', async () => {
+    const agent = await agentFor(owner),
+      own = { type: 'purchase', id: (await run(owner, 'purchases.create', { item: 'Lawn mower' })).id };
+    await upload(owner, 'manual.pdf', { for: own });
+    const kept = (await tree(owner, own)).home,
+      others = await folder(adult, 'Of the adults');
+    await refused(run(agent, 'documents.delete_folder', { id: kept }), 400);
+    await refused(run(agent, 'documents.rename_folder', { id: kept, name: 'Mine' }), 400);
+    await refused(run(agent, 'documents.move_folder', { id: others, parentId: null, before: kept }), 404);
+    const teens = await agentFor(teen);
+    await refused(run(teens, 'documents.move_folder', { id: others, parentId: await folder(teen, 'Teen') }));
+    await refused(run(teens, 'documents.delete_folder', { id: others }));
+    const { id } = await run(owner, 'contacts.create', { displayName: 'Own doctor', visibility: 'only_me' });
+    await upload(owner, 'letter.pdf', { for: { type: 'contact', id } });
+    const doctors = await folder(owner, 'Doctors', { parentId: await section('contacts') });
+    expect(
+      await run(agent, 'documents.move_folder', {
+        id: (await tree(owner, { type: 'contact', id })).home,
+        parentId: doctors,
+      }),
+    ).toMatchObject({ ok: true });
   });
   it('is done while others change the same things, with nothing left behind', async () => {
     const agent = await agentFor(owner);

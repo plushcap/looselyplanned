@@ -197,13 +197,20 @@ export const placeOf = (folderId: string) =>
 /** What a folder holds, all the way down, seen whole: what this person can't see counts too. */
 export const contentsOf = (folderId: string) =>
   elevate('system', async () => {
-    const { rows } = await sql<{ levels: number; items: boolean; makers: (string | null)[]; files: string[] }>`
+    const { rows } = await sql<{
+      levels: number;
+      items: boolean;
+      makers: (string | null)[];
+      owners: (string | null)[];
+      files: string[];
+    }>`
       with recursive f as (select folders.*, 1 as level from folders where id = ${folderId}
         union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null),
       d as (select id, created_by from documents where folder_id in (select id from f) and deleted_at is null)
       select (select max(level) from f) as levels,
         exists (select 1 from f where ${isItems}) as items,
         array(select created_by from f union select created_by from d) as makers,
+        array(select distinct created_by from d) as owners,
         array(select id from d) as files`.execute(db());
     return rows[0]!;
   });

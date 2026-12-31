@@ -42,7 +42,7 @@ import {
   type ActionOutput,
   type OwnerRef,
 } from './lib/api.ts';
-import { findFiles } from './lib/choices.ts';
+import { filesToLink } from './lib/choices.ts';
 import { fileSize, fileType, fullDate, plural } from './lib/format.ts';
 import { Menu } from './panes.tsx';
 import { Choose, FindWindow } from './picker.tsx';
@@ -230,8 +230,11 @@ function Browser({
   const hover = (key: string, zone: Zone = 'into') =>
     setOver((o) => (o?.key === key && o.zone === zone ? o : { key, zone }));
   const show = (more: string[]) => setOpened((o) => new Set([...o, ...more]));
+  const shownAt = useRef('');
   useEffect(() => {
-    if (byId.has(at)) show(above(at));
+    const there = byId.has(at) ? at : '';
+    if (there && there !== shownAt.current) show(above(there));
+    shownAt.current = there;
   }, [at, data]); // oxlint-disable-line react-hooks/exhaustive-deps -- once for each place
   // A closed folder a drag rests on opens.
   const resting = over?.zone === 'into' && !opened.has(over.key) ? over.key : null;
@@ -299,7 +302,12 @@ function Browser({
     try {
       for (let n = 0; n < ids.length; n += AT_ONCE)
         await call('documents.move', { ids: ids.slice(n, n + AT_ONCE), folderId: to ?? home });
-      toast(`${ids.length === 1 ? 'File' : plural(ids.length, 'file')} moved to ${folderName(to)}`);
+      const what = ids.length === 1 ? 'File' : plural(ids.length, 'file');
+      toast(
+        of && !to
+          ? `${what} moved out of ${ids.length === 1 ? 'its folder' : 'their folders'}`
+          : `${what} moved to ${folderName(to)}`,
+      );
       setTicked(new Set());
     } catch (e) {
       errorToast(e);
@@ -307,10 +315,15 @@ function Browser({
     await refresh();
   };
   const remove = async (list: DocFile[]) => {
+    let done = 0;
     try {
-      for (const f of list) await call('documents.delete', { id: f.id });
+      for (const f of list) {
+        await call('documents.delete', { id: f.id });
+        done++;
+      }
       toast(list.length === 1 ? 'File deleted' : `${list.length} files deleted`);
     } catch (e) {
+      if (done) toast(`${done} of ${list.length} files deleted`);
       errorToast(e);
     }
     await refresh();
@@ -331,7 +344,7 @@ function Browser({
     );
     setBusy('');
     if (done) {
-      toast(`${done === 1 ? 'File' : plural(done, 'file')} added to ${folderName(to)}`);
+      toast(`${done === 1 ? 'File' : plural(done, 'file')} added${of && !to ? '' : ` to ${folderName(to)}`}`);
       await refresh();
     }
   };
@@ -360,6 +373,9 @@ function Browser({
     if (zone === 'into') return mayGo(dragging, key) && byId.get(dragging)?.f.parentId !== key ? { parent: key } : null;
     const parent = parentOf(on);
     if (!mayGo(dragging, parent)) return null;
+    const from = byId.get(dragging)!.f;
+    // An item's folder keeps the app's order, wherever it is.
+    if (from.item) return from.parentId === on.parentId ? null : { parent };
     const row = beside(on).filter((n) => n.f.id !== dragging);
     return { parent, before: zone === 'before' ? key : (row[row.findIndex((n) => n.f.id === key) + 1]?.f.id ?? null) };
   };
@@ -978,7 +994,7 @@ function Browser({
       {open?.do === 'library' && of && (
         <FindWindow
           title="Add one already in Documents"
-          find={findFiles}
+          find={filesToLink(of, (f) => !!f && byId.has(f))}
           onPick={(c) => {
             void tell('documents.link', { id: c.id, to: of }, `${c.name} shows here too`);
             setOpen(null);

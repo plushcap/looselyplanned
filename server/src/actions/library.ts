@@ -46,6 +46,7 @@ import {
   assertVisible,
   homeOf,
   isPart,
+  isPrivateContact,
   isPrivateLink,
   linkTask,
   ownFolder,
@@ -305,9 +306,12 @@ async function folderMove(ctx: Ctx, i: { id: string; parentId: string | null; be
   const folder = await getFolder(i.id),
     parent = i.parentId ? await getFolder(i.parentId) : null;
   if (folder.root) throw invalid('This is a section of the app, so it stays where it is.');
+  if (ctx.access.documents !== 'all' && folder.createdBy !== ctx.memberId) throw forbidden();
   const held = await contentsOf(i.id),
     was = await isPrivateFolder(i.id),
-    now = i.parentId === folder.parentId ? was : await isPrivateFolder(i.parentId);
+    // Private itself, it stays so wherever it goes.
+    itself = !!folder.privateTo || (!!folder.contactId && (await isPrivateContact(folder.contactId))),
+    now = itself || (i.parentId === folder.parentId ? was : await isPrivateFolder(i.parentId));
   if (i.parentId !== folder.parentId) {
     const { rows } = await sql`select 1 where ${i.parentId}::uuid in (${foldersIn(i.id)})`.execute(db());
     if (rows.length) throw invalid('A folder can’t go inside itself.');
@@ -329,8 +333,34 @@ async function folderMove(ctx: Ctx, i: { id: string; parentId: string | null; be
         throw forbidden('This folder has files you can’t see. Ask whoever has everyone’s documents to move it.');
     }
   }
+  if (i.before && !isAutomatic(folder)) {
+    const next = await elevate('system', () => getFolder(i.before!));
+    if (next.id === i.id || next.parentId !== i.parentId || isAutomatic(next)) throw notFound('folder');
+  }
   // It is there already, and keeps the place it was given.
   return { folder, held, was, now, stays: i.parentId === folder.parentId && i.before === undefined };
+}
+/** The folder, if this person may rename it. */
+async function toRename(ctx: Ctx, fid: string) {
+  const folder = await getFolder(fid);
+  if (isAutomatic(folder)) throw invalid('This folder is named after its item. Rename the item instead.');
+  if (ctx.access.documents !== 'all' && folder.createdBy !== ctx.memberId) throw forbidden();
+  await healthFolderChange(ctx, fid);
+  return folder;
+}
+/** The folder, if this person may delete it. */
+async function toDelete(ctx: Ctx, fid: string) {
+  await lockFolders();
+  const folder = await getFolder(fid);
+  if (isAutomatic(folder)) throw invalid('This folder belongs to an item.');
+  if (ctx.access.documents !== 'all' && folder.createdBy !== ctx.memberId) throw forbidden();
+  await healthFolderChange(ctx, fid);
+  if (folder.privateTo) {
+    const held = await contentsOf(fid);
+    if (held.files.length || held.levels > 1)
+      throw conflict('This folder is private. Move or delete what is in it first.');
+  }
+  return folder;
 }
 /** Every file comes through here: the web app's upload and documents.upload alike. */
 export async function addDocument(
@@ -914,10 +944,9 @@ export const documents = {
     mcp: 'open',
     input: z.strictObject({ id, name: name(200) }),
     ownOnly: (_ctx, i) => isPrivateFolder(i.id),
+    consent: async (ctx, i) => (await toRename(ctx, i.id), null),
     run: async (ctx, i) => {
-      if (isAutomatic(await getFolder(i.id)))
-        throw invalid('This folder is named after its item. Rename the item instead.');
-      await healthFolderChange(ctx, i.id);
+      await toRename(ctx, i.id);
       await db().updateTable('folders').set({ name: i.name }).where('id', '=', i.id).execute();
     },
   }),
@@ -928,23 +957,15 @@ export const documents = {
     mcp: 'open',
     input: byId,
     ownOnly: (_ctx, i) => isPrivateFolder(i.id),
+    consent: async (ctx, i) => (await toDelete(ctx, i.id), null),
     run: async (ctx, i) => {
-      await lockFolders();
-      const folder = await getFolder(i.id);
-      if (isAutomatic(folder)) throw invalid('This folder belongs to an item.');
-      if (ctx.access.documents !== 'all' && folder.createdBy !== ctx.memberId) throw forbidden();
-      await healthFolderChange(ctx, i.id);
+      const folder = await toDelete(ctx, i.id);
       const up = folder.parentId ? await getFolder(folder.parentId) : null;
       // Whole, so what is hidden from this person moves too. It is as private there: who sees it is decided by the
       // folders above, which stay the same. All but one kept from a private contact, which is private itself.
       await elevate('system', async () => {
         const files = db().updateTable('documents').where('folderId', '=', i.id),
           folders = db().updateTable('folders').where('parentId', '=', i.id);
-        if (folder.privateTo) {
-          const held = await contentsOf(i.id);
-          if (held.files.length || held.levels > 1)
-            throw conflict('This folder is private. Move or delete what is in it first.');
-        }
         // A section of the app holds folders, never a file.
         await files.set({ folderId: up?.root ? null : (up?.id ?? null) }).execute();
         await folders.set({ parentId: up?.id ?? null, position: null }).execute();

@@ -12,6 +12,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - Purchases, projects, trips, autos, the house, contacts and Family show their files the same way, folders included, and
   let you choose the folder a new file goes in. A file already in Documents can be shown there too. Trips has a Documents
   tab for them.
+- A contact whose folder has someone else's files can't be made private until those are moved out, so nobody loses sight
+  of their own files.
 - A purchase has tabs: Overview, Documents, Warranty and Links, where its videos and links now are.
 - When an assistant asks for your approval, the request now says what it is about by name, everything it would change,
   each thing it would remove from a list, and why you are asked. It is read afresh each time you look, and names nothing

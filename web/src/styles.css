@@ -4630,8 +4630,8 @@ button.paint {
   display: grid;
   place-items: center;
   flex: none;
-  width: 22px;
-  height: 32px;
+  width: max(22px, var(--small-tap) - 12px);
+  height: max(32px, var(--small-tap));
   color: var(--muted);
 }
 .docs .tree .twist svg {
@@ -4648,7 +4648,7 @@ button.paint {
   gap: 8px;
   flex: 1;
   min-width: 0;
-  min-height: 32px;
+  min-height: max(32px, var(--small-tap));
   text-align: left;
 }
 .docs .tree .name svg {
