@@ -170,6 +170,25 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     expect((await credentials(owner)).lockedUntil!.getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
     await setCredentials(owner, { failedAttempts: 0, wrongCodes: 0, lockedUntil: null });
   });
+  it('keeps wrong PINs, however long ago', async () => {
+    const kid = await addMember(owner, 'Kai', 'kid');
+    await setKidPin(owner, kid.memberId, '402917');
+    const tablet = await approveDevice(owner, 'Hall tablet');
+    await setCredentials(kid, { failedAttempts: 9, countedAt: ago(600) });
+    await expect(signInWithPin(tablet, kid.memberId, '111111')).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
+    expect(await credentials(kid)).toMatchObject({ failedAttempts: 10, lockedUntil: expect.any(Date) });
+  });
+  it('ends the wait with a new password', async () => {
+    const { who } = await joined(owner, 'Pia', 'teen');
+    await setCredentials(who, { failedAttempts: 16, wrongCodes: 16, countedAt: new Date(), lockedUntil: ago(-15) });
+    await changePassword(
+      { ...who, session: { ...who.session!, reauthenticatedAt: new Date() } },
+      'a different long password',
+    );
+    expect(await credentials(who)).toMatchObject({ failedAttempts: 0, wrongCodes: 0, lockedUntil: null });
+    await expect(signInWithPassword({ username: 'pia', password: PASSWORD })).rejects.toMatchObject({ status: 401 });
+    expect((await credentials(who)).lockedUntil).toBeNull();
+  });
   it('doesn’t forget wrong codes after a right password until its person signs in', async () => {
     const password = 'a different long password';
     for (let i = 0; i < 3; i++) await expect(signIn('000000', password)).rejects.toMatchObject({ status: 401 });

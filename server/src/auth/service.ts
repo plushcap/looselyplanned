@@ -161,7 +161,7 @@ async function lacksSecondFactor(memberId: string): Promise<boolean> {
 /**
  * Hold how this person signs in while that changes, or while their session opens. It may have been changed or ended while
  * what they gave was checked, and what ended it then found no session to end. The person's own row first, as someone who
- * has yet to join has no other. The order is the same everywhere: person, credentials, invitations, sessions.
+ * has yet to join has no other. That order is the same everywhere, and all else of theirs is changed while they are held.
  */
 async function holdCredentials(memberId: string) {
   await db().selectFrom('members').select('id').where('id', '=', memberId).forNoKeyUpdate().execute();
@@ -358,7 +358,8 @@ async function takeAttempt(who: Account) {
     if (row.lockedUntil && row.lockedUntil.getTime() > now) return { ...row, locked: true };
     // What is left of the two minutes counts toward the next one, so tries just under two minutes apart gain nothing.
     const since = row.countedAt?.getTime() ?? now,
-      forgotten = Math.max(0, Math.floor((now - since) / FORGET_MS)),
+      // A PIN is short, and is only tried on a device an adult approved, so no stranger can keep a kid waiting.
+      forgotten = 'kidId' in who ? 0 : Math.max(0, Math.floor((now - since) / FORGET_MS)),
       left = Math.max(row.wrongCodes, row.failedAttempts - forgotten),
       failed = left + 1,
       lockedUntil =
@@ -579,8 +580,8 @@ export const removeTotp = (ctx: Ctx): Promise<void> =>
  */
 export async function revokeAccess(memberId: string, keepSession?: string): Promise<void> {
   await holdCredentials(memberId);
-  await endSessions((eb) => eb.and([eb('memberId', '=', memberId), eb('id', 'is distinct from', keepSession ?? null)]));
   await dropInvitations(memberId);
+  await endSessions((eb) => eb.and([eb('memberId', '=', memberId), eb('id', 'is distinct from', keepSession ?? null)]));
   const clients = db()
     .selectFrom('mcpClients as c')
     .innerJoin('agents as a', 'a.id', 'c.agentId')
@@ -644,7 +645,12 @@ export async function changePassword(ctx: Ctx, password: string): Promise<void> 
   const passwordHash = await hashPassword(password);
   await withAuth(async () => {
     await stillSignedIn(ctx);
-    await db().updateTable('credentials').set({ passwordHash }).where('memberId', '=', ctx.memberId).execute();
+    // Whoever knew the old one may have made the account wait. That ends too.
+    await db()
+      .updateTable('credentials')
+      .set({ passwordHash, ...NO_ATTEMPTS })
+      .where('memberId', '=', ctx.memberId)
+      .execute();
     await revokeAccess(ctx.memberId, ctx.session!.id);
     await audit('password.changed', ctx);
   });
@@ -1104,14 +1110,16 @@ export async function signInWithPin(
     return startSession(account.memberId, 'pin', userAgent, false, approved.id);
   });
 }
+/** A device whose sign-in has run out gets no more notifications. One that was only idle still does. In the 'auth' scope. */
+export const endExpiredPushes = () =>
+  db()
+    .deleteFrom('pushSubscriptions')
+    .where('sessionId', 'in', (eb) => eb.selectFrom('sessions').select('id').where('expiresAt', '<', new Date()))
+    .execute();
 export const sweepAuth = (): Promise<void> =>
   withAuth(async () => {
     const old = new Date(Date.now() - 30 * 86_400_000);
-    // A device whose sign-in has run out gets no more notifications. One that was only idle still does.
-    await db()
-      .deleteFrom('pushSubscriptions')
-      .where('sessionId', 'in', (eb) => eb.selectFrom('sessions').select('id').where('expiresAt', '<', new Date()))
-      .execute();
+    await endExpiredPushes();
     await db()
       .deleteFrom('sessions')
       .where((eb) => eb.or([eb('expiresAt', '<', old), eb('revokedAt', '<', old)]))

@@ -806,7 +806,7 @@ const profileFields = {
   legalName: text(200).nullable(),
   birthDate: date.nullable(),
   phone: text(40).nullable(),
-  email: z.email().max(320).nullable(),
+  email: z.email().max(320).nullable().describe('Changed only in the app: leave it out'),
   schoolOrWork: text(200).nullable(),
   allergies: text(1000).nullable(),
   emergencyContact: text(300).nullable(),

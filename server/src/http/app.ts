@@ -380,7 +380,7 @@ export function createApp(): express.Express {
   );
   api.post('/sign-in/pin', guess, small, async (req, res) => {
     const b = parse(z.strictObject({ memberId: z.uuid(), pin: z.string().max(20) }), req.body);
-    enter(req, res, await auth.signInWithPin(readCookie(req, 'lp_device'), b.memberId, b.pin, agentOf(req)));
+    await enter(req, res, await auth.signInWithPin(readCookie(req, 'lp_device'), b.memberId, b.pin, agentOf(req)));
   });
   api.post('/join', guess, small, async (req, res) =>
     enter(

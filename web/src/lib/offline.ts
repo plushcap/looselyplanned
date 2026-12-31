@@ -186,6 +186,8 @@ export async function signOut(): Promise<void> {
   tellOtherTabs();
   await forget();
   queryClient.clear();
+  // What is on the page is theirs, and the browser may take a moment over the notices.
+  document.body.hidden = true;
   await forgetPush();
   location.assign('/');
 }

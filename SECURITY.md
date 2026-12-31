@@ -35,7 +35,7 @@ on trying. Someone who does know it can keep the account waiting with wrong code
 changing the password stops it. Every address gets 30 sign-in tries in 15 minutes, and a signed-in person gets their
 own 30 for confirming it is them. A right password with a second step still to come says so, as is usual, and doesn't
 count as a wrong one unless the account is waiting already: a reused password can be confirmed this way, but not used
-without the second factor.
+without the second factor. Wrong PINs are not forgotten with time: a kid's waits grow until the right one.
 
 **Encryption at rest.** Every file has its own AES-256-GCM key. Those keys, ID numbers, and stored credentials are
 sealed with a key derived from the `data_encryption_key` secret, and tied to the row they belong to. Other fields,

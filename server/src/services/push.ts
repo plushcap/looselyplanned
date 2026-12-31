@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { generateVAPIDKeys, sendNotification, type PushSubscription } from 'web-push';
+import { endExpiredPushes } from '../auth/service.ts';
 import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { AppError } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
-import { db, withScope } from '../db/db.ts';
+import { db, withAuth, withScope } from '../db/db.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'system', householdId }, fn);
@@ -110,6 +111,7 @@ export async function sendPushes(householdId: string): Promise<void> {
     keys: await vapid(),
   }));
   if (!waiting.length) return;
+  await withAuth(endExpiredPushes);
   const members = [...new Set(waiting.map((w) => w.memberId))];
   const { devices, unread } = await inSystem(householdId, async () => ({
     devices: await db()

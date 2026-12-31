@@ -955,11 +955,12 @@ describe('tokens for MCP clients that can’t use OAuth', () => {
     await expect(
       run(justConfirmed(owner), 'agents.set_client_access', { id: made.id, scopes: ['tasks:write', 'trips:write'] }),
     ).rejects.toMatchObject({ status: 403 });
-    await run(adult, 'agents.set_client_access', {
-      id: made.id,
-      scopes: ['tasks:read'],
+    const notConfirmed = (who: Ctx): Ctx => ({
+      ...who,
+      session: { id: justConfirmed(who).session!.id, reauthenticatedAt: null },
     });
-    await run(owner, 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] });
+    await run(notConfirmed(adult), 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] });
+    await run(notConfirmed(owner), 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] });
     expect((await run(owner, 'agents.clients')).find((c: { id: string }) => c.id === made.id).scopes).toEqual([
       'tasks:read',
     ]);

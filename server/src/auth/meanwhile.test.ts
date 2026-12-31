@@ -133,6 +133,9 @@ describe('a session that has ended', () => {
       device: () => auth.approveDevice(theirs, 'Laptop'),
       invitation: () => auth.invite(theirs, teen.memberId),
       totp: () => auth.startTotp(theirs),
+      'an agent turned on': () => run(theirs, 'agents.save', { memberId: adult.memberId, name: 'Atlas' }),
+      'a client’s reach': () =>
+        run(theirs, 'agents.set_client_access', { id: adult.memberId, scopes: ['tasks:write'] }),
     };
     await auth.revokeSession(adult, adult.session!.id);
     for (const [name, work] of Object.entries(works))

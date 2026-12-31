@@ -670,6 +670,7 @@ export const settings = {
     reauth: true,
     input: z.strictObject({ memberId: id, name: name(40), enabled: z.boolean().default(true) }),
     run: async (ctx, i) => {
+      await elevate('auth', () => stillSignedIn(ctx));
       await getAgentFor(ctx, i.memberId);
       await db()
         .insertInto('agents')
@@ -787,6 +788,7 @@ export const settings = {
     mcp: 'app_only',
     input: z.strictObject({ id, scopes: tokenScopes }),
     run: async (ctx, i) => {
+      const now = await elevate('auth', () => stillSignedIn(ctx));
       // The policy lets only the client's own person, or whoever runs settings, see and change it.
       const c = await db()
         .selectFrom('mcpClients as c')
@@ -805,7 +807,7 @@ export const settings = {
         // Only the person gives their agent more, and only having just proved it is them. Less applies at once.
         if (c.memberId !== ctx.memberId) throw forbidden('Only the agent’s own person can give it more.');
         if (!recentlyReauthenticated(ctx)) throw reauthRequired();
-        grantable(ctx, scopes);
+        grantable(now, scopes);
       }
       await db().updateTable('mcpClients').set({ scopes }).where('id', '=', i.id).execute();
       await audit('client.access_changed', ctx, { clientId: i.id, scopes, widened: widens });
