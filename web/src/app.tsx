@@ -373,6 +373,8 @@ function Shell({ me }: { me: SignedIn }) {
                   <Route path="/contacts/:id?" element={<Contacts />} />
                   <Route path="/documents/:id?" element={<Documents />} />
                   <Route path="/family/:id?" element={<Family />} />
+                  <Route path="/healthcare/:tab?/:id?" element={<Health page="healthcare" />} />
+                  <Route path="/fitness/:tab?/:id?" element={<Health page="fitness" />} />
                   <Route path="/wellness/:tab?/:id?" element={<Health />} />
                   <Route path="/settings/:tab?" element={<SettingsPage />} />
                   <Route path="/search" element={<SearchPage />} />

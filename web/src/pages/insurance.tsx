@@ -46,7 +46,7 @@ const LIMITS: [Amount, Amount, string][] = [
   ['outOfPocketFamilyInCents', 'outOfPocketFamilyOutCents', 'Out-of-pocket max, family'],
 ];
 
-/** A person's insurance cards, on their page in Family and on Health's Insurance tab alike. */
+/** A person's insurance cards, on their page in Family and on Healthcare's Insurance tab alike. */
 export function Insurance({ memberId, can }: { memberId: string; can: boolean }) {
   const { data, error } = useAction('health.list_insurance', { memberId }),
     act = useAct(),
@@ -54,7 +54,7 @@ export function Insurance({ memberId, can }: { memberId: string; can: boolean })
     [removing, setRemoving] = useState<Card | null>(null);
   return (
     <section className="stack" aria-label="Insurance">
-      <SectionHead title="Insurance" sub="Each card shows in Family and in Health">
+      <SectionHead title="Insurance" sub="Each card shows in Family and in Healthcare">
         {can && (
           <button type="button" className="btn" onClick={() => setOpen('new')}>
             <Plus aria-hidden />

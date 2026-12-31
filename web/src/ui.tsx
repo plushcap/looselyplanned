@@ -545,7 +545,7 @@ const PATH: Record<string, string> = {
   purchase: '/purchases',
   auto: '/autos',
   folder: '/documents',
-  visit: '/wellness/visits',
+  visit: '/healthcare/visits',
 };
 /** Where an item is. What is part of a car is on the car's page. */
 const pathOf = (type: string, id: string, autoId?: string | null): string =>

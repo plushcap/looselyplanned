@@ -5,6 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health is now two pages. Fitness has Activity (which was the Fitness tab), Workouts, Body and Journal. Healthcare has
+  the rest: visits, doctors, blood work, medications, vaccines, eyes, insurance, documents, notes and reports. Each has
+  its own place in the menu, old links lead to the right one, and what each person can see is the same on both.
+- A weight typed in by hand no longer shows among the draws in Blood work and on the Overview. Those are on Fitness,
+  in Body, under Weigh-ins, where each opens to correct or delete it.
 - Autos is a new page for your cars. Each has its routine maintenance, due by miles, by time or both, whichever comes
   first, or once at a mileage. It keeps how to do it, the sizes to have ready, the parts it takes, its documents, and
   links to videos. Parts of one kind stand in for each other, each with how many are on the shelf and links to where you

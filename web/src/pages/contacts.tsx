@@ -940,7 +940,7 @@ function DoctorTo({ contactId, name, isDoctor }: { contactId: string; name: stri
   const mine = access.health === 'all' || access.health === 'own' ? people : [];
   const rest = mine.filter((p) => !data?.team.some((t) => t.memberId === p.id));
   if (!data || (!isDoctor && !data.team.length && !data.visits.length)) return null;
-  const doctors = (memberId: string) => `/wellness/doctors?p=${memberId}`;
+  const doctors = (memberId: string) => `/healthcare/doctors?p=${memberId}`;
   return (
     <Part
       title="Doctor to"
@@ -974,7 +974,7 @@ function DoctorTo({ contactId, name, isDoctor }: { contactId: string; name: stri
           icon={CalendarCheck}
           label={`visit by ${v.person}`}
           title={
-            <Link to={`/wellness/visits/${v.id}?p=${v.memberId}`}>
+            <Link to={`/healthcare/visits/${v.id}?p=${v.memberId}`}>
               {v.person}: {VISIT_KINDS[v.kind as keyof typeof VISIT_KINDS] ?? v.kind}
             </Link>
           }

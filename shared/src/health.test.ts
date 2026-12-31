@@ -84,7 +84,7 @@ describe('what a scale measures', () => {
     expect(bodyMeasure({ key: 'steps', name: 'Steps' })).toBe('steps');
   });
   it('has a tab of its own', () => {
-    expect(['body_composition', 'vital_sign', 'blood'].map(markerTab)).toEqual(['body', 'fitness', 'blood']);
+    expect(['body_composition', 'vital_sign', 'blood'].map(markerTab)).toEqual(['body', 'activity', 'blood']);
   });
 });
 

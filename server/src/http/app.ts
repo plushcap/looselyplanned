@@ -938,8 +938,8 @@ export function createApp(): express.Express {
 
   // ── Trackers a person signs in to: the Owner's app registration, and each person's own connection ──
   for (const { path, name, t, page } of [
-    { path: 'whoop', name: 'Whoop', t: whoop, page: '/wellness/fitness' },
-    { path: 'withings', name: 'Withings', t: withings, page: '/wellness/body' },
+    { path: 'whoop', name: 'Whoop', t: whoop, page: '/fitness' },
+    { path: 'withings', name: 'Withings', t: withings, page: '/fitness/body' },
   ]) {
     const w = express.Router();
     w.get(

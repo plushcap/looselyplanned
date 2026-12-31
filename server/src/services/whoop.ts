@@ -33,7 +33,7 @@ const whoop = device({
   tables: ['healthReadings', 'healthWorkouts'],
   reconnect: {
     body: 'Whoop stopped accepting this server’s access, so new readings aren’t coming in.',
-    link: '/wellness/fitness',
+    link: '/fitness',
   },
   read: (householdId, c) => readAndWrite(householdId, c),
 });

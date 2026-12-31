@@ -79,8 +79,8 @@ export default function Documents() {
         }
       >
         {f?.healthOf && (
-          <Link className="btn" to={`/wellness/documents?p=${f.healthOf}`}>
-            Open in Health
+          <Link className="btn" to={`/healthcare/documents?p=${f.healthOf}`}>
+            Open in Healthcare
           </Link>
         )}
         {item &&
@@ -206,7 +206,7 @@ export default function Documents() {
               {f?.healthOf ? (
                 <p className="muted">
                   Files added here are health records, shown to the person and adults unless you change that on the
-                  Health page.
+                  Healthcare page.
                 </p>
               ) : (
                 <label className="field">

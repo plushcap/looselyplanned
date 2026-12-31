@@ -379,7 +379,7 @@ describe('later reads', () => {
     const told = await system(() =>
       db().selectFrom('notifications').select(['title', 'link']).where('memberId', '=', adult.memberId).execute(),
     );
-    expect(told).toEqual([{ title: 'Connect Hevy again', link: '/wellness/workouts' }]);
+    expect(told).toEqual([{ title: 'Connect Hevy again', link: '/fitness/workouts' }]);
     await expect(syncNow(adult)).rejects.toMatchObject({ code: 'HEVY_RECONNECT' });
     const { id } = (await connection(adult))!;
     await connect(adult, 'another');

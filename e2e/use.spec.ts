@@ -59,25 +59,25 @@ test('the menu goes in a person’s own order, on a phone too, and back', async 
   for (const key of ['ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp'])
     await page.keyboard.press(key);
   await expect(rows).toHaveText(['Home', 'Trips', ...usual.filter((n) => !['Home', 'Trips'].includes(n))]);
-  const from = (await rows.filter({ hasText: 'Health' }).locator('.handle').boundingBox())!,
+  const from = (await rows.filter({ hasText: 'Healthcare' }).locator('.handle').boundingBox())!,
     to = (await rows.first().boundingBox())!;
   await page.mouse.move(from.x + 8, from.y + 8);
   await page.mouse.down();
   await page.mouse.move(to.x + 60, to.y + to.height / 2, { steps: 6 });
   await page.mouse.move(to.x + 60, to.y + 4, { steps: 3 });
   await page.mouse.up();
-  await expect(rows.first()).toHaveText('Health');
+  await expect(rows.first()).toHaveText('Healthcare');
   expect(await menu.allInnerTexts()).toEqual(usual);
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toBeHidden();
-  const mine = ['Health', 'Home', 'Trips', ...usual.filter((n) => !['Health', 'Home', 'Trips'].includes(n))];
+  const mine = ['Healthcare', 'Home', 'Trips', ...usual.filter((n) => !['Healthcare', 'Home', 'Trips'].includes(n))];
   await expect(menu).toHaveText(mine);
   await page.reload();
   await expect(menu).toHaveText(mine);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('nav.tabs a')).toHaveText(['Home', 'Trips', 'Tasks', 'Projects']);
   await page.getByRole('button', { name: 'More' }).click();
-  await expect(page.getByRole('navigation', { name: 'More' }).getByRole('link').first()).toHaveText('Health');
+  await expect(page.getByRole('navigation', { name: 'More' }).getByRole('link').first()).toHaveText('Healthcare');
   await dialog.getByRole('button', { name: 'Close' }).click();
   await page.getByRole('button', { name: 'Change the order' }).click();
   await dialog.getByRole('button', { name: 'Usual order' }).click();
@@ -476,7 +476,7 @@ test('a file dropped in a person’s Health folder is one of their health record
     .locator('input[type=file]')
     .setInputFiles({ name: 'allergy-letter.txt', mimeType: 'text/plain', buffer: Buffer.from('Peanuts') });
   await expect(page.getByRole('link', { name: /allergy-letter/ })).toContainText('Health record');
-  await page.getByRole('link', { name: 'Open in Health' }).click();
+  await page.getByRole('link', { name: 'Open in Healthcare' }).click();
   await expect(page.getByRole('link', { name: 'allergy-letter.txt', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Open the folder allergy-letter.txt is in' }).click();
   await expect(page.getByRole('heading', { name: 'Allergist', level: 1 })).toBeVisible();
@@ -535,7 +535,7 @@ test('linking offers only what can be linked there', async ({ page }) => {
   await expect.poll(headings).toEqual(['Trips', 'Autos', 'Purchases', 'Contacts']);
 });
 test('a doctor comes from Contacts, is archived and brought back, and shows on their contact', async ({ page }) => {
-  await page.goto('/wellness/doctors');
+  await page.goto('/healthcare/doctors');
   await act(page, 'contacts.create', { firstName: 'Priya', lastName: 'Nair', tags: ['medical'] });
   await page.reload();
   const main = page.getByRole('main');
@@ -554,7 +554,7 @@ test('a doctor comes from Contacts, is archived and brought back, and shows on t
   await main.getByRole('button', { name: 'Bring back Priya Nair' }).click();
   await expect(main.getByRole('button', { name: 'Archive Priya Nair' })).toBeVisible();
   // A visit with them is picked from the person's doctors, and the contact shows whom they look after.
-  await page.goto('/wellness/visits');
+  await page.goto('/healthcare/visits');
   await main.getByRole('button', { name: 'Plan a visit' }).click();
   await pick(page, 'With', 'Priya Nair (eye care)');
   await dialog.getByRole('button', { name: 'Save' }).click();
@@ -566,7 +566,7 @@ test('a doctor comes from Contacts, is archived and brought back, and shows on t
   await expect(part.getByRole('link', { name: /Alex: Checkup/ })).toBeVisible();
 });
 test('a new doctor is a shared contact, with its links, changed from both pages in the one form', async ({ page }) => {
-  await page.goto('/wellness/doctors');
+  await page.goto('/healthcare/doctors');
   const main = page.getByRole('main'),
     dialog = page.getByRole('dialog'),
     row = main.locator('.list > div', { hasText: 'Bloom' });
@@ -641,7 +641,7 @@ test('a new doctor is a shared contact, with its links, changed from both pages 
 test('a doctor and their practice are linked from the form, the practice’s page and the Doctors tab', async ({
   page,
 }) => {
-  await page.goto('/wellness/doctors');
+  await page.goto('/healthcare/doctors');
   const main = page.getByRole('main'),
     dialog = page.getByRole('dialog'),
     at = (practice: string) => main.getByRole('region', { name: practice, exact: true });
@@ -683,7 +683,7 @@ test('a doctor and their practice are linked from the form, the practice’s pag
     (await act(page, 'contacts.create', { displayName: 'Lakeview Heart', kind: 'organization' })) as { id: string }
   ).id;
   await act(page, 'health.save_care_team', { contactId: lake, role: 'specialist', notes: 'Every spring' });
-  await page.goto('/wellness/doctors');
+  await page.goto('/healthcare/doctors');
   await expect(at('Lakeview Heart')).toContainText('No doctor named yet');
   await at('Lakeview Heart').getByRole('button', { name: 'Name their doctor' }).click();
   await dialog.getByLabel('First name').fill('Bea');
@@ -707,7 +707,7 @@ test('a doctor and their practice are linked from the form, the practice’s pag
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(main.getByRole('region', { name: 'Kenji Arden' })).toContainText('Retina');
   // A try that failed part way doesn't stop the next one from saving what it says.
-  await page.goto('/wellness/doctors');
+  await page.goto('/healthcare/doctors');
   await main.getByRole('button', { name: 'Edit Kenji Arden' }).click();
   await pick(page, 'Practice', 'Tarn Skin Care');
   await dialog.getByLabel('Since').fill('2026-05-01');
@@ -721,7 +721,7 @@ test('a doctor and their practice are linked from the form, the practice’s pag
   await expect(at('Lakeview Heart')).toContainText('Kenji Arden');
 });
 test('a vaccine is recorded with what, where and when, then corrected and deleted', async ({ page }) => {
-  await page.goto('/wellness/vaccines');
+  await page.goto('/healthcare/vaccines');
   const main = page.getByRole('main'),
     dialog = page.getByRole('dialog'),
     row = main.locator('.list > div', { hasText: 'Hepatitis A' });
@@ -742,10 +742,10 @@ test('a vaccine is recorded with what, where and when, then corrected and delete
   // The printed record has it, and Medications doesn't.
   await main.getByRole('link', { name: 'Vaccine record' }).click();
   await expect(main.getByRole('row', { name: /Hepatitis A/ })).toContainText('Travel Clinic');
-  await page.goto('/wellness/medications');
+  await page.goto('/healthcare/medications');
   await expect(main.getByRole('heading', { name: 'Taking now' })).toBeVisible();
   await expect(main.getByText('Hepatitis A')).toHaveCount(0);
-  await page.goto('/wellness/vaccines');
+  await page.goto('/healthcare/vaccines');
   await row.getByRole('button', { name: /^Delete Hepatitis A/ }).click();
   await dialog.getByRole('button', { name: 'Delete' }).click();
   await expect(row).toHaveCount(0);
@@ -768,7 +768,7 @@ test('Fitness joins two trackers, and a chart gives up its numbers', async ({ pa
   const main = page.getByRole('main');
   // A link kept from before the tabs were renamed, with the outcome Whoop sends a person back with.
   await page.goto('/wellness/daily?whoop=declined');
-  await expect(page).toHaveURL(/\/wellness\/fitness$/);
+  await expect(page).toHaveURL(/\/fitness$/);
   await expect(page.getByText('Whoop was not connected: the request was declined.')).toBeVisible();
   const chart = main.getByRole('figure', { name: 'Resting Heart Rate' });
   await expect(chart).toBeVisible();
@@ -791,21 +791,40 @@ test('Fitness joins two trackers, and a chart gives up its numbers', async ({ pa
   await expect(main.getByRole('heading', { name: 'Resting Heart Rate', level: 2 })).toBeVisible();
   await expect(main.getByText('Whoop from here')).toBeVisible();
   await tipMatchesTable(main.getByRole('figure', { name: 'Over time' }));
-  await main.getByRole('link', { name: 'Fitness' }).last().click();
-  await expect(page).toHaveURL(/\/wellness\/fitness\?p=/);
+  await main.getByRole('link', { name: 'Activity' }).last().click();
+  await expect(page).toHaveURL(/\/fitness\?p=/);
+});
+test('links to the one Health page there was lead to where each tab is now', async ({ page }) => {
+  for (const [old, now] of [
+    ['/wellness', '/healthcare'],
+    ['/wellness/fitness', '/fitness'],
+    ['/wellness/body/weigh-ins?p=me', '/fitness/body/weigh-ins?p=me'],
+    ['/wellness/visits', '/healthcare/visits'],
+    // And so does a tab asked for on the other page.
+    ['/fitness/insurance', '/healthcare/insurance'],
+    ['/healthcare/workouts', '/fitness/workouts'],
+  ] as const) {
+    await page.goto(old);
+    await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe(now);
+    await expect(
+      page.getByRole('heading', { name: now.startsWith('/fitness') ? 'Fitness' : 'Healthcare', level: 1 }),
+    ).toBeVisible();
+  }
 });
 test('Blood work has only lab results, and takes a new draw', async ({ page }) => {
   const main = page.getByRole('main');
   await page.goto('/wellness/results/ldl-c');
-  await expect(page).toHaveURL(/\/wellness\/blood\/ldl-c/);
+  await expect(page).toHaveURL(/\/healthcare\/blood\/ldl-c/);
   await tipMatchesTable(main.getByRole('figure', { name: 'Over time' }));
   // A fitness marker's old link goes to the tab it is on now.
   await page.goto('/wellness/results/steps');
-  await expect(page).toHaveURL(/\/wellness\/fitness\/steps/);
+  await expect(page).toHaveURL(/\/fitness\/activity\/steps/);
   await page.goto('/wellness/results');
   await expect(main.getByRole('heading', { name: 'All markers' })).toBeVisible();
   await expect(main.getByRole('link', { name: /Annual panel/ }).first()).toBeVisible();
   await expect(main.getByText('Watch daily data')).toHaveCount(0);
+  // A weight typed in is Body's.
+  await expect(main.getByText('Home scale')).toHaveCount(0);
   await expect(main.getByText('Resting Heart Rate')).toHaveCount(0);
   await expect(main.getByRole('link', { name: /Vitamin D/ })).toContainText('Up 7');
   await expect(main.getByRole('link', { name: /^Ferritin.*Lab range/ })).toContainText('Down 8');
@@ -836,10 +855,10 @@ test('an insurance card is added in Family with its photos, and shows in Health'
   await expect(form).toBeHidden();
   const card = page.getByRole('article', { name: 'Sample Dental card' });
   await expect(card.getByText('DENTAL-0077')).toBeVisible();
-  await page.goto('/wellness/documents');
+  await page.goto('/healthcare/documents');
   await expect(page.getByRole('main').getByRole('heading', { name: 'Documents' })).toBeVisible();
   await expect(card).toHaveCount(0);
-  await page.getByRole('navigation', { name: 'Health' }).getByRole('link', { name: 'Insurance' }).click();
+  await page.getByRole('navigation', { name: 'Healthcare' }).getByRole('link', { name: 'Insurance' }).click();
   await expect(card.getByText('$12.50')).toBeVisible();
   await expect(card.getByRole('link', { name: '800-555-0199' })).toHaveAttribute('href', 'tel:8005550199');
   for (const side of ['Front', 'Back']) {
@@ -858,9 +877,9 @@ test('an insurance card is added in Family with its photos, and shows in Health'
 });
 test('a page’s sections are folder tabs on a computer, and a list to pick from on a phone', async ({ page }) => {
   const main = page.getByRole('main');
-  await page.goto('/wellness/insurance');
+  await page.goto('/healthcare/insurance');
   await expect(main.getByRole('link', { name: 'Insurance', exact: true })).toHaveAttribute('aria-current', 'page');
-  await expect(main.getByRole('combobox', { name: 'Health' })).toHaveCount(0);
+  await expect(main.getByRole('combobox', { name: 'Healthcare' })).toHaveCount(0);
   await page.goto('/trips');
   await main.getByRole('link', { name: /Lake week/ }).click();
   await main.getByRole('tab', { name: 'Itinerary' }).press('ArrowRight');
@@ -890,11 +909,11 @@ test('a page’s sections are folder tabs on a computer, and a list to pick from
   await expect(trip.locator('option:checked')).toHaveText('Packing');
   await trip.selectOption('Bookings');
   await expect(main.getByText('HMXK42Q9')).toBeVisible();
-  await page.goto('/wellness/insurance');
-  const health = main.getByRole('combobox', { name: 'Health', exact: true });
+  await page.goto('/healthcare/insurance');
+  const health = main.getByRole('combobox', { name: 'Healthcare', exact: true });
   await expect(health.locator('option:checked')).toHaveText('Insurance');
   await health.selectOption('Vaccines');
-  await expect(page).toHaveURL(/\/wellness\/vaccines$/);
+  await expect(page).toHaveURL(/\/healthcare\/vaccines$/);
 });
 test('the Owner keeps the purchase categories, and a home is kept with its papers', async ({ page }) => {
   await page.goto('/purchases');
@@ -1183,10 +1202,10 @@ test('what is done comes with the last one finished first', async ({ page }) => 
 });
 
 test('the journal: fill in a day, call it right, and add a tag', async ({ page }) => {
-  await page.goto('/wellness/journal');
+  await page.goto('/fitness/journal');
   const { today } = await page.evaluate(async () => (await fetch('/api/session')).json()),
     day = addDays(today, -90);
-  await page.goto(`/wellness/journal?on=${day}`);
+  await page.goto(`/fitness/journal?on=${day}`);
   const coffees = page.getByRole('group', { name: 'Coffees' }),
     zone = page.getByRole('group', { name: 'Time zone' }),
     nap = page.getByRole('button', { name: 'Nap', exact: true });
@@ -1219,12 +1238,12 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(page.getByRole('dialog')).toBeHidden();
   await expect(page.getByRole('button', { name: 'New pillow' })).toHaveAttribute('aria-pressed', 'false');
   // The day after is offered what this one had, and takes it only once it is called right.
-  await page.goto(`/wellness/journal?on=${addDays(day, 1)}`);
+  await page.goto(`/fitness/journal?on=${addDays(day, 1)}`);
   await expect(zone.getByRole('button', { name: '+10:30, suggested' })).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'Looks right' }).click();
   await expect(zone.getByRole('button', { name: '+10:30' })).toHaveAttribute('aria-pressed', 'true');
   // One tapped and taken off again was turned down: it is neither offered nor saved.
-  await page.goto(`/wellness/journal?on=${addDays(day, 2)}`);
+  await page.goto(`/fitness/journal?on=${addDays(day, 2)}`);
   // Both are saved before the next one is made to fail: they are sent one at a time, so one still waiting would fail instead.
   let saves = 0;
   page.on('response', (r) => {
@@ -1252,7 +1271,7 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(page.locator('.jr-bar').getByText('Looked over')).toBeVisible();
   await expect(coffees.locator('[aria-pressed=true]')).toHaveCount(0);
   // All of them can be filled in at once, but for what already has an answer. The day still waits to be called right.
-  await page.goto(`/wellness/journal?on=${addDays(day, 3)}`);
+  await page.goto(`/fitness/journal?on=${addDays(day, 3)}`);
   await coffees.getByRole('button', { name: '1', exact: true }).click();
   await page.getByRole('button', { name: 'Fill in my usual' }).click();
   await expect(zone.getByRole('button', { name: '+10:30, other hours' })).toHaveAttribute('aria-pressed', 'true');
@@ -1267,7 +1286,7 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('You and the adults, and Atlas can see this.')).toBeVisible();
   // A workout the tracker recorded is offered, and says what it was.
-  await page.goto('/wellness/journal');
+  await page.goto('/fitness/journal');
   const workout = page.getByRole('button', { name: 'Worked out Running 42 min' });
   await expect(workout).toHaveClass(/offered/);
   saves = 0;
@@ -1305,8 +1324,8 @@ test('Body shows what a scale measures, and its settings are behind the gear', a
         : { configured: true, connected },
     }),
   );
-  await page.goto('/wellness/body?withings=failed');
-  await expect(page).toHaveURL(/\/wellness\/body$/);
+  await page.goto('/fitness/body?withings=failed');
+  await expect(page).toHaveURL(/\/fitness\/body$/);
   await expect(page.getByText(/^Withings could not be connected/)).toBeVisible();
   const weight = main.getByRole('figure', { name: 'Weight', exact: true });
   await expect(weight).toBeVisible();
@@ -1321,22 +1340,31 @@ test('Body shows what a scale measures, and its settings are behind the gear', a
   await main.getByRole('link', { name: 'Body', exact: true }).last().click();
   // Each time on the scale, with a page more when asked for.
   await main.getByRole('button', { name: 'Weigh-ins' }).click();
-  await expect(page).toHaveURL(/\/wellness\/body\/weigh-ins/);
+  await expect(page).toHaveURL(/\/fitness\/body\/weigh-ins/);
   const rows = main.locator('tbody tr');
   await expect(rows.nth(0)).toContainText(/lb.*[+−\d].*lb.*%/);
   await expect(rows.nth(1)).toContainText('Weight only');
   const before = await rows.count();
   await main.getByRole('button', { name: 'Show more' }).click();
   await expect.poll(() => rows.count()).toBeGreaterThan(before);
-  // Weight has left Fitness, and its old address leads here.
-  await page.goto('/wellness/fitness');
+  // One typed in by hand opens to be put right, and leads back here.
+  await main
+    .getByRole('link', { name: /^Home scale/ })
+    .first()
+    .click();
+  await expect(main.getByRole('heading', { name: 'Home scale', level: 2 })).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Edit', exact: true }).first()).toBeVisible();
+  await main.getByRole('link', { name: 'Weigh-ins' }).click();
+  await expect(page).toHaveURL(/\/fitness\/body\/weigh-ins/);
+  // Weight has left Activity, and its old address leads here.
+  await page.goto('/fitness');
   await expect(main.getByRole('figure', { name: 'Steps' })).toBeVisible();
   await expect(main.getByRole('figure', { name: 'Weight' })).toHaveCount(0);
-  await page.goto('/wellness/fitness/weight');
-  await expect(page).toHaveURL(/\/wellness\/body\/weight/);
+  await page.goto('/fitness/activity/weight');
+  await expect(page).toHaveURL(/\/fitness\/body\/weight/);
   // Connected, its settings are behind the gear, which says that no assistant sees any of it.
   connected = true;
-  await page.goto('/wellness/body');
+  await page.goto('/fitness/body');
   await expect(main.getByRole('button', { name: 'Sync now' })).toBeVisible();
   await main.getByRole('button', { name: 'Withings settings' }).click();
   await expect(page.getByText('Assistants never see it, whatever you choose here.')).toBeVisible();
@@ -1398,7 +1426,7 @@ test('Body shows what a read brought in that ended before the page heard of it',
     });
   });
   await page.route('**/api/actions/health.daily', (route) => (asked++, route.continue()));
-  await page.goto('/wellness/body');
+  await page.goto('/fitness/body');
   await expect.poll(() => asked, { timeout: 10_000 }).toBe(2);
   await page.waitForTimeout(1000);
   expect(asked).toBe(2);
@@ -1406,7 +1434,7 @@ test('Body shows what a read brought in that ended before the page heard of it',
 test('a marker keeps its values right when its unit is cleared in the form, changed, and put back', async ({
   page,
 }) => {
-  await page.goto('/wellness/fitness');
+  await page.goto('/fitness');
   // One of its own: the other pages are open at the same time.
   const key = 'pack-weight',
     { id: biomarkerId } = await act(page, 'health.save_biomarker', {
@@ -1418,7 +1446,7 @@ test('a marker keeps its values right when its unit is cleared in the form, chan
     }),
     { id: testId } = await act(page, 'health.save_test', { collectedOn: '2026-11-01', sourceType: 'self_reported' });
   await act(page, 'health.save_result', { testId, biomarkerId, value: 44, unit: 'lb' });
-  await page.goto(`/wellness/fitness/${key}`);
+  await page.goto(`/fitness/activity/${key}`);
   const unit = async (to: string) => {
       await page.getByRole('button', { name: 'Edit marker' }).click();
       await page.getByRole('dialog').getByLabel('Unit').fill(to);
@@ -1453,7 +1481,7 @@ test('sleep is drawn in hours whatever unit it is kept in, and on its own where 
   });
   const total = page.locator('.fit-two', { has: page.getByText('Sleep each night') }),
     own = page.getByRole('main').getByText('Sleep Duration');
-  await page.goto('/wellness/fitness');
+  await page.goto('/fitness');
   const before = await total.innerText();
   // The tile above.
   await expect(own).toHaveCount(1);
@@ -1484,7 +1512,7 @@ test('what a tracker brought in can still be deleted once it is disconnected', a
       },
     }),
   );
-  await page.goto('/wellness/body');
+  await page.goto('/fitness/body');
   await page
     .getByRole('main')
     .getByRole('button', { name: /Withings/ })
@@ -1504,7 +1532,7 @@ test('Body counts back from the last weigh-in when that was long ago', async ({ 
     }
     await route.fulfill({ response, json: { ...body, markers: body.markers.filter((m) => m.days.length) } });
   });
-  await page.goto('/wellness/body');
+  await page.goto('/fitness/body');
   await expect(main.getByText(/^Up to \w+ \d+, \d{4}, the last time anything was measured\.$/)).toBeVisible();
   await expect(main.getByRole('figure', { name: 'Weight', exact: true })).toBeVisible();
 });
@@ -1533,7 +1561,7 @@ test('when Whoop is read: how often, and at set times', async ({ page }) => {
     schedule = route.request().postDataJSON();
     return route.fulfill({ json: {} });
   });
-  await page.goto('/wellness/fitness');
+  await page.goto('/fitness');
   // The connection is out of the way of the readings, behind the gear.
   const gear = page.getByRole('main').getByRole('button', { name: 'Whoop settings' });
   await expect(gear).toBeVisible();
@@ -1569,7 +1597,7 @@ test('Fitness with nothing in it says once that Whoop’s state can’t be read'
       body = (await response.json()) as object;
     await route.fulfill({ response, json: { ...body, markers: [], notNumeric: [] } });
   });
-  await page.goto('/wellness/fitness');
+  await page.goto('/fitness');
   await expect(page.getByText('No fitness data yet')).toBeVisible();
   await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
   await page.waitForTimeout(1000);
@@ -1910,7 +1938,7 @@ test('Home Assistant gives a car its mileage', async ({ page }) => {
 test('a workout two sources recorded is one, and leads to its exercises', async ({ page }) => {
   const ids = JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>;
   // The tracker's own record of it opens the same workout.
-  await page.goto(`/wellness/workouts/${ids['tracked']}`);
+  await page.goto(`/fitness/workouts/${ids['tracked']}`);
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { name: 'Upper body' })).toBeVisible();
   await expect(main.getByText('Exercises and sets from Hevy. Heart rate, strain and energy from Whoop.')).toBeVisible();
@@ -1934,7 +1962,7 @@ test('Workouts with nothing in it leads to connecting Hevy, and another person�
     const response = await route.fetch();
     await route.fulfill({ response, json: { unit: 'lb', workouts: [] } });
   });
-  await page.goto('/wellness/workouts');
+  await page.goto('/fitness/workouts');
   const main = page.getByRole('main');
   await expect(main.getByText('No workouts yet')).toBeVisible();
   await expect(main.getByRole('button', { name: 'Connect Hevy' })).toBeVisible();
@@ -1981,7 +2009,7 @@ test('Hevy: connect with a key, read it from the page, and choose when it is rea
     schedule = route.request().postDataJSON();
     return route.fulfill({ json: {} });
   });
-  await page.goto('/wellness/workouts');
+  await page.goto('/fitness/workouts');
   const main = page.getByRole('main'),
     sync = main.getByRole('button', { name: 'Sync now' });
   await expect(main.getByRole('button', { name: 'Hevy settings' })).toBeVisible();

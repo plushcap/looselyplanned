@@ -188,7 +188,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
     act = useAct(),
     adult = isAdult(useMe()),
     [open, setOpen] = useState<'edit' | 'move' | 'link' | 'delete' | null>(null);
-  // Health files are linked to health records, on their Health page.
+  // Health files are linked to health records, on their Healthcare page.
   const linkable = canEdit && f.kind !== 'health';
   const unlink = (from: OwnerRef) => void go('documents.unlink', { id: f.id, from }, 'Link removed');
   return (
@@ -264,7 +264,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
           initial={f}
           fields={[
             { name: 'name', label: 'Name', required: true, max: 200 },
-            // What a health file is, and who sees it, is changed in Health.
+            // What a health file is, and who sees it, is changed in Healthcare.
             ...(f.kind === 'health'
               ? []
               : ([

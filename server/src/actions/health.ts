@@ -585,9 +585,11 @@ const newestUnit = (
 /** For `not in`, which the planner looks up once: a join would go through a person's results again for every marker. */
 const fitnessMarkers = (eb: ExpressionBuilder<DB, never>) =>
   eb.selectFrom('healthBiomarkers').select('id').where('domain', 'in', FITNESS_DOMAINS);
+const bodyMarkers = (eb: ExpressionBuilder<DB, never>) =>
+  eb.selectFrom('healthBiomarkers').select('id').where('domain', '=', 'body_composition');
 /**
  * Leaves out the days a tracker's import saved as draws: imported, from a device, with nothing on them but fitness
- * markers. One somebody added by hand, such as a body scan, stays.
+ * markers. One somebody added by hand, such as a cuff's reading, stays.
  */
 const notTrackerDay = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) => {
   const onResults = eb.selectFrom('healthResults as d').select('d.testId').where('d.memberId', '=', memberId);
@@ -598,6 +600,19 @@ const notTrackerDay = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB[
     eb('t.id', 'in', onResults.where('d.biomarkerId', 'not in', fitnessMarkers)),
   ]);
 };
+
+/** Holds a weigh-in someone typed in: a draw with results, and nothing among them but what a scale measures. */
+const isWeighIn = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) => {
+  const onResults = eb.selectFrom('healthResults as d').select('d.testId').where('d.memberId', '=', memberId);
+  return eb.and([
+    eb('t.id', 'in', onResults),
+    eb('t.id', 'not in', onResults.where('d.biomarkerId', 'not in', bodyMarkers)),
+    notTrackerDay(memberId)(eb),
+  ]);
+};
+/** What is a draw: neither a tracker's day nor a weigh-in, which are on Fitness. */
+const isDraw = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) =>
+  eb.and([notTrackerDay(memberId)(eb), eb.not(isWeighIn(memberId)(eb))]);
 
 // ── What a note or a file hangs on ───────────────────────────────────────────────────
 
@@ -1220,7 +1235,7 @@ export const health = {
   }),
   'health.summary': action({
     summary:
-      'One person’s health at a glance: recent draws, lab and doctor’s results out of range, what they take, open questions. What a tracker measures is in health.daily',
+      'One person’s health at a glance: recent draws, lab and doctor’s results out of range, what they take, open questions. What a tracker or a scale measures is in health.daily',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -1229,14 +1244,14 @@ export const health = {
       const memberId = await personOf(ctx, i.memberId),
         now = await today();
       const [latest, tests, courses, questions, conditions, vision] = await Promise.all([
-        // A tracker's own days are on the Fitness tab, not among what a lab or a doctor found.
+        // A tracker's own days are on Fitness, not among what a lab or a doctor found.
         latestResults(memberId).then((all) => all.filter((r) => !r.fromTracker)),
         db()
           .selectFrom('healthTests as t')
           .select(['t.id', 't.collectedOn', 't.name'])
           .where('t.memberId', '=', memberId)
           .where('t.deletedAt', 'is', null)
-          .where(notTrackerDay(memberId))
+          .where(isDraw(memberId))
           .orderBy('t.collectedOn', 'desc')
           .limit(5)
           .execute(),
@@ -1279,7 +1294,11 @@ export const health = {
       bloodWork: z
         .boolean()
         .optional()
-        .describe('Leave out the days a tracker’s import saved, which hold only fitness data'),
+        .describe('Leave out the days a tracker’s import saved, and weigh-ins, which hold only fitness data'),
+      weighIns: z
+        .boolean()
+        .optional()
+        .describe('Only weigh-ins someone typed in: nothing on them but body composition'),
     }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
@@ -1309,7 +1328,8 @@ export const health = {
         ])
         .where('t.memberId', '=', memberId)
         .where('t.deletedAt', 'is', null)
-        .$if(!!i.bloodWork, (q) => q.where(notTrackerDay(memberId)))
+        .$if(!!i.bloodWork, (q) => q.where(isDraw(memberId)))
+        .$if(!!i.weighIns, (q) => q.where(isWeighIn(memberId)))
         .orderBy('t.collectedOn', 'desc')
         .orderBy('t.id', 'desc')
         .limit(i.limit)
