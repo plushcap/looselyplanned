@@ -6,6 +6,7 @@ import type { Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import { turnsOf } from '../services/autos.ts';
+import { isHome } from '../services/house.ts';
 import { tasksOnHold } from '../services/planning.ts';
 import { listIds } from './library.ts';
 import { trips } from './plans.ts';
@@ -264,9 +265,9 @@ export const overview = {
         (select 'purchase', id, null, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
         (select 'auto', a.id, null, a.name, a.description from autos a where a.deleted_at is null and (a.name ilike ${q} or a.description ilike ${q} or exists (select 1 from routines r where r.auto_id = a.id and r.steps ilike ${q} and exists (select 1 from tasks t where t.routine_id = r.id and t.id = any(${turns}::uuid[])))
           or exists (select 1 from parts p where p.owner_id = a.id and (p.name ilike ${q} or p.part_no ilike ${q})) or exists (select 1 from spec_lines l where l.owner_id = a.id and (l.name ilike ${q} or l.value ilike ${q}))) limit 10) union all
-        (select case when exists (select 1 from rooms r where r.home_id = h.id) or exists (select 1 from routines r where r.purchase_id = h.id) then 'house' else 'purchase' end, h.id, null, h.item, h.location from purchases h where h.deleted_at is null and not (h.item ilike ${q} or h.store ilike ${q} or h.serial ilike ${q} or h.model ilike ${q})
-          and (h.location ilike ${q} and exists (select 1 from rooms r where r.home_id = h.id) or exists (select 1 from routines r where r.purchase_id = h.id and r.steps ilike ${q} and exists (select 1 from tasks t where t.routine_id = r.id and t.id = any(${turns}::uuid[])))
-          or exists (select 1 from parts p where p.owner_id = h.id and (p.name ilike ${q} or p.part_no ilike ${q})) or exists (select 1 from spec_lines l where l.owner_id = h.id and (l.name ilike ${q} or l.value ilike ${q}))) limit 10) union all
+        (select case when ${isHome} then 'house' else 'purchase' end, p.id, null, p.item, p.location from purchases p where p.deleted_at is null and not (p.item ilike ${q} or p.store ilike ${q} or p.serial ilike ${q} or p.model ilike ${q})
+          and (p.location ilike ${q} and ${isHome} or p.id in (select r.purchase_id from routines r join tasks t on t.routine_id = r.id where r.purchase_id is not null and r.steps ilike ${q} and t.id = any(${turns}::uuid[])
+            union all select x.owner_id from parts x where x.name ilike ${q} or x.part_no ilike ${q} union all select l.owner_id from spec_lines l where l.name ilike ${q} or l.value ilike ${q})) limit 10) union all
         (select 'room', r.id, h.id, r.name, h.item from rooms r join purchases h on h.id = r.home_id where h.deleted_at is null and (r.name ilike ${q} or r.notes ilike ${q}
           or exists (select 1 from paints p where p.room_id = r.id and (p.brand ilike ${q} or p.color ilike ${q} or p.code ilike ${q}))) limit 10) union all
         (select 'contact', c.id, null, c.display_name, coalesce(c.nickname, '') from contacts c where c.deleted_at is null and c.status <> 'merged' and (c.display_name ilike ${q} or c.nickname ilike ${q} or c.notes ilike ${q} or exists (select 1 from contact_methods m where m.contact_id = c.id and m.value ilike ${q})) limit 10) union all

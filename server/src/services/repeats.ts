@@ -4,6 +4,7 @@ import { sql, type Selectable } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { db, elevate } from '../db/db.ts';
 import type { Tasks } from '../db/schema.generated.ts';
+import { TASK_LINKS } from './links.ts';
 import { releaseWork, tellReady } from './planning.ts';
 
 export type Task = Selectable<Tasks>;
@@ -74,14 +75,8 @@ export async function addTurn(t: Task): Promise<string | null> {
       from task_projects l left join milestones m on m.id = l.milestone_id and m.completed_at is null where l.task_id = ${t.id}`.execute(
       db(),
     );
-    for (const [table, column] of [
-      ['task_trips', 'trip_id'],
-      ['task_contacts', 'contact_id'],
-      ['task_people', 'member_id'],
-      ['task_purchases', 'purchase_id'],
-      ['task_autos', 'auto_id'],
-      ['task_rooms', 'room_id'],
-    ] as const)
+    const { project: _p, ...others } = TASK_LINKS;
+    for (const { table, column } of Object.values(others))
       await sql`insert into ${sql.table(table)} (task_id, ${sql.ref(column)}) select ${next.id}::uuid, ${sql.ref(column)} from ${sql.table(table)} where task_id = ${t.id}`.execute(
         db(),
       );

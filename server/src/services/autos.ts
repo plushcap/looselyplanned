@@ -204,6 +204,10 @@ export type Car = Awaited<ReturnType<typeof carsWithRoutines>>[number];
 export const holdCar = async (autoId: string): Promise<void> => {
   await db().selectFrom('autos').select('id').where('id', '=', autoId).forNoKeyUpdate().execute();
 };
+/** The same for a house, its supplies and its routines. */
+export const holdHome = async (homeId: string): Promise<void> => {
+  await db().selectFrom('purchases').select('id').where('id', '=', homeId).forNoKeyUpdate().execute();
+};
 /**
  * An odometer only goes up: refuse a mileage that the ones on days before and after it say is wrong. `but` is the work
  * that is being corrected.
@@ -259,7 +263,7 @@ export const holdRoutineOf = (
     const row = await find();
     if (!row) return null;
     if (row.autoId) await holdCar(row.autoId);
-    else await db().selectFrom('purchases').select('id').where('id', '=', row.homeId).forNoKeyUpdate().execute();
+    else await holdHome(row.homeId!);
     // The routine may have been deleted while this waited.
     return (await find()) ?? null;
   });

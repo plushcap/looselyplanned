@@ -17,7 +17,7 @@ import {
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
-import { WebLinks } from '../kept.tsx';
+import { WebLinks, whereFields } from '../kept.tsx';
 import type { House } from '../lib/house.ts';
 import { call, refresh, useAct, useAction, useDo, useMe, useActionPages } from '../lib/api.ts';
 import { fullDate, money, plural, shortDate } from '../lib/format.ts';
@@ -185,28 +185,7 @@ export function ProjectForm({
             ],
           } satisfies FieldSpec,
         ]),
-    ...(house?.rooms.length
-      ? [
-          {
-            name: 'roomId',
-            label: 'Room',
-            type: 'select',
-            half: true,
-            options: [['', 'Whole house'], ...house.rooms.map((r) => [r.id, r.name] as const)],
-          } satisfies FieldSpec,
-        ]
-      : []),
-    ...(house?.appliances.length
-      ? [
-          {
-            name: 'applianceId',
-            label: 'Appliance, if any',
-            type: 'select',
-            half: true,
-            options: [['', 'None'], ...house.appliances.map((a) => [a.id, a.name] as const)],
-          } satisfies FieldSpec,
-        ]
-      : []),
+    ...(house ? whereFields(house) : []),
     { name: 'ownerIds', label: 'Who is on it', type: 'people' },
   ];
   return (

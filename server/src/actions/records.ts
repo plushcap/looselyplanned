@@ -9,7 +9,16 @@ import { db, elevate, today } from '../db/db.ts';
 import { dropRoutines } from '../services/autos.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import { homes, placeIn, routineIdsOf } from '../services/house.ts';
-import { saveSpecs, setWebLinks, specFields, specsKept, specsOf, webLinks, webLinksOf } from '../services/parts.ts';
+import {
+  linksKept,
+  saveSpecs,
+  setWebLinks,
+  specFields,
+  specsKept,
+  specsOf,
+  webLinks,
+  webLinksOf,
+} from '../services/parts.ts';
 import { rankAfter } from '../services/rank.ts';
 import { allTasksOf, files } from './plans.ts';
 
@@ -313,10 +322,7 @@ export const purchases = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape, links: purchaseLinks }),
-    consent: (ctx, i) =>
-      dropsAny(ctx, [
-        [i.links?.map((l) => l.url), async () => (await webLinksOf('purchaseId', [i.id])).map((l) => l.url)],
-      ]),
+    consent: (ctx, i) => dropsAny(ctx, [linksKept('purchaseId', i.id, i.links)]),
     run: async (_ctx, { id: pid, links, ...i }) => {
       await getPurchase(pid);
       await checkCategory(i.categoryId);

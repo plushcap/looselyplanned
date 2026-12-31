@@ -1017,7 +1017,7 @@ export function useComplete() {
       return;
     }
     const r = await go('tasks.complete', { id: t.id });
-    const wrote = r?.work ?? r?.house;
+    const wrote = r?.work ?? (r?.house?.usesSupplies ? r.house : null);
     if (wrote) askToLog.open?.(wrote);
     if (r)
       toast(r.nextDueOn ? `Done. The next one is due ${r.nextDueOn}` : 'Done', {

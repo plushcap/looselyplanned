@@ -96,6 +96,9 @@ async function kindNamed(o: Keeper, kind: string): Promise<string> {
     .execute();
   return (await find())!.id;
 }
+/** Whether routine maintenance takes any parts or supplies. */
+export const usesParts = async (routineId: string): Promise<boolean> =>
+  !!(await db().selectFrom('routineParts').select('id').where('routineId', '=', routineId).limit(1).executeTakeFirst());
 /** The kinds of part a routine uses, and in a house where each goes. */
 export async function setNeeds(
   o: Keeper,
@@ -217,7 +220,7 @@ export async function partsOf(ownerIds: string[]) {
   if (!ownerIds.length) return [];
   const parts = await db()
     .selectFrom('parts')
-    .select(['id', 'ownerId', 'kindId', 'name', 'partNo', 'notes', 'onHand', 'isUsual'])
+    .select(['id', 'ownerId', 'kindId', 'name', 'partNo', 'notes', 'onHand', 'isUsual', 'applianceId'])
     .where('ownerId', 'in', ownerIds)
     .orderBy('isUsual', 'desc')
     .orderBy('id')
@@ -348,6 +351,12 @@ export async function specsOf(ownerId: string) {
 }
 type Cards = z.output<typeof specFields.cards>;
 /** What a save of these cards would have to name to keep, for `dropsAny`. */
+/** The links that are there, for whoever must say yes before an agent drops one. */
+export const linksKept = (about: About, itemId: string, links: { url: string }[] | undefined) =>
+  [links?.map((l) => l.url), async () => (await webLinksOf(about, [itemId])).map((l) => l.url)] as [
+    string[] | undefined,
+    () => Promise<string[]>,
+  ];
 export const specsKept = (ownerId: string, cards: Cards) => {
   const there = (table: 'specLines' | 'specCards') => async () =>
     (await db().selectFrom(table).select('id').where('ownerId', '=', ownerId).execute()).map((x) => x.id);

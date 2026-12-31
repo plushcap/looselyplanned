@@ -40,7 +40,7 @@ type Part = keyof typeof PARTS;
 export const OWNER_TYPES = [...LINK_TYPES, 'routine', 'auto_service'] as const;
 type PartRef = { type: Part; id: string };
 type WholeRef = { type: Exclude<LinkType, 'room'>; id: string };
-export type ItemRef = LinkRef | PartRef;
+export type ItemRef = WholeRef | PartRef;
 export const isPart = (ref: ItemRef): ref is PartRef => ref.type in PARTS;
 /** The car or the house one is part of, when this person sees it. */
 async function wholeOf(ref: PartRef): Promise<WholeRef> {
@@ -55,9 +55,9 @@ async function wholeOf(ref: PartRef): Promise<WholeRef> {
 }
 
 /** The item whose folder holds the files of another: those of a part are in the folder of its car or its house. */
-export const homeOf = async (ref: ItemRef): Promise<Owner> => (isPart(ref) ? wholeOf(ref) : (ref as WholeRef));
+export const homeOf = async (ref: ItemRef): Promise<Owner> => (isPart(ref) ? wholeOf(ref) : ref);
 /** The item whose own folder this is about: a part has none. */
-export const ownFolder = (ref: ItemRef): Owner | null => (isPart(ref) ? null : (ref as WholeRef));
+export const ownFolder = (ref: ItemRef): Owner | null => (isPart(ref) ? null : ref);
 
 /** The target must be there, and theirs to see: row-level security answers for both. */
 export async function assertVisible(ref: ItemRef): Promise<void> {
@@ -65,14 +65,13 @@ export async function assertVisible(ref: ItemRef): Promise<void> {
     await wholeOf(ref);
     return;
   }
-  const { type, id: target } = ref as WholeRef;
   const row = await db()
-    .selectFrom(TARGET[type])
+    .selectFrom(TARGET[ref.type])
     .select('id')
-    .where('id', '=', target)
+    .where('id', '=', ref.id)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
-  if (!row) throw invalid(`That ${type} isn't here any more.`);
+  if (!row) throw invalid(`That ${ref.type} isn't here any more.`);
 }
 /** Everyone named must be in the household now. */
 export async function assertMembers(ids: (string | null | undefined)[]): Promise<void> {

@@ -20,7 +20,7 @@ import {
 import { changed } from '../lib/changed.ts';
 import { NEW, findContacts } from '../lib/choices.ts';
 import { fileSize, fullDate, money, plural, shortDate } from '../lib/format.ts';
-import { LinkFact, Shelf, State, Steps, StoreLinks, WebLinks, stepsOf } from '../kept.tsx';
+import { Attached, LinkFact, Shelf, State, Steps, StoreLinks, WebLinks, stepsOf } from '../kept.tsx';
 import { Bar, Fact } from '../panes.tsx';
 import { Choose } from '../picker.tsx';
 import {
@@ -187,14 +187,7 @@ export function Maintenance({ c, can, onGear }: { c: Car; can: boolean; onGear: 
                         {r.name}
                       </Link>
                       <span className="meta">{rhythm(r)}</span>
-                      {r.links.length + r.files > 0 && (
-                        <span className="meta has">
-                          <Paperclip aria-hidden />
-                          {[r.links.length && plural(r.links.length, 'link'), r.files && plural(r.files, 'document')]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </span>
-                      )}
+                      <Attached r={r} />
                     </td>
                     <td data-label="Last done">
                       {r.last ? (

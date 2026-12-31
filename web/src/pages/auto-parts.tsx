@@ -1,13 +1,12 @@
-import { Package, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Package, Plus } from 'lucide-react';
 import { Fragment, useState } from 'react';
-import { DeleteKind, PartForm, RenameKind, Shelf, StoreLinks } from '../kept.tsx';
+import { KindButtons, PartForm, Shelf, StoreLinks } from '../kept.tsx';
 import type { Car, Part } from '../lib/autos.ts';
 import { Badge, Empty, SectionHead } from '../ui.tsx';
 
 export function Parts({ c, can }: { c: Car; can: boolean }) {
   const of = { type: 'auto' as const, id: c.id, kinds: c.kinds },
-    [open, setOpen] = useState<{ part?: Part; kindId?: string } | null>(null),
-    [kind, setKind] = useState<{ id: string; name: string; rename: boolean } | null>(null);
+    [open, setOpen] = useState<{ part?: Part; kindId?: string } | null>(null);
   return (
     <>
       <SectionHead title="Parts" sub="What fits, how many are on the shelf, and where to buy more">
@@ -49,35 +48,7 @@ export function Parts({ c, can }: { c: Car; can: boolean }) {
                         <span className="row between">
                           <h3>{k.name}</h3>
                           {can && (
-                            <span className="row">
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                aria-label={`Add another ${k.name}`}
-                                title={`Add another ${k.name}`}
-                                onClick={() => setOpen({ kindId: k.id })}
-                              >
-                                <Plus aria-hidden />
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                aria-label={`Rename ${k.name}`}
-                                title={`Rename ${k.name}`}
-                                onClick={() => setKind({ ...k, rename: true })}
-                              >
-                                <Pencil aria-hidden />
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                aria-label={`Delete ${k.name}`}
-                                title={`Delete ${k.name}`}
-                                onClick={() => setKind({ ...k, rename: false })}
-                              >
-                                <Trash2 aria-hidden />
-                              </button>
-                            </span>
+                            <KindButtons of={of} kind={k} add="Add another" onAdd={() => setOpen({ kindId: k.id })} />
                           )}
                         </span>
                       </td>
@@ -133,8 +104,6 @@ export function Parts({ c, can }: { c: Car; can: boolean }) {
         </div>
       )}
       {open && <PartForm of={of} {...open} onClose={() => setOpen(null)} />}
-      {kind?.rename && <RenameKind of={of} kind={kind} onClose={() => setKind(null)} />}
-      {kind && !kind.rename && <DeleteKind of={of} kind={kind} onClose={() => setKind(null)} />}
     </>
   );
 }

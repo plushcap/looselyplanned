@@ -1,17 +1,18 @@
 import { nextDate, repeatRule, showsFrom } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, date, dropsAny, given, id, name, text } from '../core/action.ts';
+import { action, byId, date, dropsAny, given, id, name, some, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { forbidden, invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { deleteRoutine, holdRoutineOf, lockRoutineCategories, sharedCategory, turnsOf } from '../services/autos.ts';
 import { findFolder } from '../services/folders.ts';
-import { correctTurn, finishTurn, getHome, holdHomeOf, homes, routinesOf } from '../services/house.ts';
+import { correctTurn, finishTurn, getHome, holdHomeOf, homes, routinesOf, upcomingOf } from '../services/house.ts';
 import { assertMembers, linkTask } from '../services/links.ts';
 import {
   createPart,
   kindsOf,
+  linksKept,
   needKey,
   needKeys,
   needs,
@@ -83,7 +84,6 @@ async function checkAppliance(homeId: string, applianceId: string | null | undef
     .executeTakeFirst();
   if (!there) throw invalid('That appliance isn’t in this house.');
 }
-const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
 const area = { area: 'purchases', need: 'all', mcp: 'open' } as const;
 /** Before anyone is asked to approve what would then be refused. */
 const alsoTasks = (ctx: Ctx): null => {
@@ -122,7 +122,7 @@ export const house = {
           .select(['id', 'homeId', 'name', 'isOutside'])
           .where('homeId', 'in', ids)
           .execute(),
-        await routinesOf(ids),
+        await upcomingOf(ids),
         await photosOf(ids),
       ];
       return all.map((h) => {
@@ -151,7 +151,7 @@ export const house = {
     run: async (ctx, i) => {
       const home = await getHome(i.id),
         now = await today(),
-        routines = await routinesOf([home.id]),
+        routines = await routinesOf(home.id),
         rooms = (await db().selectFrom('rooms').selectAll().where('homeId', '=', home.id).execute()).toSorted(inOrder),
         roomIds = rooms.map((r) => r.id),
         taskIds = routines.map((r) => r.taskId),
@@ -226,12 +226,6 @@ export const house = {
             .where('purchaseId', 'in', things)
             .execute(),
         ];
-      const isFor = await db()
-        .selectFrom('parts')
-        .select(['id', 'applianceId'])
-        .where('ownerId', '=', home.id)
-        .where('applianceId', 'in', orNone(appliances.map((a) => a.id)))
-        .execute();
       const filesOn = (x: string) => files.find((f) => f.of === x)?.n ?? 0;
       return {
         ...home,
@@ -254,7 +248,10 @@ export const house = {
         })),
         kinds: (await kindsOf(home.id)).map((k) => ({
           ...k,
-          parts: k.parts.map((p) => ({ ...p, applianceId: isFor.find((x) => x.id === p.id)?.applianceId ?? null })),
+          parts: k.parts.map((p) => ({
+            ...p,
+            applianceId: things.includes(p.applianceId ?? '') ? p.applianceId : null,
+          })),
         })),
         ...(await specsOf(home.id)),
         appliances: appliances.map((a) => ({ ...a, coverage: coverage(a.coveredUntil, now) })),
@@ -410,10 +407,7 @@ export const house = {
     effect: 'write',
     input: z.strictObject({ id, ...some(kept) }),
     consent: (ctx, i) =>
-      dropsAny(ctx, [
-        [i.links?.map((l) => l.url), async () => (await webLinksOf('routineId', [i.id])).map((l) => l.url)],
-        [i.supplies?.map(needKey), () => needKeys(i.id)],
-      ]),
+      dropsAny(ctx, [linksKept('routineId', i.id, i.links), [i.supplies?.map(needKey), () => needKeys(i.id)]]),
     run: async (_ctx, i) => {
       const purchaseId = await holdHomeOf('routines', i.id, 'routine maintenance');
       if (i.steps !== undefined)

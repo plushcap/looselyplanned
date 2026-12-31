@@ -39,7 +39,7 @@ import {
   type Values,
 } from '../ui.tsx';
 import { WebLinks } from '../kept.tsx';
-import { PurchaseHouse, placeFields, placeFrom } from './house-cards.tsx';
+import { PurchaseHouse, PurchaseIsHouse, placeField, placeFrom } from './house-cards.tsx';
 import { Notes } from './projects.tsx';
 import { CategoryTile } from './purchase-categories.tsx';
 import { PurchaseSide, PurchasesOverview } from './purchases-overview.tsx';
@@ -70,7 +70,7 @@ function PurchaseForm({
   const act = useAct(),
     me = useMe(),
     categories = useAction('purchases.list_categories', {}).data ?? [],
-    houses = useAction('house.list', {}).data ?? [];
+    houses = useAction('house.list', {}, !id).data ?? [];
   const property = (v: Values) => categories.find((c) => c.id === v['categoryId'])?.kind === 'property',
     item = (v: Values) => !property(v);
   const fields: FieldSpec[] = [
@@ -97,7 +97,7 @@ function PurchaseForm({
       when: (v: Values) => item(v) || !!v[name],
     })),
     // Once it is bought, its own card says where in the house it is.
-    ...(id ? [] : placeFields(houses, item)),
+    ...(id ? [] : placeField(houses, item)),
   ];
   return (
     <FormDialog
@@ -109,7 +109,7 @@ function PurchaseForm({
       onSubmit={async (v) => {
         if (id) await act('purchases.update', { id, ...v });
         else {
-          const r = await act('purchases.create', placeFrom(v) as ActionInput<'purchases.create'>);
+          const r = await act('purchases.create', placeFrom(v, houses) as ActionInput<'purchases.create'>);
           onClose(r.id);
         }
       }}
@@ -334,7 +334,8 @@ function Purchase({ id }: { id: string }) {
               </p>
             )}
           </section>
-          {(p.isHome || p.home) && <PurchaseHouse p={p} homeId={p.home?.id ?? id} can={can} />}
+          {p.isHome && <PurchaseIsHouse p={p} />}
+          {!p.isHome && p.home && <PurchaseHouse p={p} homeId={p.home.id} can={can} />}
           <LinkedTasks tasks={p.tasks} link={{ type: 'purchase', id }} name={p.item} />
           <Notes value={p.notes} canEdit={can} save={(notes) => void go('purchases.update', { id, notes })} />
         </div>

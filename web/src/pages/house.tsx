@@ -7,7 +7,6 @@ import {
   House as HouseIcon,
   Layers,
   Package,
-  Paperclip,
   Pencil,
   Plus,
   Refrigerator,
@@ -18,7 +17,7 @@ import {
 import { Fragment, useState, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
-import { DeleteKind, PartForm, RenameKind, Specs, State, StoreLinks } from '../kept.tsx';
+import { Attached, KindButtons, PartForm, Specs, State, StoreLinks, whereFields } from '../kept.tsx';
 import { refresh, uploadFile, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
 import { NEW, findPurchases } from '../lib/choices.ts';
@@ -157,31 +156,6 @@ const Add = ({ onClick, children }: { onClick: () => void; children: ReactNode }
 );
 
 // ── Routine maintenance ──────────────────────────────────────────────────────────────
-/** The rooms and appliances to choose one of. */
-const whereFields = (h: House): FieldSpec[] => [
-  ...(h.rooms.length
-    ? [
-        {
-          name: 'roomId',
-          label: 'Room',
-          type: 'select',
-          half: true,
-          options: [['', WHOLE], ...h.rooms.map((r) => [r.id, r.name] as const)],
-        } satisfies FieldSpec,
-      ]
-    : []),
-  ...(h.appliances.length
-    ? [
-        {
-          name: 'applianceId',
-          label: 'Appliance, if any',
-          type: 'select',
-          half: true,
-          options: [['', 'None'], ...h.appliances.map((a) => [a.id, a.name] as const)],
-        } satisfies FieldSpec,
-      ]
-    : []),
-];
 function RoutineForm({ h, roomId, onClose }: { h: House; roomId?: string | undefined; onClose: () => void }) {
   const act = useAct(),
     { member, access } = useMe(),
@@ -270,14 +244,7 @@ function Routines({ h, list, can }: { h: House; list: Routine[]; can: boolean })
                 {r.name}
               </Link>
               <span className="meta">{placesOf(h, r) || WHOLE}</span>
-              {r.links.length + r.files > 0 && (
-                <span className="meta has">
-                  <Paperclip aria-hidden />
-                  {[r.links.length && plural(r.links.length, 'link'), r.files && plural(r.files, 'document')]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-              )}
+              <Attached r={r} />
             </td>
             <td data-label="Repeats">{r.repeat ? everyText({ everyMiles: null, repeat: r.repeat }) : 'Once'}</td>
             <td data-label="Last done">
@@ -408,7 +375,6 @@ function Projects({ h }: { h: House }) {
 function Supplies({ h, can }: { h: House; can: boolean }) {
   const of = { type: 'house' as const, id: h.id, kinds: h.kinds, appliances: h.appliances },
     [open, setOpen] = useState<{ line?: Line } | null>(null),
-    [kind, setKind] = useState<{ id: string; name: string; rename: boolean } | null>(null),
     lines = linesOf(h),
     groups = [...new Set(lines.map((l) => l.group))],
     heads = ['Supply', 'Used for', 'On hand', 'Where to buy', ...(can ? ['~Change'] : [])];
@@ -418,7 +384,7 @@ function Supplies({ h, can }: { h: House; can: boolean }) {
         {can && <Add onClick={() => setOpen({})}>Add a supply</Add>}
       </SectionHead>
       {lines.length ? (
-        <Rows of={heads} className="supplies">
+        <Rows of={heads}>
           {groups.map((g) => (
             <Fragment key={g}>
               {groups.length > 1 && (
@@ -480,35 +446,12 @@ function Supplies({ h, can }: { h: House; can: boolean }) {
                             Edit
                           </button>
                         ) : (
-                          <span className="row">
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              aria-label={`Add ${l.kind}`}
-                              title={`Add ${l.kind}`}
-                              onClick={() => setOpen({ line: l })}
-                            >
-                              <Plus aria-hidden />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              aria-label={`Rename ${l.kind}`}
-                              title={`Rename ${l.kind}`}
-                              onClick={() => setKind({ id: l.kindId, name: l.kind, rename: true })}
-                            >
-                              <Pencil aria-hidden />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              aria-label={`Delete ${l.kind}`}
-                              title={`Delete ${l.kind}`}
-                              onClick={() => setKind({ id: l.kindId, name: l.kind, rename: false })}
-                            >
-                              <Trash2 aria-hidden />
-                            </button>
-                          </span>
+                          <KindButtons
+                            of={of}
+                            kind={{ id: l.kindId, name: l.kind }}
+                            add="Add"
+                            onAdd={() => setOpen({ line: l })}
+                          />
                         )}
                       </td>
                     )}
@@ -533,8 +476,6 @@ function Supplies({ h, can }: { h: House; can: boolean }) {
           onClose={() => setOpen(null)}
         />
       )}
-      {kind?.rename && <RenameKind of={of} kind={kind} onClose={() => setKind(null)} />}
-      {kind && !kind.rename && <DeleteKind of={of} kind={kind} onClose={() => setKind(null)} />}
     </>
   );
 }

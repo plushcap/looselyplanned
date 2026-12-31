@@ -6,7 +6,7 @@ import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { homes } from '../services/house.ts';
-import { setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
+import { linksKept, setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
 import { assertVisible, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
@@ -562,10 +562,7 @@ export const projects = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape, webLinks: webLinks.optional() }),
-    consent: (ctx, i) =>
-      dropsAny(ctx, [
-        [i.webLinks?.map((l) => l.url), async () => (await webLinksOf('projectId', [i.id])).map((l) => l.url)],
-      ]),
+    consent: (ctx, i) => dropsAny(ctx, [linksKept('projectId', i.id, i.webLinks)]),
     run: async (_ctx, { id: pid, ownerIds, webLinks: pages, ...i }) => {
       const was = await getProject(pid);
       const set = {

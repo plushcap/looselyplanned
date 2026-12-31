@@ -143,6 +143,7 @@ CREATE TABLE task_parts (
   FOREIGN KEY (household_id, task_id) REFERENCES tasks (household_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, owner_id, part_id) REFERENCES parts (household_id, owner_id, id) ON DELETE SET NULL (part_id)
 );
+CREATE INDEX task_parts_owner ON task_parts (owner_id);
 CREATE INDEX task_parts_part ON task_parts (part_id) WHERE part_id IS NOT NULL;
 
 -- ── Who sees what ─────────────────────────────────────────────────────────────────────

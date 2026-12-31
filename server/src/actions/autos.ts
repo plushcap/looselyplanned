@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { addMonths, milesByMonth, repeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, dropsAny, given, id, name, text } from '../core/action.ts';
+import { action, byId, cents, date, dropsAny, given, id, name, some, text } from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
@@ -28,6 +28,7 @@ import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
 import {
   createPart,
   kindsOf,
+  linksKept,
   needKey,
   needKeys,
   needs,
@@ -102,7 +103,6 @@ const workFields = {
   notes: text(),
   parts: z.array(used).max(50).describe('The parts used. They come off the shelf.'),
 };
-const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
 
 /** A car that is still here. To `hold` it keeps others from changing it, or anything of it, until this is done. */
 const getCar = async (carId: string, hold = false) => {
@@ -665,7 +665,7 @@ export const autos = {
     consent: (ctx, i) => {
       if ([i.name, i.notes, i.assigneeId].some((x) => x !== undefined)) requireTasks(ctx);
       return dropsAny(ctx, [
-        [i.links?.map((l) => l.url), async () => (await webLinksOf('routineId', [i.id])).map((l) => l.url)],
+        linksKept('routineId', i.id, i.links),
         [i.parts?.map(needKey), () => needKeys(i.id)],
         [
           i.specs,

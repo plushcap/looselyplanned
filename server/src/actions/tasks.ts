@@ -37,6 +37,7 @@ import {
   waitsOf,
 } from '../services/planning.ts';
 import { reopenTurn } from '../services/house.ts';
+import { usesParts } from '../services/parts.ts';
 import { finishTask, reopenTask } from '../services/repeats.ts';
 
 const fields = {
@@ -68,16 +69,14 @@ export async function getTask(taskId: string, hold = false) {
   return t;
 }
 /**
- * A task to change, with what holds it when it is routine maintenance: a `routine` of a car, or of a `house`. Either is
+ * A task to change, and the routine it is a turn of, when it is routine maintenance, with its car or its house. That is
  * held before the task, always, and the task is read again after any wait. Not FOR UPDATE: a wait on this task holds its key while it holds the lock that
  * telling who waits takes.
  */
 async function holdTask(taskId: string, hold = false) {
   const first = await getTask(taskId),
-    of = first.routineId ? await holdRoutineOf(taskId) : null,
-    routine = of?.autoId ? { routineId: of.routineId, autoId: of.autoId } : null,
-    house = of?.homeId ? { routineId: of.routineId, homeId: of.homeId } : null;
-  return { routine, house, t: first.routineId || hold ? await getTask(taskId, hold) : first };
+    of = first.routineId ? await holdRoutineOf(taskId) : null;
+  return { of, t: first.routineId || hold ? await getTask(taskId, hold) : first };
 }
 export const isOwn = async (ctx: Ctx, taskId: string): Promise<boolean> => {
   const t = await db()
@@ -179,8 +178,8 @@ export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}
 }
 /** What is linked to a room is linked to its house as well. */
 const isLinkedTo = ({ type, id: item }: z.infer<typeof linkRef>) =>
-  sql<boolean>`(exists (select 1 from ${sql.table(TASK_LINKS[type].table)} l where l.task_id = t.id and l.${sql.ref(TASK_LINKS[type].column)} = ${item}::uuid)
-    ${type === 'purchase' ? sql`or exists (select 1 from task_rooms l join rooms x on x.id = l.room_id where l.task_id = t.id and x.home_id = ${item}::uuid)` : sql``})`;
+  sql<boolean>`t.id in (select task_id from ${sql.table(TASK_LINKS[type].table)} where ${sql.ref(TASK_LINKS[type].column)} = ${item}::uuid
+    ${type === 'purchase' ? sql`union all select l.task_id from task_rooms l join rooms x on x.id = l.room_id where x.home_id = ${item}::uuid` : sql``})`;
 
 /** The list a view's order belongs to: this person's Mine, or Everyone. */
 const listOf = (ctx: Ctx, view: 'mine' | 'everyone' | 'done') =>
@@ -333,29 +332,22 @@ export const tasks = {
         .select(['id', 'name', 'tint'])
         .where('id', 'in', [t.assigneeId, t.createdBy, t.completedBy].filter((x) => x !== null).concat(t.householdId))
         .execute();
+      const of = t.routineId
+        ? await db()
+            .selectFrom('routines as r')
+            .leftJoin('autos as a', (j) => j.onRef('a.id', '=', 'r.autoId').on('a.deletedAt', 'is', null))
+            .leftJoin('purchases as h', (j) => j.onRef('h.id', '=', 'r.purchaseId').on('h.deletedAt', 'is', null))
+            .select(['r.id', 'a.id as autoId', 'a.name as autoName', 'h.id as homeId', 'h.item as homeName'])
+            .where('r.id', '=', t.routineId)
+            .executeTakeFirst()
+        : null;
       return {
         ...t,
         repeatRule: rule,
         /** The car, when this is its routine maintenance, for whoever may see it. */
-        routine: t.routineId
-          ? ((await db()
-              .selectFrom('routines as r')
-              .innerJoin('autos as a', 'a.id', 'r.autoId')
-              .select(['r.id', 'a.id as autoId', 'a.name as autoName'])
-              .where('r.id', '=', t.routineId)
-              .where('a.deletedAt', 'is', null)
-              .executeTakeFirst()) ?? null)
-          : null,
+        routine: of?.autoId ? { id: of.id, autoId: of.autoId, autoName: of.autoName! } : null,
         /** The house, when this is its routine maintenance, for whoever may see it. */
-        house: t.routineId
-          ? ((await db()
-              .selectFrom('routines as r')
-              .innerJoin('purchases as p', 'p.id', 'r.purchaseId')
-              .select(['r.id', 'p.id as homeId', 'p.item as homeName'])
-              .where('r.id', '=', t.routineId)
-              .where('p.deletedAt', 'is', null)
-              .executeTakeFirst()) ?? null)
-          : null,
+        house: of?.homeId ? { id: of.id, homeId: of.homeId, homeName: of.homeName! } : null,
         /** Whether it is the one its routine is at, which goes with it. */
         currentTurn: !!t.routineId && (await isCurrentTurn(t)),
         links: (await chipsFor([t.id])).get(t.id) ?? [],
@@ -462,10 +454,11 @@ export const tasks = {
         : own.consent(ctx, i),
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
       if (i.categoryId) await lockRoutineCategories();
-      const { routine, house, t: was } = await holdTask(taskId);
-      if ((routine ?? house) && i.categoryId && (await isCurrentTurn(was))) await assertShowsRoutines(i.categoryId);
-      if ((routine ?? house) && i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
-      if (routine) {
+      const { of, t: was } = await holdTask(taskId),
+        car = of?.autoId;
+      if (of && i.categoryId && (await isCurrentTurn(was))) await assertShowsRoutines(i.categoryId);
+      if (of && i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
+      if (car) {
         if ([repeat, repeatTimes, i.repeatAnchor, i.repeatUntil, i.startOn].some((x) => x !== undefined))
           throw invalid('How often this comes round is set on the car’s page.');
         if (i.dueOn && i.dueOn !== was.dueOn && (was.repeatMiles || was.dueMiles))
@@ -477,27 +470,26 @@ export const tasks = {
       if (ctx.access.tasks === 'own' && i.assigneeId !== undefined && i.assigneeId !== ctx.memberId)
         throw forbidden('You can keep tasks for yourself only.');
       // When a house's shows follows from when it is due, and how often.
-      if (house && i.startOn === undefined && (i.dueOn || repeat !== undefined)) {
+      if (of?.homeId && i.startOn === undefined && (i.dueOn || repeat !== undefined)) {
         const dueOn = i.dueOn ?? was.dueOn;
         if (dueOn) i.startOn = showsFrom(repeat === undefined ? (was.repeatRule as RepeatRule | null) : repeat, dueOn);
       }
-      if (!routine)
-        inOrder(i.startOn === undefined ? was.startOn : i.startOn, i.dueOn === undefined ? was.dueOn : i.dueOn);
+      if (!car) inOrder(i.startOn === undefined ? was.startOn : i.startOn, i.dueOn === undefined ? was.dueOn : i.dueOn);
       const rule = was.repeatRule as RepeatRule | null;
       // A yearly task comes back on its due date, so moving the date moves the day with it.
-      if (!routine && repeat === undefined && i.dueOn && i.dueOn !== was.dueOn && rule?.unit === 'year' && rule.day) {
+      if (!car && repeat === undefined && i.dueOn && i.dueOn !== was.dueOn && rule?.unit === 'year' && rule.day) {
         const { day: _day, ...rest } = rule;
         repeat = rest;
       }
-      const moves = routine && i.dueOn && i.dueOn !== was.dueOn ? i.dueOn : null;
+      const moves = car && i.dueOn && i.dueOn !== was.dueOn ? i.dueOn : null;
       const set = given({
         ...i,
-        ...(routine ? { dueOn: undefined } : {}),
+        ...(car ? { dueOn: undefined } : {}),
         repeatRule: repeat === undefined ? undefined : repeat && JSON.stringify(repeat),
         repeatLeft: repeatTimes,
       });
       if (Object.keys(set).length) await db().updateTable('tasks').set(set).where('id', '=', taskId).execute();
-      if (routine && moves) await moveDue(routine.autoId, routine.routineId, moves);
+      if (car && moves) await moveDue(car, of.routineId, moves);
     },
   }),
   'tasks.delete': action({
@@ -508,15 +500,15 @@ export const tasks = {
     ...own,
     input: byId,
     run: async (ctx, i) => {
-      const { routine, house, t } = await holdTask(i.id);
-      if ((routine ?? house) && (!t.completedAt || (await isCurrentTurn(t)))) {
+      const { of, t } = await holdTask(i.id);
+      if (of && (!t.completedAt || (await isCurrentTurn(t)))) {
         // It would only come back, or leave the car with maintenance nobody is told of.
-        if (routine && ctx.access.autos !== 'all')
+        if (of.autoId && ctx.access.autos !== 'all')
           throw forbidden('This is a car’s routine maintenance. Someone who keeps the cars deletes it.');
-        if (house && ctx.access.purchases !== 'all')
+        if (of.homeId && ctx.access.purchases !== 'all')
           throw forbidden('This is a house’s routine maintenance. Someone who can change purchases deletes it.');
-        requireWriteScope(ctx, routine ? 'autos' : 'purchases');
-        await deleteRoutine((routine ?? house)!.routineId);
+        requireWriteScope(ctx, of.autoId ? 'autos' : 'purchases');
+        await deleteRoutine(of.routineId);
         if (!t.completedAt) return;
       }
       await releaseWork(i.id);
@@ -525,30 +517,33 @@ export const tasks = {
   }),
   'tasks.complete': action({
     summary:
-      'Mark a task done. A repeating task gets its next one. A car’s routine maintenance is written in its history too: work is where, for autos.update_work to fill in. For a house’s, house says so, and house.update_done fills it in',
+      'Mark a task done. A repeating task gets its next one. A car’s routine maintenance is written in its history too: work is where, for autos.update_work to fill in. For a house’s, house says so, and whether it uses supplies, and house.update_done fills it in',
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
     ...own,
     input: byId,
     run: async (ctx, i) => {
-      const { routine, house, t } = await holdTask(i.id, true);
+      const { of, t } = await holdTask(i.id, true);
       if (t.completedAt) return { nextId: null, nextDueOn: null, work: null, house: null };
       const now = await today(),
         next = await finishTask(ctx, t, now);
-      if (!routine)
+      if (!of?.autoId)
         return {
           ...next,
           work: null,
           /** A house's routine maintenance, for whoever may fill in what was done and used. */
-          house: house && ctx.access.purchases === 'all' ? { homeId: house.homeId, taskId: t.id } : null,
+          house:
+            of?.homeId && ctx.access.purchases === 'all'
+              ? { homeId: of.homeId, taskId: t.id, usesSupplies: await usesParts(of.routineId) }
+              : null,
         };
-      const serviceId = await logTick(ctx, t, routine.autoId, now);
+      const serviceId = await logTick(ctx, t, of.autoId, now);
       return {
         nextId: next.nextId,
         nextDueOn: next.nextId && ((await getTask(next.nextId).catch(() => null))?.dueOn ?? null),
         /** What it wrote in the car's history, for whoever may fill it in. */
-        work: ctx.access.autos === 'all' ? { autoId: routine.autoId, serviceId } : null,
+        work: ctx.access.autos === 'all' ? { autoId: of.autoId, serviceId } : null,
         house: null,
       };
     },
@@ -562,10 +557,10 @@ export const tasks = {
     ...own,
     input: byId,
     run: async (_ctx, i) => {
-      const { routine, house, t } = await holdTask(i.id, true);
+      const { of, t } = await holdTask(i.id, true);
       if (!t.completedAt) return;
-      if (routine) await untick(t, routine.autoId);
-      else if (house) await reopenTurn(house.homeId, t);
+      if (of?.autoId) await untick(t, of.autoId);
+      else if (of?.homeId) await reopenTurn(of.homeId, t);
       else await reopenTask(t.id);
     },
   }),

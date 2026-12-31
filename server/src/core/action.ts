@@ -107,6 +107,9 @@ async function approver(ctx: Ctx, a: Action, input: never): Promise<'person' | '
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
 export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';
 
+/** The fields of a new item with none of them required, as a change has them. */
+export const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
+
 /** An agent that leaves something out of a whole list deletes it, and asks its person as for any delete. */
 export const dropsAny = async (
   ctx: Ctx,

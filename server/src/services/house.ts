@@ -3,12 +3,12 @@ import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { isLastTurn, turnsOf } from './autos.ts';
+import { holdHome, isLastTurn, turnsOf } from './autos.ts';
 import { needsOf, settleShelf } from './parts.ts';
 import { finishTask, reopenTask, type Task } from './repeats.ts';
 
-/** A purchase `p` that is a house: one in a category for property, or that has kept rooms or routines since it was. */
-const isHome = sql<boolean>`(exists (select 1 from purchase_categories c where c.id = p.category_id and c.kind = 'property' and c.deleted_at is null)
+/** Whether the purchase `p` is a house: one in a category for property, or that has kept rooms or routines since it was. */
+export const isHome = sql<boolean>`(exists (select 1 from purchase_categories c where c.id = p.category_id and c.kind = 'property' and c.deleted_at is null)
   or exists (select 1 from rooms r where r.home_id = p.id) or exists (select 1 from routines r where r.purchase_id = p.id))`;
 export const homes = (ids?: string[]) =>
   db()
@@ -27,9 +27,6 @@ export async function getHome(homeId: string, hold = false) {
   if (!home) throw notFound('house');
   return home;
 }
-const holdHome = async (homeId: string): Promise<void> => {
-  await db().selectFrom('purchases').select('id').where('id', '=', homeId).forNoKeyUpdate().execute();
-};
 /** The house whose room, supply or routine this is, held, and that row still there after waiting for whoever held it. */
 export async function holdHomeOf(
   table: 'rooms' | 'paints' | 'parts' | 'partKinds' | 'routines',
@@ -60,8 +57,10 @@ export async function holdHomeOf(
   return find();
 }
 
-/** The day a task was done, in the household's zone, as SQL. */
-export const doneOn = sql<string>`(t.completed_at at time zone (select h.time_zone from households h limit 1))::date`;
+/** The household's day at a moment, as SQL. */
+const dayOf = (at: string) =>
+  sql<string>`(${sql.ref(at)} at time zone (select h.time_zone from households h limit 1))::date`;
+const doneOn = dayOf('t.completedAt');
 /** One time a piece of a house's routine maintenance was done. */
 export interface Time {
   taskId: string;
@@ -71,8 +70,8 @@ export interface Time {
   notes: string;
   parts: { partId: string | null; name: string; place: string; quantity: number }[];
 }
-/** A piece of a house's routine maintenance: the task it is at, and what the house keeps for it. */
-export interface HouseRoutine extends HouseDue {
+/** A piece of a house's routine maintenance: the task it is at. */
+interface Upcoming extends HouseDue {
   id: string;
   homeId: string;
   taskId: string;
@@ -84,16 +83,19 @@ export interface HouseRoutine extends HouseDue {
   assigneeId: string | null;
   assigneeName: string | null;
   steps: string;
-  needs: { kindId: string; kind: string; place: string; quantity: number; onHand: number }[];
   /** When it was last done: as logged, or as said when it was added. */
   lastDoneOn: string | null;
+}
+/** With what the house keeps for it. */
+interface HouseRoutine extends Upcoming {
+  needs: { kindId: string; kind: string; place: string; quantity: number; onHand: number }[];
   /** The times it was done, newest first. */
   times: Time[];
 }
 /**
  * The routine maintenance of these houses, the most pressing first. One whose task this person can't see is left out.
  */
-export async function routinesOf(homeIds: string[]): Promise<HouseRoutine[]> {
+export async function upcomingOf(homeIds: string[]): Promise<Upcoming[]> {
   if (!homeIds.length) return [];
   const routines = await db()
     .selectFrom('routines')
@@ -103,9 +105,7 @@ export async function routinesOf(homeIds: string[]): Promise<HouseRoutine[]> {
       'sinceOn',
       'steps',
       // It counts from the day it was added when nobody said it was done before.
-      sql<boolean>`since_on < (created_at at time zone (select h.time_zone from households h limit 1))::date`.as(
-        'said',
-      ),
+      sql<boolean>`since_on < ${dayOf('createdAt')}`.as('said'),
     ])
     .where('purchaseId', 'in', homeIds)
     .orderBy('id')
@@ -132,45 +132,17 @@ export async function routinesOf(homeIds: string[]): Promise<HouseRoutine[]> {
       ])
       .where('t.id', 'in', [...turns, sql<string>`null`])
       .execute(),
-    done = await db()
-      .selectFrom('tasks as t')
-      .leftJoin('members as m', 'm.id', 't.completedBy')
-      .select([
-        't.id',
-        't.routineId',
-        doneOn.as('doneOn'),
-        't.completedBy as memberId',
-        'm.name as byName',
-        't.doneNotes',
-      ])
-      .where('t.routineId', 'in', ids)
-      .where('t.completedAt', 'is not', null)
-      .where('t.deletedAt', 'is', null)
-      .orderBy('t.completedAt', 'desc')
-      .orderBy('t.id', 'desc')
-      .limit(2000)
-      .execute(),
-    used = await db()
-      .selectFrom('taskParts')
-      .select(['taskId', 'partId', 'name', 'place', 'quantity'])
-      .where('ownerId', 'in', homeIds)
-      .orderBy('id')
-      .execute(),
-    needs = await needsOf(homeIds);
+    { rows: last } = await sql<{
+      routineId: string;
+      doneOn: string;
+    }>`select distinct on (t.routine_id) t.routine_id, ${doneOn} as done_on
+      from tasks t where t.routine_id = any(${ids}::uuid[]) and t.completed_at is not null and t.deleted_at is null
+      order by t.routine_id, t.completed_at desc, t.id desc`.execute(db());
   return routines
-    .flatMap(({ sinceOn, said, ...r }): HouseRoutine[] => {
+    .flatMap(({ sinceOn, said, ...r }): Upcoming[] => {
       const t = tasks.find((x) => x.routineId === r.id);
       if (!t) return [];
-      const times = done
-        .filter((d) => d.routineId === r.id)
-        .map((d) => ({
-          taskId: d.id,
-          doneOn: d.doneOn,
-          byName: d.byName,
-          memberId: d.memberId,
-          notes: d.doneNotes,
-          parts: used.filter((u) => u.taskId === d.id).map(({ taskId: _t, ...u }) => u),
-        }));
+      const lastOn = last.find((x) => x.routineId === r.id)?.doneOn;
       return [
         {
           ...r,
@@ -182,14 +154,62 @@ export async function routinesOf(homeIds: string[]): Promise<HouseRoutine[]> {
           notes: t.notes,
           assigneeId: t.assigneeId,
           assigneeName: t.assigneeName,
-          ...houseDue({ dueOn: t.dueOn, startOn: t.startOn, done: !!t.completedAt }, times[0]?.doneOn ?? sinceOn, now),
-          needs: needs.filter((n) => n.routineId === r.id).map(({ routineId: _r, ...n }) => n),
-          lastDoneOn: times[0]?.doneOn ?? (said ? sinceOn : null),
-          times,
+          ...houseDue({ dueOn: t.dueOn, startOn: t.startOn, done: !!t.completedAt }, lastOn ?? sinceOn, now),
+          lastDoneOn: lastOn ?? (said ? sinceOn : null),
         },
       ];
     })
     .toSorted(byDue);
+}
+/** The same for one house, with what each uses and every time it was done. */
+export async function routinesOf(homeId: string): Promise<HouseRoutine[]> {
+  const routines = await upcomingOf([homeId]);
+  if (!routines.length) return [];
+  const done = await db()
+      .selectFrom('tasks as t')
+      .leftJoin('members as m', 'm.id', 't.completedBy')
+      .select([
+        't.id',
+        't.routineId',
+        doneOn.as('doneOn'),
+        't.completedBy as memberId',
+        'm.name as byName',
+        't.doneNotes',
+      ])
+      .where(
+        't.routineId',
+        'in',
+        routines.map((r) => r.id),
+      )
+      .where('t.completedAt', 'is not', null)
+      .where('t.deletedAt', 'is', null)
+      .orderBy('t.completedAt', 'desc')
+      .orderBy('t.id', 'desc')
+      .limit(2000)
+      .execute(),
+    used = Map.groupBy(
+      await db()
+        .selectFrom('taskParts')
+        .select(['taskId', 'partId', 'name', 'place', 'quantity'])
+        .where('ownerId', '=', homeId)
+        .orderBy('id')
+        .execute(),
+      (u) => u.taskId,
+    ),
+    times = Map.groupBy(done, (d) => d.routineId),
+    needs = await needsOf([homeId]);
+  return routines.map((r) => ({
+    ...r,
+    needs: needs.filter((n) => n.routineId === r.id).map(({ routineId: _r, ...n }) => n),
+    times: (times.get(r.id) ?? []).map((d) => ({
+      taskId: d.id,
+      doneOn: d.doneOn,
+      byName: d.byName,
+      memberId: d.memberId,
+      notes: d.doneNotes,
+      parts: (used.get(d.id) ?? []).map(({ taskId: _t, ...u }) => u),
+    })),
+  }));
 }
 
 export interface Done {
@@ -199,7 +219,7 @@ export interface Done {
   supplies?: { partId: string; place: string; quantity: number }[] | undefined;
 }
 /** Write what a turn used, and take it off the count. Hold the house first. */
-export async function setTaskParts(homeId: string, taskId: string, list: NonNullable<Done['supplies']>): Promise<void> {
+async function setTaskParts(homeId: string, taskId: string, list: NonNullable<Done['supplies']>): Promise<void> {
   const were = await db()
       .selectFrom('taskParts')
       .select(['id', 'partId', 'place', 'quantity', 'taken'])

@@ -1,12 +1,12 @@
+import type { ActionOutput } from '@lp/server/api';
 import { nextDate } from '@lp/shared';
 import { Check, Layers, Minus, Package, Pencil, Plus, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ItemFiles } from '../files.tsx';
-import { PartForm, Specs, Steps, StoreLinks, WebLinks, stepsOf } from '../kept.tsx';
+import { PartForm, Specs, Steps, StoreLinks, WebLinks, kindName, stepsOf } from '../kept.tsx';
 import { useAct, useAction, useDo, useMe, type SignedIn } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
-import { NEW } from '../lib/choices.ts';
 import { fullDate, money, shortDate } from '../lib/format.ts';
 import {
   housePath,
@@ -97,12 +97,12 @@ export interface Need {
   quantity: string;
 }
 let made = 0;
-export const newNeed = (n: Partial<Need> = {}): Need => ({ key: ++made, place: '', kind: '', quantity: '1', ...n });
+const newNeed = (n: Partial<Need> = {}): Need => ({ key: ++made, place: '', kind: '', quantity: '1', ...n });
 export const needsFrom = (h: House, rows: Need[]) =>
   rows
     .filter((r) => r.kind)
     .map((r) => ({
-      kind: r.kind.startsWith(NEW) ? r.kind.slice(NEW.length) : h.kinds.find((k) => k.id === r.kind)!.name,
+      kind: kindName(h.kinds, r.kind),
       place: r.place.trim(),
       quantity: Number(r.quantity),
     }));
@@ -259,7 +259,7 @@ export function DoneForm({
           <fieldset className="rows">
             <legend>Changed</legend>
             {rows.map((x) => (
-              <div className="row used-row" key={x.key}>
+              <div className="row" key={x.key}>
                 <label className="tick grow">
                   <input
                     type="checkbox"
@@ -339,12 +339,12 @@ export function DoneForm({
     />
   );
 }
-/** Over another page, once a house's routine maintenance is ticked there: what it used, if it uses anything. */
+/** Over another page, once a house's routine maintenance is ticked there: what it used. */
 export function DoneAfter({ homeId, taskId, onClose }: { homeId: string; taskId: string; onClose: () => void }) {
   const me = useMe(),
     { data: h } = useAction('house.get', { id: homeId }, canMaintain(me)),
     r = h?.routines.find((x) => x.times.some((t) => t.taskId === taskId));
-  return h && r?.needs.length ? (
+  return h && r ? (
     <DoneForm h={h} r={r} time={r.times.find((t) => t.taskId === taskId)} ticked onClose={onClose} />
   ) : null;
 }
@@ -394,7 +394,7 @@ export function TaskHouse({ homeId, id }: { homeId: string; id: string }) {
         </div>
         {r.needs.some((n) => n.place) && (
           <div className="table-wrap">
-            <table className="adapt places">
+            <table className="adapt">
               <thead>
                 <tr>
                   <th>Where it goes</th>
@@ -485,60 +485,70 @@ export function TaskHouse({ homeId, id }: { homeId: string; id: string }) {
 }
 
 // ── On a purchase ────────────────────────────────────────────────────────────────────
-const IN = 'room of ';
-/** Which house something is in, and which of its rooms. Its values are read back with `placeFrom`. */
-export const placeFields = (houses: HouseLine[], when: (v: Values) => boolean = () => true): FieldSpec[] =>
+/** Which house something is in, and which of its rooms: one choice, read back with `placeFrom`. */
+export const placeField = (houses: HouseLine[], when: (v: Values) => boolean = () => true): FieldSpec[] =>
   houses.length
     ? [
         {
-          name: 'homeId',
-          label: 'House it is part of',
+          name: 'place',
+          label: 'Where in the house',
           type: 'select',
-          half: true,
           when,
-          options: [['', 'None'], ...houses.map((h) => [h.id, h.name] as const)],
+          options: [
+            ['', 'Not in a house'],
+            ...houses.flatMap((h) => [
+              [h.id, houses.length > 1 ? `${h.name}, no room` : 'No room in particular'] as const,
+              ...h.rooms.map((r) => [r.id, houses.length > 1 ? `${h.name}: ${r.name}` : r.name] as const),
+            ]),
+          ],
         },
-        ...houses
-          .filter((h) => h.rooms.length)
-          .map((h): FieldSpec => ({
-            name: IN + h.id,
-            label: 'Room',
-            type: 'select',
-            half: true,
-            when: (v) => when(v) && v['homeId'] === h.id,
-            options: [['', 'No room'], ...h.rooms.map((r) => [r.id, r.name] as const)],
-          })),
       ]
     : [];
-export const placeInitial = (p: { homeId: string | null; roomId: string | null }): Values =>
-  p.homeId ? { [IN + p.homeId]: p.roomId } : {};
-/** A form's values with the room of the house chosen in place of a field for each house. */
-export const placeFrom = (v: Values): Values => {
-  if (v['homeId'] === undefined) return v;
-  return {
-    ...Object.fromEntries(Object.entries(v).filter(([k]) => !k.startsWith(IN))),
-    roomId: v['homeId'] ? (v[IN + v['homeId']] ?? null) : null,
-  };
-};
+/** The house and the room of what was chosen: a room says which house. */
+export const placeFrom = ({ place, ...v }: Values, houses: HouseLine[]): Values =>
+  place === undefined
+    ? v
+    : {
+        ...v,
+        ...(!place || houses.some((h) => h.id === place) ? { homeId: place || null, roomId: null } : { roomId: place }),
+      };
 
-type Bought = {
-  id: string;
-  item: string;
-  homeId: string | null;
-  roomId: string | null;
-  room: { id: string; name: string } | null;
-  specs: House['specs'];
-  specsVersion: string;
-  links: { id: string; title: string; url: string }[];
-  projects: {
-    id: string;
-    name: string;
-    status: string;
-    startedOn: string;
-    targetDate: string | null;
-    isAbout: boolean;
-  }[];
-};
+type Bought = Pick<
+  ActionOutput<'purchases.get'>,
+  'id' | 'item' | 'isHome' | 'homeId' | 'roomId' | 'room' | 'specs' | 'specsVersion'
+>;
+const InHouse = ({
+  title,
+  meta,
+  to,
+  name,
+  edit,
+}: {
+  title: string;
+  meta: string;
+  to: string;
+  name: string;
+  edit?: () => void;
+}) => (
+  <section className="card pad stack sm">
+    <div className="row between">
+      <h2>{title}</h2>
+      {edit && (
+        <button type="button" className="link" onClick={edit}>
+          <Pencil aria-hidden />
+          Edit
+        </button>
+      )}
+    </div>
+    <Fact icon={Package} meta={meta}>
+      <Link to={to}>{name}</Link>
+    </Fact>
+  </section>
+);
+/** On a house itself: the way to its page. */
+export const PurchaseIsHouse = ({ p }: { p: Bought }) => (
+  <InHouse title="House" meta="Its maintenance, rooms, paint and supplies" to={housePath(p.id)} name={p.item} />
+);
 /** On something in a house: where it is, its sizes, its parts, and the work on it. */
 export function PurchaseHouse({ p, homeId, can }: { p: Bought; homeId: string; can: boolean }) {
   const { access, today } = useMe(),
@@ -547,77 +557,65 @@ export function PurchaseHouse({ p, homeId, can }: { p: Bought; homeId: string; c
     [open, setOpen] = useState<'place' | 'part' | 'project' | null>(null),
     houses = useAction('house.list', {}, open === 'place').data;
   if (!h) return null;
-  const isHome = p.id === h.id,
-    routines = h.routines.filter((r) => r.applianceIds.includes(p.id)),
+  const routines = h.routines.filter((r) => r.applianceIds.includes(p.id)),
     parts = linesOf(h).filter(
       (l) => l.supply?.applianceId === p.id || routines.some((r) => r.needs.some((n) => n.kindId === l.kindId)),
     ),
     work = h.projects.filter((x) => x.applianceIds.includes(p.id));
   return (
     <>
+      <InHouse
+        title="In the house"
+        meta={p.room?.name ?? 'No room'}
+        to={p.room ? housePath(h.id, 'rooms', p.room.id) : housePath(h.id)}
+        name={h.name}
+        {...(can && { edit: () => setOpen('place') })}
+      />
+      {(can || p.specs.length > 0) && <Specs of={{ type: 'appliance', ...p }} can={can} />}
+      {access.projects !== 'none' && (
+        <section className="card pad stack sm">
+          <div className="row between wrap">
+            <h2>Work done</h2>
+            {access.projects === 'all' && (
+              <button type="button" className="link" onClick={() => setOpen('project')}>
+                <Plus aria-hidden />
+                New project
+              </button>
+            )}
+          </div>
+          {work.map((x) => (
+            <Fact
+              key={x.id}
+              icon={Layers}
+              meta={STATUS[x.status as keyof typeof STATUS]}
+              end={
+                <>
+                  {x.spentCents > 0 && <span>{money(x.spentCents)}</span>}
+                  <span className="meta">{shortDate(x.targetDate ?? x.startedOn, today)}</span>
+                </>
+              }
+            >
+              <Link to={`/projects/${x.id}`}>{x.name}</Link>
+            </Fact>
+          ))}
+          {!work.length && <p className="muted">Repairs and other work on it show here, each a project.</p>}
+        </section>
+      )}
       <section className="card pad stack sm">
-        <div className="row between">
-          <h2>{isHome ? 'House' : 'In the house'}</h2>
-          {can && !isHome && (
-            <button type="button" className="link" onClick={() => setOpen('place')}>
-              <Pencil aria-hidden />
-              Edit
+        <div className="row between wrap">
+          <h2>Parts</h2>
+          {can && (
+            <button type="button" className="link" onClick={() => setOpen('part')}>
+              <Plus aria-hidden />
+              Add a part
             </button>
           )}
         </div>
-        <Fact icon={Package} meta={isHome ? 'Its maintenance, rooms, paint and supplies' : (p.room?.name ?? 'No room')}>
-          <Link to={p.room ? housePath(h.id, 'rooms', p.room.id) : housePath(h.id)}>{h.name}</Link>
-        </Fact>
+        {parts.map((l) => (
+          <SupplyRow key={l.id} line={l} can={can} />
+        ))}
+        {!parts.length && <p className="muted">Filters, wheels and other parts for it, with where to buy them.</p>}
       </section>
-      {!isHome && (
-        <>
-          {(can || p.specs.length > 0) && <Specs of={{ type: 'appliance', ...p }} can={can} />}
-          {access.projects !== 'none' && (
-            <section className="card pad stack sm">
-              <div className="row between wrap">
-                <h2>Work done</h2>
-                {access.projects === 'all' && (
-                  <button type="button" className="link" onClick={() => setOpen('project')}>
-                    <Plus aria-hidden />
-                    New project
-                  </button>
-                )}
-              </div>
-              {work.map((x) => (
-                <Fact
-                  key={x.id}
-                  icon={Layers}
-                  meta={STATUS[x.status as keyof typeof STATUS]}
-                  end={
-                    <>
-                      {x.spentCents > 0 && <span>{money(x.spentCents)}</span>}
-                      <span className="meta">{shortDate(x.targetDate ?? x.startedOn, today)}</span>
-                    </>
-                  }
-                >
-                  <Link to={`/projects/${x.id}`}>{x.name}</Link>
-                </Fact>
-              ))}
-              {!work.length && <p className="muted">Repairs and other work on it show here, each a project.</p>}
-            </section>
-          )}
-          <section className="card pad stack sm">
-            <div className="row between wrap">
-              <h2>Parts</h2>
-              {can && (
-                <button type="button" className="link" onClick={() => setOpen('part')}>
-                  <Plus aria-hidden />
-                  Add a part
-                </button>
-              )}
-            </div>
-            {parts.map((l) => (
-              <SupplyRow key={l.id} line={l} can={can} />
-            ))}
-            {!parts.length && <p className="muted">Filters, wheels and other parts for it, with where to buy them.</p>}
-          </section>
-        </>
-      )}
       {open === 'part' && (
         <PartForm
           of={{ type: 'house', id: h.id, kinds: h.kinds, appliances: h.appliances }}
@@ -634,9 +632,9 @@ export function PurchaseHouse({ p, homeId, can }: { p: Bought; homeId: string; c
           title={`Where the ${p.item} is`}
           submit="Save"
           onClose={() => setOpen(null)}
-          initial={{ homeId: p.homeId, ...placeInitial(p) }}
-          fields={placeFields(houses)}
-          onSubmit={(v) => act('purchases.update', { id: p.id, ...placeFrom(v) })}
+          initial={{ place: p.roomId ?? p.homeId }}
+          fields={placeField(houses)}
+          onSubmit={(v) => act('purchases.update', { id: p.id, ...placeFrom(v, houses) })}
         />
       )}
     </>

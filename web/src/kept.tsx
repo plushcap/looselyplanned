@@ -8,6 +8,7 @@ import {
   Clock,
   ExternalLink,
   Link2,
+  Paperclip,
   Pencil,
   Plus,
   Ruler,
@@ -21,13 +22,59 @@ import { call, errorText, useAct, useAction, useDo } from './lib/api.ts';
 import { isVideo, siteOf, type Car } from './lib/autos.ts';
 import { changed } from './lib/changed.ts';
 import { NEW } from './lib/choices.ts';
-import { fromCents, money, toCents } from './lib/format.ts';
-import type { House } from './lib/house.ts';
+import { fromCents, money, plural, toCents } from './lib/format.ts';
+import { WHOLE, type House } from './lib/house.ts';
 import { Fact } from './panes.tsx';
-import { Badge, Confirm, Empty, FormDialog, moved, Problem, Ranked, SectionHead, toast } from './ui.tsx';
+import {
+  Badge,
+  Confirm,
+  Empty,
+  FormDialog,
+  moved,
+  Problem,
+  Ranked,
+  SectionHead,
+  toast,
+  type FieldSpec,
+} from './ui.tsx';
 
 // What a car, a house and an appliance each keep: parts, sizes, and how routine maintenance is done.
 
+/** How many videos and documents routine maintenance has. */
+export const Attached = ({ r }: { r: { links: unknown[]; files: number } }) =>
+  r.links.length + r.files > 0 && (
+    <span className="meta has">
+      <Paperclip aria-hidden />
+      {[r.links.length && plural(r.links.length, 'link'), r.files && plural(r.files, 'document')]
+        .filter(Boolean)
+        .join(' · ')}
+    </span>
+  );
+/** The rooms and appliances of a house to choose one of. */
+export const whereFields = (h: Pick<House, 'rooms' | 'appliances'>): FieldSpec[] => [
+  ...(h.rooms.length
+    ? [
+        {
+          name: 'roomId',
+          label: 'Room',
+          type: 'select',
+          half: true,
+          options: [['', WHOLE], ...h.rooms.map((r) => [r.id, r.name] as const)],
+        } satisfies FieldSpec,
+      ]
+    : []),
+  ...(h.appliances.length
+    ? [
+        {
+          name: 'applianceId',
+          label: 'Appliance, if any',
+          type: 'select',
+          half: true,
+          options: [['', 'None'], ...h.appliances.map((a) => [a.id, a.name] as const)],
+        } satisfies FieldSpec,
+      ]
+    : []),
+];
 /** Where a piece of routine maintenance is. */
 export const State = ({ r }: { r: { state: RoutineState } }) =>
   r.state === 'late' ? (
@@ -205,6 +252,9 @@ export const StoreLinks = ({ stores }: { stores: AnyPart['stores'] }) =>
       ))}
     </span>
   );
+/** The name of a kind that was picked, or of a new one that was typed. */
+export const kindName = (kinds: Kind[], picked: string): string =>
+  picked.startsWith(NEW) ? picked.slice(NEW.length) : kinds.find((k) => k.id === picked)!.name;
 interface StoreDraft {
   key: string;
   name: string;
@@ -350,19 +400,18 @@ export function PartForm({
         </fieldset>
       }
       onSubmit={async ({ kind: chosen, onHand, ...v }) => {
-        const id = String(chosen),
-          input = {
-            ...v,
-            kind: id.startsWith(NEW) ? id.slice(NEW.length) : of.kinds.find((k) => k.id === id)!.name,
-            onHand: onHand ?? 0,
-            stores: stores
-              .filter((s) => s.name.trim() || s.url.trim() || s.price.trim())
-              .map((s) => {
-                const link = withScheme(s.url);
-                if (!link) throw new Error(`Add the link for ${s.name.trim() || 'the store'}, or remove it.`);
-                return { name: s.name.trim() || siteOf(link).slice(0, 80), url: link, priceCents: toCents(s.price) };
-              }),
-          };
+        const input = {
+          ...v,
+          kind: kindName(of.kinds, String(chosen)),
+          onHand: onHand ?? 0,
+          stores: stores
+            .filter((s) => s.name.trim() || s.url.trim() || s.price.trim())
+            .map((s) => {
+              const link = withScheme(s.url);
+              if (!link) throw new Error(`Add the link for ${s.name.trim() || 'the store'}, or remove it.`);
+              return { name: s.name.trim() || siteOf(link).slice(0, 80), url: link, priceCents: toCents(s.price) };
+            }),
+        };
         const was = {
           ...part,
           kind: of.kinds.find((k) => k.id === kindId)?.name,
@@ -384,7 +433,7 @@ interface Kind {
   id: string;
   name: string;
 }
-export const RenameKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClose: () => void }) => {
+const RenameKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClose: () => void }) => {
   const act = useAct();
   return (
     <FormDialog
@@ -398,7 +447,7 @@ export const RenameKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClos
     />
   );
 };
-export const DeleteKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClose: () => void }) => {
+const DeleteKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClose: () => void }) => {
   const go = useDo();
   return (
     <Confirm
@@ -412,6 +461,34 @@ export const DeleteKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClos
     </Confirm>
   );
 };
+/** For a kind of part: add one, rename it, delete it. */
+export function KindButtons({ of, kind, add, onAdd }: { of: Shop; kind: Kind; add: string; onAdd: () => void }) {
+  const [open, setOpen] = useState<'rename' | 'delete' | null>(null);
+  return (
+    <span className="row">
+      {(
+        [
+          [add, Plus, onAdd],
+          ['Rename', Pencil, () => setOpen('rename')],
+          ['Delete', Trash2, () => setOpen('delete')],
+        ] as const
+      ).map(([what, Icon, go]) => (
+        <button
+          type="button"
+          className="icon-btn"
+          key={what}
+          aria-label={`${what} ${kind.name}`}
+          title={`${what} ${kind.name}`}
+          onClick={go}
+        >
+          <Icon aria-hidden />
+        </button>
+      ))}
+      {open === 'rename' && <RenameKind of={of} kind={kind} onClose={() => setOpen(null)} />}
+      {open === 'delete' && <DeleteKind of={of} kind={kind} onClose={() => setOpen(null)} />}
+    </span>
+  );
+}
 
 // ── Sizes and specs ──────────────────────────────────────────────────────────────────
 interface LineDraft {
