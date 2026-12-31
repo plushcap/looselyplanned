@@ -5,6 +5,7 @@ import {
   action,
   asksAll,
   asksPerson,
+  asksToAdd,
   asksToShare,
   byId,
   date,
@@ -21,7 +22,7 @@ import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, today } from '../db/db.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
-import { findFolder, getDocument, isPrivateFile, renameFolder, settleFiles } from '../services/folders.ts';
+import { dropsFiles, findFolder, getDocument, isPrivateFile, renameFolder, settleFiles } from '../services/folders.ts';
 import {
   holdContacts,
   mergeProviders,
@@ -948,6 +949,7 @@ export const contacts = {
     mcp: 'open',
     input: z.strictObject({ id, files }),
     ownOnly: async (_ctx, i) => isPrivate(i.id),
+    consent: dropsFiles('contact'),
     run: async (ctx, i) => {
       await changeable(ctx, i.id);
       await holdContacts([i.id], 'change');
@@ -977,8 +979,8 @@ export const contacts = {
     ownOnly: async (_ctx, i) => (await isPrivate(i.keepId)) && (await isPrivate(i.mergeId)),
     // A private duplicate's details become as visible as the contact kept.
     consent: async (ctx, i) =>
-      asksToShare(ctx) && (await isPrivate(i.mergeId)) && !(await isPrivate(i.keepId))
-        ? asksPerson('Shows everyone what is on the private duplicate, on the contact that is kept.')
+      (await isPrivate(i.mergeId)) && !(await isPrivate(i.keepId))
+        ? asksToAdd(ctx, 'Shows everyone what is on the private duplicate, on the contact that is kept.')
         : null,
     run: async (ctx, i) => {
       if (i.keepId === i.mergeId) throw invalid('Choose two different contacts.');
@@ -1004,8 +1006,10 @@ export const contacts = {
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
     ownOnly: async (_ctx, i) => isPrivate(i.id),
-    consent: async (_ctx, i) =>
-      (await visible.contact(i.id)).photoKey ? drops('Deletes the photo this contact has now.') : null,
+    consent: async (_ctx, i) => {
+      const { photoKey } = await visible.contact(i.id);
+      return photoKey ? drops('Deletes the photo this contact has now.', [], [photoKey]) : null;
+    },
     prepare: async (ctx, i) => {
       requireWriteScope(ctx, 'shared_contacts', 'private_contacts');
       return i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'person') : null;
@@ -1185,7 +1189,7 @@ export const contacts = {
       return now && !was
         ? drops('Hides this job from everyone else: the organization it moves to is private.')
         : was && !now && asksToShare(ctx)
-          ? asksPerson('Shows everyone this job. The organization it is at now is private.')
+          ? asksToAdd(ctx, 'Shows everyone this job. The organization it is at now is private.')
           : null;
     },
     run: async (ctx, { id: jid, ...i }) => {
@@ -1297,7 +1301,7 @@ export const contacts = {
         documentId ? drops('Takes the file that is attached now off this contact.', [documentId]) : null,
         now && !was ? drops('Hides this from everyone else: the file it gets is private.') : null,
         was && !now && asksToShare(ctx)
-          ? asksPerson('Shows this to everyone who sees the contact. The file it has now is private.')
+          ? asksToAdd(ctx, 'Shows this to everyone who sees the contact. The file it has now is private.')
           : null,
       );
     },

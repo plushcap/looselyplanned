@@ -5,7 +5,7 @@ import { db, withScope } from '../db/db.ts';
 import { recentlyReauthenticated } from '../auth/service.ts';
 import { notify } from '../services/notify.ts';
 import { audit } from '../services/audit.ts';
-import { namesPrivate } from '../services/requests.ts';
+import { assertNamed, namesPrivate } from '../services/requests.ts';
 import { requireAccess, type Ctx, type Need } from './context.ts';
 import { hashToken, openSealed, seal } from './crypto.ts';
 import { logger } from './logger.ts';
@@ -20,10 +20,28 @@ export interface Asks {
   why: string;
   /** What would go, one by one: ids, or the text of what has none. Whoever decides is shown each. */
   gone?: string[];
+  /** What else has to be the same when it is done, such as which photo goes. Compared, and never shown. */
+  same?: string[];
 }
 type Consent = Asks | null;
-export const asksPerson = (why: string): Asks => ({ for: 'person', why });
-export const drops = (why: string, gone: string[] = []): Asks => ({ for: 'drops', why, gone });
+export const asksPerson = (why: string, same: string[] = []): Asks => ({ for: 'person', why, same });
+export const drops = (why: string, gone: string[] = [], same: string[] = []): Asks => ({
+  for: 'drops',
+  why,
+  gone,
+  same,
+});
+/** The adults would learn of what is private from being asked about it, and a Teen doesn't answer for what is shared. */
+const nobodyToAsk = (ctx: Ctx): AppError =>
+  forbidden(
+    `This changes something shared and involves something private, so nobody can be asked about it. ${ctx.memberName} can do it in the app.`,
+  );
+/** Something private that would then be part of something shared. Its person decides, but not a Teen through an agent. */
+export function asksToAdd(ctx: Ctx, why: string): Asks {
+  if (ctx.access.agent === 'asks') throw nobodyToAsk(ctx);
+  // Not a sharing the Owner wants asked about: still said, where it is asked about as a delete.
+  return ctx.settings.agentsAskBeforeSharing ? asksPerson(why) : drops(why);
+}
 /** Everything a call is asked about, together: its person decides where any of it is theirs alone. */
 export function asksAll(...asks: Consent[]): Consent {
   const all = asks.filter((a) => a !== null);
@@ -32,6 +50,7 @@ export function asksAll(...asks: Consent[]): Consent {
         for: all.some((a) => a.for === 'person') ? 'person' : 'drops',
         why: all.map((a) => a.why).join(' '),
         gone: all.flatMap((a) => a.gone ?? []),
+        same: all.flatMap((a) => a.same ?? []),
       }
     : null;
 }
@@ -132,27 +151,25 @@ interface Ask {
   audience: 'person' | 'adults';
   why: string;
   gone: string[];
+  same: string[];
 }
 /** Who must say yes before an agent does this. Sharing something private is its person's to decide, never shown to anyone else. */
 async function approver(ctx: Ctx, a: Action, input: never): Promise<Ask | null> {
   if (!ctx.agent || a.effect === 'read') return null;
   const consent = await a.consent?.(ctx, input),
     why = consent?.why ?? '',
-    gone = consent?.gone?.toSorted() ?? [];
-  if (consent?.for === 'person') return { audience: 'person', why, gone };
+    gone = consent?.gone?.toSorted() ?? [],
+    same = consent?.same?.toSorted() ?? [];
+  if (consent?.for === 'person') return { audience: 'person', why, gone, same };
   if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) {
     const named = await namesPrivate(input, gone);
-    // The adults would learn of what is private from being asked about it, and the Teen doesn't answer for what is shared.
-    if (named === 'besides')
-      throw forbidden(
-        `This changes something shared and involves something private, so nobody can be asked about it. ${ctx.memberName} can do it in the app.`,
-      );
+    if (named === 'besides') throw nobodyToAsk(ctx);
     return named
-      ? { audience: 'person', why: `${why} It is about something private, so only you are asked.`.trim(), gone }
-      : { audience: 'adults', why, gone };
+      ? { audience: 'person', why: `${why} It is about something private, so only you are asked.`.trim(), gone, same }
+      : { audience: 'adults', why, gone, same };
   }
   return (consent || a.effect === 'delete') && ctx.settings.agentsAskBeforeDelete
-    ? { audience: 'person', why, gone }
+    ? { audience: 'person', why, gone, same }
     : null;
 }
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
@@ -209,6 +226,7 @@ export async function runAction(
       fields: parsed.error.issues.map((i) => i.path.join('.')),
     });
   }
+  if (hasNul(parsed.data)) throw invalid('Text can’t have a null character in it.');
   const input = parsed.data as never;
   try {
     if (a.area) requireAccess(ctx, a.area, a.need ?? (a.effect === 'read' ? 'some' : 'change'));
@@ -216,9 +234,12 @@ export async function runAction(
     if (ctx.agent && a.effect !== 'read' && a.area && !ctx.agent.scopes.includes(`${a.area}:write`))
       throw forbidden('This client may only read that.');
     const prepared = await a.prepare?.(ctx, input);
-    return await withScope(memberScope(ctx), async () => {
+    const act = async (): Promise<unknown> => {
       const ask = await approver(ctx, a, input);
-      if (ask && !ctx.approved) return requestApproval(ctx, name, a, input, ask);
+      if (ask && !ctx.approved) {
+        await assertNamed(input);
+        return requestApproval(ctx, name, a, input, ask);
+      }
       // Roles and items change while a request waits, and with them who may say yes: the agent's person always may, where
       // nobody has to.
       if (ctx.approved && !(ask?.audience === 'adults' ? ctx.approved.adult : ctx.approved.memberId === ctx.memberId))
@@ -234,7 +255,9 @@ export async function runAction(
       await logActivity(ctx, name, a, input, 'done');
       if (a.effect === 'delete') await audit('agent.deleted', ctx, { action: name });
       return scrub(result ?? { ok: true });
-    });
+    };
+    // What was approved is checked and done on one view of the data, and fails if anything it changes was changed since.
+    return await withScope(memberScope(ctx), act, !!ctx.approved);
   } catch (error) {
     const busy = noConnection(error);
     // In a transaction of its own: the failed one took its log entry with it. With no connection there is none for it.
@@ -259,6 +282,7 @@ export function friendly(error: unknown): unknown {
   if (code === '23503') return invalid("Something this links to isn't there any more.");
   if (code === '23505') return new AppError(409, 'CONFLICT', 'That is already there.');
   // Two changes each waited for the other, and the database let one go on.
+  if (code === '40001') return new AppError(503, 'BUSY', 'Someone changed this at the same time. Try again.');
   if (code === '40P01') return new AppError(409, 'CONFLICT', 'Someone changed this at the same time. Try again.');
   if (code === '23P01') return new AppError(409, 'CONFLICT', 'That overlaps one already there.');
   if (code === '23514' || code === '22007' || code === '22008')
@@ -267,17 +291,25 @@ export function friendly(error: unknown): unknown {
 }
 
 /** Whether what was approved is what would be done now. A call that gives no reason does only what it was sent. */
-const sameAsk = (ask: Ask, was: { reason: string; gone?: string[] }): boolean =>
-  !ask.why || (ask.why === was.reason && JSON.stringify(ask.gone) === JSON.stringify(was.gone ?? []));
+const sameAsk = (ask: Ask, was: { reason: string; goes?: Goes }): boolean =>
+  !ask.why ||
+  (ask.why === was.reason &&
+    JSON.stringify([ask.gone, ask.same]) === JSON.stringify([was.goes?.gone ?? [], was.goes?.same ?? []]));
+/** Whether any text in this has the one character the database can't keep. */
+const hasNul = (v: unknown): boolean =>
+  typeof v === 'string'
+    ? v.includes('\0')
+    : v !== null && typeof v === 'object' && Object.values(v).some((x) => hasNul(x));
 /** What an approval's input is sealed to: its own request. */
 const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
 /** What an agent asked for, opened. */
 export const openRequest = (sealed: string, activityId: string): Record<string, unknown> =>
   JSON.parse(openSealed(sealed, approvalContext(activityId)).toString('utf8')) as Record<string, unknown>;
 const goneContext = (activityId: string): string => `approvals.gone:${activityId}`;
-/** What it would remove, opened. */
-export const openGone = (sealed: string | null, activityId: string): string[] =>
-  sealed ? (JSON.parse(openSealed(sealed, goneContext(activityId)).toString('utf8')) as string[]) : [];
+/** What a request would remove, and what else has to be the same. */
+export type Goes = Pick<Ask, 'gone' | 'same'>;
+export const openGoes = (sealed: string | null, activityId: string): Goes =>
+  sealed ? (JSON.parse(openSealed(sealed, goneContext(activityId)).toString('utf8')) as Goes) : { gone: [], same: [] };
 /** How many of an agent's requests can wait at once, and how many it makes in an hour: more would bury the one that matters. */
 const MOST_WAITING = 20,
   MOST_AN_HOUR = 60;
@@ -286,7 +318,7 @@ async function requestApproval(
   name: string,
   a: Action,
   input: Record<string, unknown>,
-  { audience, why, gone }: Ask,
+  { audience, why, gone, same }: Ask,
 ): Promise<PendingApproval> {
   const waiting = (id: string): PendingApproval => ({
     status: 'pending_approval',
@@ -297,7 +329,7 @@ async function requestApproval(
   await sql`select pg_advisory_xact_lock(hashtext('lp-approvals'), hashtext(${ctx.memberId}))`.execute(db());
   const sent = JSON.stringify(input),
     outline = JSON.stringify(input, (k, v: unknown) => (k.endsWith('Base64') && typeof v === 'string' ? v.length : v)),
-    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, audience, why, gone, sent])),
+    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, audience, why, gone, same, sent])),
     anHourAgo = new Date(Date.now() - 3_600_000);
   const asked = await db()
       .selectFrom('approvals')
@@ -307,8 +339,8 @@ async function requestApproval(
       .where((eb) => eb.or([eb('status', '=', 'pending'), eb('createdAt', '>', anHourAgo)]))
       .execute(),
     pending = asked.filter((p) => p.pending),
-    same = pending.find((p) => p.sameAs === sameAs);
-  if (same) return waiting(same.id);
+    again = pending.find((p) => p.sameAs === sameAs);
+  if (again) return waiting(again.id);
   const tooMany = (why: string) =>
     new AppError(429, 'TOO_MANY_REQUESTS', `${why} Nothing has changed. Try again later.`);
   if (pending.length >= MOST_WAITING) throw tooMany(`${pending.length} requests are waiting for an answer already.`);
@@ -324,7 +356,10 @@ async function requestApproval(
       operation: name,
       inputSealed: seal(sent, approvalContext(activityId)),
       outlineSealed: outline === sent ? null : seal(outline, approvalContext(activityId)),
-      goneSealed: gone.length ? seal(JSON.stringify(gone), goneContext(activityId)) : null,
+      goneSealed:
+        gone.length || same.length
+          ? seal(JSON.stringify({ gone, same } satisfies Goes), goneContext(activityId))
+          : null,
       sameAs,
       does: a.summary,
       reason: why,

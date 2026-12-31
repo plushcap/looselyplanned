@@ -178,7 +178,20 @@ export const settings = {
       if (i.visibility === 'owner')
         return drops('Hides this category, with the tasks in it and their work items, from everyone else.');
       return asksToShare(ctx)
-        ? asksPerson('Shows everyone this category and the tasks in it. They are hidden now.')
+        ? asksPerson(
+            'Shows everyone this category and the tasks in it. They are hidden now.',
+            // Of whoever they are: only that they are the same tasks is kept.
+            (
+              await elevate('system', () =>
+                db()
+                  .selectFrom('tasks')
+                  .select('id')
+                  .where('categoryId', '=', i.id)
+                  .where('deletedAt', 'is', null)
+                  .execute(),
+              )
+            ).map((t) => t.id),
+          )
         : null;
     },
     run: async (ctx, { id: cid, ...i }) => {
@@ -231,6 +244,12 @@ export const settings = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, moveTo: id }),
+    consent: async (_ctx, i) =>
+      (await getCategory(i.moveTo)).visibility === 'owner'
+        ? drops(
+            'Hides the tasks in it, with their work items, from everyone else: the category they move to is hidden.',
+          )
+        : null,
     run: async (ctx, i) => {
       mayEditCategories(ctx);
       await lockRoutineCategories();

@@ -18,7 +18,7 @@ import {
   rollUp,
   type Roll,
 } from '../services/planning.ts';
-import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { dropsFiles, findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import { milestonesOf, spending } from './milestones.ts';
 import { endRanks, listTasks, usualAssignee } from './tasks.ts';
 
@@ -637,6 +637,7 @@ export const projects = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
+    consent: dropsFiles('project'),
     run: async (_ctx, i) => {
       await getProject(i.id);
       await settleFiles({ type: 'project', id: i.id }, i.files);
@@ -898,6 +899,7 @@ export const trips = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
+    consent: dropsFiles('trip'),
     run: async (ctx, i) => {
       if (ctx.role === 'kid') throw forbidden('Kids can change trips but not delete them.');
       await getTrip(i.id);

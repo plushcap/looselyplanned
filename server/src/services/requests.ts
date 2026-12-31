@@ -1,6 +1,7 @@
 import { describeRepeat, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
-import { MCP_BLOCKED_KEYS, openGone, openRequest } from '../core/action.ts';
+import { MCP_BLOCKED_KEYS, openGoes, openRequest } from '../core/action.ts';
+import { notFound } from '../core/errors.ts';
 import { db } from '../db/db.ts';
 import { isPrivateFolder } from './folders.ts';
 import { hiddenTasks } from './planning.ts';
@@ -120,6 +121,11 @@ async function namesOf(ids: string[]): Promise<Map<string, Name>> {
   return new Map(rows.map(({ id, ...n }) => [id, n]));
 }
 
+/** The one thing a request is about has to be there, for the agent too: nobody is asked about nothing. */
+export async function assertNamed({ id }: Record<string, unknown>): Promise<void> {
+  if (isId(id) && !(await namesOf([id])).size) throw notFound('item');
+}
+
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isId = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
 /** Whether a field holds ids. In any other, one is only text: what it says decides nothing, and it is given no name. */
@@ -187,7 +193,7 @@ const MOST = 20,
   LONGEST = 600;
 type Called = (id: string) => Name | undefined;
 /** Its quotes are what tells a text from what stands beside it, so it has none of its own. */
-const quoted = (v: string, most = LONGEST): string => `“${plain(v, most).replace(/[“”]/g, '"')}”`;
+const quoted = (v: string, most = LONGEST): string => `“${plain(v, most).replace(/[“”„‟❝❞〝〞＂]/g, '"')}”`;
 const nameOf = (id: string, called: Called): string => {
   const n = called(id);
   return n
@@ -235,7 +241,8 @@ function show(key: string, v: unknown, called: Called, inside = false): string {
   const text = String(v);
   if (pointsAt(key) && isId(text)) return nameOf(text, called);
   if (key === 'visibility') return SEES[text] ?? text;
-  return inside ? quoted(text) : plain(text, LONGEST) || 'nothing';
+  // One with quotes of its own could pass for a name found here.
+  return inside || /[“”]/.test(text) ? quoted(text) : plain(text, LONGEST) || 'nothing';
 }
 /** What is changed comes first, then who will see it, then what else it touches. */
 const rank = (k: string): number =>
@@ -255,7 +262,7 @@ export async function describeRequests(
 ): Promise<[label: string, value: string][][]> {
   const opened = requests.map((r) => ({
       input: openRequest(r.sealed, r.agentActivityId),
-      gone: openGone(r.goneSealed, r.agentActivityId),
+      gone: openGoes(r.goneSealed, r.agentActivityId).gone,
     })),
     describe = (called: Called) =>
       opened.map(({ input, gone }): [string, string][] => [

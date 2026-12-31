@@ -5,6 +5,7 @@ import { addDocument } from './library.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
+import { decideApproval } from '../services/approvals.ts';
 import { prepareUpload } from '../services/files.ts';
 import { dailyRound } from '../services/jobs.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
@@ -180,7 +181,9 @@ describe('a private visit', () => {
     const [task] = await openTasks(owner, '2027-04-07');
     await run(owner, 'tasks.update', { id: task!.id, assigneeId: owner.memberId });
     const agent = await agentFor(teen, ['health:read', 'health:write'] as never);
-    await run(agent, 'health.save_visit', { id, visibility: 'only_me' });
+    // Hiding is asked about first, and it is the Teen's own visit.
+    const { approvalId } = await run(agent, 'health.save_visit', { id, visibility: 'only_me' });
+    await decideApproval(teen, approvalId, true);
     expect(await openTasks(owner, '2027-04-07')).toHaveLength(1);
     expect((await run(teen, 'health.get_visit', { id })).taskId).toBeNull();
   });
@@ -227,7 +230,9 @@ describe('a change of who sees a visit', () => {
     const id = await followed('2027-06-07');
     const [task] = await openTasks(teen, '2027-06-07');
     const agent = await agentFor(teen, ['health:read', 'health:write', 'tasks:read', 'tasks:write'] as never);
-    await run(agent, 'health.save_visit', { id, visibility: 'only_me' });
+    // Hiding is asked about first, and it is the Teen's own visit.
+    const { approvalId } = await run(agent, 'health.save_visit', { id, visibility: 'only_me' });
+    await decideApproval(teen, approvalId, true);
     expect(await openTasks(owner, '2027-06-07')).toEqual([]);
     expect(await openTasks(teen, '2027-06-07')).toEqual([{ id: task!.id, assigneeId: teen.memberId }]);
   });

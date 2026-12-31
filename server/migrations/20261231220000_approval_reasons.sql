@@ -8,3 +8,6 @@ ALTER TABLE approvals DROP COLUMN summary, ADD COLUMN does text NOT NULL DEFAULT
   -- What would be removed, one by one: whoever decides reads it, and it has to be the same when it is done.
   ADD COLUMN gone_sealed text;
 UPDATE approvals p SET does = x.summary FROM agent_activity x WHERE x.id = p.agent_activity_id;
+-- One still waiting didn't say why, or all it would remove: the agent asks again.
+WITH ended AS (UPDATE approvals SET status = 'expired' WHERE status = 'pending' RETURNING agent_activity_id)
+UPDATE agent_activity SET outcome = 'expired' WHERE id IN (SELECT agent_activity_id FROM ended);

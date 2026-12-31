@@ -7,7 +7,7 @@ import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { dropRoutines } from '../services/autos.ts';
-import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { dropsFiles, findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import { holdPlace, homes, placeIn, routineIdsOf } from '../services/house.ts';
 import {
   linksKept,
@@ -352,7 +352,7 @@ export const purchases = {
     input: z.strictObject({ id, files }),
     consent: async (ctx, i) => {
       if ((await routineIdsOf(i.id)).length) requireWriteScope(ctx, 'tasks');
-      return null;
+      return dropsFiles('purchase')(ctx, i);
     },
     run: async (ctx, i) => {
       await getPurchase(i.id, true);

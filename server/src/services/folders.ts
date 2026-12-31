@@ -1,5 +1,6 @@
 import { sql } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
+import { drops, type Asks } from '../core/action.ts';
 import { invalid, notFound } from '../core/errors.ts';
 
 /** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
@@ -114,7 +115,7 @@ export const DOCUMENT_LINK_COLUMN = {
  * and so does a file linked to another item, which still shows there.
  */
 export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<void> {
-  const { inside, linkedElsewhere } = await elevate('system', async () => {
+  await elevate('system', async () => {
     // Its links go with it, those to files this person can't see included.
     if (o.type in DOCUMENT_LINK_COLUMN)
       await db()
@@ -127,34 +128,8 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
     if (o.type === 'purchase')
       await sql`delete from document_links l where l.routine_id in (select id from routines where purchase_id = ${o.id})
         or l.room_id in (select id from rooms where home_id = ${o.id})`.execute(db());
-    const folders = (
-      await sql<{
-        id: string;
-      }>`with recursive f as (select id from folders where ${sql.ref(FOLDER_COLUMN[o.type])} = ${o.id} and deleted_at is null
-    union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`.execute(
-        db(),
-      )
-    ).rows.map((r) => r.id);
-    const linked = folders.length
-      ? (
-          await sql<{
-            id: string;
-          }>`select d.id from documents d where d.folder_id = any(${folders}::uuid[]) and d.deleted_at is null and (
-        exists (select 1 from document_links l
-          left join projects p on p.id = l.project_id left join trips t on t.id = l.trip_id
-          left join routines j on j.id = l.routine_id left join auto_services v on v.id = l.auto_service_id
-          left join rooms r on r.id = l.room_id left join members m on m.id = l.member_id
-          left join purchases u on u.id = coalesce(l.purchase_id, j.purchase_id, r.home_id)
-          left join autos a on a.id = coalesce(l.auto_id, j.auto_id, v.auto_id)
-          where l.document_id = d.id and coalesce(p.deleted_at, t.deleted_at, u.deleted_at, m.deleted_at, a.deleted_at) is null)
-        or exists (select 1 from contact_documents x join contacts c on c.id = x.contact_id
-          where x.document_id = d.id and c.deleted_at is null and x.contact_id is distinct from ${o.type === 'contact' ? o.id : null}::uuid))`.execute(
-            db(),
-          )
-        ).rows.map((r) => r.id)
-      : [];
-    return { inside: folders, linkedElsewhere: linked };
   });
+  const { inside, linkedElsewhere } = await filesIn(o);
   if (!inside.length) return;
   const now = new Date();
   if (files === 'delete')
@@ -191,6 +166,59 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
       .execute();
   });
 }
+/** For an agent that asks to delete an item with its files: each file that would go, of those its person sees. */
+export const dropsFiles =
+  (type: Owner['type']) =>
+  async (_ctx: unknown, i: { id: string; files: 'keep' | 'delete' }): Promise<Asks | null> => {
+    if (i.files === 'keep') return null;
+    const { inside, linkedElsewhere } = await filesIn({ type, id: i.id });
+    if (!inside.length) return null;
+    const go = await db()
+      .selectFrom('documents')
+      .select('id')
+      .where('folderId', 'in', inside)
+      .where('deletedAt', 'is', null)
+      .$if(linkedElsewhere.length > 0, (q) => q.where('id', 'not in', linkedElsewhere))
+      .execute();
+    return go.length
+      ? drops(
+          'Deletes the files in its folder too.',
+          go.map((d) => d.id),
+        )
+      : null;
+  };
+/** The folders of an item, and the files in them that something else has too, so they stay. */
+const filesIn = (o: Owner) =>
+  elevate('system', async () => {
+    const folders = (
+      await sql<{
+        id: string;
+      }>`with recursive f as (select id from folders where ${sql.ref(FOLDER_COLUMN[o.type])} = ${o.id} and deleted_at is null
+    union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`.execute(
+        db(),
+      )
+    ).rows.map((r) => r.id);
+    const linked = folders.length
+      ? (
+          await sql<{
+            id: string;
+          }>`select d.id from documents d where d.folder_id = any(${folders}::uuid[]) and d.deleted_at is null and (
+        exists (select 1 from document_links l
+          left join projects p on p.id = l.project_id left join trips t on t.id = l.trip_id
+          left join routines j on j.id = l.routine_id left join auto_services v on v.id = l.auto_service_id
+          left join rooms r on r.id = l.room_id left join members m on m.id = l.member_id
+          left join purchases u on u.id = coalesce(l.purchase_id, j.purchase_id, r.home_id)
+          left join autos a on a.id = coalesce(l.auto_id, j.auto_id, v.auto_id)
+          where l.document_id = d.id and coalesce(p.deleted_at, t.deleted_at, u.deleted_at, m.deleted_at, a.deleted_at) is null
+            and coalesce(p.id, t.id, u.id, m.id, a.id) is distinct from ${o.id})
+        or exists (select 1 from contact_documents x join contacts c on c.id = x.contact_id
+          where x.document_id = d.id and c.deleted_at is null and x.contact_id is distinct from ${o.type === 'contact' ? o.id : null}::uuid))`.execute(
+            db(),
+          )
+        ).rows.map((r) => r.id)
+      : [];
+    return { inside: folders, linkedElsewhere: linked };
+  });
 /** The person whose Health folder holds this folder, itself or through one it is in. */
 export const healthPersonOf = (id: string | null): Promise<string | null> =>
   !id

@@ -29,6 +29,7 @@ import {
   action,
   asksPerson,
   asksToShare,
+  drops,
   byId,
   date,
   given,
@@ -159,8 +160,10 @@ export async function recordOf(t: Record_, rid: string): Promise<Stored> {
 export const shares =
   (t: Record_) =>
   async (ctx: Ctx, i: { id?: string | undefined; visibility?: Visibility | undefined }): Promise<Asks | null> => {
-    if (!asksToShare(ctx) || !i.id || !i.visibility || i.visibility === 'only_me') return null;
+    if (!i.id || !i.visibility) return null;
     const was = await recordOf(t, i.id);
+    if (isWider(was.visibility, i.visibility)) return drops('Hides this record from people who see it now.');
+    if (!asksToShare(ctx)) return null;
     // Any wider than it is, whoever's it is: what the adults keep from someone is theirs to show, not an agent's.
     return isWider(i.visibility, was.visibility)
       ? asksPerson('Shows this record to more people than see it now.')
@@ -1516,6 +1519,15 @@ export const health = {
     mcp: 'open',
     input: byId,
     ownOnly: ownRecord('healthTests'),
+    consent: async (_ctx, i) => {
+      const results = await db().selectFrom('healthResults').select('id').where('testId', '=', i.id).execute();
+      return results.length
+        ? drops(
+            'Deletes every result of it too.',
+            results.map((r) => r.id),
+          )
+        : null;
+    },
     run: (_ctx, i) => softDelete('healthTests', i.id),
   }),
   'health.save_result': action({

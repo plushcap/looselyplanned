@@ -4,7 +4,8 @@ import { z } from 'zod';
 import {
   action,
   asksAll,
-  asksPerson,
+  drops,
+  asksToAdd,
   asksToShare,
   byId,
   cents,
@@ -263,11 +264,15 @@ async function assertPlace(
     .executeTakeFirst();
   if (!there) throw invalid('Choose a task of this project.');
 }
-/** Taking a work item out of a hidden task shows it to everyone with the project, so an agent's person is asked. */
-const shows = async (ctx: Ctx, i: { id: string }): Promise<Asks | null> => {
-  const w = await getWork(i.id);
-  return asksToShare(ctx) && w.taskId && (await hiddenTask(w.taskId))
-    ? asksPerson('Shows this work item to everyone with the project. The task it is part of is hidden.')
+/** Taking a work item out of a hidden task shows it to everyone with the project, and putting it in one hides it. */
+const shows = async (ctx: Ctx, wid: string, hides: () => Promise<boolean>): Promise<Asks | null> => {
+  const { taskId } = await getWork(wid),
+    was = !!taskId && (await hiddenTask(taskId)),
+    now = await hides();
+  if (now && !was)
+    return drops('Hides this work item from everyone else with the project: the task it goes to is hidden.');
+  return was && !now && asksToShare(ctx)
+    ? asksToAdd(ctx, 'Shows this work item to everyone with the project. The task it is part of is hidden.')
     : null;
 };
 const workFields = {
@@ -303,7 +308,8 @@ export const workItems = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    consent: async (ctx, i) => (i.milestoneId !== undefined || i.taskId !== undefined ? shows(ctx, i) : null),
+    consent: async (ctx, i) =>
+      i.milestoneId || i.taskId !== undefined ? shows(ctx, i.id, async () => !!i.taskId && hiddenTask(i.taskId)) : null,
     input: z.strictObject({ id, ...z.strictObject(workFields).partial().shape, done: z.boolean().optional() }),
     run: async (_ctx, { id: wid, done, ...i }) => {
       const w = await getWork(wid);
@@ -336,7 +342,22 @@ export const workItems = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    consent: shows,
+    consent: (ctx, i) =>
+      shows(
+        ctx,
+        i.id,
+        async () =>
+          (
+            await db()
+              .selectFrom('workItems as w')
+              .innerJoin('projects as p', 'p.id', 'w.projectId')
+              .innerJoin('taskCategories as c', 'c.id', 'p.categoryId')
+              .select('c.visibility')
+              .where('w.id', '=', i.id)
+              .where('c.deletedAt', 'is', null)
+              .executeTakeFirst()
+          )?.visibility === 'owner',
+      ),
     input: z.strictObject({
       id,
       assigneeId: id.nullable().optional().describe('Defaults to whoever the project gives new tasks to.'),
@@ -391,7 +412,7 @@ export const workItems = {
       (await hiddenTask(i.id))
         ? asksAll(
             asksToShare(ctx)
-              ? asksPerson('Shows what this hidden task says to everyone with the project, and deletes the task.')
+              ? asksToAdd(ctx, 'Shows what this hidden task says to everyone with the project, and deletes the task.')
               : null,
             workGoes(await workLost(ctx, i.id)),
           )

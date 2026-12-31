@@ -212,11 +212,11 @@ describe('sharing', () => {
       ['only_me', 'adults'],
     ] as const)
       await asks(agent, 'health.save_note', { id: await note(from), visibility: to });
-    for (const [from, to] of [
-      ['adults', 'adults'],
-      ['everyone', 'adults'],
-    ] as const)
-      expect((await run(agent, 'health.save_note', { id: await note(from), visibility: to })).status).toBeUndefined();
+    // Narrower hides it from who sees it now, so that is asked too, and says so.
+    const hides = await asks(agent, 'health.save_note', { id: await note('everyone'), visibility: 'adults' });
+    expect(hides.reason).toMatch(/^Hides this record/);
+    const same = await run(agent, 'health.save_note', { id: await note('adults'), visibility: 'adults' });
+    expect(same.status).toBeUndefined();
   });
   it('a file any wider, or out of a private folder, is asked', async () => {
     const agent = await agentFor(owner),
@@ -559,5 +559,121 @@ describe('what a request says', () => {
     const again = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
     expect(again.reason).toMatch(/^Removes 3 of 4/);
     expect(await decideApproval(owner, again.id, true)).toEqual({ status: 'approved' });
+  });
+  it('names the files that go with a deleted item, and holds to them', async () => {
+    const agent = await agentFor(owner),
+      { id } = await run(owner, 'projects.create', { name: 'Shed' }),
+      in_ = { for: { type: 'project', id }, visibility: 'everyone' };
+    const { id: plan } = await file(owner, in_, 'plan.pdf');
+    await file(owner, in_, 'quote.pdf');
+    expect((await asks(agent, 'projects.delete', { id })).reason).toBe('');
+    // One that something else has too stays, so it isn't named.
+    await run(owner, 'documents.link', { id: plan, to: { type: 'contact', id: await contact(owner, 'Builder') } });
+    const asked = await asks(agent, 'projects.delete', { id, files: 'delete' });
+    expect(asked.reason).toBe('Deletes the files in its folder too.');
+    expect(JSON.stringify(asked.details)).toContain('quote.pdf');
+    expect(JSON.stringify(asked.details)).not.toContain('plan.pdf');
+    await file(owner, in_, 'permit.pdf');
+    await refused(decideApproval(owner, asked.id, true), 409);
+    expect((await run(owner, 'projects.get', { id })).name).toBe('Shed');
+    const again = await asks(agent, 'projects.delete', { id, files: 'delete' });
+    expect(await decideApproval(owner, again.id, true)).toEqual({ status: 'approved' });
+    await clear();
+  });
+  it('says that a draw’s results go with it', async () => {
+    const agent = await agentFor(owner),
+      { id } = await run(owner, 'health.save_test', { collectedOn: '2026-04-04', name: 'Draw' }),
+      { id: biomarkerId } = await run(owner, 'health.save_biomarker', {
+        name: 'Test marker',
+        domain: 'blood',
+        category: 'other',
+        canonicalUnit: 'mg/dL',
+      });
+    expect((await asks(agent, 'health.delete_test', { id })).reason).toBe('');
+    await clear();
+    await run(owner, 'health.save_result', { testId: id, biomarkerId, value: 90, unit: 'mg/dL' });
+    expect((await asks(agent, 'health.delete_test', { id })).reason).toBe('Deletes every result of it too.');
+    await clear();
+  });
+  it('is of the photo that was there, and of the tasks that were', async () => {
+    const agent = await agentFor(owner),
+      imageBase64 = await png(),
+      id = await contact(owner, 'New face');
+    await run(owner, 'contacts.set_photo', { id, imageBase64 });
+    const photo = await asks(agent, 'contacts.set_photo', { id, imageBase64: null });
+    // Which photo is compared, and its key shown to nobody.
+    expect(photo.details).toEqual([
+      ['Contact', '“New face” (contact)'],
+      ['Image', 'none'],
+    ]);
+    await run(owner, 'contacts.set_photo', { id, imageBase64 });
+    await refused(decideApproval(owner, photo.id, true), 409);
+    const { id: categoryId } = await run(owner, 'categories.create', { name: 'Under wraps', visibility: 'owner' });
+    await run(owner, 'tasks.create', { title: 'One', categoryId });
+    const show = await asks(agent, 'categories.update', { id: categoryId, visibility: 'everyone' });
+    await run(owner, 'tasks.create', { title: 'Two', categoryId });
+    await refused(decideApproval(owner, show.id, true), 409);
+    await clear();
+  });
+  it('is that tasks are hidden with the category they move to', async () => {
+    const agent = await agentFor(owner),
+      { id } = await run(owner, 'categories.create', { name: 'Old' }),
+      { id: open } = await run(owner, 'categories.create', { name: 'Open' }),
+      { id: hidden } = await run(owner, 'categories.create', { name: 'Shut', visibility: 'owner' });
+    expect((await asks(agent, 'categories.delete', { id, moveTo: open })).reason).toBe('');
+    expect((await asks(agent, 'categories.delete', { id, moveTo: hidden })).reason).toMatch(/^Hides the tasks in it/);
+    await clear();
+  });
+  it('is that a work item is hidden by the task it goes to', async () => {
+    const agent = await agentFor(owner),
+      { id: hidden } = await run(owner, 'categories.create', { name: 'Covert', visibility: 'owner' }),
+      { id: open } = await run(owner, 'categories.create', { name: 'Overt' }),
+      { id: secret } = await run(owner, 'tasks.create', { title: 'Secret', categoryId: hidden }),
+      { id: plain } = await run(owner, 'tasks.create', { title: 'Plain', categoryId: open }),
+      { id: projectId } = await run(owner, 'projects.create', { name: 'Porch', categoryId: hidden }),
+      item = async (title: string) => (await run(owner, 'work_items.create', { projectId, title })).id as string;
+    for (const id of [secret, plain]) await run(owner, 'tasks.link', { id, to: { type: 'project', id: projectId } });
+    const id = await item('Sand');
+    expect((await run(agent, 'work_items.update', { id, taskId: plain })).ok).toBe(true);
+    expect((await asks(agent, 'work_items.update', { id, taskId: secret })).reason).toMatch(/^Hides this work item/);
+    expect((await asks(agent, 'work_items.make_task', { id: await item('Paint') })).reason).toMatch(/^Hides this work/);
+    await clear();
+  });
+  it('is asked of nobody when a Teen’s agent would add something private to what is shared', async () => {
+    const agent = await agentFor(teen),
+      keepId = await contact(owner, 'Coach'),
+      mergeId = await contact(teen, 'Coach two', mine),
+      club = await contact(teen, 'Quiet club', { kind: 'organization', ...mine }),
+      { id: job } = await run(teen, 'contacts.add_job', { contactId: keepId, organizationId: club });
+    await clear();
+    await refused(run(agent, 'contacts.merge', { keepId, mergeId }));
+    const firm = await contact(owner, 'Open firm', { kind: 'organization' });
+    await refused(run(agent, 'contacts.update_job', { id: job, organizationId: firm }));
+    expect(await run(teen, 'approvals.list')).toEqual([]);
+    expect(await run(adult, 'approvals.list')).toEqual([]);
+  });
+  it('is never about what isn’t there, or text that can’t be kept', async () => {
+    const agent = await agentFor(owner);
+    await clear();
+    await refused(run(agent, 'contacts.delete', { id: '01900000-0000-7000-8000-000000000000' }), 404);
+    await refused(run(agent, 'contacts.create', { displayName: 'a\0b' }), 400);
+    expect(await run(owner, 'approvals.list')).toEqual([]);
+  });
+  it('is done on one view of the data', async () => {
+    const id = await contact(owner, 'Steady'),
+      scope = { kind: 'member', householdId: owner.householdId, memberId: owner.memberId } as const;
+    const rename = (nickname: string) => db().updateTable('contacts').set({ nickname }).where('id', '=', id).execute();
+    await expect(
+      withScope(
+        scope,
+        async () => {
+          await db().selectFrom('contacts').select('id').where('id', '=', id).execute();
+          await run(owner, 'contacts.update', { id, nickname: 'Changed meanwhile' });
+          await rename('Changed here');
+        },
+        true,
+      ),
+    ).rejects.toMatchObject({ code: '40001' });
+    expect((await run(owner, 'contacts.get', { id })).nickname).toBe('Changed meanwhile');
   });
 });

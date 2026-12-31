@@ -22,7 +22,7 @@ import {
   type Car,
 } from '../services/autos.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
-import { ensureFolder, findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { ensureFolder, findFolder, dropsFiles, renameFolder, settleFiles } from '../services/folders.ts';
 import { ENTITY, isConnected } from '../services/home-assistant.ts';
 import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
 import {
@@ -548,7 +548,7 @@ export const autos = {
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
     consent: async (ctx, i) => {
       mayChangeTasksOf(ctx, await routinesOfCar(i.id));
-      return null;
+      return dropsFiles('auto')(ctx, i);
     },
     run: async (ctx, i) => {
       await holdIt(i.id);
@@ -569,7 +569,10 @@ export const autos = {
       id,
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
-    consent: async (_ctx, i) => ((await getCar(i.id)).photoKey ? drops('Deletes the photo this car has now.') : null),
+    consent: async (_ctx, i) => {
+      const { photoKey } = await getCar(i.id);
+      return photoKey ? drops('Deletes the photo this car has now.', [], [photoKey]) : null;
+    },
     prepare: async (ctx, i) => (i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'car') : null),
     run: async (_ctx, i, photo) => {
       const car = await getCar(i.id);
