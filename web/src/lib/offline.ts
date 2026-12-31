@@ -27,7 +27,7 @@ export const mayKeep = (key: readonly unknown[]): boolean => KEPT.has(String(key
 /** How long what was kept can be read with no connection. */
 export const OFFLINE_FOR_MS = 3 * 86_400_000;
 /** Moves on when an answer that is kept changes shape, so a new page never reads an old one. */
-const SHAPE = 8;
+const SHAPE = 9;
 interface Plain {
   shape: number;
   at: number;
@@ -63,9 +63,13 @@ const store = <T>(mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequ
 /** Moves on each time what is kept is deleted, so a save already under way can't put it back. */
 let generation = 0;
 export const forget = (): Promise<unknown> => {
+  saveNothingNow();
+  return store('readwrite', (s) => s.clear()).catch(() => undefined);
+};
+/** Drops a save that is waiting or under way, without what is kept already. */
+export const saveNothingNow = (): void => {
   generation++;
   clearTimeout(timer);
-  return store('readwrite', (s) => s.clear()).catch(() => undefined);
 };
 /** This browser's own key for what is kept: made here, never exportable, deleted with it. */
 async function deviceKey(): Promise<CryptoKey> {
@@ -97,6 +101,7 @@ const CLEAN: Record<string, (data: never) => unknown> = {
     needsAttention: d.needsAttention?.filter((i) => i.type !== 'person' && i.type !== 'document'),
     recent: d.recent?.filter((i) => i.type !== 'contact' && i.type !== 'document'),
   }),
+  'dates.upcoming': (d: Seen) => d.filter(open),
   'contacts.list': (d: Contacts & { pages?: Contacts[] }) =>
     d.pages ? { ...d, pages: d.pages.map(shared) } : shared(d),
 };
@@ -161,6 +166,13 @@ export async function openSaved(): Promise<SignedIn | null> {
       await forget();
       return null;
     }
+    // Someone else's pages are still open in this tab: it starts over, and reads this again with nothing of theirs.
+    const here = queryClient.getQueryData<SignedIn | SignedOut>(['session']);
+    if (here?.signedIn && here.member.id !== plain.session.member.id) {
+      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+      location.reload();
+      return null;
+    }
     hydrate(queryClient, plain.state);
     return { ...plain.session, savedAt: plain.at };
   } catch {
@@ -174,9 +186,9 @@ export async function signOut(): Promise<void> {
   await turnOffPush();
   await send('POST', '/sign-out', { body: {} });
   badge(0);
-  clearTimeout(timer);
+  // The other tabs first: one that is about to save would put this person's pages back.
+  tellOtherTabs();
   await forget();
   queryClient.clear();
-  tellOtherTabs();
   location.assign('/');
 }

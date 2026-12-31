@@ -71,11 +71,18 @@ const isPrivate = async (did: string): Promise<boolean> => {
 };
 /** The task to renew an ID, linked to its holder. It names the ID, so it is no more open than the ID is. */
 async function renewalTask(
-  d: { id: string; memberId: string; type: string; visibility: string },
+  d: {
+    id: string;
+    memberId: string;
+    type: string;
+    visibility: string;
+    expiresOn: unknown;
+    remindMonthsBefore: number | null;
+  },
   assigneeId: string,
-  dueOn: string | null,
 ): Promise<string> {
   const holder = await getMember(d.memberId);
+  const dueOn = d.expiresOn ? addMonths(d.expiresOn as string, -(d.remindMonthsBefore ?? 2)) : null;
   const taskId = await insertTask(
     { title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`, assigneeId, dueOn },
     { private: isHidden(d.visibility) },
@@ -84,11 +91,11 @@ async function renewalTask(
   await db().updateTable('identityDocuments').set({ renewalTaskId: taskId }).where('id', '=', d.id).execute();
   return taskId;
 }
-/** An ID now seen by fewer people takes its notices and its open task from whoever no longer sees it; the writer gets a
- * task instead. */
+/** An ID now seen by fewer people takes its notices and its task from whoever no longer sees it; when nobody has the task
+ * then, the writer gets one. */
 async function hideWhatNamesIt(
   ctx: Ctx,
-  d: { id: string; memberId: string; type: string; visibility: string; renewalTaskId: string | null },
+  d: Parameters<typeof renewalTask>[0] & { renewalTaskId: string | null },
 ): Promise<void> {
   if (!isHidden(d.visibility)) return;
   const went = await elevate('system', async () => {
@@ -98,11 +105,11 @@ async function hideWhatNamesIt(
       .where('sourceKey', 'like', `id:${d.id}:%`)
       .where('memberId', 'not in', sees)
       .execute();
-    const gone = d.renewalTaskId && (await takeTask(ctx, d.renewalTaskId, sees));
+    const gone = !!d.renewalTaskId && (await takeTask(ctx, d.renewalTaskId, sees));
     if (gone) await db().updateTable('identityDocuments').set({ renewalTaskId: null }).where('id', '=', d.id).execute();
     return gone;
   });
-  if (went && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId, went.dueOn);
+  if (went && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId);
 }
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
@@ -680,6 +687,14 @@ const getId = async (iid: string) =>
   (() => {
     throw notFound('ID');
   })();
+/** The ID, held until this is done, so its task and who sees it never change past each other. */
+const holdId = async (iid: string) => {
+  await getId(iid);
+  await elevate('system', () =>
+    db().selectFrom('identityDocuments').select('id').where('id', '=', iid).forUpdate().execute(),
+  );
+  return getId(iid);
+};
 const ctxOf = {
   number: (i: string) => `identity_documents.number:${i}`,
   fields: (i: string) => `identity_documents.fields:${i}`,
@@ -890,17 +905,30 @@ export const family = {
     mcp: 'open',
     input: z.strictObject({ id, assigneeId: id.optional() }),
     run: async (ctx, i) => {
-      const d = await getId(i.id);
+      const d = await holdId(i.id);
       if (ctx.agent && d.type === 'social_security') throw forbidden('Agents can never use Social Security records.');
-      // It may be another adult's alone. Only that there is one comes back.
+      // It may be another adult's alone. Only that there is one comes back. One that is private to people who have left is
+      // nobody's any more.
       const [open, adults] = await elevate('system', async () => [
         d.renewalTaskId &&
           (await db()
-            .selectFrom('tasks')
-            .select('id')
-            .where('id', '=', d.renewalTaskId)
-            .where('deletedAt', 'is', null)
-            .where('completedAt', 'is', null)
+            .selectFrom('tasks as t')
+            .select('t.id')
+            .where('t.id', '=', d.renewalTaskId)
+            .where('t.deletedAt', 'is', null)
+            .where('t.completedAt', 'is', null)
+            .where((eb) =>
+              eb.or([
+                eb('t.private', '=', false),
+                eb.exists(
+                  eb
+                    .selectFrom('members as m')
+                    .select('m.id')
+                    .where('m.deletedAt', 'is', null)
+                    .where((m) => m.or([m('m.id', '=', m.ref('t.createdBy')), m('m.id', '=', m.ref('t.assigneeId'))])),
+                ),
+              ]),
+            )
             .executeTakeFirst()),
         await adultsWhoSee('family'),
       ]);
@@ -911,8 +939,7 @@ export const family = {
         throw invalid('This ID is only yours to see, so its task is yours too.');
       if (d.visibility === 'adults' && !adults.includes(assigneeId))
         throw invalid('This ID is for adults, so its task is too.');
-      const dueOn = d.expiresOn ? addMonths(d.expiresOn as unknown as string, -(d.remindMonthsBefore ?? 2)) : null;
-      return { id: await renewalTask(d, assigneeId, dueOn) };
+      return { id: await renewalTask(d, assigneeId) };
     },
   }),
   // The rest of IDs is the app's alone: numbers, details and scans never pass through MCP.
@@ -985,7 +1012,7 @@ export const family = {
     mcp: 'app_only',
     input: z.strictObject({ id, ...z.strictObject(idFields).partial().shape }),
     run: async (ctx, { id: iid, number, fields, ...i }) => {
-      const d = await getId(iid);
+      const d = await holdId(iid);
       if (d.type === 'social_security' && i.expiresOn) throw invalid('A Social Security card doesn’t expire.');
       if (i.visibility === 'only_me' && d.memberId !== ctx.memberId) throw invalid(ONLY_HOLDER);
       const set = {
@@ -994,7 +1021,8 @@ export const family = {
         ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }),
       };
       if (Object.keys(set).length) await db().updateTable('identityDocuments').set(set).where('id', '=', iid).execute();
-      if (i.visibility) await hideWhatNamesIt(ctx, { ...d, visibility: i.visibility });
+      if (i.visibility && i.visibility !== d.visibility)
+        await hideWhatNamesIt(ctx, { ...d, ...given(i), visibility: i.visibility });
       const hidden = d.visibility === 'only_me' || i.visibility === 'only_me';
       await auditId('id.changed', ctx, { id: iid, visibility: hidden ? 'only_me' : d.visibility });
     },

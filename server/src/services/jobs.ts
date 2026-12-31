@@ -315,8 +315,10 @@ export async function retention(householdId: string): Promise<void> {
       union all select member_id, 'note', import_key, visibility from health_notes
         where deleted_at < ${old} and import_key is not null
       union all select r.member_id, 'result', r.import_key, t.visibility from health_results r
-        join health_tests t on t.id = r.test_id where t.deleted_at < ${old} and r.import_key is not null
-      on conflict do nothing`.execute(db());
+        join health_tests t on t.id = r.test_id where t.deleted_at < ${old} and r.import_key is not null`.execute(db());
+    // A result deleted before its draw was goes by who could see that draw at the end.
+    await sql`update health_deleted_import_keys k set visibility = t.visibility from health_tests t
+      where t.id = k.test_id and t.deleted_at < ${old}`.execute(db());
     for (const t of ['healthNotes', 'healthTests'] as const)
       await db().deleteFrom(t).where('deletedAt', '<', old).execute();
   });

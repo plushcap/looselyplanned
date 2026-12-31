@@ -208,30 +208,50 @@ export const mayHaveTask = (ctx: Ctx): boolean =>
   (ctx.access.tasks === 'all' || ctx.access.tasks === 'own') &&
   (!ctx.agent || ctx.agent.scopes.includes('tasks:write'));
 /**
- * What an open task was made for is now for fewer people, `sees`: the task is private from now on, and goes when someone
- * else has it. Answers what it was due when whatever it was for has to let go of it. For the system scope.
+ * What a task was made for is now for fewer people, `sees`: the task is private from now on. When someone else has it
+ * too, it is left to whoever of `sees` has it, with all that is on it; when only others have it, it goes. True when what
+ * it was for has to let go of it. A finished one stays with whoever had it. For the system scope.
  */
-export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promise<{ dueOn: string | null } | null> {
+export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promise<boolean> {
   const task = await db()
     .selectFrom('tasks')
-    .select(['createdBy', 'assigneeId', 'dueOn'])
+    .select(['createdBy', 'assigneeId', 'completedAt'])
     .where('id', '=', taskId)
-    .where('completedAt', 'is', null)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
-  if (!task) return null;
-  const goes = ![task.createdBy, task.assigneeId].every((m) => m === null || sees.includes(m)),
+  if (!task) return false;
+  // Someone who has left has nothing any more.
+  const named = [task.assigneeId, task.createdBy].filter((m) => m !== null),
+    left = await db()
+      .selectFrom('members')
+      .select('id')
+      .where('id', 'in', [...named, ctx.memberId])
+      .where('deletedAt', 'is not', null)
+      .execute(),
+    have = named.filter((m) => !left.some((x) => x.id === m)),
+    others = have.filter((m) => !sees.includes(m)),
+    heir = have.find((m) => sees.includes(m)),
     // Whoever has it keeps it where nobody else could take its place, and where an agent asks, whose deletes wait for its
     // person: what it was for just no longer names it.
-    gone = goes && !ctx.agent && mayHaveTask(ctx);
-  // Before it is private, or its work items would count as hidden and go with it.
-  if (gone) await releaseWork(taskId);
+    stays = !!task.completedAt || (others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)));
+  await db()
+    .deleteFrom('notifications')
+    .where('sourceKey', 'like', `ready:${taskId}:%`)
+    .where('memberId', 'not in', stays ? [...sees, ...others] : sees)
+    .execute();
+  // Before it is private, or its work items would count as hidden and go with it. Those of one that goes do.
+  const gone = !stays && !heir;
+  if (gone || !(await hiddenTask(taskId))) await releaseWork(taskId);
   await db()
     .updateTable('tasks')
-    .set({ private: true, ...(gone ? { deletedAt: new Date() } : {}) })
+    .set({
+      private: true,
+      ...(gone ? { deletedAt: new Date() } : {}),
+      ...(!stays && heir && others.length ? { createdBy: heir, assigneeId: heir } : {}),
+    })
     .where('id', '=', taskId)
     .execute();
-  return goes ? { dueOn: task.dueOn } : null;
+  return gone || (stays && !task.completedAt);
 }
 /** What is linked to a room is linked to its house as well. */
 const isLinkedTo = ({ type, id: item }: z.infer<typeof linkRef>) =>

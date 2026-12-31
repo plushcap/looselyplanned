@@ -1,77 +1,75 @@
 -- What is private shows no sign of itself, and what comes from it is as private as it is.
 
--- Who sees a health record comes in three kinds: its person alone, the adults, or its person with others. Two records of
--- different kinds may name the same doctor, day or key: refusing the second would tell its writer about the first. The
--- more private kind comes first.
-CREATE FUNCTION privacy_kind(vis item_visibility) RETURNS integer LANGUAGE sql IMMUTABLE
-  RETURN CASE vis WHEN 'only_me' THEN 1 WHEN 'adults' THEN 2 ELSE 3 END;
+-- Two records seen by different people may name the same doctor, day or key: refusing the second would tell its writer
+-- about the first. This puts who sees one in order, the fewest first.
+CREATE FUNCTION privacy_rank(vis item_visibility) RETURNS integer LANGUAGE sql IMMUTABLE
+  RETURN CASE vis WHEN 'only_me' THEN 1 WHEN 'adults' THEN 2 WHEN 'person_and_adults' THEN 3 ELSE 4 END;
 
 ALTER TABLE health_care_team DROP CONSTRAINT health_care_team_household_id_member_id_provider_id_key;
 CREATE UNIQUE INDEX health_care_team_doctor
-  ON health_care_team (household_id, member_id, provider_id, privacy_kind(visibility));
+  ON health_care_team (household_id, member_id, provider_id, visibility);
 ALTER TABLE health_biomarker_targets DROP CONSTRAINT health_biomarker_targets_member_id_biomarker_id_daterange_excl;
 ALTER TABLE health_biomarker_targets ADD CONSTRAINT health_biomarker_targets_one_at_a_time EXCLUDE USING gist
-  (member_id WITH =, biomarker_id WITH =, privacy_kind(visibility) WITH =, daterange(starts_on, ends_on, '[]') WITH &&);
+  (member_id WITH =, biomarker_id WITH =, visibility WITH =, daterange(starts_on, ends_on, '[]') WITH &&);
 DROP INDEX health_tests_accession;
-CREATE UNIQUE INDEX health_tests_accession ON health_tests (household_id, member_id, accession_number, privacy_kind(visibility))
+CREATE UNIQUE INDEX health_tests_accession ON health_tests (household_id, member_id, accession_number, visibility)
   WHERE accession_number IS NOT NULL AND deleted_at IS NULL;
 DROP INDEX health_tests_import_key;
-CREATE UNIQUE INDEX health_tests_import_key ON health_tests (household_id, member_id, import_key, privacy_kind(visibility))
-  WHERE import_key IS NOT NULL;
+CREATE UNIQUE INDEX health_tests_import_key ON health_tests (household_id, member_id, import_key, visibility)
+  WHERE import_key IS NOT NULL AND deleted_at IS NULL;
 DROP INDEX health_notes_import_key;
-CREATE UNIQUE INDEX health_notes_import_key ON health_notes (household_id, member_id, import_key, privacy_kind(visibility))
-  WHERE import_key IS NOT NULL;
--- A record that changes kind may meet another with its key there. That never keeps it from being made private: a deleted
--- one gives its key up, and beside a living one it goes on without.
+CREATE UNIQUE INDEX health_notes_import_key ON health_notes (household_id, member_id, import_key, visibility)
+  WHERE import_key IS NOT NULL AND deleted_at IS NULL;
+-- A record that is made more or less private may meet another with its key or number there. That never keeps it from
+-- changing: the one already there keeps it, and it goes on without.
 CREATE FUNCTION settle_import_key() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   taken boolean;
 BEGIN
-  EXECUTE format('UPDATE %I SET import_key = NULL WHERE household_id = $1 AND member_id = $2 AND import_key = $3
-    AND id <> $4 AND deleted_at IS NOT NULL AND privacy_kind(visibility) = privacy_kind($5)', TG_TABLE_NAME)
-    USING NEW.household_id, NEW.member_id, NEW.import_key, NEW.id, NEW.visibility;
   EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I WHERE household_id = $1 AND member_id = $2 AND import_key = $3
-    AND id <> $4 AND privacy_kind(visibility) = privacy_kind($5))', TG_TABLE_NAME) INTO taken
+    AND id <> $4 AND visibility = $5 AND deleted_at IS NULL)', TG_TABLE_NAME) INTO taken
     USING NEW.household_id, NEW.member_id, NEW.import_key, NEW.id, NEW.visibility;
   IF taken THEN NEW.import_key := NULL; END IF;
   RETURN NEW;
 END $$;
 CREATE TRIGGER settle_import_key BEFORE UPDATE OF visibility ON health_tests FOR EACH ROW
-  WHEN (NEW.import_key IS NOT NULL AND privacy_kind(NEW.visibility) <> privacy_kind(OLD.visibility))
+  WHEN (NEW.import_key IS NOT NULL AND NEW.deleted_at IS NULL AND NEW.visibility <> OLD.visibility)
   EXECUTE FUNCTION settle_import_key();
 CREATE TRIGGER settle_import_key BEFORE UPDATE OF visibility ON health_notes FOR EACH ROW
-  WHEN (NEW.import_key IS NOT NULL AND privacy_kind(NEW.visibility) <> privacy_kind(OLD.visibility))
+  WHEN (NEW.import_key IS NOT NULL AND NEW.deleted_at IS NULL AND NEW.visibility <> OLD.visibility)
   EXECUTE FUNCTION settle_import_key();
--- An accession number the same: the draw that has it there keeps it.
 CREATE FUNCTION settle_accession() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (SELECT 1 FROM health_tests t WHERE t.household_id = NEW.household_id AND t.member_id = NEW.member_id
       AND t.accession_number = NEW.accession_number AND t.id <> NEW.id AND t.deleted_at IS NULL
-      AND privacy_kind(t.visibility) = privacy_kind(NEW.visibility)) THEN
+      AND t.visibility = NEW.visibility) THEN
     NEW.accession_number := NULL;
   END IF;
   RETURN NEW;
 END $$;
 CREATE TRIGGER settle_accession BEFORE UPDATE OF visibility ON health_tests FOR EACH ROW
-  WHEN (NEW.accession_number IS NOT NULL AND NEW.deleted_at IS NULL
-    AND privacy_kind(NEW.visibility) <> privacy_kind(OLD.visibility))
+  WHEN (NEW.accession_number IS NOT NULL AND NEW.deleted_at IS NULL AND NEW.visibility <> OLD.visibility)
   EXECUTE FUNCTION settle_accession();
 -- A result shows as its draw does, so its key is its draw's.
 DROP INDEX health_results_import_key;
 CREATE UNIQUE INDEX health_results_import_key ON health_results (household_id, member_id, import_key, test_id)
   WHERE import_key IS NOT NULL;
 
--- The keys of imported records that are gone, with who could see each: only they are told it was deleted. Draws and
--- notes are kept here too once they are deleted for good.
+-- The keys of imported records that are gone, with who could see each: only they are told it was deleted. A result's
+-- draw says that for as long as there is one. Draws and notes are kept here too once they are deleted for good.
 ALTER TABLE health_deleted_import_keys
   ADD COLUMN kind text NOT NULL DEFAULT 'result' CHECK (kind IN ('test', 'result', 'note')),
-  ADD COLUMN visibility item_visibility NOT NULL DEFAULT 'person_and_adults';
+  ADD COLUMN visibility item_visibility NOT NULL DEFAULT 'person_and_adults',
+  ADD COLUMN test_id uuid,
+  ADD FOREIGN KEY (household_id, member_id, test_id) REFERENCES health_tests (household_id, member_id, id)
+    ON DELETE SET NULL (test_id);
+CREATE INDEX health_deleted_import_keys_test ON health_deleted_import_keys (test_id) WHERE test_id IS NOT NULL;
 ALTER TABLE health_deleted_import_keys ALTER COLUMN kind DROP DEFAULT, ALTER COLUMN visibility DROP DEFAULT;
 ALTER TABLE health_deleted_import_keys DROP CONSTRAINT health_deleted_import_keys_household_id_member_id_import_ke_key;
-CREATE UNIQUE INDEX health_deleted_import_keys_key
-  ON health_deleted_import_keys (household_id, member_id, kind, import_key, privacy_kind(visibility));
+CREATE INDEX health_deleted_import_keys_key ON health_deleted_import_keys (household_id, member_id, kind, import_key);
 CREATE POLICY read ON health_deleted_import_keys FOR SELECT USING (in_household(household_id)
-  AND can_see_health(member_id, visibility));
+  AND CASE WHEN test_id IS NULL THEN can_see_health(member_id, visibility)
+    ELSE EXISTS (SELECT 1 FROM health_tests t WHERE t.id = test_id) END);
 
 -- Every record a Coralbase import brought, by the id it came with, so one deleted here never comes back with the next.
 CREATE TABLE health_imported_records (
@@ -86,15 +84,12 @@ ALTER TABLE health_imported_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE health_imported_records FORCE ROW LEVEL SECURITY;
 CREATE POLICY system_only ON health_imported_records USING (is_system() AND household_id = current_household_id())
   WITH CHECK (is_system() AND household_id = current_household_id());
--- Where one has been run, everything here now counts: what was typed in by hand is in no export, so it does no harm.
+-- Everything here now counts: what was typed in by hand is in no export, so it does no harm.
 INSERT INTO health_imported_records (household_id, record_id)
-  SELECT r.household_id, r.id FROM (
-    SELECT household_id, id FROM health_tests UNION ALL SELECT household_id, id FROM health_results
-    UNION ALL SELECT household_id, id FROM health_biomarker_targets UNION ALL SELECT household_id, id FROM health_medication_courses
-    UNION ALL SELECT household_id, id FROM health_vision_prescriptions UNION ALL SELECT household_id, id FROM health_notes
-    UNION ALL SELECT household_id, id FROM health_documents) r
-  WHERE EXISTS (SELECT 1 FROM contacts c WHERE c.household_id = r.household_id AND c.source = 'import'
-    AND c.source_ref LIKE 'coralbase:%');
+  SELECT household_id, id FROM health_tests UNION ALL SELECT household_id, id FROM health_results
+  UNION ALL SELECT household_id, id FROM health_biomarker_targets UNION ALL SELECT household_id, id FROM health_medication_courses
+  UNION ALL SELECT household_id, id FROM health_vision_prescriptions UNION ALL SELECT household_id, id FROM health_notes
+  UNION ALL SELECT household_id, id FROM health_documents;
 
 -- The visit that brought a doctor onto someone's care team, so hiding the visit hides the doctor.
 ALTER TABLE health_care_team ADD COLUMN from_visit_id uuid,
@@ -106,27 +101,28 @@ UPDATE health_care_team t SET from_visit_id = v.id FROM health_visits v
   WHERE v.household_id = t.household_id AND v.member_id = t.member_id AND v.provider_id = t.provider_id
     AND t.created_at IN (v.created_at, v.updated_at);
 
--- Two entries for one doctor become one, with what was written on both.
+-- Two entries for one doctor become one, with what was written on both. No visit decides who sees it where one of them
+-- was added by hand.
 CREATE FUNCTION merge_care_entries(keep uuid, loser uuid) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   UPDATE health_care_team k SET
       role = CASE k.role WHEN 'other' THEN l.role ELSE k.role END,
       is_primary = k.is_primary OR l.is_primary,
+      from_visit_id = CASE WHEN l.from_visit_id IS NOT NULL THEN k.from_visit_id END,
       started_on = least(k.started_on, l.started_on),
       ended_on = CASE WHEN k.ended_on IS NULL OR l.ended_on IS NULL THEN NULL ELSE greatest(k.ended_on, l.ended_on) END,
       notes = left(concat_ws(E'\n\n', nullif(k.notes, ''), nullif(nullif(l.notes, ''), k.notes)), 10000)
     FROM health_care_team l WHERE k.id = keep AND l.id = loser;
   DELETE FROM health_care_team WHERE id = loser;
 END $$;
--- Two providers that become one: what each kind of reader had stays theirs.
+-- Two providers that become one: entries for different eyes stay apart.
 CREATE OR REPLACE FUNCTION merge_health_providers(keep uuid, loser uuid) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE
   f record;
 BEGIN
-  FOR f IN SELECT k.id AS k, l.id AS l, l.visibility AS seen FROM health_care_team k
-      JOIN health_care_team l ON l.member_id = k.member_id AND privacy_kind(l.visibility) = privacy_kind(k.visibility)
+  FOR f IN SELECT k.id AS k, l.id AS l FROM health_care_team k
+      JOIN health_care_team l ON l.member_id = k.member_id AND l.visibility = k.visibility
       WHERE k.provider_id = keep AND l.provider_id = loser LOOP
-    UPDATE health_care_team SET visibility = f.seen WHERE id = f.k AND f.seen = 'person_and_adults';
     PERFORM merge_care_entries(f.k, f.l);
   END LOOP;
   FOR f IN SELECT c.conrelid::regclass AS tbl, a.attname AS col FROM pg_constraint c
@@ -203,7 +199,7 @@ UPDATE audit_log SET detail = '{}' WHERE event LIKE '%.visibility' AND detail ? 
 -- its person wrote, where that is someone it is kept from.
 CREATE FUNCTION pg_temp.sees_adults_only(person uuid, what text) RETURNS boolean LANGUAGE sql STABLE
   RETURN EXISTS (SELECT 1 FROM public.members m JOIN public.role_access a ON a.household_id = m.household_id
-    AND a.role = m.role AND a.area = what WHERE m.id = person AND m.role IN ('owner', 'adult')
+    AND a.role = m.role AND a.area = what WHERE m.id = person AND m.deleted_at IS NULL AND m.role IN ('owner', 'adult')
     AND a.level IN ('all', 'view'));
 CREATE FUNCTION pg_temp.kept_from(person uuid) RETURNS boolean LANGUAGE sql STABLE
   RETURN NOT pg_temp.sees_adults_only(person, 'health');
@@ -216,7 +212,7 @@ BEGIN
     EXECUTE format('UPDATE %I x SET visit_id = NULL FROM health_visits v WHERE v.id = x.visit_id AND v.deleted_at IS NULL
       AND v.visibility = ''adults'' AND x.created_by = x.member_id AND pg_temp.kept_from(x.member_id)', t);
     EXECUTE format('UPDATE %I x SET visibility = ''adults'' FROM health_visits v WHERE v.id = x.visit_id
-      AND v.deleted_at IS NULL AND v.visibility = ''adults'' AND privacy_kind(x.visibility) = 3', t);
+      AND v.deleted_at IS NULL AND v.visibility = ''adults'' AND privacy_rank(x.visibility) > 2', t);
   END LOOP;
   FOR t, c IN VALUES ('health_visits', 'visit_id'), ('health_tests', 'test_id'),
       ('health_medication_courses', 'medication_course_id'), ('health_vision_prescriptions', 'vision_prescription_id') LOOP
@@ -225,48 +221,61 @@ BEGIN
       AND d.created_by = d.member_id AND pg_temp.kept_from(d.member_id)', t, c);
     EXECUTE format('UPDATE health_documents d SET visibility = ''adults'' FROM %I r, health_document_links l
       WHERE r.id = l.%I AND d.id = l.health_document_id AND r.deleted_at IS NULL AND r.visibility = ''adults''
-      AND privacy_kind(d.visibility) = 3', t, c);
+      AND privacy_rank(d.visibility) > 2', t, c);
     EXECUTE format('UPDATE health_notes n SET %2$I = NULL FROM %1$I r WHERE r.id = n.%2$I AND r.deleted_at IS NULL
       AND r.visibility = ''adults'' AND n.created_by = n.member_id AND pg_temp.kept_from(n.member_id)', t, c);
     EXECUTE format('UPDATE health_notes n SET visibility = ''adults'' FROM %1$I r WHERE r.id = n.%2$I
-      AND r.deleted_at IS NULL AND r.visibility = ''adults'' AND privacy_kind(n.visibility) = 3', t, c);
+      AND r.deleted_at IS NULL AND r.visibility = ''adults'' AND privacy_rank(n.visibility) > 2', t, c);
   END LOOP;
 END $$;
 UPDATE health_notes n SET result_id = NULL FROM health_results r JOIN health_tests t ON t.id = r.test_id
   WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND n.created_by = n.member_id
     AND pg_temp.kept_from(n.member_id);
 UPDATE health_notes n SET visibility = 'adults' FROM health_results r JOIN health_tests t ON t.id = r.test_id
-  WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND privacy_kind(n.visibility) = 3;
--- A doctor is seen as the visit that brought them is, or as another visit to them that is as open as the entry.
+  WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND privacy_rank(n.visibility) > 2;
+-- A doctor is seen as the visit that brought them is, or as another visit to them that is as open as the entry. One the
+-- person added stays theirs to see.
+UPDATE health_care_team t SET from_visit_id = NULL FROM health_visits v
+  WHERE v.id = t.from_visit_id AND v.visibility = 'adults' AND t.created_by = t.member_id AND pg_temp.kept_from(t.member_id);
 UPDATE health_care_team t SET from_visit_id = o.id FROM health_visits v, health_visits o
-  WHERE v.id = t.from_visit_id AND privacy_kind(v.visibility) < privacy_kind(t.visibility) AND o.member_id = t.member_id
-    AND o.provider_id = t.provider_id AND o.deleted_at IS NULL AND privacy_kind(o.visibility) >= privacy_kind(t.visibility);
+  WHERE v.id = t.from_visit_id AND privacy_rank(v.visibility) < privacy_rank(t.visibility) AND o.member_id = t.member_id
+    AND o.provider_id = t.provider_id AND o.deleted_at IS NULL AND privacy_rank(o.visibility) >= privacy_rank(t.visibility);
 UPDATE health_care_team t SET visibility = v.visibility FROM health_visits v
-  WHERE v.id = t.from_visit_id AND privacy_kind(v.visibility) < privacy_kind(t.visibility);
--- The open task of a hidden visit or ID is for those who see that. One that someone else has passes to who does see it,
--- without what was written on it, and goes where that is nobody, or a Kid.
+  WHERE v.id = t.from_visit_id AND privacy_rank(v.visibility) < privacy_rank(t.visibility);
+-- The task of a hidden visit or ID is for those who see that. An open one that someone else has as well is left to
+-- whoever of them sees it. One only others have passes to the person of an "Only me" record, without what was written
+-- on it, and otherwise goes. What was to be done for it stays in its project, for everyone there.
 DO $$
 DECLARE
   r record;
   heir uuid;
+  theirs boolean;
 BEGIN
-  FOR r IN SELECT k.id, x.visibility, x.member_id, x.area, k.created_by, k.assignee_id FROM tasks k JOIN (
+  FOR r IN SELECT k.id, k.completed_at, k.private, x.visibility, x.member_id, x.area, k.created_by, k.assignee_id
+      FROM tasks k JOIN (
         SELECT task_id, visibility, member_id, 'health' AS area FROM health_visits WHERE deleted_at IS NULL
         UNION ALL SELECT renewal_task_id, visibility, member_id, 'family' FROM identity_documents WHERE deleted_at IS NULL) x
-      ON x.task_id = k.id WHERE x.visibility IN ('only_me', 'adults') AND k.completed_at IS NULL AND k.deleted_at IS NULL LOOP
-    heir := (SELECT m.id FROM members m WHERE m.id IN (r.member_id, r.created_by, r.assignee_id) AND m.deleted_at IS NULL
-      AND CASE r.visibility WHEN 'only_me' THEN m.id = r.member_id AND m.role <> 'kid'
-        ELSE m.id IN (r.created_by, r.assignee_id) AND pg_temp.sees_adults_only(m.id, r.area) END LIMIT 1);
-    IF (r.visibility = 'only_me' AND coalesce(r.created_by, r.member_id) = r.member_id
-          AND coalesce(r.assignee_id, r.member_id) = r.member_id)
-        OR (r.visibility = 'adults' AND (r.created_by IS NULL OR pg_temp.sees_adults_only(r.created_by, r.area))
-          AND (r.assignee_id IS NULL OR pg_temp.sees_adults_only(r.assignee_id, r.area))) THEN
-      UPDATE tasks SET private = true WHERE id = r.id AND NOT private;
-    ELSIF heir IS NULL THEN
-      UPDATE tasks SET private = true, deleted_at = now() WHERE id = r.id;
-    ELSE
-      UPDATE tasks SET private = true, created_by = heir, assignee_id = heir, notes = '' WHERE id = r.id;
+      ON x.task_id = k.id WHERE x.visibility IN ('only_me', 'adults') AND k.deleted_at IS NULL LOOP
+    UPDATE work_items w SET milestone_id = l.milestone_id, task_id = NULL FROM task_projects l
+      WHERE NOT r.private AND w.task_id = r.id AND l.task_id = w.task_id AND l.project_id = w.project_id;
+    UPDATE tasks SET private = true WHERE id = r.id AND NOT private;
+    CONTINUE WHEN r.completed_at IS NOT NULL;
+    -- Who has it now, and sees what it is for: whoever is to do it, before whoever made it.
+    heir := (SELECT m.id FROM members m WHERE m.id IN (r.created_by, r.assignee_id) AND m.deleted_at IS NULL
+      AND CASE r.visibility WHEN 'only_me' THEN m.id = r.member_id ELSE pg_temp.sees_adults_only(m.id, r.area) END
+      ORDER BY m.id IS NOT DISTINCT FROM r.assignee_id DESC LIMIT 1);
+    theirs := heir IS NOT NULL;
+    IF heir IS NULL AND r.visibility = 'only_me' THEN
+      heir := (SELECT m.id FROM members m WHERE m.id = r.member_id AND m.deleted_at IS NULL AND m.role <> 'kid');
     END IF;
+    IF heir IS NULL THEN
+      UPDATE tasks SET deleted_at = now() WHERE id = r.id;
+    ELSIF NOT theirs OR EXISTS (SELECT 1 FROM members m WHERE m.id IN (r.created_by, r.assignee_id) AND m.deleted_at IS NULL
+        AND NOT CASE r.visibility WHEN 'only_me' THEN m.id = r.member_id ELSE pg_temp.sees_adults_only(m.id, r.area) END) THEN
+      UPDATE tasks SET created_by = heir, assignee_id = heir, notes = CASE WHEN theirs THEN notes ELSE '' END WHERE id = r.id;
+    END IF;
+    DELETE FROM notifications n WHERE n.source_key LIKE 'ready:' || r.id || ':%' AND n.member_id IS DISTINCT FROM heir
+      AND NOT CASE r.visibility WHEN 'only_me' THEN n.member_id = r.member_id ELSE pg_temp.sees_adults_only(n.member_id, r.area) END;
   END LOOP;
 END $$;
 -- And so do the notices that an ID expires.

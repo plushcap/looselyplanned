@@ -362,7 +362,8 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
     .where('r.importKey', '=', k)
     // On a draw for other eyes it is another record, and says nothing here.
     .where(
-      sql<boolean>`privacy_kind(t.visibility) = (select privacy_kind(visibility) from health_tests where id = ${testId})`,
+      sql<boolean>`least(privacy_rank(t.visibility), 3)
+        = (select least(privacy_rank(visibility), 3) from health_tests where id = ${testId})`,
     )
     .orderBy(sql`r.test_id = ${testId}`, 'desc')
     .executeTakeFirst();
