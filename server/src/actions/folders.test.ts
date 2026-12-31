@@ -161,6 +161,10 @@ describe('moving folders', () => {
     await folder(owner, 'A', { parentId: top });
     expect(await order()).toEqual(['Y', 'X', 'Z', 'A']);
     await refused(run(owner, 'documents.move_folder', { id: z, parentId: top, before: top }), 404);
+    // Put where it already is, it keeps its place.
+    const before = (await tree(owner)).folders.map((f: any) => f.id);
+    await run(owner, 'documents.move_folder', { id: before.find((f: string) => [x, y, z].includes(f)), parentId: top });
+    expect((await tree(owner)).folders.map((f: any) => f.id)).toEqual(before);
   });
   it('leaves the app’s sections, and items’ folders in theirs', async () => {
     const [trips, purchases] = [await section('trips'), await section('purchases')];
@@ -267,5 +271,32 @@ describe('deleting a folder', () => {
     await run(adult, 'contacts.delete', { id, files: 'keep' });
     await refused(run(adult, 'documents.delete_folder', { id: home }), 409);
     expect(await names(owner, { search: 'letter' })).toEqual([]);
+  });
+});
+
+describe('the folders the app keeps', () => {
+  it('list items by day, the newest first, and people by name', async () => {
+    const days = ['2024-03-01', '2026-01-05', '2025-07-09', '2023-11-30', '2026-02-01'];
+    for (const purchasedOn of days) {
+      const { id } = await run(owner, 'purchases.create', { item: `Lamp ${purchasedOn}`, purchasedOn });
+      await upload(owner, 'lamp.pdf', { for: { type: 'purchase', id } });
+    }
+    for (const m of [owner, teen, adult])
+      await upload(owner, 'school.pdf', { for: { type: 'person', id: m.memberId } });
+    const { folders } = await tree(owner),
+      under = async (root: string) => {
+        const top = await section(root);
+        return folders.filter((f: any) => f.parentId === top).map((f: any) => f.name as string);
+      };
+    const lamps = (await under('purchases')).filter((n: string) => n.includes('Lamp'));
+    expect(lamps.map((n: string) => n.slice(0, 10))).toEqual(
+      days
+        .toSorted()
+        .reverse()
+        .map((d) => d.replaceAll('-', '.')),
+    );
+    const people = await under('family');
+    expect(people).toEqual(people.toSorted((a: string, b: string) => a.localeCompare(b, 'en')));
+    expect(people).toHaveLength(3);
   });
 });

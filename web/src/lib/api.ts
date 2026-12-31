@@ -143,6 +143,8 @@ export function useActionPages<
   return {
     pages: q.data?.pages,
     error: q.error,
+    /** What is shown is still the answer to what was asked before. */
+    stale: q.isPlaceholderData,
     more: q.hasNextPage
       ? () => {
           if (!q.isFetchingNextPage) void q.fetchNextPage();

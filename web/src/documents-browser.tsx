@@ -1,4 +1,6 @@
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronRight,
   Files,
   Folder as FolderIcon,
@@ -253,7 +255,9 @@ function Browser({
     count = search ? shown.length : here ? here.f.files : at === 'loose' ? loose : at === 'elsewhere' ? elsewhere : all;
   const word = search.toLowerCase(),
     subs = search
-      ? nodes.filter((n) => n.f.name.toLowerCase().includes(word) && (!here || n.up.includes(at)))
+      ? nodes.filter(
+          (n) => (here || at === 'all') && n.f.name.toLowerCase().includes(word) && (!here || n.up.includes(at)),
+        )
       : here
         ? nodes.filter((n) => n.f.parentId === at)
         : [];
@@ -334,15 +338,19 @@ function Browser({
       (!!p && !p.item && sectionOf(parent) === sectionOf(id) && !above(parent).some((x) => byId.get(x)?.f.item))
     );
   };
+  /** The folders next to one that people put in order, itself included. */
+  const beside = (f: DocFolder) => nodes.filter((n) => n.f.parentId === f.parentId && !n.f.root && !n.f.item);
+  /** The folder it is in, or none at the top. */
+  const parentOf = (f: DocFolder) => (f.parentId === home ? null : f.parentId);
   const placeOf = (key: string, zone: Zone): { parent: string | null; before?: string | null } | null => {
     if (!dragging) return null;
-    if (key === 'loose') return mayGo(dragging, null) ? { parent: null } : null;
+    if (key === 'loose') return mayGo(dragging, null) && parentOf(byId.get(dragging)!.f) ? { parent: null } : null;
     const on = byId.get(key)?.f;
     if (!on || key === dragging) return null;
     if (zone === 'into') return mayGo(dragging, key) && byId.get(dragging)?.f.parentId !== key ? { parent: key } : null;
-    const parent = on.parentId === home ? null : on.parentId;
+    const parent = parentOf(on);
     if (!mayGo(dragging, parent)) return null;
-    const row = nodes.filter((n) => n.f.parentId === on.parentId && !n.f.root && !n.f.item && n.f.id !== dragging);
+    const row = beside(on).filter((n) => n.f.id !== dragging);
     return { parent, before: zone === 'before' ? key : (row[row.findIndex((n) => n.f.id === key) + 1]?.f.id ?? null) };
   };
   /** Whether files can go there: a health file stays with its person, and nothing else goes with them. */
@@ -351,7 +359,11 @@ function Browser({
     return !(to && byId.get(to)?.f.root) && files.every((f) => healthOf(f.folderId) === health);
   };
   const takes = (key: string, what: 'files' | 'upload') =>
-    key !== 'all' && key !== 'elsewhere' && mayHold(what === 'files' ? carrying : [], key === 'loose' ? null : key);
+    key !== 'all' &&
+    key !== 'elsewhere' &&
+    // Files from another window aren't known here, so where they may go isn't either.
+    (what === 'upload' || carrying.length > 0) &&
+    mayHold(what === 'files' ? carrying : [], key === 'loose' ? null : key);
   const dropOn = (key: string) =>
     can && {
       onDragOver: (e: DragEvent) => {
@@ -421,9 +433,14 @@ function Browser({
     !can || f.root === 'health' ? null : (
       <Menu label={`${f.name}: more`} className="icon-btn slim" button={<MoreHorizontal aria-hidden />}>
         {(close) => {
-          const item = menuItem(close);
+          const item = menuItem(close),
+            row = f.root || f.item ? [] : beside(f).map((n) => n.f.id),
+            n = row.indexOf(f.id),
+            put = (before: string | null) => () => void moveFolder(f.id, { parent: parentOf(f), before });
           return (
             <>
+              {n > 0 && item(<ArrowUp aria-hidden />, 'Move up', put(row[n - 1]!))}
+              {n >= 0 && n < row.length - 1 && item(<ArrowDown aria-hidden />, 'Move down', put(row[n + 2] ?? null))}
               {item(<FolderPlus aria-hidden />, 'New folder in it', () => setOpen({ do: 'new', in: f.id }))}
               {!f.root &&
                 f.item?.type !== 'health' &&
@@ -505,6 +522,8 @@ function Browser({
   const whole = of ? null : itemOf(here ? at : null),
     called = whole && CALLED[whole.type],
     health = healthOf(target);
+  /** Where what is in a folder that is deleted goes. */
+  const into = open?.do === 'delete-folder' ? byId.get(byId.get(open.f.id)?.up.at(-1) ?? '')?.f : undefined;
   const openItem =
     whole?.type === 'health' ? (
       <Link className="btn" to={`/healthcare/documents?p=${whole.id}`}>
@@ -665,7 +684,7 @@ function Browser({
             {openItem}
             <SearchBox label={here ? `Search ${here.f.name}` : 'Search by name'} value={q} onChange={setQ} />
           </div>
-          <div className="card">
+          <div className="card" inert={listed.stale}>
             {gone ? (
               <Empty icon={FolderIcon} title="That folder isn’t here any more">
                 <button type="button" className="link" onClick={() => go('all')}>
@@ -684,13 +703,15 @@ function Browser({
                   <tr>
                     {can && (
                       <th>
-                        <input
-                          type="checkbox"
-                          disabled={!mine.length}
-                          aria-label="Choose every file shown"
-                          checked={tickAll}
-                          onChange={() => setTicked(tickAll ? new Set() : new Set(mine.map((f) => f.id)))}
-                        />
+                        <label className="tick-box">
+                          <input
+                            type="checkbox"
+                            disabled={!mine.length}
+                            aria-label="Choose every file shown"
+                            checked={tickAll}
+                            onChange={() => setTicked(tickAll ? new Set() : new Set(mine.map((f) => f.id)))}
+                          />
+                        </label>
                       </th>
                     )}
                     <th>Name</th>
@@ -756,16 +777,18 @@ function Browser({
                         {can && (
                           <td aria-label={movable ? undefined : 'Kept elsewhere'}>
                             {movable && (
-                              <input
-                                type="checkbox"
-                                aria-label={`Choose ${f.name}`}
-                                checked={ticked.has(f.id)}
-                                onChange={() =>
-                                  setTicked((t) =>
-                                    t.has(f.id) ? new Set([...t].filter((x) => x !== f.id)) : new Set([...t, f.id]),
-                                  )
-                                }
-                              />
+                              <label className="tick-box">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Choose ${f.name}`}
+                                  checked={ticked.has(f.id)}
+                                  onChange={() =>
+                                    setTicked((t) =>
+                                      t.has(f.id) ? new Set([...t].filter((x) => x !== f.id)) : new Set([...t, f.id]),
+                                    )
+                                  }
+                                />
+                              </label>
                             )}
                           </td>
                         )}
@@ -891,11 +914,15 @@ function Browser({
           }
           label="Search folders"
           options={[
-            ...((open.do === 'move' ? mayHold(open.files, null) : mayGo(open.f.id, null))
+            ...((open.do === 'move' ? mayHold(open.files, null) : mayGo(open.f.id, null) && parentOf(open.f))
               ? [{ id: '-', name: of ? 'No folder' : 'Documents, in no folder' }]
               : []),
             ...nodes
-              .filter((n) => (open.do === 'move' ? mayHold(open.files, n.f.id) : mayGo(open.f.id, n.f.id)))
+              .filter((n) =>
+                open.do === 'move'
+                  ? mayHold(open.files, n.f.id)
+                  : n.f.id !== open.f.parentId && mayGo(open.f.id, n.f.id),
+              )
               .map((n) => ({ id: n.f.id, name: n.path })),
           ]}
           onPick={(c) => {
@@ -928,8 +955,10 @@ function Browser({
             await tell('documents.delete_folder', { id: open.f.id }, 'Folder deleted');
           }}
         >
-          No file is deleted. What is in it moves up to{' '}
-          {byId.get(byId.get(open.f.id)?.up.at(-1) ?? '')?.f.name ?? 'the top'}.
+          {/* A section of the app holds folders, never a file. */}
+          {into?.root
+            ? `No file is deleted. The files in it are then in no folder, and the folders in it move up to ${into.name}.`
+            : `No file is deleted. What is in it moves up to ${into?.name ?? 'the top'}.`}
         </Confirm>
       )}
       {open?.do === 'library' && of && (

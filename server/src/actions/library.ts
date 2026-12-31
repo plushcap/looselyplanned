@@ -257,13 +257,19 @@ const sharesByMoving = async (did: string, to: string | null): Promise<boolean> 
 /** Folders next to each other: the ones people made in their order, then the ones the app keeps. */
 type Beside = { id: string; name: string; root: string | null; position: number | null } & Record<string, unknown>;
 const SECTIONS = ['projects', 'purchases', 'trips', 'contacts', 'autos', 'family', 'health'];
-const inOrder = (a: Beside, b: Beside): number =>
-  Number(isAutomatic(a)) - Number(isAutomatic(b)) ||
-  SECTIONS.indexOf(a.root ?? '') - SECTIONS.indexOf(b.root ?? '') ||
-  (a.position ?? Infinity) - (b.position ?? Infinity) ||
-  // Most items' folders start with their day, so the newest is first. People and cars have none.
-  (isAutomatic(a) && !a['memberId'] && !a['healthMemberId'] && !a['autoId'] ? -1 : 1) *
-    a.name.localeCompare(b.name, 'en', { numeric: true });
+/** A section, then what is known by its name alone, then the items whose folders start with their day. */
+const rankOf = (f: Beside): number =>
+  f.root ? 1 : f['memberId'] || f['healthMemberId'] || f['autoId'] ? 2 : isAutomatic(f) ? 3 : 0;
+const inOrder = (a: Beside, b: Beside): number => {
+  const rank = rankOf(a);
+  return (
+    rank - rankOf(b) ||
+    SECTIONS.indexOf(a.root ?? '') - SECTIONS.indexOf(b.root ?? '') ||
+    (a.position ?? Infinity) - (b.position ?? Infinity) ||
+    // The newest first.
+    (rank === 3 ? -1 : 1) * a.name.localeCompare(b.name, 'en', { numeric: true })
+  );
+};
 
 /** Every file comes through here: the web app's upload and documents.upload alike. */
 export async function addDocument(
@@ -777,6 +783,8 @@ export const documents = {
       const folder = await getFolder(i.id),
         parent = i.parentId ? await getFolder(i.parentId) : null;
       if (folder.root) throw invalid('This is a section of the app, so it stays where it is.');
+      // It is there already, and keeps the place it was given.
+      if (i.parentId === folder.parentId && i.before === undefined) return;
       const held = await contentsOf(i.id);
       if (i.parentId !== folder.parentId) {
         const { rows } = await sql`select 1 where ${i.parentId}::uuid in (${foldersIn(i.id)})`.execute(db());

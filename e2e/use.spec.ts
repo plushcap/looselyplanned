@@ -495,6 +495,10 @@ test('files and folders are dragged from one folder to another, and into order',
   // Dropped on the top edge of another, a folder goes before it. Dropped in its middle, inside it.
   await folder('Quotes').dragTo(folder('Papers'), { targetPosition: { x: 60, y: 2 } });
   await expect(folders.filter({ hasText: /Quotes|Papers|Photos/ })).toHaveText([/Quotes/, /Papers/, /Photos/]);
+  // The same without dragging.
+  await folder('Quotes').getByRole('button', { name: 'Quotes: more' }).click();
+  await page.getByRole('button', { name: 'Move down' }).click();
+  await expect(folders.filter({ hasText: /Quotes|Papers|Photos/ })).toHaveText([/Papers/, /Quotes/, /Photos/]);
   await folder('Papers').dragTo(folder('Photos'));
   await expect(folder('Photos')).toContainText('3');
   await folder('Photos')

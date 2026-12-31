@@ -4658,12 +4658,33 @@ button.paint {
 .docs .tree .link {
   padding-left: 22px;
 }
-.docs .no-menu {
-  width: 28px;
+.docs-in {
+  --small-tap: var(--tap);
 }
-.icon-btn.slim {
-  width: 28px;
-  height: 28px;
+@media (width >= 1024px) and (pointer: fine) {
+  .docs-in {
+    --small-tap: 28px;
+  }
+  .docs-table input[type='checkbox'] {
+    width: 16px;
+    height: 16px;
+  }
+}
+.docs .no-menu {
+  width: var(--small-tap);
+}
+.docs-in .icon-btn.slim {
+  width: var(--small-tap);
+  height: var(--small-tap);
+}
+.docs-table .tick-box {
+  display: grid;
+  place-items: center;
+  width: var(--small-tap);
+  height: var(--small-tap);
+}
+.docs-in .card[inert] {
+  opacity: 0.6;
 }
 @media (hover: hover) {
   .docs li:not(:hover, :focus-within) > .menu .icon-btn {
@@ -4707,8 +4728,8 @@ button.paint {
 }
 .docs-table th:first-child,
 .docs-table td:first-child {
-  width: 34px;
-  padding-right: 0;
+  width: calc(var(--small-tap) + 6px);
+  padding: 0 0 0 6px;
 }
 .docs-table :is(th, td):last-child {
   width: 44px;
@@ -4755,8 +4776,6 @@ button.paint {
   color: var(--danger);
 }
 .docs-table input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
   accent-color: var(--primary);
 }
 .drag-pill {
