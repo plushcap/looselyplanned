@@ -21,5 +21,14 @@ ALTER TABLE health_readings
 CREATE POLICY withings_people_only ON health_readings AS RESTRICTIVE USING (source <> 'withings' OR is_person());
 
 -- Weight and BMI are on the Body tab now, also where they were added by hand among the rest of Fitness.
-UPDATE health_biomarkers SET domain = 'body_composition' 
+UPDATE health_biomarkers SET domain = 'body_composition'
 WHERE key IN ('weight', 'body-weight', 'bmi', 'body-mass-index') AND domain IN ('fitness', 'vital_sign');
+
+-- A blank unit is none.
+UPDATE health_biomarkers SET canonical_unit = NULL WHERE canonical_unit = '';
+-- A result with no unit is in its marker's. Written down, as new ones are: the household may change the marker's.
+UPDATE health_results r
+SET value_canonical = coalesce(r.value_canonical, r.value_numeric), canonical_unit = b.canonical_unit
+FROM health_biomarkers b
+WHERE b.id = r.biomarker_id AND b.canonical_unit IS NOT NULL AND coalesce(r.canonical_unit, '') = ''
+  AND (r.value_canonical IS NOT NULL OR (r.value_numeric IS NOT NULL AND coalesce(r.unit, '') = ''));

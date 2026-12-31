@@ -113,7 +113,7 @@ export async function saveReadings<K extends string>(
   const rows = readings.map((r) => {
     const m = markers.get(r.key)!,
       own = r.unit ?? fed[r.key].unit;
-    return { r, m, ...inUnitOrOwn(r.value, own, m.unit ?? fed[r.key].unit) };
+    return { r, m, ...inUnitOrOwn(r.value, own, m.unit || fed[r.key].unit) };
   });
   for (let i = 0; i < rows.length; i += CHUNK)
     await system(householdId, async () => {

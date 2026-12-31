@@ -18,7 +18,7 @@ import {
   rangeText,
   sameUnit,
   type ResultStatus,
-  inUnit as turned,
+  resultIn,
 } from '@lp/shared';
 import { ResponsiveLine } from '@nivo/line';
 import {
@@ -450,29 +450,17 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
     home = markerTab(b.domain),
     fromLab = home === 'blood';
   if (tab !== home) return <Navigate replace to={healthPath(`${home}/${encodeURIComponent(id)}`, memberId)} />;
-  const unit = b.canonicalUnit ?? '';
-  // One axis, one unit: a value printed in another unit shows only once it has been converted.
-  const inUnit = (r: (typeof g.results)[number]) => sameUnit(r.unit, b.canonicalUnit);
+  const latest = g.results.at(-1),
+    // A marker without a unit is in that of its newest result.
+    unit = b.canonicalUnit || (latest && (latest.canonicalUnit || latest.unit)) || '';
+  // One axis, one unit: a value that can't be turned into it is listed below.
   const points = g.results
-    .map((r) => ({
-      x: r.collectedOn,
-      // Fitness turns one from before the household changed the marker's unit, and leaves out what can't be turned.
-      y:
-        r.valueCanonical === null
-          ? inUnit(r)
-            ? r.value
-            : null
-          : fromLab
-            ? r.valueCanonical
-            : turned(r.valueCanonical, r.canonicalUnit, b.canonicalUnit),
-      r,
-    }))
+    .map((r) => ({ x: r.collectedOn, y: resultIn(r, unit), r }))
     .filter((p): p is { x: string; y: number; r: (typeof g.results)[number] } => p.y !== null);
   const bound = (r: { comparator: string | null }) => (r.comparator ?? 'eq') !== 'eq';
   // Fitness draws no limits, such as under 5. Here they are points that say so.
   const undrawn = g.results.filter((r) => (!fromLab && bound(r)) || !points.some((p) => p.r === r)).toReversed();
-  const latest = g.results.at(-1),
-    printed = latest && inUnit(latest) ? latest : undefined;
+  const printed = latest && sameUnit(latest.unit, unit) ? latest : undefined;
   const current = g.targets.find((t) => t.startsOn <= me.today && (!t.endsOn || t.endsOn >= me.today));
   const optimal = current
     ? { low: current.optimalLow, high: current.optimalHigh }

@@ -97,13 +97,18 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
       </div>
     );
   const of = (k: string) => data.markers.find((m) => m.key === k),
+    // Sleep is drawn in minutes: a marker kept in what can't be turned into them has a card of its own.
+    slept = (k: string) => {
+      const m = of(k);
+      return m && inUnit(0, m.unit, 'min') !== null ? m : undefined;
+    },
     weekly = data.by === 'week',
-    stages = STAGES.some(([k]) => of(k)?.days.length),
-    drawn = new Set<string>(stages ? ['sleep-duration', ...STAGES.map(([k]) => k)] : []);
+    stages = STAGES.some(([k]) => slept(k)?.days.length),
+    drawn = new Set<string>(stages ? ['sleep-duration', ...STAGES.map(([k]) => k)].filter(slept) : []);
   const groups = GROUPS.map(([name, keys]): [string, ReactNode[]] => [
     name,
     keys.flatMap((k) => {
-      if (k === 'stages' && stages) return [<Stages key={k} of={of} weekly={weekly} link={link} />];
+      if (k === 'stages' && stages) return [<Stages key={k} of={slept} weekly={weekly} link={link} />];
       const m = of(k === 'stages' ? 'sleep-duration' : k);
       // One value is no trend: it is listed below, with its date.
       if (!m || m.days.length < 2) return [];
@@ -515,8 +520,8 @@ function Stages({
   link: (t: string) => string;
 }) {
   const { today } = useMe(),
-    // Drawn in minutes, whatever unit the household keeps it in.
-    minutes = (m: Marker, v: number) => inUnit(v, m.unit, 'min') ?? v,
+    // Drawn in minutes, whatever unit the household keeps it in: it is given only what can be.
+    minutes = (m: Marker, v: number) => inUnit(v, m.unit, 'min')!,
     nightly = (m?: Marker) => m?.days.map((d) => ({ ...d, value: minutes(m, d.value) })) ?? [],
     total = of('sleep-duration'),
     split = STAGES.map(([k]) => nightly(of(k))),

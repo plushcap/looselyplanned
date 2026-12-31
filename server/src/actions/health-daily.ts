@@ -1,4 +1,4 @@
-import { addDays, average, bodyMeasure, byWeek, inUnit, inUnitOrOwn, isFitness, sameUnit } from '@lp/shared';
+import { addDays, average, bodyMeasure, byWeek, inUnit, inUnitOrOwn, isFitness, resultIn } from '@lp/shared';
 import { z } from 'zod';
 import { action, page } from '../core/action.ts';
 import { forbidden } from '../core/errors.ts';
@@ -86,18 +86,17 @@ export async function measuredDays(
       },
       mine = read.get(m.id) ?? [],
       other = resulted.get(m.id) ?? [],
-      // A marker without a unit is in that of its newest reading.
-      unit = m.as ?? m.unit ?? mine.at(-1)?.unit ?? null;
+      // The unit a result was kept in, which the household may have changed the marker's from since.
+      keptIn = (r: (typeof other)[number]) => (r.valueCanonical !== null ? r.canonicalUnit : r.unit) || m.unit,
+      // A marker without a unit is in that of its newest reading, else of its newest result.
+      newest = other.filter(keptIn).toSorted((a, b) => (a.on < b.on ? 1 : -1))[0],
+      unit = m.as || m.unit || mine.at(-1)?.unit || (newest && keptIn(newest)) || null;
     const wrote = other.flatMap((r) => {
-        // Each in the unit it was kept in, which the household may have changed since.
-        const [kept, from] =
-            r.valueCanonical !== null
-              ? [num(r.valueCanonical), r.canonicalUnit]
-              : [sameUnit(r.unit, m.unit) ? num(r.valueNumeric) : null, r.unit],
-          own = from ?? m.unit;
-        return kept === null || (r.comparator ?? 'eq') !== 'eq'
-          ? []
-          : [{ on: r.on, unit: own, value: inUnit(kept, own, unit) }];
+        const value = num(r.valueNumeric),
+          valueCanonical = num(r.valueCanonical);
+        if ((value === null && valueCanonical === null) || (r.comparator ?? 'eq') !== 'eq') return [];
+        const all = { value, unit: r.unit, valueCanonical, canonicalUnit: r.canonicalUnit || m.unit };
+        return [{ on: r.on, unit: keptIn(r), value: resultIn(all, unit) }];
       }),
       inIt = (rows: { on: string; value: number | null }[]) =>
         rows.flatMap(({ on, value }) => (value === null ? [] : [{ on, value }]));

@@ -20,6 +20,8 @@ interface TrackerStatus {
   status: 'active' | 'needs_reconnect' | null;
   visibility: string;
   lastSyncedAt: string | null;
+  /** When anything about the connection last changed, such as a read that ended. */
+  changedAt: string | null;
   backfilled: boolean;
   lastErrorCode: string | null;
   connectedAt: string | null;
@@ -86,7 +88,7 @@ export function useTrackerNews(t: Pick<Tracker, 'path'>, enabled: boolean) {
       seen.current = w.syncing ? null : w.lastSyncedAt;
       // The data was asked for as the page opened, and a read may have ended before this first answer. A minute, for a
       // clock that isn't quite the server's.
-      if (read && Date.parse(read) > opened - 60_000) void seeNew(client);
+      if (read && w.changedAt && Date.parse(w.changedAt) > opened - 60_000) void seeNew(client);
     } else if (read && read !== seen.current) {
       seen.current = read;
       void seeNew(client);

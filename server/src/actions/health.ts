@@ -18,7 +18,7 @@ import {
   addDays,
   isFitness,
   judge,
-  sameUnit,
+  resultIn,
   type Range,
 } from '@lp/shared';
 import { sql, type ExpressionBuilder } from 'kysely';
@@ -339,13 +339,14 @@ const targetOn = (targets: Target[], biomarkerId: string, on: string): Range | n
 };
 /**
  * A result judged by the ranges in force on its day. The lab's printed range is in the result's own unit, and every
- * other range in the marker's: a value in another unit that was never converted isn't held against those.
+ * other range in the marker's: a value that can't be turned into that isn't held against those.
  */
 function judged(
   r: {
     valueNumeric: string | null;
     valueCanonical: string | null;
     unit: string | null;
+    canonicalUnit: string | null;
     markerUnit: string | null;
     comparator: string | null;
     refLow: string | null;
@@ -356,7 +357,7 @@ function judged(
   targets: Target[],
 ) {
   const raw = num(r.valueNumeric),
-    canonical = num(r.valueCanonical) ?? (sameUnit(r.unit, r.markerUnit) ? raw : null);
+    canonical = resultIn({ ...r, value: raw, valueCanonical: num(r.valueCanonical) }, r.markerUnit);
   const cmp = (r.comparator as 'lt' | null) ?? null;
   const lab = judge(raw, cmp, { lab: range(r.refLow, r.refHigh) });
   const best = judge(canonical, cmp, {
@@ -495,9 +496,43 @@ export async function latestResults(memberId: string) {
 }
 /** The most results of a marker a list gives with it. The marker's own page has them all. */
 const HISTORY = 200;
-/** A result's value in its marker's unit, or nothing when it is in another and was never converted. */
-const inUnit = (r: { value: number | null; valueCanonical: number | null; unit: string | null }, unit: string | null) =>
-  r.valueCanonical ?? (sameUnit(r.unit, unit) ? r.value : null);
+/** What a result says, as it is sent or as it was kept. */
+interface Measured {
+  value?: number | null | undefined;
+  unit?: string | null | undefined;
+  valueCanonical?: number | null | undefined;
+  canonicalUnit?: string | null | undefined;
+}
+/**
+ * A result as it is kept in its marker's unit, by the marker's own conversions where it is in another. One with no unit
+ * is in the marker's of the day it was saved, which is written down, as the household may change it: one that was there
+ * and says the same as before stays as it was converted then.
+ */
+export function canonicalOf(
+  r: Measured,
+  m: { id: string; canonicalUnit: string | null; unitConversions: unknown },
+  there?: { biomarkerId: string; valueNumeric: string | null; valueCanonical: string | null } & Pick<
+    Measured,
+    'unit' | 'canonicalUnit'
+  >,
+): { valueCanonical?: number | null; canonicalUnit?: string | null } {
+  const was = there && { value: num(there.valueNumeric), canonical: num(there.valueCanonical) };
+  if (r.valueCanonical !== undefined) {
+    const before = r.valueCanonical === was?.canonical ? there!.canonicalUnit : null;
+    return { canonicalUnit: r.valueCanonical === null ? null : r.canonicalUnit || before || m.canonicalUnit };
+  }
+  const value = r.value === undefined ? was?.value : r.value,
+    unit = (r.unit === undefined ? there?.unit : r.unit)?.trim() || null,
+    same = was && value === was.value && unit === (there!.unit || null) && m.id === there!.biomarkerId;
+  if (same && was.canonical !== null) return {};
+  const by = !unit || unit === m.canonicalUnit ? 1 : (m.unitConversions as Record<string, unknown>)[unit];
+  return m.canonicalUnit && typeof value === 'number' && typeof by === 'number' && Number.isFinite(by)
+    ? { valueCanonical: by === 1 ? value : Math.round(value * by * 1e6) / 1e6, canonicalUnit: m.canonicalUnit }
+    : same || !was
+      ? {}
+      : // What it was converted to was of what it said before.
+        { valueCanonical: null, canonicalUnit: null };
+}
 /** For `not in`, which the planner looks up once: a join would go through a person's results again for every marker. */
 const fitnessMarkers = (eb: ExpressionBuilder<DB, never>) =>
   eb.selectFrom('healthBiomarkers').select('id').where('domain', 'in', FITNESS_DOMAINS);
@@ -1307,12 +1342,24 @@ export const health = {
       return !!testId && (await recordOf('healthTests', testId)).memberId === ctx.memberId;
     },
     run: async (_ctx, { id: rid, testId, value, ...v }) => {
-      const values = { ...v, valueNumeric: value };
+      const values = { ...v, valueNumeric: value },
+        kept = async (biomarkerId: string, there?: Parameters<typeof canonicalOf>[2]) => {
+          const m = await db()
+            .selectFrom('healthBiomarkers')
+            .select(['id', 'canonicalUnit', 'unitConversions'])
+            .where('id', '=', biomarkerId)
+            .executeTakeFirst();
+          return m ? canonicalOf({ ...v, value }, m, there) : {};
+        };
       if (rid) {
-        const set = given(values);
-        const r = await db().selectFrom('healthResults').select('testId').where('id', '=', rid).executeTakeFirst();
+        const r = await db()
+          .selectFrom('healthResults')
+          .select(['testId', 'biomarkerId', 'valueNumeric', 'unit', 'valueCanonical', 'canonicalUnit'])
+          .where('id', '=', rid)
+          .executeTakeFirst();
         if (!r) throw notFound('result');
         if (testId && testId !== r.testId) throw invalid('A result stays on its draw.');
+        const set = given({ ...values, ...(await kept(v.biomarkerId ?? r.biomarkerId, r)) });
         if (Object.keys(set).length)
           await db()
             .updateTable('healthResults')
@@ -1325,7 +1372,7 @@ export const health = {
       const t = await recordOf('healthTests', testId);
       return db()
         .insertInto('healthResults')
-        .values({ ...given(values), testId, memberId: t.memberId } as never)
+        .values({ ...given({ ...values, ...(await kept(v.biomarkerId)) }), testId, memberId: t.memberId } as never)
         .returning('id')
         .executeTakeFirstOrThrow();
     },
@@ -1449,7 +1496,7 @@ export const health = {
               const s = shapeResult(r, targets);
               return {
                 on: r.collectedOn,
-                value: inUnit(s, m.canonicalUnit),
+                value: resultIn(s, m.canonicalUnit),
                 comparator: s.comparator,
                 status: s.status,
               };
@@ -1580,7 +1627,12 @@ export const health = {
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...partial(biomarkerFields) }),
     run: async (_ctx, { id: bid, unitConversions, ...v }) => {
-      const values = { ...v, ...(unitConversions ? { unitConversions: JSON.stringify(unitConversions) } : {}) };
+      const values = {
+        ...v,
+        // Cleared in the form, it is blank: no unit.
+        canonicalUnit: v.canonicalUnit === '' ? null : v.canonicalUnit,
+        ...(unitConversions ? { unitConversions: JSON.stringify(unitConversions) } : {}),
+      };
       if (bid) {
         const set = given(values);
         if (

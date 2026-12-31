@@ -4,6 +4,7 @@ import {
   byWeek,
   inUnit,
   inUnitOrOwn,
+  resultIn,
   isFitness,
   judge,
   markerTab,
@@ -102,6 +103,8 @@ describe('units', () => {
       ['°C', 'F', 37, 98.6],
       ['minutes', 'h', 450, 7.5],
       ['kcal', 'kJ', 100, 418.4],
+      ['sec', 'min', 27_000, 450],
+      ['seconds', 'hours', 27_000, 7.5],
     ] as const) {
       expect(inUnit(value, from, to), from).toBe(turned);
       expect(inUnit(turned, to, from), to).toBeCloseTo(value, 1);
@@ -113,5 +116,22 @@ describe('units', () => {
     expect(inUnitOrOwn(80, 'kg', 'mg/dL')).toEqual({ value: 80, unit: 'kg' });
     expect(inUnitOrOwn(80, 'kg', 'lb')).toEqual({ value: 176.4, unit: 'lb' });
     expect(inUnitOrOwn(3, null, null)).toEqual({ value: 3, unit: null });
+  });
+  it('are a blank one no more than none', () => {
+    expect(inUnitOrOwn(80, 'kg', '')).toEqual({ value: 80, unit: 'kg' });
+    expect(inUnit(80, '', 'lb')).toBe(80);
+  });
+  it('give a result in the unit asked for, by what it was converted to, else as printed', () => {
+    const r = { value: 176.4, unit: 'lb', valueCanonical: 80, canonicalUnit: 'kg' },
+      printed = { ...r, valueCanonical: null, canonicalUnit: null };
+    expect(resultIn(r, 'kg')).toBe(80);
+    expect(resultIn(r, 'lb')).toBe(176.4);
+    expect(resultIn(r, 'st')).toBeNull();
+    expect(resultIn({ ...r, value: 90, unit: 'mg/dL', canonicalUnit: 'mmol/L' }, 'mg/dL')).toBe(90);
+    expect(resultIn(printed, 'kg')).toBeCloseTo(80, 1);
+    expect(resultIn({ ...printed, unit: null }, 'kg')).toBe(176.4);
+    // One with no unit is in what it was converted to, never in what the marker has since.
+    expect(resultIn({ ...r, value: 80, unit: '' }, 'st')).toBeNull();
+    expect(resultIn({ ...printed, value: null }, 'kg')).toBeNull();
   });
 });

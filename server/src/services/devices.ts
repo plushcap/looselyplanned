@@ -165,6 +165,7 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
         'backfilledAt',
         'lastErrorCode',
         'createdAt',
+        'updatedAt',
         'syncEveryMinutes',
         'syncTimes',
       ])
@@ -186,6 +187,8 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
       status: c?.status ?? null,
       visibility: c?.visibility ?? 'only_me',
       lastSyncedAt: c?.lastSyncedAt ?? null,
+      // Later than when it was last read, which is when that read began.
+      changedAt: c?.updatedAt ?? null,
       backfilled: !!c?.backfilledAt,
       lastErrorCode: c?.lastErrorCode ?? null,
       connectedAt: c?.createdAt ?? null,

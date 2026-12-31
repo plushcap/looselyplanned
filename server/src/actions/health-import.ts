@@ -8,6 +8,7 @@ import { db, elevate } from '../db/db.ts';
 import { slugify } from './contacts.ts';
 import {
   biomarkerFields,
+  canonicalOf,
   checkPrivate,
   narrower,
   noteFields,
@@ -226,20 +227,10 @@ async function markerFinder(): Promise<(r: ResultRow) => Marker | AppError> {
     );
   };
 }
-/** The value in the marker's own unit, when the row didn't give it and the marker says how. */
-function canonical(r: ResultRow, m: Marker): { valueCanonical?: number; canonicalUnit?: string } {
-  if (r.valueCanonical !== undefined || r.value === null || r.value === undefined || !m.canonicalUnit) return {};
-  const unit = r.unit?.trim();
-  if (!unit || unit === m.canonicalUnit) return { valueCanonical: r.value, canonicalUnit: m.canonicalUnit };
-  const by = (m.unitConversions as Record<string, unknown>)[unit];
-  return typeof by === 'number' && Number.isFinite(by)
-    ? { valueCanonical: Math.round(r.value * by * 1e6) / 1e6, canonicalUnit: m.canonicalUnit }
-    : {};
-}
-
 /** A marker by its import key, else the catalogue's marker with the same key, which becomes the import's; else a new one. */
 async function importMarker(m: z.output<typeof markerRow>): Promise<Status> {
-  const { importKey: k, ...values } = m;
+  const { importKey: k, ...sent } = m,
+    values = { ...sent, canonicalUnit: sent.canonicalUnit === '' ? null : sent.canonicalUnit };
   const key = values.key ?? slugify(values.name, 80);
   const written = (s: Record<string, unknown>) =>
     'unitConversions' in s ? { ...s, unitConversions: JSON.stringify(s['unitConversions']) } : s;
@@ -324,7 +315,6 @@ async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: str
 
 async function importResult(memberId: string, testId: string, r: ResultRow, m: Marker): Promise<Status> {
   const { importKey: k, biomarkerId: _i, biomarkerKey: _k, biomarker: _q, value, ...v } = r;
-  const values = { ...v, valueNumeric: value, ...canonical(r, m), biomarkerId: m.id };
   const there = await db()
     .selectFrom('healthResults as r')
     .innerJoin('healthTests as t', 't.id', 'r.testId')
@@ -334,6 +324,7 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
     .where('r.importKey', '=', k)
     .executeTakeFirst();
   if (there?.testDeletedAt) throw deleted();
+  const values = { ...v, valueNumeric: value, ...canonicalOf(r, m, there), biomarkerId: m.id };
   if (there) {
     if (there.testId !== testId) throw conflict('That import key is a result on another draw.');
     return change('healthResults', there.id, changes(there, values));

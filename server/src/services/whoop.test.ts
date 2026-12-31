@@ -423,6 +423,25 @@ describe('the hourly read', () => {
     expect((await daily()).otherUnit).toEqual([expect.objectContaining({ unit: 'st', measuredIn: 'lb' })]);
     await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'lb' });
     expect((await daily()).markers[0].latest.value).toBe(154.3);
+    // The same weight a day later, in pounds still: nothing new to keep.
+    const rows = () =>
+        system(() =>
+          db()
+            .selectFrom('healthReadings')
+            .select(['id', 'measuredOn', 'externalId'])
+            .where('biomarkerId', '=', id)
+            .execute(),
+        ),
+      move = (x: { id: string; measuredOn: string; externalId: string | null }) =>
+        system(() => db().updateTable('healthReadings').set(x).where('id', '=', x.id).execute()),
+      [last] = await rows();
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'st' });
+    await move({ ...last!, measuredOn: '2026-12-01', externalId: 'body:2026-12-01' });
+    await syncNow(adult);
+    await settled();
+    expect(await rows()).toHaveLength(1);
+    await move(last!);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'lb' });
     fake.weightKg = 80;
     await syncNow(adult);
     await settled();
@@ -650,7 +669,7 @@ describe('when Whoop misbehaves', () => {
   it('leaves out a marker kept in a unit Whoop’s can’t be turned into, rather than mislabel it', async () => {
     await due();
     await system(() =>
-      db().updateTable('healthBiomarkers').set({ canonicalUnit: 'sec' }).where('key', '=', 'awake-time').execute(),
+      db().updateTable('healthBiomarkers').set({ canonicalUnit: 'naps' }).where('key', '=', 'awake-time').execute(),
     );
     try {
       await syncNow(adult);

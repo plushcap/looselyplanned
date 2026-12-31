@@ -48,6 +48,8 @@ const fresh = () => ({
   expiresIn: 10_800,
   /** What a read is answered with, in place of what there is. */
   answer: null as unknown,
+  /** The last month comes back empty, and everything else doesn't. */
+  monthEmpty: false,
   before: (async () => undefined) as (action: string) => Promise<unknown>,
   calls: [] as URLSearchParams[],
   refreshedWith: [] as string[],
@@ -89,6 +91,7 @@ setWithingsFetch(async (input, init) => {
   if (!bearer.startsWith('Bearer withings-access-') || bearer === `Bearer ${fake.rejectToken}`)
     return json({ status: 401, body: {}, error: 'XRequestID: Not provided invalid_token' });
   if (fake.answer) return json(fake.answer);
+  if (fake.monthEmpty && q.has('startdate')) return json({ status: 0, body: { measuregrps: [] } });
   const since = Number(q.get('lastupdate') ?? 0),
     [from, to] = [Number(q.get('startdate') ?? 0), Number(q.get('enddate') ?? 9e9)],
     all = fake.groups.filter((g) => g.modified >= since && g.date >= from && g.date <= to),
@@ -200,6 +203,7 @@ describe('reading a weigh-in', () => {
   });
   it('leaves out what isn’t surely the person’s, and what makes no sense', () => {
     expect(toReadings(weighIn(1, 1, 70, { attrib: 1 }), 'UTC')).toEqual([]);
+    expect(toReadings(weighIn(1, 1, 70, { attrib: '1' as never }), 'UTC')).toEqual([]);
     expect(toReadings(weighIn(1, 1, 70, { category: 2 }), 'UTC')).toEqual([]);
     expect(toReadings(weighIn(1, 1, 7000, {}, false), 'UTC')).toEqual([]);
     expect(toReadings(weighIn(1, 1, 0, {}, false), 'UTC')).toEqual([]);
@@ -459,6 +463,12 @@ describe('the reads after the first', () => {
     fake.groups = kept.map((g) => ({ ...g, modified: daysAgo(0) }));
     await read(adult);
     expect(await weighIns(adult)).toEqual(before);
+    // Listed among all of them, and not when asked for the last month: the empty answer was wrong.
+    fake.groups = kept;
+    fake.monthEmpty = true;
+    await read(adult);
+    fake.monthEmpty = false;
+    expect(await weighIns(adult)).toEqual(before);
     fake.groups = kept;
   });
   it('keeps one whose scale had its clock days ahead, and says when each was where it was', async () => {
@@ -633,6 +643,26 @@ describe('ending it', () => {
     await set(null);
     expect((await values()).every((v: number) => v > 1500 && v < 2000)).toBe(true);
     await set('kcal');
+  });
+  it('keeps the real unit of what comes in while the marker’s is cleared', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker,
+      set = (canonicalUnit: string) => run(owner, 'health.save_biomarker', { id, canonicalUnit });
+    // What the form sends, and what one cleared before now still says.
+    for (const blank of [
+      () => set(''),
+      () =>
+        system(() => db().updateTable('healthBiomarkers').set({ canonicalUnit: '' }).where('id', '=', id).execute()),
+    ]) {
+      await blank();
+      fake.groups.push(weighIn(42, 0.5, 80));
+      await read(adult);
+      expect(await markerOf(adult, 'weight')).toMatchObject({ unit: 'lb', latest: { value: 176.4 } });
+      expect((await weighIns(adult))[0].measures).toContainEqual({ key: 'weight', value: 176.4, unit: 'lb' });
+      await set('kg');
+      expect((await markerOf(adult, 'weight')).latest.value).toBeCloseTo(80, 1);
+      fake.groups.pop();
+      await system(() => db().deleteFrom('healthReadings').where('externalId', '=', '42').execute());
+    }
   });
   it('says so when the marker is in a unit it can’t be turned into, and keeps what comes in', async () => {
     const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker,

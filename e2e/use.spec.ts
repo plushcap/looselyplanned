@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { addDays } from '@lp/shared';
+import { addDays, type DayValue } from '@lp/shared';
 import { act, pick } from './seed.ts';
 const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))(
   'otpauth',
@@ -1375,7 +1375,9 @@ test('Body shows what a read brought in that ended before the page heard of it',
         connected: true,
         status: 'active',
         visibility: 'only_me',
-        lastSyncedAt: new Date().toISOString(),
+        // It is said to be from when the read began, and a first one can take minutes.
+        lastSyncedAt: new Date(Date.now() - 600_000).toISOString(),
+        changedAt: new Date().toISOString(),
         backfilled: true,
         lastErrorCode: null,
         connectedAt: '2026-12-01T12:00:00.000Z',
@@ -1390,6 +1392,68 @@ test('Body shows what a read brought in that ended before the page heard of it',
   await expect.poll(() => asked, { timeout: 10_000 }).toBe(2);
   await page.waitForTimeout(1000);
   expect(asked).toBe(2);
+});
+test('a marker keeps its values right when its unit is cleared in the form, changed, and put back', async ({
+  page,
+}) => {
+  await page.goto('/wellness/fitness');
+  // One of its own: the other pages are open at the same time.
+  const key = 'pack-weight',
+    { id: biomarkerId } = await act(page, 'health.save_biomarker', {
+      key,
+      name: 'Pack weight',
+      domain: 'fitness',
+      category: 'other',
+      canonicalUnit: 'lb',
+    }),
+    { id: testId } = await act(page, 'health.save_test', { collectedOn: '2026-11-01', sourceType: 'self_reported' });
+  await act(page, 'health.save_result', { testId, biomarkerId, value: 44, unit: 'lb' });
+  await page.goto(`/wellness/fitness/${key}`);
+  const unit = async (to: string) => {
+      await page.getByRole('button', { name: 'Edit marker' }).click();
+      await page.getByRole('dialog').getByLabel('Unit').fill(to);
+      await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+      await expect(page.getByRole('dialog')).toBeHidden();
+    },
+    main = page.getByRole('main'),
+    chart = (latest: string) => expect(main.locator('figure')).toContainText(`Latest ${latest} on`);
+  await chart('44.0 lb');
+  await unit('');
+  await chart('44.0 lb');
+  await unit('kg');
+  await chart('20.0 kg');
+  await unit('stone');
+  await expect(main.getByRole('listitem').filter({ hasText: '44 lb' })).toBeVisible();
+  await act(page, 'health.delete_test', { id: testId });
+});
+test('sleep is drawn in hours whatever unit it is kept in, and on its own where it can’t be', async ({ page }) => {
+  // Only as this page is told: the others are open at the same time.
+  let kept = { unit: 'min', minutes: 1 };
+  await page.route('**/api/actions/health.daily', async (route) => {
+    const response = await route.fetch(),
+      json = await response.json(),
+      of = (v: number) => v / kept.minutes;
+    for (const m of json.markers as { key: string; unit: string; latest: DayValue; days: DayValue[] }[])
+      if (m.key === 'sleep-duration') {
+        m.unit = kept.unit;
+        m.latest.value = of(m.latest.value);
+        for (const d of m.days) d.value = of(d.value);
+      }
+    await route.fulfill({ response, json });
+  });
+  const total = page.locator('.fit-two', { has: page.getByText('Sleep each night') }),
+    own = page.getByRole('main').getByText('Sleep Duration');
+  await page.goto('/wellness/fitness');
+  const before = await total.innerText();
+  // The tile above.
+  await expect(own).toHaveCount(1);
+  kept = { unit: 'sec', minutes: 1 / 60 };
+  await page.reload();
+  expect(await total.innerText()).toBe(before);
+  kept = { unit: 'naps', minutes: 20 };
+  await page.reload();
+  await expect(own).toHaveCount(2);
+  await expect(total).toBeVisible();
 });
 test('what a tracker brought in can still be deleted once it is disconnected', async ({ page }) => {
   await page.route('**/api/withings', (route) =>

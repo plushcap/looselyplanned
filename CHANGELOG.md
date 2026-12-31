@@ -14,6 +14,9 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   disconnecting. From your first weigh-in there, the weight typed into Whoop no longer counts.
 - What Withings brings in is private to the person until they choose otherwise, and no assistant can see it, whatever it
   was given access to.
+- When the household changes a marker's unit, what was kept in the old one is turned into the new one, typed results too,
+  wherever there is a way, such as from kilograms to pounds. What can't be turned is listed below the chart, no longer
+  drawn as if it were in the new unit. Changing a result's value also changes what it was converted to.
 - Health has a Workouts tab: each workout with its exercises, sets, reps and weight, each exercise over time with its best
   set and estimated one-rep max, and the weeks added up, with sets by muscle and personal bests. It is filled from Hevy:
   each person with Hevy Pro connects their own account with the key Hevy gives them, on the Workouts tab. Sync now is on

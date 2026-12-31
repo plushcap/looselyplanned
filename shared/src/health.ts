@@ -85,6 +85,10 @@ const SPELLINGS: Record<string, string> = {
   minutes: 'min',
   minute: 'min',
   mins: 'min',
+  sec: 's',
+  secs: 's',
+  second: 's',
+  seconds: 's',
 };
 /** A unit as it is compared: "LBS" and "lb" are one. */
 export function plainUnit(unit: string): string {
@@ -104,6 +108,10 @@ const TURNS: Record<string, (v: number) => number> = {
   'kg lb': (v) => rounded(v * 2.20462, 10),
   'min h': (v) => rounded(v / 60),
   'h min': (v) => rounded(v * 60),
+  's min': (v) => rounded(v / 60),
+  'min s': (v) => rounded(v * 60),
+  's h': (v) => rounded(v / 3600),
+  'h s': (v) => rounded(v * 3600),
   'kcal kj': (v) => rounded(v * 4.184),
   'kj kcal': (v) => rounded(v / 4.184),
 };
@@ -115,7 +123,18 @@ export function inUnit(value: number, from: string | null, to: string | null): n
 /** A value in the unit asked for, or as it was in its own where there's no way, and which of the two it is in. */
 export function inUnitOrOwn<U extends string | null>(value: number, own: U, to: string | null) {
   const turned = inUnit(value, own, to);
-  return turned === null ? { value, unit: own } : { value: turned, unit: to ?? own };
+  return turned === null ? { value, unit: own } : { value: turned, unit: to || own };
+}
+/**
+ * A result's value in the unit its marker has now, which the household may have changed since; null when there's no way.
+ * One converted before goes by the unit it was converted to, else by the one it was printed in.
+ */
+export function resultIn(
+  r: { value: number | null; unit: string | null; valueCanonical: number | null; canonicalUnit: string | null },
+  to: string | null,
+): number | null {
+  const converted = r.valueCanonical === null ? null : inUnit(r.valueCanonical, r.canonicalUnit, to);
+  return converted ?? (r.value === null ? null : inUnit(r.value, r.unit || r.canonicalUnit, to));
 }
 
 /** A marker's value on a day. */

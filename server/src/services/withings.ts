@@ -38,6 +38,8 @@ const API = 'https://wbsapi.withings.net';
 const LOOK_BACK_MS = 86_400_000;
 /** Withings doesn't say what was deleted there, so each read lists these last days in full, and what is gone goes here. */
 const RECHECK_MS = 30 * 86_400_000;
+/** How far past the days that count Withings is asked, as it may draw its edges a little differently. */
+const EDGE_MS = 43_200_000;
 /** Far more than anyone has: an answer that never ends must not keep a read, and a disconnect waiting on it, for good. */
 const MOST_PAGES = 500;
 
@@ -210,6 +212,8 @@ export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker
   const externalId = idOf(g),
     measuredAt = timeOf(g);
   if (!externalId || !measuredAt || g.attrib === UNSURE_WHOSE || (g.category ?? REAL) !== REAL) return [];
+  // Nor can it be told of one that says whose it is in a way this doesn't know.
+  if (typeof (g.attrib ?? 0) !== 'number') return [];
   const there = typeof g.timezone === 'string' ? dayIn(measuredAt, g.timezone) : null,
     timeZone = there ? g.timezone! : zone,
     measuredOn = there ?? dayIn(measuredAt, zone)!,
@@ -272,7 +276,7 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
     changed: Group[] = [];
   if (c.readUpTo) {
     changed = await list(token, { lastupdate: seconds(c.readUpTo.getTime() - LOOK_BACK_MS) });
-    recent = await list(token, { startdate: seconds(now - RECHECK_MS), enddate: seconds(now + 86_400_000) });
+    recent = await list(token, { startdate: seconds(now - RECHECK_MS - EDGE_MS), enddate: seconds(now + 86_400_000) });
   } else changed = await list(token, {});
   const groups = new Map([...changed, ...recent].map((g) => [idOf(g)!, g])),
     odd = [...groups].filter(([, g]) => !notTheirs(g) && !understood(g)).map(([id]) => id);
@@ -280,10 +284,9 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
   const readings = [...groups.values()].flatMap((g) => toReadings(g, zone)),
     markers = await system(householdId, () => markerIds(WITHINGS_MARKERS, 'Read from Withings.'));
   await saveReadings(householdId, c, 'withings', readings, WITHINGS_MARKERS, markers);
-  // The days it listed in full: after a first read, all of them. A little inside the window that was asked for, as
-  // Withings may draw its edges a little differently.
+  // The days it listed in full: after a first read, all of them.
   let full: Days | null = c.readUpTo
-    ? { from: new Date(now - RECHECK_MS + 43_200_000), to: new Date(now + 43_200_000) }
+    ? { from: new Date(now - RECHECK_MS), to: new Date(now + EDGE_MS) }
     : { from: new Date(0), to: new Date(8.64e15) };
   // Nothing where there was something is more likely Withings having a bad moment, unless it still lists what is older.
   if (!(c.readUpTo ? recent : changed).length) {
