@@ -567,7 +567,7 @@ export function DocumentBrowser({
                     {...dragFolder(n.f)}
                   >
                     <td aria-label="Not a file" />
-                    <td className="lead">
+                    <td className="lead" aria-label={n.f.name}>
                       <button type="button" className="doc-name" onClick={() => go(n.f.id)}>
                         <span className="tile sm t-amber">{iconOf(n.f)}</span>
                         <span className="title">{n.f.name}</span>
