@@ -1,33 +1,11 @@
 import { dehydrate, hydrate, type DehydratedState } from '@tanstack/react-query';
-import { queryClient, send, type SignedIn, type SignedOut } from './api.ts';
+import { queryClient, send, tellOtherTabs, type SignedIn, type SignedOut } from './api.ts';
 import { badge, turnOffPush } from './device.ts';
 
-/**
- * The lists and items last looked at, kept in this browser so they can be read without a
- * connection. Never IDs, files, people's details or health, private contacts' details, full serial numbers, settings
- * or backups. They are encrypted with a key the browser can't export, are readable offline for
- * three days after this device last reached the server, and signing out deletes them.
- */
-const KEPT = new Set([
-  'home.get',
-  'calendar.list',
-  'tasks.list',
-  'tasks.get',
-  'projects.list',
-  'projects.get',
-  'trips.list',
-  'trips.get',
-  'purchases.list',
-  'contacts.list',
-  'dates.upcoming',
-  'family.list',
-  'categories.list',
-]);
-export const mayKeep = (key: readonly unknown[]): boolean => KEPT.has(String(key[0]));
 /** How long what was kept can be read with no connection. */
 export const OFFLINE_FOR_MS = 3 * 86_400_000;
 /** Moves on when an answer that is kept changes shape, so a new page never reads an old one. */
-const SHAPE = 7;
+const SHAPE = 9;
 interface Plain {
   shape: number;
   at: number;
@@ -63,9 +41,13 @@ const store = <T>(mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequ
 /** Moves on each time what is kept is deleted, so a save already under way can't put it back. */
 let generation = 0;
 export const forget = (): Promise<unknown> => {
+  saveNothingNow();
+  return store('readwrite', (s) => s.clear()).catch(() => undefined);
+};
+/** Drops a save that is waiting or under way, without what is kept already. */
+export const saveNothingNow = (): void => {
   generation++;
   clearTimeout(timer);
-  return store('readwrite', (s) => s.clear()).catch(() => undefined);
 };
 /** This browser's own key for what is kept: made here, never exportable, deleted with it. */
 async function deviceKey(): Promise<CryptoKey> {
@@ -76,29 +58,57 @@ async function deviceKey(): Promise<CryptoKey> {
   return key;
 }
 
-type Contacts = { contacts?: { visibility?: string }[] };
-type Calendar = { items?: { kind?: string }[] };
-/** Private contacts stay out of what is kept, as one person's alone, and so do health visits on the calendar. */
-function withoutPrivate(state: DehydratedState): DehydratedState {
-  const shared = (page: Contacts): Contacts =>
-    page.contacts ? { ...page, contacts: page.contacts.filter((c) => c.visibility !== 'only_me') } : page;
-  return {
-    ...state,
-    queries: state.queries.map((q) => {
-      if (q.queryKey[0] === 'calendar.list' && q.state.data) {
-        const data = q.state.data as Calendar;
-        const items = data.items?.filter((i) => i.kind !== 'health');
-        return { ...q, state: { ...q.state, data: { ...data, items } } };
-      }
-      if (q.queryKey[0] !== 'contacts.list' || !q.state.data) return q;
-      const data = q.state.data as Contacts & { pages?: Contacts[] };
-      return {
-        ...q,
-        state: { ...q.state, data: data.pages ? { ...data, pages: data.pages.map(shared) } : shared(data) },
-      };
-    }),
-  };
-}
+type Seen = { visibility?: string }[];
+type Contacts = { contacts?: Seen };
+type Calendar = { items?: { kind?: string; type?: string }[] };
+type Home = { birthdays?: Seen; dates?: Seen; needsAttention?: { type?: string }[]; recent?: { type?: string }[] };
+const open = (d: { visibility?: string }): boolean => d.visibility !== 'only_me';
+const shared = (page: Contacts): Contacts => (page.contacts ? { ...page, contacts: page.contacts.filter(open) } : page);
+/** An answer with nothing to leave out. */
+const whole = (data: never): unknown => data;
+/**
+ * The lists and items last looked at, kept in this browser so they can be read without a
+ * connection. Never IDs, files, people's details or health, private contacts' details, full serial numbers, settings
+ * or backups. They are encrypted with a key the browser can't export, are readable offline for
+ * three days after this device last reached the server, and signing out deletes them.
+ * Each says what it leaves out. An ID that expires is listed under its person.
+ */
+const KEPT: Record<string, (data: never) => unknown> = {
+  'calendar.list': (d: Calendar) => ({
+    ...d,
+    items: d.items?.filter(
+      (i) => i.kind !== 'health' && !(i.kind === 'expiry' && (i.type === 'person' || i.type === 'document')),
+    ),
+  }),
+  'home.get': (d: Home) => ({
+    ...d,
+    birthdays: d.birthdays?.filter(open),
+    dates: d.dates?.filter(open),
+    needsAttention: d.needsAttention?.filter((i) => i.type !== 'person' && i.type !== 'document'),
+    recent: d.recent?.filter((i) => i.type !== 'contact' && i.type !== 'document'),
+  }),
+  'dates.upcoming': (d: Seen) => d.filter(open),
+  'contacts.list': (d: Contacts & { pages?: Contacts[] }) =>
+    d.pages ? { ...d, pages: d.pages.map(shared) } : shared(d),
+  'tasks.list': whole,
+  'tasks.get': whole,
+  'projects.list': whole,
+  'projects.get': whole,
+  'trips.list': whole,
+  'trips.get': whole,
+  'purchases.list': whole,
+  'family.list': whole,
+  'categories.list': whole,
+};
+export const mayKeep = (key: readonly unknown[]): boolean => Object.hasOwn(KEPT, String(key[0]));
+/** Private contacts' own entries stay out of what is kept, as one person's alone, and so do files, IDs and health visits. */
+export const withoutPrivate = (state: DehydratedState): DehydratedState => ({
+  ...state,
+  queries: state.queries.map((q) => {
+    const clean = KEPT[String(q.queryKey[0])];
+    return clean && q.state.data ? { ...q, state: { ...q.state, data: clean(q.state.data as never) } } : q;
+  }),
+});
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** Save what is loaded, a few seconds after it last changed. */
@@ -152,6 +162,13 @@ export async function openSaved(): Promise<SignedIn | null> {
       await forget();
       return null;
     }
+    // Someone else's pages are still open in this tab: it starts over, and reads this again with nothing of theirs.
+    const here = queryClient.getQueryData<SignedIn | SignedOut>(['session']);
+    if (here?.signedIn && here.member.id !== plain.session.member.id) {
+      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+      location.reload();
+      return null;
+    }
     hydrate(queryClient, plain.state);
     return { ...plain.session, savedAt: plain.at };
   } catch {
@@ -165,7 +182,8 @@ export async function signOut(): Promise<void> {
   await turnOffPush();
   await send('POST', '/sign-out', { body: {} });
   badge(0);
-  clearTimeout(timer);
+  // The other tabs first: one that is about to save would put this person's pages back.
+  tellOtherTabs();
   await forget();
   queryClient.clear();
   location.assign('/');

@@ -15,6 +15,7 @@ import { discard } from './files.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
+import { adultsWhoSee } from './readers.ts';
 import * as hevy from './hevy.ts';
 import * as whoop from './whoop.ts';
 import * as withings from './withings.ts';
@@ -91,61 +92,61 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, adults, readers, dates, ids, warranties, cars } = await inSystem(householdId, async () => {
-    const now = on ?? (await today());
-    const here = await db().selectFrom('members').select(['id', 'role']).where('deletedAt', 'is', null).execute();
-    const levels = await db()
-      .selectFrom('roleAccess')
-      .select(['role', 'area'])
-      .where('area', 'in', ['shared_contacts', 'private_contacts'])
-      .where('level', '!=', 'none')
-      .execute();
-    /** Who can open these contacts, so may be told of their dates. */
-    const readers = (area: Area) =>
-      here.filter((m) => levels.some((l) => l.role === m.role && l.area === area)).map((m) => m.id);
-    return {
-      now,
-      here: new Set(here.map((m) => m.id)),
-      adults: here.filter((m) => m.role === 'owner' || m.role === 'adult').map((m) => m.id),
-      readers,
-      dates: await db()
-        .selectFrom('contactDates as d')
-        .innerJoin('contacts as c', 'c.id', 'd.contactId')
-        .selectAll('d')
-        .select(['c.displayName as contactName', 'c.ownerId', 'c.visibility'])
-        .where('c.deletedAt', 'is', null)
-        .where('c.status', '=', 'active')
-        .where('d.notify', '=', true)
-        .execute(),
-      ids: await db()
-        .selectFrom('identityDocuments as i')
-        .innerJoin('members as m', 'm.id', 'i.memberId')
-        .select([
-          'i.id',
-          'i.type',
-          'i.memberId',
-          'i.expiresOn',
-          'i.remindMonthsBefore',
-          'i.visibility',
-          'i.createdBy',
-          'm.name',
-        ])
-        .where('i.deletedAt', 'is', null)
-        .where('m.deletedAt', 'is', null)
-        .where('i.expiresOn', 'is not', null)
-        .where('i.remindMonthsBefore', 'is not', null)
-        .execute(),
-      warranties: await db()
-        .selectFrom('warranties as w')
-        .innerJoin('purchases as p', 'p.id', 'w.purchaseId')
-        .select(['w.id', 'p.id as purchaseId', 'p.item', 'w.name', 'w.coveredUntil'])
-        .where('p.deletedAt', 'is', null)
-        .where('w.coveredUntil', '>=', now)
-        .where('w.coveredUntil', '<=', addDays(now, 30))
-        .execute(),
-      cars: await db().selectFrom('autos').select('id').where('deletedAt', 'is', null).orderBy('id').execute(),
-    };
-  });
+  const { now, here, adults, readers, familyAdults, dates, ids, warranties, cars } = await inSystem(
+    householdId,
+    async () => {
+      const now = on ?? (await today());
+      const here = await db().selectFrom('members').select(['id', 'role']).where('deletedAt', 'is', null).execute();
+      const levels = await db()
+        .selectFrom('roleAccess')
+        .select(['role', 'area', 'level'])
+        .where('area', 'in', ['shared_contacts', 'private_contacts', 'family'])
+        .where('level', '!=', 'none')
+        .execute();
+      /** Who can open an area, so may be told of what is in it. */
+      const readers = (area: Area) =>
+        here.filter((m) => levels.some((l) => l.role === m.role && l.area === area)).map((m) => m.id);
+      return {
+        now,
+        here: new Set(here.map((m) => m.id)),
+        adults: here.filter((m) => m.role === 'owner' || m.role === 'adult').map((m) => m.id),
+        readers,
+        familyAdults: await adultsWhoSee('family'),
+        dates: await db()
+          .selectFrom('contactDates as d')
+          .innerJoin('contacts as c', 'c.id', 'd.contactId')
+          .selectAll('d')
+          .select(['c.displayName as contactName', 'c.ownerId', 'c.visibility'])
+          .where('c.deletedAt', 'is', null)
+          .where('c.status', '=', 'active')
+          .where('d.notify', '=', true)
+          .execute(),
+        ids: await db()
+          .selectFrom('identityDocuments as i')
+          .innerJoin('members as m', 'm.id', 'i.memberId')
+          .select(['i.id', 'i.type', 'i.memberId', 'i.expiresOn', 'i.remindMonthsBefore', 'i.visibility', 'm.name'])
+          .where('i.deletedAt', 'is', null)
+          .where('m.deletedAt', 'is', null)
+          .where('i.expiresOn', 'is not', null)
+          .where('i.remindMonthsBefore', 'is not', null)
+          .execute(),
+        warranties: await db()
+          .selectFrom('warranties as w')
+          .innerJoin('purchases as p', 'p.id', 'w.purchaseId')
+          .select(['w.id', 'p.id as purchaseId', 'p.item', 'w.name', 'w.coveredUntil'])
+          .where('p.deletedAt', 'is', null)
+          .where('w.coveredUntil', '>=', now)
+          .where('w.coveredUntil', '<=', addDays(now, 30))
+          .execute(),
+        cars: await db().selectFrom('autos').select('id').where('deletedAt', 'is', null).orderBy('id').execute(),
+      };
+    },
+  );
+  /** Who sees an ID, so may be told that it expires: the adults who have everyone's, and its holder. */
+  const idReaders = (holder: string, visibility: string): string[] => {
+    const own = visibility === 'adults' ? [] : readers('family').filter((m) => m === holder);
+    return visibility === 'only_me' ? own : [...new Set([...familyAdults, ...own])];
+  };
   for (const d of dates) {
     // A private contact's dates are its owner's business alone, and nobody's once its owner has gone. A shared one's are
     // everyone's who can open it, or only theirs who were chosen.
@@ -234,7 +235,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
     const expires = i.expiresOn as unknown as string;
     if (addMonths(expires, -i.remindMonthsBefore!) <= now && expires >= addDays(now, -1))
       await alone(householdId, `ID ${i.id}`, () =>
-        notify(i.visibility === 'only_me' ? [i.createdBy ?? i.memberId] : adults, {
+        notify(idReaders(i.memberId, i.visibility), {
           kind: 'expiry',
           area: 'family',
           title: `${i.name}’s ${ID_TYPES[i.type as IdType].toLowerCase()} expires ${expires}`,
@@ -305,6 +306,21 @@ export async function retention(householdId: string): Promise<void> {
         .execute()
     ).map((d) => d.storageKey),
   );
+  // An import never brings back what was deleted, so the keys it knows them by outlast the records.
+  // Together, so none goes whose key wasn't kept.
+  await alone(householdId, 'imported health records', async () => {
+    await sql`insert into health_deleted_import_keys (member_id, kind, import_key, visibility)
+      select member_id, 'test', import_key, visibility from health_tests where deleted_at < ${old} and import_key is not null
+      union all select member_id, 'note', import_key, visibility from health_notes
+        where deleted_at < ${old} and import_key is not null
+      union all select r.member_id, 'result', r.import_key, t.visibility from health_results r
+        join health_tests t on t.id = r.test_id where t.deleted_at < ${old} and r.import_key is not null`.execute(db());
+    // A result deleted before its draw was goes by who could see that draw at the end.
+    await sql`update health_deleted_import_keys k set visibility = t.visibility from health_tests t
+      where t.id = k.test_id and t.deleted_at < ${old}`.execute(db());
+    for (const t of ['healthNotes', 'healthTests'] as const)
+      await db().deleteFrom(t).where('deletedAt', '<', old).execute();
+  });
   for (const t of [
     'identityDocuments',
     'healthInsurance',
@@ -314,12 +330,10 @@ export async function retention(householdId: string): Promise<void> {
     'trips',
     'purchases',
     'purchaseCategories',
-    'healthNotes',
     'healthVisits',
     'healthConditions',
     'healthVisionPrescriptions',
     'healthMedicationCourses',
-    'healthTests',
     'healthProviders',
   ] as const)
     await alone(householdId, t, () => db().deleteFrom(t).where('deletedAt', '<', old).execute());
@@ -438,7 +452,7 @@ async function tick(kinds: JobKinds): Promise<void> {
     fn().catch((err: unknown) => logger.error({ err, job: name }, 'A job failed'));
   if (kinds.household) {
     await run('approvals', () => expireApprovals(h.id));
-    await run('push', () => sendPushes(h.id));
+    beside('push', () => sendPushes(h.id));
     for (const [job, t] of Object.entries(trackers)) beside(job, () => t.syncDue(h.id));
     beside('mileage', () => mileageDue(h.id));
   }

@@ -233,7 +233,8 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
         .executeTakeFirst();
       if (!c) throw notConnected();
       await cover(ctx.memberId, visibility);
-      await audit(`${provider}.visibility`, ctx, { visibility });
+      // Not what was chosen: the Owner reads the log, and who sees someone's health is theirs to say.
+      await audit(`${provider}.visibility`, ctx);
     });
 
   /** When it is read by itself: every so often, at set times of the household's day, or both. */

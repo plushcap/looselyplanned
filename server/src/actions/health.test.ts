@@ -8,7 +8,7 @@ import { db, withAuth, withScope } from '../db/db.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { store } from '../services/files.ts';
 import { resealMovedFiles, retention } from '../services/jobs.ts';
-import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
+import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
 
 // Health: each person's records show to them and the adults, never past "Only me", and an agent sees only its person's.
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
@@ -597,7 +597,7 @@ describe('health files in Documents', () => {
   it('seals a moved file’s key again to its new row', async () => {
     const id = crypto.randomUUID(),
       folder = (await folderOf(owner, owner.memberId)).id,
-      { storageKey, key } = await store(Buffer.from(PDF, 'base64'));
+      { storageKey, key } = await as(owner, () => store(Buffer.from(PDF, 'base64')));
     await withScope({ kind: 'system', householdId: owner.householdId }, async () => {
       await db()
         .insertInto('healthDocuments')

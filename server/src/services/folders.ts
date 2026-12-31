@@ -1,5 +1,6 @@
 import { sql } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
+import { invalid } from '../core/errors.ts';
 
 /** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
 export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'health' | 'auto'; id: string };
@@ -221,3 +222,14 @@ export const isPrivateFolder = (id: string | null): Promise<boolean> =>
             )
           ).rows[0]!.yes,
       );
+/** Folders go so deep and no deeper: who may see one is worked out from those above it, one by one. */
+const DEEPEST = 20;
+export async function assertRoomBelow(folderId: string): Promise<void> {
+  const { rows } = await elevate('system', () =>
+    sql<{ depth: number }>`with recursive above as (
+        select parent_id, 1 as depth from folders where id = ${folderId}
+        union all select f.parent_id, a.depth + 1 from folders f join above a on f.id = a.parent_id where a.depth < ${DEEPEST}
+      ) select max(depth) as depth from above`.execute(db()),
+  );
+  if (rows[0]!.depth >= DEEPEST) throw invalid('Folders can only go so deep. Add this one higher up.');
+}

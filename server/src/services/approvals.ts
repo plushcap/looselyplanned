@@ -1,8 +1,9 @@
 import type { Ctx } from '../core/context.ts';
 import { isAdult, narrowAccess } from '../core/context.ts';
-import { approvalContext, runAction } from '../core/action.ts';
+import { approvalContext, friendly, runAction } from '../core/action.ts';
 import { openSealed } from '../core/crypto.ts';
 import { AppError, conflict, forbidden, notFound } from '../core/errors.ts';
+import { logger } from '../core/logger.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
 import { loadCtx } from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
@@ -43,10 +44,11 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
     if (!p || !(p.audience === 'adults' ? isAdult(ctx) : p.forMemberId === ctx.memberId)) throw notFound('request');
     if (p.status !== 'pending' || p.expiresAt < new Date())
       throw conflict('This request has already been answered, or it expired.');
-    const status = approve ? 'approved' : 'declined';
+    const status = approve ? 'approved' : 'declined',
+      decidedAt = new Date();
     await db()
       .updateTable('approvals')
-      .set({ status, decidedBy: ctx.memberId, decidedAt: new Date() })
+      .set({ status, decidedBy: ctx.memberId, decidedAt })
       .where('id', '=', p.id)
       .execute();
     const activity = await db()
@@ -61,7 +63,7 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
         title: `${ctx.memberName} declined your agent’s request`,
         link: '/settings/mcp',
       });
-    return { ...p, clientId: activity.clientId };
+    return { ...p, decidedAt, clientId: activity.clientId };
   });
   if (!approve) return { status: 'declined' };
   try {
@@ -74,10 +76,32 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
       JSON.parse(openSealed(taken.inputSealed, approvalContext(taken.agentActivityId)).toString('utf8')),
     );
     return { status: 'approved' };
-  } catch (error) {
-    await withScope(system, () =>
-      db().updateTable('approvals').set({ status: 'failed' }).where('id', '=', approvalId).execute(),
-    );
+  } catch (cause) {
+    const error = friendly(cause);
+    // What only has to wait for a moment can be approved again.
+    const later = error instanceof AppError && ['BUSY', 'DISK_FULL'].includes(error.code);
+    const record = async (): Promise<void> => {
+      const { numUpdatedRows } = await db()
+        .updateTable('approvals')
+        .set(later ? { status: 'pending', decidedBy: null, decidedAt: null } : { status: 'failed' })
+        .where('id', '=', approvalId)
+        // This answer only: the first try may have been saved, and somebody approved it again since.
+        .where('status', '=', 'approved')
+        .where('decidedAt', '=', taken.decidedAt)
+        .executeTakeFirst();
+      if (later && numUpdatedRows)
+        await db()
+          .updateTable('agentActivity')
+          .set({ outcome: 'pending' })
+          .where('id', '=', taken.agentActivityId)
+          .execute();
+    };
+    // Tried twice: a busy server makes this wait for a connection too, and left as it is the approval stays answered.
+    await withScope(system, record)
+      .catch(() => withScope(system, record))
+      .catch((err: unknown) => {
+        logger.error({ err, approvalId }, 'How an approval went could not be saved');
+      });
     throw error instanceof AppError
       ? error
       : new AppError(500, 'APPROVAL_FAILED', 'The change could not be made. Nothing was changed.');

@@ -23,6 +23,7 @@ Vite 8, React Router and TanStack Query in `web/`; date and repeat rules, roles 
 These are the patterns most likely to be violated. Treat them as hard rules.
 
 ### One action, one definition
+
 - Everything a person or an agent can do is an **action**: one entry in `server/src/actions/*.ts`
   with its input schema, its `area`, its `effect` (`read`, `write`, `delete`) and `mcp`
   (`open`, or `app_only`). The registry serves it as `POST /api/actions/<name>` and, when open, as
@@ -34,6 +35,7 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   OAuth, backups.
 
 ### Access: row-level security, through `db()`
+
 - Every table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and a policy, and every table of household data has
   `household_id`. (Sign-in and system tables, which only their own scope can read, don't.) The server
   connects as `lp_app`, which can't bypass it, and **refuses to start** as a role that could
@@ -55,9 +57,11 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   The row-level security catalogue test in `server/src/test/app.test.ts` fails without them.
 - **No network I/O inside a transaction.** Pushes, OneDrive and `pg_dump` run outside `withScope`, with
   short ones around their database work.
-- **Retention:** a table that grows with use gets a delete in `retention` (`services/jobs.ts`).
+- **Retention:** a table that grows with use gets a delete in `retention` (`services/jobs.ts`). The two that keep the keys
+  of imported records don't: they are what keeps a deleted one from coming back.
 
 ### Agents and MCP
+
 - **Tool arguments are hostile.** A model can be prompt-injected by text it read. Inputs are
   `z.strictObject`, ids are uuids, and RLS decides what exists.
 - **What agents never see is in code, not in a setting:** `MCP_BLOCKED_KEYS` and `scrub`
@@ -71,6 +75,7 @@ These are the patterns most likely to be violated. Treat them as hard rules.
 - Tool names use underscores (`tasks_create`): clients refuse dots.
 
 ### Money, dates and identifiers
+
 - Money is whole **cents** in an integer, never a float. The web converts with `toCents` and `fromCents`.
 - An instant is `timestamptz`, and ends in `_at`. A calendar date is `date`, ends in `_on` or `_date`, and
   travels as `'YYYY-MM-DD'` text. Never put one through a local `Date`: use `shared/src/dates.ts`.
@@ -79,12 +84,13 @@ These are the patterns most likely to be violated. Treat them as hard rules.
 - Ids are UUIDv7 (`uuidv7()`), never `gen_random_uuid()`.
 
 ### Security
+
 - Parameterized queries only (Kysely or its `sql` template). Text in a `LIKE` goes through `like()`.
 - **Secrets are Docker secret files.** Production refuses one in the environment. Read one with
   `secret()`, every other setting with `config()`, never `process.env`. Add a setting to the schema in
   `core/config.ts`, `docker-compose.yml` and `.env.example`.
 - **Nothing secret is stored in the clear.** A value that has to be read back is sealed with `seal(value,
-  context)`, where the context ties it to its row. Files have a key each. Tokens are stored as `hashToken`.
+context)`, where the context ties it to its row. Files have a key each. Tokens are stored as `hashToken`.
   Passwords and PINs use `hashPassword` (Argon2id with a pepper).
 - **Post-quantum where it exists:** X25519MLKEM768 for TLS, ML-DSA-65 for backup signatures, ML-DSA offered
   first for passkeys, age's hybrid recipients for backups, and 256-bit symmetric keys. Don't add a new use
@@ -106,10 +112,12 @@ These are the patterns most likely to be violated. Treat them as hard rules.
 - Backup private keys never reach the server. The browser sends one backup's file key, and nothing more.
 
 ### Logging
+
 Use `logger` (Pino), never `console.log`. Log ids and field names: never a body, a search, an email, an ID
 number or a token. Errors go in as `{ err }`.
 
 ## Backend conventions
+
 - Node runs the TypeScript directly: imports end in `.ts`, and only erasable syntax (no enums, no parameter
   properties). The production image runs the compiled `dist/`.
 - Before a query, check the table in `server/migrations/`, then `server/src/db/schema.generated.ts`.
@@ -120,6 +128,7 @@ number or a token. Errors go in as `{ err }`.
   using them, rather than writing from memory.
 
 ## Web conventions
+
 - Call actions with `useAction` (reads), `useAct` (writes that throw) and `useDo` (writes that show a toast),
   from `lib/api.ts`. They add `/api`, the CSRF token and the step-up dialog. Names and types come from the
   server: run `npm run build -w server` after changing an action, or the web checks against the old one.
@@ -146,6 +155,7 @@ number or a token. Errors go in as `{ err }`.
 - Words: sentence case, plain, no exclamation marks, no emoji.
 
 ## Working here
+
 ```bash
 npm ci                          # the whole workspace, from the one root lockfile
 npm run build                   # shared, then server, then web: each needs the one before
@@ -156,6 +166,7 @@ npm run lint && npm run type-check
 npm run format                  # Prettier, 120 columns: CI fails on code it would change
 scripts/smoke-test.sh           # the production stack, from outside
 ```
+
 - **Use current versions.** Dependencies are pinned exactly, images by digest. Before finishing a change, run
   `npm outdated` and `npm audit`: both should be empty. Don't add a package for what a few lines can do.
 - `npm run test:coverage` fails below the floors in each package's Vitest settings. Raise them as tests are added. Lowering
@@ -163,7 +174,9 @@ scripts/smoke-test.sh           # the production stack, from outside
 - `.npmrc` turns install scripts off. Don't turn them on for a package.
 
 ## Before you finish a change
+
 For all work: code, tests, settings, CI, scripts and documents.
+
 1. Format, build, type-check, lint, and run the tests above that your change can affect.
 2. **Verify the outcome, not just the code.** Reproduce a bug before fixing it, and show it fixed. For a page,
    open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did.
@@ -190,6 +203,7 @@ For all work: code, tests, settings, CI, scripts and documents.
    after the last review.
 
 ## Pull requests
+
 - Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
   CI runs when it is marked ready, which is after the reviews above.
 - The tree cites no issue or pull request numbers, and no requirement codes: say what the change does and why.
@@ -199,8 +213,10 @@ For all work: code, tests, settings, CI, scripts and documents.
   `scripts/check-tracked-files.sh` and gitleaks check this in CI.
 
 ## Workflows and releases
+
 In `.github/workflows/`. Actions are pinned to a full commit SHA with the version as a comment, every workflow has a
 top-level `permissions:`, and text from outside reaches a script through `env:`, never `${{ }}` inside `run:`.
+
 - `ci-cd.yml`: tests, coverage, browser tests and linters. `docker-images.yml`: the production stack and the README's install.
 - `repository-checks.yml`: secrets, tracked files, stated versions, cited numbers. It also runs for documentation.
 - **To release:** give the changelog's entries a version heading, merge, then run **Cut a release** on `main`. It tags the
@@ -208,6 +224,7 @@ top-level `permissions:`, and text from outside reaches a script through `env:`,
 - `release-notes.yml` rewrites a release's notes after its changelog section is corrected.
 
 ## Anti-pattern quick list
+
 ```text
 pool.query('select … from tasks')     # db(), inside withScope
 a new route for a new feature         # an action

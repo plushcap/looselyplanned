@@ -10,7 +10,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { encode } from 'uqr';
 import { Brand } from '../app.tsx';
-import { ApiError, reauth, send, useMe, type SignedOut, errorText } from '../lib/api.ts';
+import { ApiError, reauth, send, tellOtherTabs, useMe, type SignedOut, errorText } from '../lib/api.ts';
 import { saveText } from '../lib/age.ts';
 import { ago } from '../lib/format.ts';
 import { Avatar, Confirm, Form, FormDialog, Loading, Modal, Problem, toast, type FieldSpec } from '../ui.tsx';
@@ -119,6 +119,7 @@ export function Gate({ session }: { session: SignedOut }) {
   const enter = async () => {
     client.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
     await client.invalidateQueries({ queryKey: ['session'] });
+    tellOtherTabs();
     if (pathname === '/join') await go('/', { replace: true });
   };
   if (session.needsSetup)

@@ -51,6 +51,12 @@ describe('one session from several records', () => {
     expect(sessionsOf([at('hevy', '10:00', '10:00'), at('whoop', '10:00', '11:00')])).toHaveLength(2);
     expect(sessionsOf([])).toEqual([]);
   });
+  it('stays quick when many of one source overlap', () => {
+    const many = Array.from({ length: 5000 }, () => at('hevy', '10:00', '11:00')),
+      start = performance.now();
+    expect(sessionsOf([...many, at('whoop', '10:00', '11:00')])).toHaveLength(5000);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
 });
 describe('sets', () => {
   it('gives back the weight a person typed', () => {

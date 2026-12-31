@@ -20,6 +20,9 @@ their way in. Using it replaces that person's password, passkeys and authenticat
 sign in as them and see what is theirs alone. The app asks before making one, tells the person, and logs it and its use
 in the security log.
 
+**The security log.** The Owner reads it. Of an ID that is only its person's, it says that one was added, changed, shown
+or deleted, never which or of what kind. What was logged while others could see the ID stays.
+
 **Guessing.** Five wrong passwords for one name from one address are refused for 15 minutes. An account waits, up to 15
 minutes, only from its tenth wrong password in a row, so locking someone out takes several addresses. Every address gets
 30 sign-in tries in 15 minutes, and a signed-in person gets their own 30 for confirming it is them. A right password with
@@ -76,7 +79,7 @@ and PDFs are kept as they come, whatever is in them.
 
 **On your devices.** The lists and items last opened are kept in the browser, so they can be read offline. ID numbers, files,
 family details, private contacts' phone numbers, emails and notes, full serial and order numbers, settings and backups
-never are. A private contact's name and dates can be, as they show on Home and the calendar. What is kept is encrypted
+never are. A private contact's name and dates can be, as they show on the calendar. What is kept is encrypted
 with a key the browser makes and can't export, and it can be read offline for three days after the device last reached the
 server. Signing out, or the server saying the session ended, deletes it. Someone holding an unlocked device can still read it
 in that time, so end a lost device's session and lock the device.

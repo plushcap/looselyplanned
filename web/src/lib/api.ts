@@ -4,7 +4,7 @@ import type { AccessLevel, Area, Role } from '@lp/shared';
 import { QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect } from 'react';
 import { toast } from '../ui.tsx';
-import { forget, openSaved } from './offline.ts';
+import { forget, openSaved, saveNothingNow } from './offline.ts';
 
 export class ApiError extends Error {
   readonly code: string;
@@ -28,6 +28,17 @@ export const queryClient = new QueryClient({
 });
 
 let csrf = '';
+const whoIsHere = (): string | null => {
+  const session = queryClient.getQueryData<SignedIn | SignedOut>(['session']);
+  return session?.signedIn ? session.member.id : null;
+};
+/** The other tabs of this browser, which share its session: each looks again at who is signed in when one changes that. */
+const otherTabs = 'BroadcastChannel' in globalThis ? new BroadcastChannel('lp-session') : null;
+otherTabs?.addEventListener('message', () => {
+  saveNothingNow();
+  void queryClient.invalidateQueries({ queryKey: ['session'] });
+});
+export const tellOtherTabs = (): void => otherTabs?.postMessage('changed');
 /** Asks who you are again; settles once you answer. The app puts its dialog here. */
 export const reauth: { ask: () => Promise<void> } = { ask: () => Promise.reject(new Error('Sign in again.')) };
 export interface SendOptions {
@@ -75,7 +86,10 @@ export async function send<T = unknown>(method: string, path: string, o: SendOpt
     return send(method, path, { ...o, retried: true });
   }
   if (!o.retried && error.code === 'CSRF') {
+    const before = whoIsHere();
     await queryClient.refetchQueries({ queryKey: ['session'] });
+    // Someone else signed in here since: what the last person was doing isn't done in their name.
+    if (whoIsHere() !== before) throw error;
     return send(method, path, { ...o, retried: true });
   }
   if (error.code === 'SIGN_IN_REQUIRED') void queryClient.invalidateQueries({ queryKey: ['session'] });
@@ -225,8 +239,15 @@ export const useSessionQuery = () =>
     refetchOnReconnect: 'always',
     queryFn: async (): Promise<SignedIn | SignedOut> => {
       try {
-        const now = await send<SignedIn | SignedOut>('GET', '/session', { read: true });
-        if (!now.signedIn) await forget();
+        const before = whoIsHere(),
+          now = await send<SignedIn | SignedOut>('GET', '/session', { read: true });
+        const changed = before && (!now.signedIn || now.member.id !== before);
+        // What one person opened is never left for the next, in memory or on the device.
+        if (!now.signedIn || changed) await forget();
+        if (changed) {
+          if (now.signedIn) location.reload();
+          else queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'session' });
+        }
         return now;
       } catch (error) {
         const saved = error instanceof ApiError && error.code === 'OFFLINE' ? await openSaved() : null;

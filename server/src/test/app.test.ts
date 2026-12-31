@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,6 +20,7 @@ import { createApp } from '../http/app.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { openActions, toolName } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
+import { prepareUpload } from '../services/files.ts';
 import { setEmailTransport, type SmtpSettings } from '../services/email.ts';
 import { inviteEmail } from '../services/email-templates.ts';
 import { dailyRound, expireApprovals } from '../services/jobs.ts';
@@ -431,6 +433,48 @@ describe('the web API', () => {
     expect((await call(`/api/files/${sid}?view`)).status).toBe(200);
     owner = (await ctxForSession(token))!.ctx;
   });
+  it('come and go a few at a time, and every one gets its turn', async () => {
+    const headers = { 'content-type': 'application/pdf' },
+      up = await Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          call(`/api/files?name=many${i}.pdf`, { method: 'POST', body: `%PDF-1.7 ${i}`, headers }),
+        ),
+      );
+    expect(up.map((r) => r.status)).toEqual(Array(8).fill(200));
+    const ids = await Promise.all(up.map(async (r) => ((await r.json()) as { id: string }).id));
+    // Two that stop before they are answered don't keep their turns.
+    const left = new AbortController();
+    const gone = ids.slice(0, 2).map((i) => call(`/api/files/${i}`, { signal: left.signal }));
+    left.abort();
+    await Promise.allSettled(gone);
+    const down = await Promise.all(ids.map(async (i) => (await call(`/api/files/${i}`)).text()));
+    expect(down).toEqual(ids.map((_, i) => `%PDF-1.7 ${i}`));
+    // Nor do more than there are turns, whenever they leave: before who they are is known, or after.
+    for (const wait of [0, 1, 2, 5, 10]) {
+      const leaving = new AbortController();
+      const all = Array.from({ length: 12 }, (_, i) =>
+        i % 2
+          ? call(`/api/files/${ids[0]}`, { signal: leaving.signal })
+          : call('/api/files?name=left.pdf', { method: 'POST', body: '%PDF-1.7', headers, signal: leaving.signal }),
+      );
+      await new Promise((r) => setTimeout(r, wait));
+      leaving.abort();
+      await Promise.allSettled(all);
+    }
+    const signal = AbortSignal.timeout(5_000);
+    expect((await call(`/api/files/${ids[0]}`, { signal })).status).toBe(200);
+    expect(
+      (await call('/api/files?name=after.pdf', { method: 'POST', body: '%PDF-1.7', headers, signal })).status,
+    ).toBe(200);
+  });
+  it('are taken as they are sent, never unpacked', async () => {
+    const res = await call('/api/files?name=zipped.pdf', {
+      method: 'POST',
+      body: gzipSync('%PDF-1.7'),
+      headers: { 'content-type': 'application/pdf', 'content-encoding': 'gzip' },
+    });
+    expect(res.status).toBe(415);
+  });
 });
 
 describe('backups through the web API', () => {
@@ -772,6 +816,18 @@ describe('OAuth and MCP', () => {
     });
     expect(bad.isError).toBe(true);
     await client.close();
+    // One request is one message, so the limit on requests is a limit on calls.
+    const several = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${access_token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify([1, 2].map((n) => ({ jsonrpc: '2.0', id: n, method: 'tools/list' }))),
+    });
+    expect(several.status).toBe(400);
+    expect(await several.json()).toMatchObject({ error: { code: -32600 } });
     expect(
       (await run(owner, 'agents.activity')).some(
         (x: { action: string; agentName: string; clientName: string }) =>
@@ -970,15 +1026,19 @@ describe('the MCP blocklist', () => {
     ids = {};
     for (const [k, v] of Object.entries(secrets))
       ids[k] = (await run(owner, 'ids.create', { memberId: adult.memberId, ...v, expiresOn: '2027-01-15' })).id;
-    const { addDocument } = await import('../actions/library.ts');
+    const { addDocument } = await import('../actions/library.ts'),
+      file = await prepareUpload(owner, Buffer.from('%PDF-1.7 SCANBYTES-XQ'));
     scan = (
       await as(owner, () =>
-        addDocument(owner, {
-          name: 'SCAN-XQ',
-          bytes: Buffer.from('%PDF-1.7 SCANBYTES-XQ'),
-          kind: 'id',
-          identityDocumentId: ids['ssn'],
-        }),
+        addDocument(
+          owner,
+          {
+            name: 'SCAN-XQ',
+            kind: 'id',
+            identityDocumentId: ids['ssn'],
+          },
+          file,
+        ),
       )
     ).id;
     agent = await agentFor(owner);

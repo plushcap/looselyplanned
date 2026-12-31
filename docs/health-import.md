@@ -42,7 +42,11 @@ Sending a record again changes only the fields that differ, and adds nothing:
   marker with the same `key`.
 - A result's key stays with its draw: the same key under another day is refused.
 - An import never changes who sees a record already there. `visibility` applies only to the records it makes.
-- A deleted record keeps its key, and the import skips it rather than bring it back.
+- Someone who can't see a record is told nothing of it: a key on one is free for them to use, and makes a record of its
+  own.
+- A key on a record more people see than the `visibility` sent is refused (`SEEN_BY_MORE`), and nothing on it changes.
+  Change who sees that record first, or leave `visibility` out.
+- A deleted record keeps its key, also once it is gone for good, and the import skips it rather than bring it back.
 
 ## The answer
 
@@ -70,5 +74,5 @@ Each list is answered with counts and the entries that weren't saved, by their p
 `health.import_results` answers `tests` and `results` that way (a result's problem also gives its `day`), and `days`
 with each day's draw id. Each entry is saved on its own, so one that fails takes nothing else with it. A day whose draw
 fails fails its results with the same reason. The codes are `INVALID`, `DUPLICATE` (the same key earlier in the day),
-`UNKNOWN_MARKER`, `AMBIGUOUS_MARKER`, `CONFLICT` (the key is already used where this can't go, or on a record you can't
-see), `FORBIDDEN`, `DELETED` (skipped) and `INTERNAL`.
+`UNKNOWN_MARKER`, `AMBIGUOUS_MARKER`, `CONFLICT` (the key is already used where this can't go),
+`SEEN_BY_MORE`, `FORBIDDEN`, `DELETED` (skipped) and `INTERNAL`.

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { addDays, addMonths, toUtc } from './dates.ts';
+import { LAST_DAY, addDays, addMonths, toUtc } from './dates.ts';
 
 /** "Every 3 months on day 1" is { unit: 'month', every: 3, day: 1 }. Weekdays: 0 is Sunday. */
 export const repeatRule = z.strictObject({
@@ -38,7 +38,7 @@ export function previewDates(rule: RepeatRule, from: string, count = 3, until?: 
   let d = from;
   while (dates.length < count) {
     d = nextDate(kept, d);
-    if (until && d > until) break;
+    if (d > (until ?? LAST_DAY)) break;
     dates.push(d);
   }
   return dates;
