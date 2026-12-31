@@ -37,7 +37,6 @@ import {
   type FieldSpec,
   type Values,
 } from '../ui.tsx';
-import { Insurance } from './insurance.tsx';
 import { LinkedTasks } from './tasks.tsx';
 
 export const ROLE_NAME: Record<string, string> = { owner: 'Owner', adult: 'Adult', teen: 'Teen', kid: 'Kid' };
@@ -509,7 +508,10 @@ function Person({ id }: { id: string }) {
     can = all || (me.access.family === 'own' && id === me.member.id);
   if (!p || p.id !== id) return error ? <Problem error={error} /> : <Loading />;
   // With only their own health, it is theirs and that of whoever gave them access.
-  const ownHealth = me.access.health === 'own' && (id === me.member.id || p.healthAccess.includes(me.member.id));
+  const seesHealth =
+    me.access.health === 'all' ||
+    me.access.health === 'view' ||
+    (me.access.health === 'own' && (id === me.member.id || p.healthAccess.includes(me.member.id)));
   const ids = p.ids as Id[],
     passports = ids.filter((i) => i.type === 'passport'),
     age = p.birthDate
@@ -562,6 +564,16 @@ function Person({ id }: { id: string }) {
               <dd>{v || 'Not given'}</dd>
             </div>
           ))}
+          {seesHealth && (
+            <div>
+              <dt>Insurance</dt>
+              <dd>
+                <Link className="link" to={`/healthcare/insurance?p=${id}`}>
+                  Cards in Healthcare
+                </Link>
+              </dd>
+            </div>
+          )}
         </dl>
       </section>
       <section className="stack">
@@ -579,9 +591,6 @@ function Person({ id }: { id: string }) {
           <p className="muted">No IDs yet.</p>
         )}
       </section>
-      {(me.access.health === 'all' || me.access.health === 'view' || ownHealth) && (
-        <Insurance memberId={id} can={me.access.health === 'all' || ownHealth} />
-      )}
       <HealthAccess p={p} />
       <LinkedTasks
         tasks={p.tasks}
