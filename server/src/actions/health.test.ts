@@ -581,7 +581,7 @@ describe('health files in Documents', () => {
     await run(owner, 'settings.set_access', { role: 'adult', area: 'health', level: 'all' });
     // A deleted folder takes nothing new.
     await run(owner, 'documents.delete_folder', { id: sub });
-    await refused(run(owner, 'documents.update', { id: f.id, folderId: sub }), 400);
+    await refused(run(owner, 'documents.update', { id: f.id, folderId: sub }), 404);
   });
   it('leaves agents to Health’s own tools', async () => {
     const agent = await agentFor(owner);

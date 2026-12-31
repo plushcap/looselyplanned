@@ -822,7 +822,38 @@ export async function seed(page: Page, today: string) {
     schoolOrWork: 'Hillcrest Elementary',
     allergies: 'Peanuts',
   });
-  await act(page, 'documents.create_folder', { name: 'House papers' });
+  // Files in folders: in the library, in a purchase and in a home, and one kept in the library that shows on the home too.
+  const folder = async (name: string, input: object = {}) =>
+      (await act(page, 'documents.create_folder', { name, ...input })).id as string,
+    file = async (name: string, input: object = {}) =>
+      (
+        await act(page, 'documents.upload', {
+          name,
+          contentBase64: Buffer.from('%PDF-1.7 made up').toString('base64'),
+          ...input,
+        })
+      ).id as string;
+  const papers = await folder('House papers'),
+    policies = await folder('Insurance policies', { parentId: papers });
+  // A path far longer than a phone is wide.
+  let deep = await folder('Kitchen renovation appliances, cabinets and countertops 2026');
+  const quote = await file('Quote_from_the_contractor_for_the_kitchen_renovation_second_round_signed.pdf', {
+    folderId: deep,
+  });
+  for (const name of ['Quotes from the contractors', 'Cabinets and countertops', 'Second round of revisions'])
+    deep = await folder(name, { parentId: deep });
+  await file('Recycling calendar.pdf');
+  const policy = await file('Homeowners policy.pdf', { folderId: policies, kind: 'insurance', visibility: 'adults' });
+  const ofHome = { for: { type: 'purchase', id: home } },
+    closing = await folder('Closing', ofHome),
+    deeds = await folder('Deeds and title', { parentId: closing });
+  await act(page, 'documents.link', { id: quote, to: ofHome.for });
+  await file('Lot survey.pdf', ofHome);
+  await file('Closing disclosure.pdf', { folderId: closing, kind: 'closing' });
+  await file('Warranty deed.pdf', { folderId: deeds, kind: 'deed' });
+  await act(page, 'documents.link', { id: policy, to: ofHome.for });
+  await file('Receipt.pdf', { for: { type: 'purchase', id: purchase }, kind: 'receipt' });
+  await file('Quote.pdf', { for: { type: 'project', id: project } });
   // Health: made-up figures, a year of draws for two markers, a medicine that moves one, an eye exam and a question.
   const marker = async (input: object) => (await act(page, 'health.save_biomarker', input)).id as string;
   const ldl = await marker({
@@ -1060,5 +1091,7 @@ export async function seed(page: Page, today: string) {
     past,
     hale,
     practice,
+    papers,
+    deep,
   };
 }

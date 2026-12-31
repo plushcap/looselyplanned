@@ -30,6 +30,7 @@ test('a contact is chosen by searching, however many there are', async ({ page }
     .getByRole('link', { name: /Dishwasher/ })
     .first()
     .click();
+  await page.getByRole('link', { name: /^Warranty/ }).click();
   await page.getByRole('button', { name: 'Add warranty' }).click();
   const form = page.getByRole('dialog', { name: 'Add a warranty' }),
     field = form.getByRole('button', { name: 'Who to call for a claim: ' }),

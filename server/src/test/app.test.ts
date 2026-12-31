@@ -407,6 +407,16 @@ describe('the web API', () => {
         expiresOn: '2030-01-01',
       })
     ).id;
+    // Never in a folder: one of a person's health files opens without asking.
+    const filed = await call(`/api/files?name=scan.pdf&kind=id&identityDocumentId=${iid}&folderId=${iid}`, {
+      method: 'POST',
+      body: '%PDF-1.7 SCAN',
+      headers: { 'content-type': 'application/pdf' },
+    });
+    expect([filed.status, ((await filed.json()) as { error: string }).error]).toEqual([
+      400,
+      'An ID scan stays with its ID.',
+    ]);
     const res = await call(`/api/files?name=scan.pdf&kind=id&identityDocumentId=${iid}`, {
       method: 'POST',
       body: '%PDF-1.7 SCAN',

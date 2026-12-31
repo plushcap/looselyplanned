@@ -152,6 +152,8 @@ number or a token. Errors go in as `{ err }`.
   smaller for a computer with a mouse (from 1024px, `pointer: fine`). Never scale the page up for a big screen: its owner has.
 - The sections of a page are a `Folder` (`ui.tsx`): folder tabs from 1024px, and a list to pick from below it or where
   the tabs don't all fit. What only filters a list is `Segmented` or a `filter` button.
+- An item's files are a `DocumentBrowser` (`documents-browser.tsx`), in a tab of their own where the page has tabs. It has the
+  folders, the dragging and the drop zone. Parts of a car or a house, which have no folder of their own, use `ItemFiles`.
 - What a tab lets a person set is behind a gear at its top right (`GearButton`, the `gear` of its first `SectionHead`), never
   a card on the page. Only what needs the person now shows above the content.
 - Choosing from what a household can have many of (contacts, files, medications) is a `pick` field, `Picker` or

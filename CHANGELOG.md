@@ -19,6 +19,16 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - An email address, which invitations are sent to, is changed by its own person or by whoever makes invitations, and
   by any adult for a Kid. An assistant can't change it. Someone is told when another person changes their
   address, or makes an invitation that replaces how they sign in.
+- Documents has folders you arrange yourself. Make them in Documents, or inside the folder of a purchase, project, trip,
+  car, contact or person, and drag files and folders to where they belong or into the order you like. Choose several files
+  to move or delete them together, or use “Move to…” on a phone. Deleting a folder deletes nothing in it: what it held
+  moves up one level.
+- Purchases, projects, trips, autos, the house, contacts and Family show their files the same way, folders included, and
+  let you choose the folder a new file goes in. A file already in Documents can be shown there too. Trips has a Documents
+  tab for them.
+- A contact whose folder has someone else's files can't be made private until those are moved out, so nobody loses sight
+  of their own files.
+- A purchase has tabs: Overview, Documents, Warranty and Links, where its videos and links now are.
 - When an assistant asks for your approval, the request now says what it is about by name, everything it would change,
   each thing it would remove from a list, and why you are asked. It is read afresh each time you look, and names nothing
   you can't see yourself. If it would delete or show something else by the time you approve, nothing happens and the

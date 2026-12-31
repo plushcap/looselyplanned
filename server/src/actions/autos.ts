@@ -36,7 +36,15 @@ import {
   type Car,
 } from '../services/autos.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
-import { ensureFolder, findFolder, dropsFiles, renameFolder, settleFiles } from '../services/folders.ts';
+import {
+  dropsFiles,
+  ensureFolder,
+  findFolder,
+  foldersOf,
+  lockFolders,
+  renameFolder,
+  settleFiles,
+} from '../services/folders.ts';
 import { ENTITY, isConnected } from '../services/home-assistant.ts';
 import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
 import {
@@ -354,9 +362,8 @@ export const autos = {
           ? []
           : await db()
               .selectFrom('documents as d')
-              .innerJoin('folders as f', 'f.id', 'd.folderId')
-              .select(['d.id', 'd.name', 'd.expiresOn', 'd.folderId', 'f.autoId'])
-              .where('f.autoId', 'in', ids)
+              .innerJoin(foldersOf('autoId', ids).as<'f'>('f'), 'f.id', 'd.folderId')
+              .select(['d.id', 'd.name', 'd.expiresOn', 'd.folderId', 'f.item as autoId'])
               .where('d.deletedAt', 'is', null)
               .where('d.expiresOn', 'is not', null)
               .orderBy('d.expiresOn')
@@ -568,6 +575,8 @@ export const autos = {
       return dropsFiles('auto')(ctx, i);
     },
     run: async (ctx, i) => {
+      // Before it is held, as whoever adds a file to it does.
+      await lockFolders();
       await holdIt(i.id);
       const routines = await routinesOfCar(i.id);
       mayChangeTasksOf(ctx, routines);
