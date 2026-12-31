@@ -21,7 +21,7 @@ import { readAgeHeader } from '../backup/format.ts';
 import { s3Commands } from '../backup/s3.ts';
 import { askS3, checkBackup, makeBackup } from '../backup/worker-client.ts';
 import { runAction, timeZone } from '../core/action.ts';
-import { config, mcpUrl } from '../core/config.ts';
+import { config, isProduction, mcpUrl } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
 import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
@@ -243,7 +243,9 @@ export function createApp(): express.Express {
     }
     next();
   });
-  api.use(limiter(3000, 5, (req) => (req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? ''))));
+  // The browser tests are one person doing in two minutes what a household does in days.
+  const each = isProduction() ? 3000 : 6000;
+  api.use(limiter(each, 5, (req) => (req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? ''))));
   const json = express.json({ limit: '15mb' }),
     small = express.json({ limit: '100kb' }),
     guess = limiter(30, 15);
