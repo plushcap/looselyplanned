@@ -333,11 +333,13 @@ async function takeAttempt(who: Account) {
     return { ...row, locked: false, lockedUntil };
   });
 }
+const NO_ATTEMPTS = { failedAttempts: 0, countedAt: null, lockedUntil: null };
 const clearAttempts = (memberId: string) =>
   db()
     .updateTable('credentials')
-    .set({ failedAttempts: 0, lockedUntil: null })
+    .set(NO_ATTEMPTS)
     .where('memberId', '=', memberId)
+    .where('failedAttempts', '>', 0)
     .execute();
 const auditFailure = (who: { householdId: string; memberId: string } | null, method: Method) =>
   withAuth(() => audit('sign_in_failed', who, { method }));
@@ -521,9 +523,7 @@ export const removeTotp = (ctx: Ctx): Promise<void> =>
  * open challenges, and an invitation nobody used, which would replace how they sign in.
  */
 export async function revokeAccess(memberId: string, keepSession?: string): Promise<void> {
-  await endSessions((eb) =>
-    eb.and([eb('memberId', '=', memberId), ...(keepSession ? [eb('id', '!=', keepSession)] : [])]),
-  );
+  await endSessions((eb) => eb.and([eb('memberId', '=', memberId), eb('id', 'is distinct from', keepSession ?? null)]));
   await dropInvitations(memberId);
   const clients = db()
     .selectFrom('mcpClients as c')
@@ -546,9 +546,7 @@ const NO_SIGN_IN = {
   totpSecretSealed: null,
   totpConfirmedAt: null,
   totpLastStep: null,
-  failedAttempts: 0,
-  countedAt: null,
-  lockedUntil: null,
+  ...NO_ATTEMPTS,
 };
 /**
  * Every way in this person has, ended and deleted: a restore can't bring back what is gone. In the 'auth' scope. While they
@@ -566,24 +564,20 @@ export async function endAccess(memberId: string, removed: boolean): Promise<voi
       .where('memberId', '=', memberId)
       .execute();
 }
-/** The devices this person approved for kids, once they are no adult here any more. In the 'auth' scope. */
-export const endDevicesOf = (memberId: string): Promise<void> => endDevices((eb) => eb('approvedBy', '=', memberId));
-async function endDevices(which: (eb: ExpressionBuilder<DB, 'approvedDevices'>) => Expression<SqlBool>): Promise<void> {
+/**
+ * End the device with this id, or those this person approved once they are no adult here any more, and the kids' sessions
+ * on them. In the 'auth' scope.
+ */
+export async function endDevices(by: 'id' | 'approvedBy', value: string): Promise<void> {
   const ended = await db()
     .updateTable('approvedDevices')
     .set({ revokedAt: new Date() })
     .where('revokedAt', 'is', null)
-    .where(which)
+    .where(by, '=', value)
     .returning('id')
     .execute();
-  if (ended.length)
-    await endSessions((eb) =>
-      eb(
-        'deviceId',
-        'in',
-        ended.map((d) => d.id),
-      ),
-    );
+  const ids = ended.map((d) => d.id);
+  if (ids.length) await endSessions((eb) => eb('deviceId', 'in', ids));
 }
 export async function changePassword(ctx: Ctx, password: string): Promise<void> {
   const row = await withAuth(() =>
@@ -962,7 +956,7 @@ export async function setKidPin(ctx: Ctx, memberId: string, pin: string): Promis
     await db()
       .insertInto('credentials')
       .values({ memberId, pinHash })
-      .onConflict((oc) => oc.column('memberId').doUpdateSet({ pinHash, failedAttempts: 0, lockedUntil: null }))
+      .onConflict((oc) => oc.column('memberId').doUpdateSet({ pinHash, ...NO_ATTEMPTS }))
       .execute();
     await revokeAccess(memberId);
     await audit('pin.set', ctx, { memberId });
@@ -982,7 +976,7 @@ export const approveDevice = (ctx: Ctx, label: string): Promise<string> =>
 export const revokeDevice = (ctx: Ctx, id: string): Promise<void> =>
   withAuth(async () => {
     adultOnly(ctx);
-    await endDevices((eb) => eb('id', '=', id));
+    await endDevices('id', id);
     await audit('device.revoked', ctx, { id });
   });
 const device = (token: string | undefined) =>

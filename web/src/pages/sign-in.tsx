@@ -10,10 +10,10 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { encode } from 'uqr';
 import { Brand } from '../app.tsx';
-import { ApiError, reauth, send, tellOtherTabs, useMe, type SignedOut, errorText } from '../lib/api.ts';
+import { ApiError, reauth, send, tellOtherTabs, useMe, type SignedOut } from '../lib/api.ts';
 import { saveText } from '../lib/age.ts';
 import { ago } from '../lib/format.ts';
-import { signOut } from '../lib/offline.ts';
+import { signOutHere } from '../lib/offline.ts';
 import { Avatar, Confirm, Form, FormDialog, Loading, Modal, Problem, toast, type FieldSpec } from '../ui.tsx';
 
 const cancelled = (e: unknown): unknown =>
@@ -504,13 +504,7 @@ export function SecuritySetup() {
       sub={`${me.member.name}, your account can open the whole household’s papers. Add a passkey, or an authenticator app, to protect it.`}
     >
       <Factors />
-      <button
-        type="button"
-        className="link"
-        onClick={() =>
-          void signOut().catch((e: unknown) => toast(`You’re still signed in. ${errorText(e)}`, { bad: true }))
-        }
-      >
+      <button type="button" className="link" onClick={signOutHere}>
         Sign out
       </button>
     </Page>

@@ -4,7 +4,7 @@ import type { Ctx } from '../core/context.ts';
 import { registry } from '../actions/registry.ts';
 import { runAction } from '../core/action.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
-import { PASSWORD, addMember, agentFor, freshHousehold } from '../test/helpers.ts';
+import { PASSWORD, addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
 import {
   acceptInvite,
   approveDevice,
@@ -152,8 +152,8 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
       expect(signInWithPassword({ username: 'tess', password: 'guess guess guess' })).rejects.toMatchObject({
         code: 'SIGN_IN_FAILED',
       });
-    // Five tries each quarter of an hour, all that one address gets, for two hours.
-    for (let round = 0; round < 8; round++) {
+    // Five tries each quarter of an hour, all that one address gets. If none were forgotten, the second five would lock it.
+    for (let round = 0; round < 2; round++) {
       for (let i = 0; i < 5; i++) await wrong();
       expect((await credentials(who)).lockedUntil).toBeNull();
       const { countedAt } = await credentials(who);
@@ -205,9 +205,7 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     expect(await credentials(who)).toMatchObject({ username: null, passwordHash: null, hadPassword: true });
     await run(owner, 'members.set_role', { id: who.memberId, role: 'adult' });
     await expect(invite(owner, who.memberId)).rejects.toMatchObject({ code: 'REPLACES_SIGN_IN' });
-    const told = await withScope({ kind: 'member', householdId: who.householdId, memberId: who.memberId }, () =>
-      db().selectFrom('notifications').select('title').execute(),
-    );
+    const told = await as(who, () => db().selectFrom('notifications').select('title').execute());
     expect(told.filter((n) => n.title === `${owner.memberName} changed your role`)).toHaveLength(2);
   });
   it('ends a kid’s session with the device it was opened on, and a device with the adult who approved it', async () => {
@@ -283,9 +281,19 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     await email(owner, other, 'bea@example.org');
     for (const agent of [await agentFor(owner), await agentFor(other)])
       await expect(email(agent, other, 'x@example.com')).rejects.toMatchObject({ status: 403 });
-    const told = await withScope({ kind: 'member', householdId: other.householdId, memberId: other.memberId }, () =>
-      db().selectFrom('notifications').select('title').execute(),
-    );
+    // The database holds to it as well, whatever an action forgets.
+    const write = (who: Ctx, of: Ctx) =>
+      as(who, () =>
+        db()
+          .updateTable('memberProfiles')
+          .set({ email: 'y@example.com' })
+          .where('memberId', '=', of.memberId)
+          .execute(),
+      );
+    await expect(write(adult, other)).rejects.toMatchObject({ code: '42501' });
+    await expect(write(await agentFor(other), other)).rejects.toMatchObject({ code: '42501' });
+    await write(adult, kid);
+    const told = await as(other, () => db().selectFrom('notifications').select('title').execute());
     expect(told.map((n) => n.title)).toEqual([`${owner.memberName} changed your email address`]);
   });
 });

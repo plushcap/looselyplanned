@@ -16,7 +16,7 @@ import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, ti
 import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
-import { endAccess, endDevicesOf, recentlyReauthenticated } from '../auth/service.ts';
+import { endAccess, endDevices, recentlyReauthenticated } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
@@ -573,10 +573,11 @@ export const settings = {
       if (was.role !== i.role) await endHealthAccess(i.id);
       // Kids use a PIN on a device an adult approved, everyone else a password or passkey: neither carries over.
       const ends = (was.role === 'kid') !== (i.role === 'kid');
-      await elevate('auth', async () => {
-        if (ends) await endAccess(i.id, false);
-        if (i.role !== 'adult') await endDevicesOf(i.id);
-      });
+      if (ends || i.role !== 'adult')
+        await elevate('auth', async () => {
+          if (ends) await endAccess(i.id, false);
+          if (i.role !== 'adult') await endDevices('approvedBy', i.id);
+        });
       if (ends)
         await elevate('system', () =>
           notify([i.id], {
@@ -655,7 +656,7 @@ export const settings = {
         throw invalid('The Owner can’t be removed.');
       await elevate('auth', async () => {
         await endAccess(i.id, true);
-        await endDevicesOf(i.id);
+        await endDevices('approvedBy', i.id);
       });
       await endHealthAccess(i.id);
       await audit('member.removed', ctx, { memberId: i.id });

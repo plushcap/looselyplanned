@@ -18,3 +18,17 @@ DELETE FROM push_subscriptions;
 ALTER TABLE push_subscriptions ADD COLUMN session_id uuid NOT NULL REFERENCES sessions(id) ON DELETE CASCADE;
 CREATE INDEX push_subscriptions_session ON push_subscriptions (session_id);
 CREATE POLICY push_auth ON push_subscriptions USING (current_scope() = 'auth');
+
+-- Invitations are sent to it: only the person changes it, or whoever makes invitations, and an adult for a Kid. Never an agent.
+-- What is there is looked up: an insert that turns into an update is seen here as an insert first.
+CREATE FUNCTION guard_profile_email() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_scope() = 'member' AND NEW.email IS DISTINCT FROM (SELECT email FROM member_profiles WHERE member_id = NEW.member_id)
+     AND (NOT is_person() OR NOT (NEW.member_id = current_member_id()
+       OR access_to('settings') = 'all' OR EXISTS (SELECT FROM members WHERE id = NEW.member_id AND role = 'kid'))) THEN
+    RAISE EXCEPTION 'this email address is not theirs to change' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER guard_profile_email BEFORE INSERT OR UPDATE ON member_profiles
+  FOR EACH ROW EXECUTE FUNCTION guard_profile_email();

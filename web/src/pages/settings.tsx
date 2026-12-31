@@ -30,7 +30,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, errorText, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { ago, moment, plural } from '../lib/format.ts';
 import { menuFor } from '../lib/menu.ts';
-import { signOut } from '../lib/offline.ts';
+import { signOutHere } from '../lib/offline.ts';
 import {
   Avatar,
   Badge,
@@ -1142,14 +1142,7 @@ function Account() {
           )}
         </section>
       )}
-      <button
-        type="button"
-        className="btn"
-        style={{ justifySelf: 'start' }}
-        onClick={() =>
-          void signOut().catch((e: unknown) => toast(`You’re still signed in. ${errorText(e)}`, { bad: true }))
-        }
-      >
+      <button type="button" className="btn" style={{ justifySelf: 'start' }} onClick={signOutHere}>
         <LogOut aria-hidden />
         Sign out
       </button>

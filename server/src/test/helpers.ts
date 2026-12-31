@@ -63,7 +63,10 @@ export async function signedIn(who: Ctx): Promise<Ctx> {
   return { ...who, session: { id, reauthenticatedAt: new Date() } };
 }
 export const as = <T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> =>
-  withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, fn);
+  withScope(
+    { kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId, agentScopes: ctx.agent?.scopes },
+    fn,
+  );
 /** That person's agent, on a client given these areas. */
 export async function agentFor(who: Ctx, scopes = SCOPES): Promise<Ctx> {
   const id = await withAuth(async () => {

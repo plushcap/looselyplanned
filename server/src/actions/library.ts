@@ -824,13 +824,14 @@ const getMember = async (mid: string) =>
   })();
 /**
  * An invitation, which can replace how someone signs in, is sent to this address. So only they change it, or whoever makes
- * invitations; an adult too for a Kid, who can't be invited. Never an agent. Someone else changing it is logged and told.
+ * invitations; an adult too for a Kid, who can't be invited. Never an agent (the database holds to all of this, too:
+ * `guard_profile_email`). Someone else changing it is logged and told.
  */
 async function changeEmail(ctx: Ctx, m: { id: string; role: string }, email: string | null): Promise<void> {
+  if (!ctx.agent && m.id === ctx.memberId) return;
   const was = await db().selectFrom('memberProfiles').select('email').where('memberId', '=', m.id).executeTakeFirst();
   if ((was?.email ?? null) === email) return;
   if (ctx.agent) throw forbidden('An email address is changed in the app, not by an agent.');
-  if (m.id === ctx.memberId) return;
   if (m.role !== 'kid' && ctx.access.settings !== 'all')
     throw forbidden('Each person changes their own email address, or the Owner does.');
   await audit('member.email_changed', ctx, { memberId: m.id });
