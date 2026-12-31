@@ -790,9 +790,10 @@ describe('uploads and devices', () => {
       asked = await run(await agentFor(teen), 'contacts.update', { id, displayName: 'Busier' });
     const connect = pool.connect.bind(pool),
       none = () => Promise.reject(new Error('timeout exceeded when trying to connect'));
-    // The first is taking the approval. The next two are its work, and writing down how that went.
+    // The first two take the approval and look up the agent. The next are its work, and writing down how that went.
     const spy = vi
       .spyOn(pool, 'connect')
+      .mockImplementationOnce(connect)
       .mockImplementationOnce(connect)
       .mockImplementationOnce(none)
       .mockImplementationOnce(none);

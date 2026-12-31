@@ -44,10 +44,11 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
     if (!p || !(p.audience === 'adults' ? isAdult(ctx) : p.forMemberId === ctx.memberId)) throw notFound('request');
     if (p.status !== 'pending' || p.expiresAt < new Date())
       throw conflict('This request has already been answered, or it expired.');
-    const status = approve ? 'approved' : 'declined';
+    const status = approve ? 'approved' : 'declined',
+      decidedAt = new Date();
     await db()
       .updateTable('approvals')
-      .set({ status, decidedBy: ctx.memberId, decidedAt: new Date() })
+      .set({ status, decidedBy: ctx.memberId, decidedAt })
       .where('id', '=', p.id)
       .execute();
     const activity = await db()
@@ -62,7 +63,7 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
         title: `${ctx.memberName} declined your agent’s request`,
         link: '/settings/mcp',
       });
-    return { ...p, clientId: activity.clientId };
+    return { ...p, decidedAt, clientId: activity.clientId };
   });
   if (!approve) return { status: 'declined' };
   try {
@@ -80,12 +81,15 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
     // What only has to wait for a moment can be approved again.
     const later = error instanceof AppError && ['BUSY', 'DISK_FULL'].includes(error.code);
     const record = async (): Promise<void> => {
-      await db()
+      const { numUpdatedRows } = await db()
         .updateTable('approvals')
         .set(later ? { status: 'pending', decidedBy: null, decidedAt: null } : { status: 'failed' })
         .where('id', '=', approvalId)
-        .execute();
-      if (later)
+        // This answer only: the first try may have been saved, and somebody approved it again since.
+        .where('status', '=', 'approved')
+        .where('decidedAt', '=', taken.decidedAt)
+        .executeTakeFirst();
+      if (later && numUpdatedRows)
         await db()
           .updateTable('agentActivity')
           .set({ outcome: 'pending' })

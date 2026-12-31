@@ -184,14 +184,15 @@ export async function runAction(
       return scrub(result ?? { ok: true });
     });
   } catch (error) {
-    // In a transaction of its own: the failed one took its log entry with it.
-    if (ctx.agent)
+    const busy = noConnection(error);
+    // In a transaction of its own: the failed one took its log entry with it. With no connection there is none for it.
+    if (ctx.agent && !busy)
       await withScope(memberScope(ctx), () =>
         logActivity(ctx, name, a, input, error instanceof AppError && error.status === 403 ? 'refused' : 'failed'),
       ).catch(() => undefined);
     // A person only tries again, but two actions that hold things in a different order are ours to fix.
     if ((error as { code?: unknown }).code === '40P01') logger.warn({ err: error, action: name }, 'Deadlock');
-    if (noConnection(error)) logger.warn({ err: error, action: name }, 'No database connection was free');
+    if (busy) logger.warn({ err: error, action: name }, 'No database connection was free');
     throw friendly(error);
   }
 }

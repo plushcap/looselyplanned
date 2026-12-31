@@ -553,7 +553,8 @@ export function createApp(): express.Express {
     return (handler: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
       async (req, res) => {
         // One that left while who they are was looked up has closed already, and never says so again.
-        const closed = res.closed ? Promise.resolve() : new Promise<void>((done) => res.once('close', done));
+        if (res.closed) return;
+        const closed = new Promise<void>((done) => res.once('close', done));
         const free = await take(ctxOf(req).memberId, (leave) => void closed.then(leave));
         try {
           await handler(req, res);
