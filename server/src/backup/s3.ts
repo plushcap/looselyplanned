@@ -404,6 +404,8 @@ export async function halt(): Promise<void> {
 
 // ── What the Owner does in Settings ──────────────────────────────────────────────────
 async function status(ctx: Ctx) {
+  // Before what is stored is read: a copy that ends meanwhile would be over here, with the result of the one before.
+  const copying = running > 0;
   const [certificate, connection, last] = await system(ctx.householdId, async () => [
     await read('s3_certificate'),
     await read('s3_connection'),
@@ -412,7 +414,7 @@ async function status(ctx: Ctx) {
   return {
     certificateEndsAt: certificate ? certificateExpiry(certificate.certificate).toISOString() : null,
     connection: connection && { bucket: connection.bucket, folder: S3_FOLDER, autoCopy: connection.autoCopy },
-    copying: !!connection && running > 0,
+    copying: !!connection && copying,
     lastCopy: connection && last,
   };
 }

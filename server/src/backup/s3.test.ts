@@ -237,6 +237,22 @@ describe('copying to S3', () => {
     expect(await copy()).toMatchObject({ copied: 0, failed: 0, problem: null });
     expect(aws.objects.get(there('01'))!.toString()).toBe('came first');
   });
+  it('never says a copy is over with the result of the one before', async () => {
+    await connected();
+    const wrong: unknown[] = [];
+    for (let i = 0; i < 20; i++) {
+      const asked: ReturnType<typeof s3<'status'>>[] = [];
+      let over = false;
+      const run = copy().finally(() => (over = true));
+      while (!over) {
+        asked.push(s3('status'));
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      const { finishedAt } = (await run)!;
+      wrong.push(...(await Promise.all(asked)).filter((s) => !s.copying && s.lastCopy?.finishedAt !== finishedAt));
+    }
+    expect(wrong).toEqual([]);
+  });
   it('copies one made while a copy runs, in one more run however many ask', async () => {
     await connected();
     await addBackup('01');

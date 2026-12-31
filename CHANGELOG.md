@@ -19,6 +19,7 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - An email address, which invitations are sent to, is changed by its own person or by whoever makes invitations, and
   by any adult for a Kid. An assistant can't change it. Someone is told when another person changes their
   address, or makes an invitation that replaces how they sign in.
+- Settings › Backups shows how a copy to S3 went as soon as it ends. It could show the copy before for up to 15 seconds.
 - Documents has folders you arrange yourself. Make them in Documents, or inside the folder of a purchase, project, trip,
   car, contact or person, and drag files and folders to where they belong or into the order you like. Choose several files
   to move or delete them together, or use “Move to…” on a phone. Deleting a folder deletes nothing in it: what it held
