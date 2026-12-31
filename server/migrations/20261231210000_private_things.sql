@@ -115,15 +115,16 @@ CREATE INDEX tasks_identity_document ON tasks (identity_document_id) WHERE ident
 CREATE INDEX tasks_health_visit ON tasks (health_visit_id) WHERE health_visit_id IS NOT NULL;
 UPDATE tasks k SET identity_document_id = i.id FROM identity_documents i JOIN tasks r ON r.id = i.renewal_task_id
   WHERE k.id IN (r.id, r.series_id) OR k.series_id = coalesce(r.series_id, r.id);
--- An ID keeps only the task it has now. Those before are known by the title they were given, and by whom they are about:
--- of two such IDs, the one fewer people see.
+-- An ID keeps only the task it has now. Those before were finished, and are known by the title they were given and by whom
+-- they are about: of two such IDs, the one fewer people see. An open one with such a title is what someone wrote for
+-- themselves.
 CREATE FUNCTION pg_temp.renewal_of(type text) RETURNS text LANGUAGE sql IMMUTABLE
   RETURN CASE type WHEN 'passport' THEN 'passport' WHEN 'global_entry' THEN 'global entry' WHEN 'drivers_license' THEN 'driver''s license'
     WHEN 'social_security' THEN 'social security' WHEN 'state_id' THEN 'state id' ELSE 'other id' END;
 UPDATE tasks k SET identity_document_id = (SELECT i.id FROM identity_documents i JOIN task_people l ON l.member_id = i.member_id
     WHERE l.task_id = k.id AND i.deleted_at IS NULL AND k.title LIKE 'Renew %’s ' || pg_temp.renewal_of(i.type)
     ORDER BY privacy_rank(i.visibility), i.id LIMIT 1)
-  WHERE k.identity_document_id IS NULL AND k.title LIKE 'Renew %’s %';
+  WHERE k.identity_document_id IS NULL AND k.completed_at IS NOT NULL AND k.title LIKE 'Renew %’s %';
 UPDATE tasks k SET health_visit_id = v.id FROM health_visits v JOIN tasks r ON r.id = v.task_id
   WHERE k.id IN (r.id, r.series_id) OR k.series_id = coalesce(r.series_id, r.id);
 
