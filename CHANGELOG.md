@@ -17,8 +17,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - Devices approved for kids stop working when the adult who approved them leaves or is no longer an adult, and
   removing a device signs out the kid on it. Kids enter their PIN again once after this update.
 - An email address, which invitations are sent to, is changed by its own person or by whoever makes invitations, and
-  by any adult for a Kid. An assistant can't change it. Someone whose address or way of signing in was changed by
-  someone else is told.
+  by any adult for a Kid. An assistant can't change it. Someone is told when another person changes their
+  address, or makes an invitation that replaces how they sign in.
 - When an assistant asks for your approval, the request now says what it is about by name, everything it would change,
   each thing it would remove from a list, and why you are asked. It is read afresh each time you look, and names nothing
   you can't see yourself. If it would delete or show something else by the time you approve, nothing happens and the

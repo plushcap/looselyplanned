@@ -13,7 +13,15 @@ import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, timeZone } from '../core/action.ts';
-import { SCOPE_AREAS, isAdult, mayHaveAgent, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
+import {
+  SCOPE_AREAS,
+  isAdult,
+  mayHaveAgent,
+  NO_AGENT,
+  requireAccess,
+  requireWriteScope,
+  type Ctx,
+} from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { endAccess, endDevices, recentlyReauthenticated, stillSignedIn } from '../auth/service.ts';
@@ -670,7 +678,8 @@ export const settings = {
     reauth: true,
     input: z.strictObject({ memberId: id, name: name(40), enabled: z.boolean().default(true) }),
     run: async (ctx, i) => {
-      await elevate('auth', () => stillSignedIn(ctx));
+      const now = await elevate('auth', () => stillSignedIn(ctx));
+      if (i.enabled && i.memberId === ctx.memberId && !mayHaveAgent(now)) throw forbidden(NO_AGENT);
       await getAgentFor(ctx, i.memberId);
       await db()
         .insertInto('agents')
@@ -745,7 +754,7 @@ export const settings = {
     }),
     run: async (ctx, i) => {
       const now = await elevate('auth', () => stillSignedIn(ctx));
-      if (!mayHaveAgent(now)) throw forbidden('Your role can’t have an agent.');
+      if (!mayHaveAgent(now)) throw forbidden(NO_AGENT);
       const scopes = grantable(now, i.scopes);
       // Upserted as the person, so the policy that lets them name only their own agent decides.
       const agent = await db()

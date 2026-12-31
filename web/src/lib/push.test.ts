@@ -70,8 +70,15 @@ it('leaves nothing of a person who signs out, whatever the browser makes of the 
   b.stuck = true;
   queryClient.setQueryData(['tasks.list', {}], ['a task']);
   const gone = vi.fn();
-  vi.stubGlobal('location', { assign: gone });
-  await signOut();
+  const again = vi.fn();
+  vi.stubGlobal('location', { assign: gone, reload: again });
+  const leaving = signOut();
+  await vi.waitFor(() => expect(document.body.hidden).toBe(true));
+  expect(gone).not.toHaveBeenCalled();
+  await leaving;
+  window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  expect(again).toHaveBeenCalled();
+  document.body.hidden = false;
   expect(b.sent[0]).toBe('/api/sign-out');
   expect(queryClient.getQueryData(['tasks.list', {}])).toBeUndefined();
   expect(gone).toHaveBeenCalledWith('/');

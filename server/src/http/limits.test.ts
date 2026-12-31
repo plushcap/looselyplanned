@@ -1,5 +1,6 @@
 import { request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { TOTP } from 'otpauth';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 // The limits on tries are off in the other tests, which make more of them than anyone would.
@@ -58,6 +59,12 @@ it('counts wrong passwords for a name, and not right ones', async () => {
   for (let i = 0; i < 6; i++) expect(await signIn('uma', PASSWORD)).toBe(200);
   for (let i = 0; i < 5; i++) expect(await signIn('Tess', 'guess guess guess')).toBe(401);
   expect(await signIn(' tess', PASSWORD)).toBe(429);
+  // Right, with the code still to come: said each time, and never counted.
+  const { who } = await joined(owner, 'Zoe', 'teen');
+  const { secret } = await auth.startTotp(who);
+  await auth.confirmTotp(who, new TOTP({ secret }).generate());
+  for (let i = 0; i < 7; i++)
+    expect((await post('/sign-in/password', { username: 'zoe', password: PASSWORD })).body).toContain('CODE_REQUIRED');
   // Of that name only.
   expect(await signIn('uma', PASSWORD)).toBe(200);
 });

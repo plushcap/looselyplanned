@@ -7,6 +7,7 @@ import { db, withAuth, withScope } from '../db/db.ts';
 import { PASSWORD, addMember, agentFor, as, freshHousehold, inviteToken, joined, signedIn } from '../test/helpers.ts';
 import {
   acceptInvite,
+  reauthWithPassword,
   approveDevice,
   changePassword,
   confirmTotp,
@@ -177,6 +178,10 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     await setCredentials(kid, { failedAttempts: 9, countedAt: ago(600) });
     await expect(signInWithPin(tablet, kid.memberId, '111111')).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
     expect(await credentials(kid)).toMatchObject({ failedAttempts: 10, lockedUntil: expect.any(Date) });
+    // Nor by the way that confirms a password, which a signed-in kid can reach too.
+    await setCredentials(kid, { failedAttempts: 9, countedAt: ago(600), lockedUntil: null });
+    await expect(reauthWithPassword(kid, { password: 'x' })).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
+    expect(await credentials(kid)).toMatchObject({ failedAttempts: 10 });
   });
   it('ends the wait with a new password', async () => {
     const { who } = await joined(owner, 'Pia', 'teen');

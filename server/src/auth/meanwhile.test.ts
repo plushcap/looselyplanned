@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { TOTP } from 'otpauth';
 import { registry } from '../actions/registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
@@ -26,6 +27,8 @@ vi.mock('../core/crypto.ts', async (original) => {
 vi.mock('@simplewebauthn/server', async (original) => ({
   ...(await original<object>()),
   verifyAuthenticationResponse: () => now({ verified: true, authenticationInfo: { newCounter: 1 } }),
+  verifyRegistrationResponse: () =>
+    now({ verified: true, registrationInfo: { credential: { id: 'new', publicKey: new Uint8Array(1), counter: 0 } } }),
 }));
 
 let owner: Ctx;
@@ -46,6 +49,14 @@ const openSessions = (who: Ctx) =>
       .where('memberId', '=', who.memberId)
       .where('revokedAt', 'is', null)
       .execute(),
+  );
+const tries = (who: Ctx) =>
+  withAuth(() =>
+    db()
+      .selectFrom('credentials')
+      .select(['failedAttempts', 'wrongCodes'])
+      .where('memberId', '=', who.memberId)
+      .executeTakeFirstOrThrow(),
   );
 /** Ends it in a transaction still open when what is under way goes on, and closed a little later. */
 const ending = (end: () => Promise<unknown>) => async () => {
@@ -87,6 +98,57 @@ describe('a sign-in that is ended while it is checked', () => {
       }
     }
   });
+  it('takes no wrong code into the account of a password changed meanwhile', async () => {
+    const teen = await join('Una', 'teen');
+    const { secret } = await auth.startTotp(teen);
+    await auth.confirmTotp(teen, new TOTP({ secret }).generate());
+    between = () => auth.changePassword(teen, 'a different long password');
+    await expect(
+      auth.signInWithPassword({ username: 'una', password: PASSWORD, code: '000000' }),
+    ).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
+    expect(await tries(teen)).toMatchObject({ failedAttempts: 0, wrongCodes: 0 });
+  });
+  it('waits its turn with a recovery code too, whatever ends their access', async () => {
+    for (let i = 0; i < 8; i++) {
+      const name = `rae${i}`,
+        teen = await join(name, 'teen'),
+        { secret } = await auth.startTotp(teen),
+        { recoveryCodes } = await auth.confirmTotp(teen, new TOTP({ secret }).generate());
+      let removed: Promise<unknown> = Promise.resolve();
+      between = async () => {
+        removed = new Promise((r) => setTimeout(r, i)).then(() =>
+          run(owner, 'members.set_role', { id: teen.memberId, role: 'kid' }),
+        );
+      };
+      const [signedIn] = await Promise.allSettled([
+        auth.signInWithPassword({ username: name, password: PASSWORD, code: recoveryCodes[0] }),
+      ]);
+      await removed;
+      if (signedIn.status === 'rejected') expect(signedIn.reason).toMatchObject({ code: 'SIGN_IN_FAILED' });
+      expect(await openSessions(teen)).toEqual([]);
+    }
+  }, 60_000);
+  it('clears the wrong tries with a passkey, and adds none while one is still to come', async () => {
+    const adult = await join('Eve', 'adult');
+    await addPasskey(adult, 'eve');
+    for (let i = 0; i < 2; i++)
+      await expect(auth.signInWithPassword({ username: 'eve', password: PASSWORD })).rejects.toMatchObject({
+        code: 'PASSKEY_REQUIRED',
+      });
+    expect(await tries(adult)).toMatchObject({ failedAttempts: 0 });
+    await withAuth(() =>
+      db()
+        .updateTable('credentials')
+        .set({ failedAttempts: 3, wrongCodes: 2 })
+        .where('memberId', '=', adult.memberId)
+        .execute(),
+    );
+    await auth.signInWithPasskey({
+      challengeId: (await auth.passkeySignInOptions()).challengeId,
+      response: { id: 'eve' } as never,
+    });
+    expect(await tries(adult)).toMatchObject({ failedAttempts: 0, wrongCodes: 0 });
+  });
   it('takes back only the wait it began itself', async () => {
     const adult = await join('Ada', 'adult');
     await addPasskey(adult, 'ada');
@@ -124,6 +186,7 @@ describe('a session that has ended', () => {
       code_challenge: 'x'.repeat(43),
       code_challenge_method: 'S256',
     } as never;
+    const { challengeId } = await auth.passkeyRegistrationOptions(theirs);
     const works: Record<string, () => Promise<unknown>> = {
       password: () => auth.changePassword(theirs, 'a different long password'),
       connection: () => approveRequest(theirs, request, ['tasks:read'], 'Bot'),
@@ -133,6 +196,11 @@ describe('a session that has ended', () => {
       device: () => auth.approveDevice(theirs, 'Laptop'),
       invitation: () => auth.invite(theirs, teen.memberId),
       totp: () => auth.startTotp(theirs),
+      'its code': () => auth.confirmTotp(theirs, '000000'),
+      'no totp': () => auth.removeTotp(theirs),
+      passkey: () => auth.registerPasskey(theirs, { challengeId, response: {} as never, label: 'Key' }),
+      'no passkey': () => auth.removePasskey(theirs, kid.memberId),
+      'no device': () => auth.revokeDevice(theirs, kid.memberId),
       'an agent turned on': () => run(theirs, 'agents.save', { memberId: adult.memberId, name: 'Atlas' }),
       'a client’s reach': () =>
         run(theirs, 'agents.set_client_access', { id: adult.memberId, scopes: ['tasks:write'] }),

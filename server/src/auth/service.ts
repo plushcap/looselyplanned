@@ -359,7 +359,7 @@ async function takeAttempt(who: Account) {
     // What is left of the two minutes counts toward the next one, so tries just under two minutes apart gain nothing.
     const since = row.countedAt?.getTime() ?? now,
       // A PIN is short, and is only tried on a device an adult approved, so no stranger can keep a kid waiting.
-      forgotten = 'kidId' in who ? 0 : Math.max(0, Math.floor((now - since) / FORGET_MS)),
+      forgotten = row.role === 'kid' ? 0 : Math.max(0, Math.floor((now - since) / FORGET_MS)),
       left = Math.max(row.wrongCodes, row.failedAttempts - forgotten),
       failed = left + 1,
       lockedUntil =
@@ -378,12 +378,7 @@ async function takeAttempt(who: Account) {
 }
 const NO_ATTEMPTS = { failedAttempts: 0, wrongCodes: 0, countedAt: null, lockedUntil: null };
 const clearAttempts = (memberId: string) =>
-  db()
-    .updateTable('credentials')
-    .set(NO_ATTEMPTS)
-    .where('memberId', '=', memberId)
-    .where('failedAttempts', '>', 0)
-    .execute();
+  db().updateTable('credentials').set(NO_ATTEMPTS).where('memberId', '=', memberId).execute();
 const auditFailure = (who: { householdId: string; memberId: string } | null, method: Method) =>
   withAuth(() => audit('sign_in_failed', who, { method }));
 
@@ -434,6 +429,8 @@ async function provePassword(
     throw WRONG();
   }
   return withAuth(async () => {
+    // Changed or ended while it was checked, so nothing of this try counts against the new one.
+    if ((await holdCredentials(account.memberId))?.passwordHash !== account.passwordHash) return 'wrong' as const;
     const adult = account.role === 'owner' || account.role === 'adult';
     if (account.totpConfirmedAt && account.totpSecretSealed) {
       if (!code) {
@@ -587,8 +584,9 @@ export async function revokeAccess(memberId: string, keepSession?: string): Prom
     .innerJoin('agents as a', 'a.id', 'c.agentId')
     .select('c.id')
     .where('a.memberId', '=', memberId);
-  await db().deleteFrom('oauthTokens').where('mcpClientId', 'in', clients).execute();
+  // The codes first, as when one is exchanged.
   await db().deleteFrom('oauthCodes').where('mcpClientId', 'in', clients).execute();
+  await db().deleteFrom('oauthTokens').where('mcpClientId', 'in', clients).execute();
   await db()
     .updateTable('mcpClients')
     .set({ revokedAt: new Date() })

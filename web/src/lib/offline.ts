@@ -188,6 +188,8 @@ export async function signOut(): Promise<void> {
   queryClient.clear();
   // What is on the page is theirs, and the browser may take a moment over the notices.
   document.body.hidden = true;
+  // Going back can bring this very page out of the browser's memory: it starts again, signed out.
+  addEventListener('pageshow', (e) => e.persisted && location.reload());
   await forgetPush();
   location.assign('/');
 }
