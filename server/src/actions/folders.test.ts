@@ -312,22 +312,31 @@ describe('the folders the app keeps', () => {
 
 describe('two changes at the same time', () => {
   it('never leave anything in a folder that is gone', async () => {
+    // One may find the folder gone, never be cut off because each waited for the other.
+    const together = async (...all: Promise<unknown>[]) => {
+      for (const r of await Promise.allSettled(all))
+        if (r.status === 'rejected') expect(r.reason).toMatchObject({ status: expect.toBeOneOf([400, 404]) });
+    };
     for (let n = 0; n < 8; n++) {
       const of = await purchase(`Race ${n}`),
         top = await folder(owner, 'Top', { for: of }),
-        loose = await upload(owner, 'loose.pdf'),
+        [loose, held] = [await upload(owner, 'loose.pdf'), await upload(owner, 'held.pdf', { folderId: top })],
         other = await folder(owner, 'Other');
-      await Promise.allSettled([
+      await together(
         run(owner, 'documents.delete_folder', { id: top }),
         folder(owner, 'Late', { parentId: top }),
         upload(owner, 'late.pdf', { folderId: top }),
         run(owner, 'documents.move', { ids: [loose], folderId: top }),
-      ]);
-      const next = await folder(owner, 'Next', { for: of });
-      await Promise.allSettled([
+        run(owner, 'documents.update', { id: held, name: 'renamed.pdf', folderId: other }),
+      );
+      const next = await folder(owner, 'Next', { for: of }),
+        contact = { type: 'contact', id: (await run(owner, 'contacts.create', { displayName: `Race ${n}` })).id };
+      await together(
         run(owner, 'purchases.delete', { id: of.id, files: 'delete' }),
         run(owner, 'documents.move_folder', { id: other, parentId: next }),
-      ]);
+        upload(owner, 'theirs.pdf', { for: contact }),
+        run(owner, 'contacts.delete', { id: contact.id, files: 'delete' }),
+      );
     }
     const lost = await withScope({ kind: 'system', householdId: owner.householdId }, () =>
       sql`select f.name from folders f join folders p on p.id = f.parent_id where f.deleted_at is null and p.deleted_at is not null
@@ -347,6 +356,8 @@ describe('what an agent asks', () => {
     await run(agent, 'documents.rename_folder', { id: poems, name: 'Poems' });
     await run(agent, 'documents.create_folder', { name: 'Drafts', parentId: poems });
     expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toMatch(/poems|drafts/i);
+    // Naming that folder doesn't put a file somewhere shared unasked.
+    await refused(upload(agent, 'x.pdf', { folderId: poems, for: await purchase('Shared') }), 400);
     expect(await run(agent, 'documents.delete_folder', { id: poems })).toMatchObject({ status: 'pending_approval' });
     expect(JSON.stringify(await run(teen, 'approvals.list'))).toContain('Poems');
     expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain('documents.delete_folder');

@@ -124,6 +124,7 @@ const isPrivatePlace = async (folderId: string | undefined, of: z.infer<typeof o
       'only_me');
 /** What a request to move or delete is about, for the person who decides. */
 async function namesOf(files: string[], folders: string[], to?: string | null): Promise<[string, string][]> {
+  const FEW = 8;
   const named = async (table: 'documents' | 'folders', ids: string[]) =>
     ids.length ? (await db().selectFrom(table).select('name').where('id', 'in', ids).execute()).map((x) => x.name) : [];
   const [file, folder, into] = [
@@ -132,9 +133,12 @@ async function namesOf(files: string[], folders: string[], to?: string | null): 
     await named('folders', to ? [to] : []),
   ];
   return [
-    ...file.map((n): [string, string] => ['file', n]),
+    ...(to === undefined
+      ? []
+      : [['to', to ? (into[0] ?? 'a folder that isn’t there') : 'no folder'] as [string, string]]),
     ...folder.map((n): [string, string] => ['folder', n]),
-    ...(to === undefined ? [] : [['to', into[0] ?? 'no folder'] as [string, string]]),
+    ...file.slice(0, FEW).map((n): [string, string] => ['file', n]),
+    ...(file.length > FEW ? [['more files', String(file.length - FEW)] as [string, string]] : []),
   ];
 }
 /** Files as the lists show them. ID scans show only on their ID. */
@@ -313,6 +317,7 @@ export async function addDocument(
 ): Promise<{ id: string }> {
   if ((i.kind === 'id') !== !!i.identityDocumentId) throw invalid('An ID scan is added to the ID it belongs to.');
   if (i.identityDocumentId && i.for) throw invalid('An ID scan stays with its ID.');
+  if (i.folderId && i.for) throw invalid('Choose a folder or an item, not both.');
   if (i.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     await getId(i.identityDocumentId!);
@@ -327,7 +332,7 @@ export async function addDocument(
         ? (await getFolder(i.folderId)).id
         : null;
   // Whatever is added to a person's Health folder is one of their health files, kept by Health's rules.
-  const healthPerson = i.folderId && !i.for ? (await destination(i.folderId)).healthPerson : null;
+  const healthPerson = i.folderId ? (await destination(i.folderId)).healthPerson : null;
   if (healthPerson) {
     if (ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
     return addHealthDocument(
@@ -716,6 +721,7 @@ export const documents = {
         ? 'person'
         : null,
     run: async (ctx, { id: did, folderId, ...i }) => {
+      const to = folderId === undefined ? undefined : await destination(folderId);
       const d = await getDocument(did);
       if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
       if (d.healthDocumentId) {
@@ -729,7 +735,7 @@ export const documents = {
         const set = given(i);
         if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
       }
-      if (folderId !== undefined) await moveDocument(ctx, d, await destination(folderId));
+      if (to) await moveDocument(ctx, d, to);
     },
   }),
   'documents.move': action({
@@ -759,6 +765,7 @@ export const documents = {
     mcp: 'open',
     input: byId,
     ownOnly: (_ctx, i) => isPrivate(i.id),
+    names: (_ctx, i) => namesOf([i.id], []),
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');

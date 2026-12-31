@@ -252,7 +252,9 @@ async function requestApproval(
       inputSealed: seal(JSON.stringify(input), approvalContext(activityId)),
       summary: JSON.stringify([
         ...summarize(input),
-        ...(audience === 'person' ? ((await a.names?.(ctx, input as never)) ?? []) : []),
+        ...(audience === 'person'
+          ? ((await a.names?.(ctx, input as never)) ?? []).map(([k, v]) => [k, v.slice(0, 80)])
+          : []),
       ]),
       expiresAt: new Date(Date.now() + 86_400_000),
     })

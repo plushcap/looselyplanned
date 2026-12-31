@@ -368,14 +368,15 @@ function Browser({
     const health = healthOf(to);
     return !(to && byId.get(to)?.f.root) && files.every((f) => healthOf(f.folderId) === health);
   };
+  /** A list of files, not a place to put one. */
+  const isList = (key: string) => key === 'all' || key === 'elsewhere';
   const takes = (key: string, what: 'files' | 'upload') =>
-    key !== 'all' &&
-    key !== 'elsewhere' &&
+    !isList(key) &&
     // Files from another window aren't known here, so where they may go isn't either.
     (what === 'upload' || carrying.length > 0) &&
     mayHold(what === 'files' ? carrying : [], key === 'loose' ? null : key);
   /** What isn't a folder leaves a file from the computer to the page, which puts it in the folder chosen there. */
-  const passes = (key: string, what: string) => what === 'upload' && (key === 'all' || key === 'elsewhere');
+  const passes = (key: string, what: string) => what === 'upload' && isList(key);
   const dropOn = (key: string) =>
     can && {
       onDragOver: (e: DragEvent) => {

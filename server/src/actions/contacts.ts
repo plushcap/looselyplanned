@@ -7,7 +7,7 @@ import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, today } from '../db/db.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
-import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { findFolder, lockFolders, renameFolder, settleFiles } from '../services/folders.ts';
 import {
   holdContacts,
   mergeProviders,
@@ -885,6 +885,8 @@ export const contacts = {
     input: z.strictObject({ id, files }),
     ownOnly: async (_ctx, i) => isPrivate(i.id),
     run: async (ctx, i) => {
+      // Before the contact is held, as a file being added for them does.
+      await lockFolders();
       await changeable(ctx, i.id);
       await holdContacts([i.id], 'change');
       // The answer says no more than that Health needs them: whose doctor they are may be hidden from the caller.

@@ -12,6 +12,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - Purchases, projects, trips, autos, the house, contacts and Family show their files the same way, folders included, and
   let you choose the folder a new file goes in. A file already in Documents can be shown there too. Trips has a Documents
   tab for them.
+- When an agent asks to move or delete files or folders, the request says which ones, to its own person. What a Teen’s
+  agent does in the folder of a private contact is the Teen’s to allow, and the adults are never asked about it.
 - A purchase has tabs: Overview, Documents, Warranty and Links, where its videos and links now are.
 - What is private shows less of itself. Adding a doctor, an optimal range or an imported record for someone no longer
   fails because of a private one they have, and merging two doctors keeps what each person sees apart. So a doctor can be
