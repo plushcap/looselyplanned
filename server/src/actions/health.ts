@@ -35,7 +35,7 @@ import { load, prepareUpload, store, type Upload } from '../services/files.ts';
 import { ensureFolder, healthPersonOf } from '../services/folders.ts';
 import { insertContact, slugify } from './contacts.ts';
 import { holdContacts, providersInUse } from '../services/providers.ts';
-import { adultsWhoSee } from '../services/readers.ts';
+import { keptFromPerson } from '../services/readers.ts';
 
 // ── Inputs ────────────────────────────────────────────────────────────────────────────
 
@@ -126,13 +126,17 @@ const SOFT = new Set<Record_>([
   'healthVisits',
   'healthInsurance',
 ]);
+/** A record as it is now: who sees it, whose it is, and who added it. A target doesn't say that. */
+export interface Stored {
+  memberId: string;
+  visibility: Visibility;
+  createdBy: string | null;
+}
 /** One of a person's records, as far as the caller sees it. */
-export async function recordOf(t: Record_, rid: string): Promise<{ memberId: string; visibility: Visibility }> {
+export async function recordOf(t: Record_, rid: string): Promise<Stored> {
   const row = (
-    await sql<{
-      memberId: string;
-      visibility: Visibility;
-    }>`select member_id as "memberId", visibility from ${sql.table(TABLE[t])}
+    await sql<Stored>`select member_id as "memberId", visibility,
+      ${t === 'healthBiomarkerTargets' ? sql`null::uuid` : sql`created_by`} as "createdBy" from ${sql.table(TABLE[t])}
       where id = ${rid}${SOFT.has(t) ? sql` and deleted_at is null` : sql``}`.execute(db())
   ).rows[0];
   if (!row) throw notFound('record');
@@ -1104,8 +1108,8 @@ export async function saveRecord(
         .where('id', '=', i.id)
         .executeTakeFirst()
     )?.visitId;
-  if (t !== 'healthVisits' && t !== 'healthBiomarkerTargets' && typeof visitId === 'string') {
-    vis = await privateWith({ visitId }, vis, i.id ? await storedOf(t, i.id) : undefined);
+  if (t !== 'healthVisits' && typeof visitId === 'string') {
+    vis = await privateWith({ visitId }, vis, rec);
     if (vis) set['visibility'] = vis;
   }
   if (i.id && rec) {
@@ -1158,21 +1162,6 @@ export const narrower = (a: Visibility, b: Visibility): Visibility => (NARROW.in
 /** Kept from someone: for its person alone, or for the adults. */
 export const isHidden = (v: string | undefined): v is 'only_me' | 'adults' => v === 'only_me' || v === 'adults';
 
-/** A record as it is now: who sees it, whose it is, and who added it. */
-export interface Stored {
-  visibility: Visibility;
-  memberId: string;
-  createdBy: string | null;
-}
-export async function storedOf(t: Exclude<Record_, 'healthBiomarkerTargets'>, rid: string): Promise<Stored> {
-  const rec = await recordOf(t, rid),
-    made = await db()
-      .selectFrom(t as 'healthNotes')
-      .select('createdBy')
-      .where('id', '=', rid)
-      .executeTakeFirst();
-  return { ...rec, createdBy: made?.createdBy ?? null };
-}
 export type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
 /** The visibility of the person's record a note or a file hangs on, if it hangs on one. */
 export async function hangsOn(t: Targets): Promise<Visibility | null> {
@@ -1201,8 +1190,7 @@ async function asPrivateAs(
   if (on === 'adults') {
     // What its person wrote stays theirs to read, so it can't go where they wouldn't see it.
     if (stored && !isHidden(stored.visibility) && stored.createdBy === stored.memberId) {
-      const adults = await elevate('system', () => adultsWhoSee('health'));
-      if (!adults.includes(stored.memberId))
+      if (await elevate('system', () => keptFromPerson(stored.memberId)))
         throw invalid('Its person added this, and wouldn’t see it any more on a record kept for the adults.');
     }
     return narrower(vis ?? stored?.visibility ?? 'adults', 'adults');
@@ -1229,7 +1217,7 @@ async function keepHangersPrivate(t: Record_, rid: string, to: 'only_me' | 'adul
     await hangersPrivate(t, rid, {
       to,
       person: rec.memberId,
-      kept: !(await adultsWhoSee('health')).includes(rec.memberId),
+      kept: await keptFromPerson(rec.memberId),
     });
   });
 }
@@ -1244,10 +1232,7 @@ async function hangersPrivate(
   // Kept from its person, or theirs to go on reading: either way it lets go of the record rather than change hands.
   // A deleted one stays as it was: only whoever could see it is told that it was deleted.
   const letsGo = o.to === 'only_me' ? sql<boolean>`visibility = 'adults'` : sql<boolean>`created_by = ${o.person}`,
-    wider =
-      o.to === 'only_me'
-        ? sql<boolean>`visibility <> 'only_me'`
-        : sql<boolean>`visibility in ('person_and_adults', 'everyone')`;
+    wider = sql<boolean>`deleted_at is null and privacy_rank(visibility) > privacy_rank(${o.to}::item_visibility)`;
   if (t === 'healthVisits')
     for (const made of ['healthTests', 'healthMedicationCourses', 'healthVisionPrescriptions'] as const) {
       if (o.kept)
@@ -1256,7 +1241,6 @@ async function hangersPrivate(
         .updateTable(made)
         .set({ visibility: o.to })
         .where('visitId', '=', rid)
-        .where('deletedAt', 'is', null)
         .where(wider)
         .returning('id')
         .execute();
@@ -1272,7 +1256,6 @@ async function hangersPrivate(
     .updateTable('healthDocuments')
     .set({ visibility: o.to })
     .where('id', 'in', (eb) => eb.selectFrom('healthDocumentLinks').select('healthDocumentId').where(column, '=', rid))
-    .where('deletedAt', 'is', null)
     .where(wider)
     .execute();
   const onIt = (eb: ExpressionBuilder<DB, 'healthNotes'>) =>
@@ -1289,13 +1272,7 @@ async function hangersPrivate(
       .where(onIt)
       .where(letsGo)
       .execute();
-  await db()
-    .updateTable('healthNotes')
-    .set({ visibility: o.to })
-    .where(onIt)
-    .where('deletedAt', 'is', null)
-    .where(wider)
-    .execute();
+  await db().updateTable('healthNotes').set({ visibility: o.to }).where(onIt).where(wider).execute();
 }
 /** A note's or a file's record, the one it is given or else the one it has. */
 async function storedTargets(rid: string): Promise<Targets> {
@@ -2416,7 +2393,7 @@ export const health = {
       set.visibility = await privateWith(
         named.length || !nid ? v : await storedTargets(nid),
         v.visibility,
-        nid ? await storedOf('healthNotes', nid) : undefined,
+        nid ? await recordOf('healthNotes', nid) : undefined,
       );
       return saveRecord(ctx, 'healthNotes', { id: nid, memberId, visibility: set.visibility }, set);
     },
@@ -2519,7 +2496,7 @@ export const health = {
     ownOnly: ownRecord('healthDocuments'),
     consent: shares('healthDocuments'),
     run: async (ctx, { id: did, name: fileName, folderId, records, ...v }) => {
-      const stored = await storedOf('healthDocuments', did),
+      const stored = await recordOf('healthDocuments', did),
         { memberId } = stored;
       await refuseCardPhoto(ctx, did);
       if ((v.visibility || v.documentType || records) && (await isCardPhoto(did)))

@@ -426,6 +426,7 @@ describe('an ID', () => {
     expect(await openTasks(teen, '2029-06-15')).toMatchObject([{ assigneeId: teen.memberId }]);
   });
   it('made private while someone adds its task leaves nobody else the task', async () => {
+    const seen: string[] = [];
     for (let n = 0; n < 8; n++) {
       const { id } = await run(owner, 'ids.create', { memberId: teen.memberId, type: 'other' });
       const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -433,8 +434,13 @@ describe('an ID', () => {
         run(owner, 'family.create_renewal_task', { id }),
         wait(n * 2).then(() => run(teen, 'ids.update', { id, visibility: 'only_me' })),
       ]);
-      if (made.status === 'fulfilled') await refused(run(adult, 'tasks.get', { id: made.value.id }), 404);
+      if (made.status === 'fulfilled')
+        await run(adult, 'tasks.get', { id: made.value.id }).then(
+          () => seen.push(made.value.id),
+          (e: unknown) => expect(e).toMatchObject({ status: 404 }),
+        );
     }
+    expect(seen).toEqual([]);
   });
   it('for the adults can have a task again once the one who had it has left', async () => {
     const gone = await addMember(owner, 'Gil', 'adult');

@@ -40,7 +40,7 @@ import { dosesOf } from './health-vaccines.ts';
 import { releaseWork } from '../services/planning.ts';
 import { insertTask, mayHaveTask, takeTask } from './tasks.ts';
 import { changeable } from './contacts.ts';
-import { adultsWhoSee } from '../services/readers.ts';
+import { keptFromPerson, whoSeesHidden } from '../services/readers.ts';
 import { holdContacts } from '../services/providers.ts';
 import { practiceDetails, practiceJobs, practicesOf, visitsToPractices, type Practice } from '../services/practices.ts';
 
@@ -173,20 +173,16 @@ async function settleFollowUp(
   hidden: boolean,
 ): Promise<void> {
   const { taskId } = v;
-  let on = followUpOn;
-  if (taskId && hidden) {
-    const went = await elevate('system', async () => {
-      const sees = v.visibility === 'only_me' ? [v.memberId] : await adultsWhoSee('health');
-      const gone = await takeTask(ctx, taskId, sees);
-      if (gone) await db().updateTable('healthVisits').set({ taskId: null }).where('id', '=', v.id).execute();
-      return gone;
-    });
-    if (went) {
-      v = { ...v, taskId: null };
-      if (on === undefined) on = v.followUpOn ?? undefined;
-    }
-  }
-  if (on !== undefined) await followUpTask(ctx, { ...v, followUpOn: on });
+  const gone =
+    hidden &&
+    !!taskId &&
+    (await elevate('system', async () => {
+      const went = await takeTask(ctx, taskId, await whoSeesHidden('health', v));
+      if (went) await db().updateTable('healthVisits').set({ taskId: null }).where('id', '=', v.id).execute();
+      return went;
+    }));
+  // The visit as saved has the day the task was for.
+  await followUpTask(ctx, gone ? { ...v, taskId: null } : { ...v, followUpOn });
 }
 /**
  * The doctors a visit brought onto the care team are seen no wider than the visit, unless another visit as open as the
@@ -199,23 +195,23 @@ async function hideDoctorsWithVisit(v: { id: string; memberId: string; visibilit
       .selectFrom('healthCareTeam')
       .select(['id', 'providerId', 'visibility', 'createdBy'])
       .where('fromVisitId', '=', v.id)
+      .where(sql<boolean>`privacy_rank(visibility) > privacy_rank(${v.visibility}::item_visibility)`)
       .execute();
-    const kept = v.visibility === 'adults' && !(await adultsWhoSee('health')).includes(v.memberId);
+    const kept = v.visibility === 'adults' && (await keptFromPerson(v.memberId));
     for (const entry of entries) {
-      if (narrower(entry.visibility, v.visibility) === entry.visibility) continue;
-      if (kept && entry.createdBy === v.memberId) {
-        await db().updateTable('healthCareTeam').set({ fromVisitId: null }).where('id', '=', entry.id).execute();
-        continue;
-      }
-      const others = await db()
-        .selectFrom('healthVisits')
-        .select(['id', 'visibility'])
-        .where('memberId', '=', v.memberId)
-        .where('providerId', '=', entry.providerId)
-        .where('id', '!=', v.id)
-        .where('deletedAt', 'is', null)
-        .execute();
-      const other = others.find((x) => narrower(entry.visibility, x.visibility) === entry.visibility);
+      // What its person added goes on without the visit.
+      const other =
+        kept && entry.createdBy === v.memberId
+          ? { id: null }
+          : await db()
+              .selectFrom('healthVisits')
+              .select('id')
+              .where('memberId', '=', v.memberId)
+              .where('providerId', '=', entry.providerId)
+              .where('id', '!=', v.id)
+              .where('deletedAt', 'is', null)
+              .where(sql<boolean>`privacy_rank(visibility) >= privacy_rank(${entry.visibility}::item_visibility)`)
+              .executeTakeFirst();
       if (other) {
         await db().updateTable('healthCareTeam').set({ fromVisitId: other.id }).where('id', '=', entry.id).execute();
         continue;

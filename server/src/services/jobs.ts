@@ -92,7 +92,7 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, adults, readers, familyAdults, family, dates, ids, warranties, cars } = await inSystem(
+  const { now, here, adults, readers, familyAdults, dates, ids, warranties, cars } = await inSystem(
     householdId,
     async () => {
       const now = on ?? (await today());
@@ -103,7 +103,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         .where('area', 'in', ['shared_contacts', 'private_contacts', 'family'])
         .where('level', '!=', 'none')
         .execute();
-      /** Who can open these contacts, so may be told of their dates. */
+      /** Who can open an area, so may be told of what is in it. */
       const readers = (area: Area) =>
         here.filter((m) => levels.some((l) => l.role === m.role && l.area === area)).map((m) => m.id);
       return {
@@ -112,7 +112,6 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         adults: here.filter((m) => m.role === 'owner' || m.role === 'adult').map((m) => m.id),
         readers,
         familyAdults: await adultsWhoSee('family'),
-        family: here.filter((m) => levels.some((l) => l.role === m.role && l.area === 'family')).map((m) => m.id),
         dates: await db()
           .selectFrom('contactDates as d')
           .innerJoin('contacts as c', 'c.id', 'd.contactId')
@@ -145,7 +144,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
   );
   /** Who sees an ID, so may be told that it expires: the adults who have everyone's, and its holder. */
   const idReaders = (holder: string, visibility: string): string[] => {
-    const own = visibility === 'adults' ? [] : family.filter((m) => m === holder);
+    const own = visibility === 'adults' ? [] : readers('family').filter((m) => m === holder);
     return visibility === 'only_me' ? own : [...new Set([...familyAdults, ...own])];
   };
   for (const d of dates) {

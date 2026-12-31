@@ -14,7 +14,7 @@ import {
   person,
   personOf,
   privateWith,
-  storedOf,
+  recordOf,
   providerForContact,
   providerName,
   saveRecord,
@@ -167,7 +167,7 @@ export const healthVaccines = {
           (await privateWith(
             { visitId: v.visitId },
             v.visibility,
-            vid ? await storedOf('healthMedicationCourses', vid) : undefined,
+            vid ? await recordOf('healthMedicationCourses', vid) : undefined,
           )) ?? same?.visibility,
         hidden = isHidden(vis);
       if (organization && sameButCase(organization, same?.organization))
