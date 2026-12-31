@@ -38,7 +38,7 @@ import {
 } from './health.ts';
 import { dosesOf } from './health-vaccines.ts';
 import { releaseWork } from '../services/planning.ts';
-import { insertTask, mayHaveTask, takeTask } from './tasks.ts';
+import { insertTask, mayHaveTask, takeTasks } from './tasks.ts';
 import { changeable } from './contacts.ts';
 import { keptFromPerson, whoSeesHidden } from '../services/readers.ts';
 import { holdContacts } from '../services/providers.ts';
@@ -153,17 +153,20 @@ async function followUpTask(
       dueOn: v.followUpOn,
       assigneeId,
     },
-    { private: true },
+    { private: true, healthVisitId: v.id },
   );
   await db().updateTable('healthVisits').set({ taskId }).where('id', '=', v.id).execute();
 }
 
-const recordOfVisit = (id: string) =>
-  db()
+async function recordOfVisit(id: string) {
+  const v = await db()
     .selectFrom('healthVisits')
     .select(['id', 'memberId', 'taskId', 'visibility', 'followUpOn'])
     .where('id', '=', id)
-    .executeTakeFirstOrThrow();
+    .executeTakeFirst();
+  if (!v) throw notFound('visit');
+  return v;
+}
 /**
  * The follow-up task after a visit was saved: on the day given. When the visit was just hidden, nobody it is hidden from
  * keeps one; where nobody has it then, the writer gets their own for the same day.
@@ -174,26 +177,30 @@ async function settleFollowUp(
   followUpOn: string | null | undefined,
   hidden: boolean,
 ): Promise<void> {
-  const { taskId } = v;
-  const gone =
+  const taken =
     hidden &&
-    !!taskId &&
     (await elevate('system', async () => {
-      const went = await takeTask(ctx, taskId, await whoSeesHidden('health', v));
-      if (went) await db().updateTable('healthVisits').set({ taskId: null }).where('id', '=', v.id).execute();
+      const { lost, kept } = await takeTasks(
+        ctx,
+        { healthVisitId: v.id },
+        v.memberId,
+        await whoSeesHidden('health', v),
+      );
+      if (lost) await db().updateTable('healthVisits').set({ taskId: kept }).where('id', '=', v.id).execute();
       // Someone else's now, it says whose visit it is for.
-      else
+      if (kept)
         await sql`update tasks t set title = t.title || ' for ' || m.name from members m
-          where t.id = ${taskId} and m.id = ${v.memberId} and t.assignee_id <> m.id and t.title = ${OWN_FOLLOW_UP}
-            and t.completed_at is null`.execute(db());
-      return went;
+          where t.id = ${kept} and m.id = ${v.memberId} and t.assignee_id <> m.id and t.title = ${OWN_FOLLOW_UP}`.execute(
+          db(),
+        );
+      return lost && { taskId: kept };
     }));
   // The visit as saved has the day the task was for.
-  await followUpTask(ctx, gone ? { ...v, taskId: null } : { ...v, followUpOn });
+  await followUpTask(ctx, taken ? { ...v, ...taken } : { ...v, followUpOn });
 }
 /**
  * The doctors a visit brought onto the care team are seen no wider than the visit, unless another visit as open as the
- * entry names them too. One its person added stays theirs to see.
+ * entry names them too. One its person added stays theirs to see, and one kept for the adults stays the adults'.
  */
 async function hideDoctorsWithVisit(v: { id: string; memberId: string; visibility: Visibility }): Promise<void> {
   await elevate('system', async () => {
@@ -204,11 +211,11 @@ async function hideDoctorsWithVisit(v: { id: string; memberId: string; visibilit
       .where('fromVisitId', '=', v.id)
       .where(sql<boolean>`privacy_rank(visibility) > privacy_rank(${v.visibility}::item_visibility)`)
       .execute();
-    const kept = v.visibility === 'adults' && (await keptFromPerson(v.memberId));
+    const kept = await keptFromPerson(v.memberId);
     for (const entry of entries) {
-      // What its person added goes on without the visit.
+      // What its person added, or the adults kept from them, goes on without the visit.
       const other =
-        kept && entry.createdBy === v.memberId
+        kept && (v.visibility === 'adults' ? entry.createdBy === v.memberId : entry.visibility === 'adults')
           ? { id: null }
           : await db()
               .selectFrom('healthVisits')

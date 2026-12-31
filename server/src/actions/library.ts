@@ -33,7 +33,7 @@ import {
   softDelete,
 } from './health.ts';
 import { allTasksOf } from './plans.ts';
-import { insertTask, mayHaveTask, takeTask } from './tasks.ts';
+import { insertTask, mayHaveTask, takeTasks } from './tasks.ts';
 
 const owner = z.strictObject({ type: z.enum(OWNER_TYPES), id });
 const visibility = z.enum(['everyone', 'adults', 'only_me']);
@@ -85,31 +85,28 @@ async function renewalTask(
   const dueOn = d.expiresOn ? addMonths(d.expiresOn as string, -(d.remindMonthsBefore ?? 2)) : null;
   const taskId = await insertTask(
     { title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`, assigneeId, dueOn },
-    { private: isHidden(d.visibility) },
+    { private: isHidden(d.visibility), identityDocumentId: d.id },
   );
   await linkTask(taskId, { type: 'person', id: holder.id });
   await db().updateTable('identityDocuments').set({ renewalTaskId: taskId }).where('id', '=', d.id).execute();
   return taskId;
 }
-/** An ID now seen by fewer people takes its notices and its task from whoever no longer sees it; when nobody has the task
+/** An ID now seen by fewer people takes its notices and its tasks from whoever no longer sees it; when nobody has the task
  * then, the writer gets one. */
-async function hideWhatNamesIt(
-  ctx: Ctx,
-  d: Parameters<typeof renewalTask>[0] & { renewalTaskId: string | null },
-): Promise<void> {
+async function hideWhatNamesIt(ctx: Ctx, d: Parameters<typeof renewalTask>[0]): Promise<void> {
   if (!isHidden(d.visibility)) return;
-  const went = await elevate('system', async () => {
+  const none = await elevate('system', async () => {
     const sees = await whoSeesHidden('family', d);
     await db()
       .deleteFrom('notifications')
       .where('sourceKey', 'like', `id:${d.id}:%`)
       .where('memberId', 'not in', sees)
       .execute();
-    const gone = !!d.renewalTaskId && (await takeTask(ctx, d.renewalTaskId, sees));
-    if (gone) await db().updateTable('identityDocuments').set({ renewalTaskId: null }).where('id', '=', d.id).execute();
-    return gone;
+    const { lost, kept } = await takeTasks(ctx, { identityDocumentId: d.id }, d.memberId, sees);
+    if (lost) await db().updateTable('identityDocuments').set({ renewalTaskId: kept }).where('id', '=', d.id).execute();
+    return lost && !kept;
   });
-  if (went && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId);
+  if (none && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId);
 }
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);

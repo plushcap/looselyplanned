@@ -1694,8 +1694,10 @@ export interface Tasks {
   doneNotes: Generated<string>;
   dueMiles: number | null;
   dueOn: string | null;
+  healthVisitId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  identityDocumentId: string | null;
   notes: Generated<string>;
   previousId: string | null;
   priority: Generated<Priority>;
