@@ -12,14 +12,15 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   longer see it. Notes and files on a health record kept for the adults are for the adults too. What was hidden before
   this version is put right the same way.
 - An ID for adults only is hidden from Teens whatever their role may do in Family. A reminder about an ID goes only to
-  those who can see it, its renewal task too, also when the ID is made private later, and the security log no longer says which "only me" ID was used.
+  those who can see it, its renewal task too, also when the ID is made private later. The security log no longer says
+  which "only me" ID was used.
 - An import tells you when a record is already here and seen by more people than you asked, and changes nothing on it.
   What you delete stays deleted, however long ago that was.
 - Only the person who added a file can move it to a private contact's folder. A private contact's folder stays private
   once the contact is gone. Deleting a folder takes having made it, or everyone's documents.
 - When someone else signs in on a shared computer, other tabs still open for the last person close what they show, and
-  what was kept for offline goes. Private contacts' phone numbers, and the
-  names of files, contacts and expiring IDs on Home, are no longer kept for offline.
+  what was kept for offline goes. Private contacts' phone numbers, and the names of files and expiring IDs, are no longer
+  kept for offline.
 - The server keeps going when its database closes a connection, and while many large pictures come in at once: each
   person's files go up and down a few at a time, and other pages no longer wait for them. It refuses new files before
   the disk is full, while about 1 GB is left. An approval given while the server is too busy goes back to waiting, so it

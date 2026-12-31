@@ -42,6 +42,20 @@ CREATE TRIGGER settle_import_key BEFORE UPDATE OF visibility ON health_tests FOR
 CREATE TRIGGER settle_import_key BEFORE UPDATE OF visibility ON health_notes FOR EACH ROW
   WHEN (NEW.import_key IS NOT NULL AND privacy_kind(NEW.visibility) <> privacy_kind(OLD.visibility))
   EXECUTE FUNCTION settle_import_key();
+-- An accession number the same: the draw that has it there keeps it.
+CREATE FUNCTION settle_accession() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM health_tests t WHERE t.household_id = NEW.household_id AND t.member_id = NEW.member_id
+      AND t.accession_number = NEW.accession_number AND t.id <> NEW.id AND t.deleted_at IS NULL
+      AND privacy_kind(t.visibility) = privacy_kind(NEW.visibility)) THEN
+    NEW.accession_number := NULL;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER settle_accession BEFORE UPDATE OF visibility ON health_tests FOR EACH ROW
+  WHEN (NEW.accession_number IS NOT NULL AND NEW.deleted_at IS NULL
+    AND privacy_kind(NEW.visibility) <> privacy_kind(OLD.visibility))
+  EXECUTE FUNCTION settle_accession();
 -- A result shows as its draw does, so its key is its draw's.
 DROP INDEX health_results_import_key;
 CREATE UNIQUE INDEX health_results_import_key ON health_results (household_id, member_id, import_key, test_id)
@@ -187,10 +201,12 @@ UPDATE audit_log SET detail = '{}' WHERE event LIKE '%.visibility' AND detail ? 
 
 -- What was hidden before now gets the same: what hangs on a record kept for adults is for them too, and lets go of what
 -- its person wrote, where that is someone it is kept from.
-CREATE FUNCTION pg_temp.kept_from(person uuid) RETURNS boolean LANGUAGE sql STABLE
-  RETURN NOT EXISTS (SELECT 1 FROM public.members m JOIN public.role_access a ON a.household_id = m.household_id
-    AND a.role = m.role AND a.area = 'health' WHERE m.id = person AND m.role IN ('owner', 'adult')
+CREATE FUNCTION pg_temp.sees_adults_only(person uuid, what text) RETURNS boolean LANGUAGE sql STABLE
+  RETURN EXISTS (SELECT 1 FROM public.members m JOIN public.role_access a ON a.household_id = m.household_id
+    AND a.role = m.role AND a.area = what WHERE m.id = person AND m.role IN ('owner', 'adult')
     AND a.level IN ('all', 'view'));
+CREATE FUNCTION pg_temp.kept_from(person uuid) RETURNS boolean LANGUAGE sql STABLE
+  RETURN NOT pg_temp.sees_adults_only(person, 'health');
 DO $$
 DECLARE
   t text;
@@ -221,13 +237,41 @@ UPDATE health_notes n SET result_id = NULL FROM health_results r JOIN health_tes
     AND pg_temp.kept_from(n.member_id);
 UPDATE health_notes n SET visibility = 'adults' FROM health_results r JOIN health_tests t ON t.id = r.test_id
   WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND privacy_kind(n.visibility) = 3;
-DROP FUNCTION pg_temp.kept_from(uuid);
 -- A doctor is seen as the visit that brought them is, or as another visit to them that is as open as the entry.
 UPDATE health_care_team t SET from_visit_id = o.id FROM health_visits v, health_visits o
   WHERE v.id = t.from_visit_id AND privacy_kind(v.visibility) < privacy_kind(t.visibility) AND o.member_id = t.member_id
     AND o.provider_id = t.provider_id AND o.deleted_at IS NULL AND privacy_kind(o.visibility) >= privacy_kind(t.visibility);
 UPDATE health_care_team t SET visibility = v.visibility FROM health_visits v
   WHERE v.id = t.from_visit_id AND privacy_kind(v.visibility) < privacy_kind(t.visibility);
--- A task to renew an ID names it, so it is no more open than the ID.
-UPDATE tasks k SET private = true FROM identity_documents i WHERE i.renewal_task_id = k.id
-  AND i.visibility IN ('only_me', 'adults') AND i.deleted_at IS NULL AND k.completed_at IS NULL AND NOT k.private;
+-- The open task of a hidden visit or ID is for those who see that. One that someone else has passes to who does see it,
+-- without what was written on it, and goes where that is nobody, or a Kid.
+DO $$
+DECLARE
+  r record;
+  heir uuid;
+BEGIN
+  FOR r IN SELECT k.id, x.visibility, x.member_id, x.area, k.created_by, k.assignee_id FROM tasks k JOIN (
+        SELECT task_id, visibility, member_id, 'health' AS area FROM health_visits WHERE deleted_at IS NULL
+        UNION ALL SELECT renewal_task_id, visibility, member_id, 'family' FROM identity_documents WHERE deleted_at IS NULL) x
+      ON x.task_id = k.id WHERE x.visibility IN ('only_me', 'adults') AND k.completed_at IS NULL AND k.deleted_at IS NULL LOOP
+    heir := (SELECT m.id FROM members m WHERE m.id IN (r.member_id, r.created_by, r.assignee_id) AND m.deleted_at IS NULL
+      AND CASE r.visibility WHEN 'only_me' THEN m.id = r.member_id AND m.role <> 'kid'
+        ELSE m.id IN (r.created_by, r.assignee_id) AND pg_temp.sees_adults_only(m.id, r.area) END LIMIT 1);
+    IF (r.visibility = 'only_me' AND coalesce(r.created_by, r.member_id) = r.member_id
+          AND coalesce(r.assignee_id, r.member_id) = r.member_id)
+        OR (r.visibility = 'adults' AND (r.created_by IS NULL OR pg_temp.sees_adults_only(r.created_by, r.area))
+          AND (r.assignee_id IS NULL OR pg_temp.sees_adults_only(r.assignee_id, r.area))) THEN
+      UPDATE tasks SET private = true WHERE id = r.id AND NOT private;
+    ELSIF heir IS NULL THEN
+      UPDATE tasks SET private = true, deleted_at = now() WHERE id = r.id;
+    ELSE
+      UPDATE tasks SET private = true, created_by = heir, assignee_id = heir, notes = '' WHERE id = r.id;
+    END IF;
+  END LOOP;
+END $$;
+-- And so do the notices that an ID expires.
+DELETE FROM notifications n USING identity_documents i WHERE n.source_key LIKE 'id:' || i.id || ':%'
+  AND CASE i.visibility WHEN 'only_me' THEN n.member_id <> i.member_id
+    WHEN 'adults' THEN NOT pg_temp.sees_adults_only(n.member_id, 'family') ELSE false END;
+DROP FUNCTION pg_temp.kept_from(uuid);
+DROP FUNCTION pg_temp.sees_adults_only(uuid, text);

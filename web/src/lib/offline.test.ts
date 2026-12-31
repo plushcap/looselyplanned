@@ -31,12 +31,13 @@ describe('what is kept for offline', () => {
       recent: types('trip'),
     });
   });
-  it('leaves visits and IDs out of the calendar', () => {
+  it('leaves visits, IDs and files out of the calendar', () => {
     const items = [
       { kind: 'task' },
       { kind: 'health' },
       { kind: 'expiry', type: 'person' },
       { kind: 'expiry', type: 'purchase' },
+      { kind: 'expiry', type: 'document' },
     ];
     expect(kept(['calendar.list', {}], { items })).toEqual({ items: [items[0], items[3]] });
   });

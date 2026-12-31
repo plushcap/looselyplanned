@@ -889,10 +889,12 @@ export const contacts = {
       await holdContacts([i.id], 'change');
       // The answer says no more than that Health needs them: whose doctor they are may be hidden from the caller.
       if (await providersInUse(await providersOf(i.id)))
-        throw conflict(
-          'This doctor is on someone’s doctors or health records, so they can’t be deleted. Take them off there first, or archive the contact.',
-          'DOCTOR_IN_USE',
-        );
+        throw ctx.access.health === 'none'
+          ? conflict('This contact is in use, so they can’t be deleted. Archive the contact instead.')
+          : conflict(
+              'This doctor is on someone’s doctors or health records, so they can’t be deleted. Take them off there first, or archive the contact.',
+              'DOCTOR_IN_USE',
+            );
       await retireProviders(i.id);
       await settleFiles({ type: 'contact', id: i.id }, i.files);
       for (const t of ['taskContacts', 'projectContacts', 'tripContacts'] as const)

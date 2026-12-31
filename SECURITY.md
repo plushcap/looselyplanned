@@ -21,8 +21,7 @@ sign in as them and see what is theirs alone. The app asks before making one, te
 in the security log.
 
 **The security log.** The Owner reads it. Of an ID that is only its person's, it says that one was added, changed, shown
-or deleted, never which or of what kind. Nothing in the log is rewritten: what was logged while others could see the ID
-stays.
+or deleted, never which or of what kind. What was logged while others could see the ID stays.
 
 **Guessing.** Five wrong passwords for one name from one address are refused for 15 minutes. An account waits, up to 15
 minutes, only from its tenth wrong password in a row, so locking someone out takes several addresses. Every address gets

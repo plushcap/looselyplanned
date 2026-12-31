@@ -362,6 +362,11 @@ describe('who may import', () => {
     expect(again.results).toMatchObject({ updated: 1, failed: 0 });
     const seen = (await testsOf(owner)).filter((t) => t.collectedOn === day);
     expect(seen).toHaveLength(2);
+    // Sent for others to see as well, it goes to the one they see.
+    const open = garminDay(day, [rhr(day, 53)], { visibility: 'person_and_adults' });
+    expect((await days(owner, [open])).results).toMatchObject({ updated: 1, failed: 0 });
+    const [shown] = (await testsOf(adult, owner.memberId)).filter((t) => t.collectedOn === day);
+    expect((await run(adult, 'health.get_test', { id: shown!.id })).results[0].value).toBe(53);
   });
   it('never keeps a draw from being made private', async () => {
     const keysOn = async (day: string) =>
@@ -376,10 +381,12 @@ describe('who may import', () => {
       ['2024-03-02', true],
       ['2024-03-03', false],
     ] as const) {
-      await days(owner, [garminDay(day, [])]);
+      await days(owner, [garminDay(day, [], { accessionNumber: day })]);
       const [mine] = (await testsOf(owner)).filter((t) => t.collectedOn === day);
       if (gone) await run(owner, 'health.delete_test', { id: mine!.id });
-      await days(adult, [garminDay(day, [], { visibility: undefined })], { memberId: owner.memberId });
+      await days(adult, [garminDay(day, [], { visibility: undefined, accessionNumber: day })], {
+        memberId: owner.memberId,
+      });
       const other = (await keysOn(day)).find((t) => t.id !== mine!.id)!;
       await run(owner, 'health.save_test', { id: other.id, visibility: 'only_me' });
       const after = await keysOn(day);
