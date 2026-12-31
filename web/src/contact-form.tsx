@@ -138,9 +138,7 @@ export function ContactForm({
     ? contact.status !== 'merged' && (contact.visibility === 'only_me' || access.shared_contacts === 'all')
     : canShare || canHide;
   // Health keeps a provider for whoever has all of it, or added the provider.
-  const canHealth =
-    canShare &&
-    (access.health === 'all' || (access.health === 'own' && (!provider || provider.createdBy === member.id)));
+  const canHealth = canShare && (access.health === 'all' || (access.health === 'own' && (!provider || provider.mine)));
   // Anyone who may add to Health can say where a doctor works, whoever added the doctor.
   const canPractice = canShare && (access.health === 'all' || access.health === 'own'),
     practices =

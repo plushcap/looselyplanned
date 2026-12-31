@@ -184,7 +184,7 @@ const EXPORT = {
       noted_on: '2026-07-12',
       note_type: 'question_for_doctor',
       body: 'Ask about the LDL',
-      biomarker: u(30),
+      test: u(50),
       status: 'open',
       tags: ['lipids'],
     },
@@ -290,6 +290,24 @@ describe('importing from Coralbase', () => {
     expect(r.added).toEqual({});
     expect(r.kept['healthResults']).toBe(1);
     await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db().updateTable('healthTests').set({ visibility: 'person_and_adults' }).where('id', '=', u(50)).execute(),
+    );
+  });
+  it('never brings back what was deleted, for good too, and keeps a note as private as its draw', async () => {
+    const system = <T>(fn: () => Promise<T>) => withScope({ kind: 'system', householdId: owner.householdId }, fn);
+    const notes = () => system(() => db().selectFrom('healthNotes').select(['id', 'visibility']).execute());
+    const [note] = await notes();
+    await system(() => db().deleteFrom('healthNotes').where('id', '=', note!.id).execute());
+    expect((await importAs(owner)).added).toEqual({});
+    expect(await notes()).toEqual([]);
+    // One that never came yet, on a draw since made private, is private too.
+    await system(async () => {
+      await db().deleteFrom('healthImportedRecords').where('recordId', '=', note!.id).execute();
+      await db().updateTable('healthTests').set({ visibility: 'adults' }).where('id', '=', u(50)).execute();
+    });
+    expect((await importAs(owner)).added).toEqual({ healthNotes: 1 });
+    expect((await notes())[0]!.visibility).toBe('adults');
+    await system(() =>
       db().updateTable('healthTests').set({ visibility: 'person_and_adults' }).where('id', '=', u(50)).execute(),
     );
   });

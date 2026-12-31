@@ -29,6 +29,7 @@ import {
 import {
   assertInProject,
   assertNoCircle,
+  circle,
   getMilestone,
   hiddenTask,
   lockRanks,
@@ -723,7 +724,7 @@ export const tasks = {
       await getTask(i.id);
       if (i.on.type === 'task') await getTask(i.on.id);
       else await getMilestone(i.on.id);
-      if (i.on.id === i.id) throw invalid('Then this task would be waiting for itself.');
+      if (i.on.id === i.id) throw circle();
       await lockWaits();
       await db()
         .insertInto('taskWaits')

@@ -59,6 +59,8 @@ export async function waitsOf(taskIds: string[]): Promise<Map<string, (WaitRef &
 export const lockRanks = () => sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
 /** One change to waits, or to what a milestone holds, at a time: two together could close a circle neither sees. */
 export const lockWaits = () => sql`select pg_advisory_xact_lock(hashtext('lp-waits'))`.execute(db());
+/** Never why: the way back may go through a task that is hidden from whoever asks. */
+export const circle = () => invalid('This can’t wait for that. Choose something else for it to wait for.');
 /** Refuse, and so undo, a change that leaves a task waiting for itself. A milestone waits for every task in it. */
 export async function assertNoCircle(taskId: string): Promise<void> {
   // Through tasks this person can't see as well: those would never be ready either.
@@ -76,7 +78,7 @@ export async function assertNoCircle(taskId: string): Promise<void> {
             where a.kind = 'milestone' and l.milestone_id = a.id and t.deleted_at is null) n
       ) select 1 from ahead where kind = 'task' and id = ${taskId}`.execute(db()),
   );
-  if (rows.length) throw invalid('Then this task would be waiting for itself.');
+  if (rows.length) throw circle();
 }
 
 /** Tell whoever has a task that the last thing it waited for is done. */

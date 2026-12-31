@@ -109,6 +109,7 @@ async function birthdayCards(ctx: Ctx, year: Upcoming) {
       const occasion = c.kind === 'birthday' ? 'birthday' : c.kind === 'anniversary' ? 'anniversary' : c.label;
       return {
         id: c.id,
+        visibility: c.visibility,
         mayMark:
           c.visibility === 'everyone' ? ctx.access.shared_contacts === 'all' : ctx.access.private_contacts === 'own',
         contactId: c.contactId,

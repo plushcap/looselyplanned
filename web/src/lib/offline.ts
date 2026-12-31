@@ -1,5 +1,5 @@
 import { dehydrate, hydrate, type DehydratedState } from '@tanstack/react-query';
-import { queryClient, send, type SignedIn, type SignedOut } from './api.ts';
+import { queryClient, send, tellOtherTabs, type SignedIn, type SignedOut } from './api.ts';
 import { badge, turnOffPush } from './device.ts';
 
 /**
@@ -77,9 +77,10 @@ async function deviceKey(): Promise<CryptoKey> {
 }
 
 type Contacts = { contacts?: { visibility?: string }[] };
-type Calendar = { items?: { kind?: string }[] };
-/** Private contacts stay out of what is kept, as one person's alone, and so do health visits on the calendar. */
-function withoutPrivate(state: DehydratedState): DehydratedState {
+type Calendar = { items?: { kind?: string; type?: string }[] };
+type Home = { birthdays?: { visibility?: string }[]; dates?: { visibility?: string }[] };
+/** Private contacts stay out of what is kept, as one person's alone, and so do health visits and IDs on the calendar. */
+export function withoutPrivate(state: DehydratedState): DehydratedState {
   const shared = (page: Contacts): Contacts =>
     page.contacts ? { ...page, contacts: page.contacts.filter((c) => c.visibility !== 'only_me') } : page;
   return {
@@ -87,8 +88,14 @@ function withoutPrivate(state: DehydratedState): DehydratedState {
     queries: state.queries.map((q) => {
       if (q.queryKey[0] === 'calendar.list' && q.state.data) {
         const data = q.state.data as Calendar;
-        const items = data.items?.filter((i) => i.kind !== 'health');
+        const items = data.items?.filter((i) => i.kind !== 'health' && !(i.kind === 'expiry' && i.type === 'person'));
         return { ...q, state: { ...q.state, data: { ...data, items } } };
+      }
+      if (q.queryKey[0] === 'home.get' && q.state.data) {
+        const data = q.state.data as Home,
+          open = (d: { visibility?: string }): boolean => d.visibility !== 'only_me';
+        const kept = { ...data, birthdays: data.birthdays?.filter(open), dates: data.dates?.filter(open) };
+        return { ...q, state: { ...q.state, data: kept } };
       }
       if (q.queryKey[0] !== 'contacts.list' || !q.state.data) return q;
       const data = q.state.data as Contacts & { pages?: Contacts[] };
@@ -168,5 +175,6 @@ export async function signOut(): Promise<void> {
   clearTimeout(timer);
   await forget();
   queryClient.clear();
+  tellOtherTabs();
   location.assign('/');
 }

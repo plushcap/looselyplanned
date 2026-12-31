@@ -755,7 +755,8 @@ export const contacts = {
       const sees = await whomTheySee([...new Set(employees.map((e) => e.contactId))], await today());
       return {
         ...c,
-        provider: provider ?? null,
+        // Whether the caller added it, never who did: that is someone with a record that names this doctor.
+        provider: provider ? { ...provider, createdBy: undefined, mine: provider.createdBy === ctx.memberId } : null,
         practice: (provider?.kind === 'physician' && (await practicesOf([c.id])).get(c.id)) || null,
         hasPhoto: !!photoKey,
         methods,
@@ -843,7 +844,9 @@ export const contacts = {
         if (i.visibility === 'only_me') {
           await holdContacts([cid], 'change');
           if ((await providersOf(cid)).length)
-            throw conflict('This contact is a doctor in Healthcare, so it stays shared.', 'CONTACT_IS_DOCTOR');
+            throw ctx.access.health === 'none'
+              ? conflict('This contact has to stay shared.')
+              : conflict('This contact is a doctor in Healthcare, so it stays shared.', 'CONTACT_IS_DOCTOR');
         }
       }
       if (c.status === 'merged' && i.status) throw conflict('This contact was merged into another.');
@@ -852,7 +855,8 @@ export const contacts = {
         const employs = await elevate('system', async () =>
           db().selectFrom('contactEmployment').select('id').where('organizationId', '=', cid).executeTakeFirst(),
         );
-        if (employs) throw conflict('People are listed as working at this organization.');
+        // Never why: whoever works there may be someone's private contact.
+        if (employs) throw conflict('This contact has to stay an organization.');
       }
       await assertTags(i.tags);
       await assertHousehold(i.contactHouseholdId);
