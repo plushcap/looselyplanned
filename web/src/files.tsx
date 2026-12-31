@@ -304,7 +304,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
       {open === 'move' && <MoveFile f={f} onClose={() => setOpen(null)} />}
       {open === 'link' && (
         <LinkPicker
-          types={['project', 'trip', 'purchase', 'auto', 'contact', 'person']}
+          types={['project', 'trip', 'purchase', 'auto', 'room', 'contact', 'person']}
           onClose={() => setOpen(null)}
           onPick={(to) => go('documents.link', { id: f.id, to }, `${f.name} shows there too`)}
         />

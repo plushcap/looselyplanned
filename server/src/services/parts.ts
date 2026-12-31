@@ -175,7 +175,10 @@ const clearUsual = (kindId: string, but: string | null) =>
     .where('isUsual', '=', true)
     .$if(!!but, (q) => q.where('id', '!=', but!))
     .execute();
-type Fields = { [K in keyof typeof partFields]?: z.output<(typeof partFields)[K]> | undefined };
+type Fields = { [K in keyof typeof partFields]?: z.output<(typeof partFields)[K]> | undefined } & {
+  /** What a house's part is for. */
+  applianceId?: string | null | undefined;
+};
 export async function createPart(
   o: Keeper,
   { kind, stores, ...i }: Fields & { kind: string; name: string },

@@ -4110,6 +4110,139 @@ td .link {
     grid-area: 2 / 1 / 3 / 4;
   }
 }
+/* House */
+.house-list .page-head {
+  align-items: center;
+}
+.swatch {
+  display: inline-flex;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--sunken);
+}
+.swatch i {
+  flex: 1;
+}
+.swatch-pick {
+  margin-top: 14px;
+}
+.swatch-pick input {
+  width: 64px;
+  height: var(--tap);
+}
+.count {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.count b {
+  min-width: 22px;
+  text-align: center;
+}
+.count .meta {
+  margin-left: 6px;
+}
+.use,
+.use .meta {
+  display: block;
+}
+.need-row {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 72px auto;
+  gap: 6px;
+  align-items: center;
+}
+.to-start {
+  justify-self: start;
+}
+.cards.rooms {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+  align-items: start;
+}
+.cards.rooms .fact {
+  align-items: center;
+}
+.paints {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+}
+.paint {
+  display: grid;
+  align-content: start;
+  padding: 0 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--small);
+  text-align: left;
+}
+button.paint {
+  cursor: pointer;
+}
+.paint > * {
+  padding: 0 12px;
+}
+.paint > .swatch {
+  width: auto;
+  height: 76px;
+  margin-bottom: 8px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+  border-radius: 0;
+}
+.car-head.house .car-photo {
+  width: 132px;
+}
+.car-thumb.house {
+  width: 36px;
+  height: 36px;
+}
+@media (width < 700px) {
+  .car-head.house {
+    flex-direction: row;
+    align-items: center;
+  }
+  .car-head.house .car-photo {
+    width: 104px;
+    aspect-ratio: 16 / 10;
+  }
+  .upkeep td:nth-child(2),
+  .upkeep td:nth-child(3) {
+    display: none;
+  }
+  .need-row {
+    grid-template-columns: minmax(0, 1fr) 72px auto;
+    padding-bottom: 8px;
+  }
+  .need-row > :nth-child(1) {
+    grid-column: 1 / 4;
+  }
+}
+/* A household has a house or two: their list is narrow. */
+@media (width >= 1024px) {
+  .panes:has(.house-list),
+  .panes:has(.house-list):has(> .pane-side) {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+  .panes:has(.house-list) .auto-line {
+    padding-inline: 12px;
+  }
+}
+@media (width >= 1640px) {
+  .panes:has(.house-list):has(> .pane-side) {
+    grid-template-columns: 208px minmax(0, 1fr) clamp(300px, 20%, 400px);
+  }
+}
 /* Workouts */
 .wk-side {
   display: grid;

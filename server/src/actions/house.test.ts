@@ -187,6 +187,22 @@ describe('an appliance', () => {
   });
 });
 
+describe('a supply', () => {
+  it('can be for an appliance in the same house, until that is deleted', async () => {
+    const id = await home(),
+      dishwasher = await home({ item: 'Dishwasher', categoryId: null, homeId: id }),
+      loose = await home({ item: 'Bicycle', categoryId: null }),
+      wheels = await supply(id, { kind: 'Rack wheels', applianceId: dishwasher });
+    const isFor = async () => (await get(id)).kinds[0].parts[0].applianceId;
+    expect(await isFor()).toBe(dishwasher);
+    await refused(run(owner, 'house.update_supply', { id: wheels, applianceId: loose }), 400);
+    await run(owner, 'house.update_supply', { id: wheels, onHand: 1 });
+    expect(await isFor()).toBe(dishwasher);
+    await run(owner, 'purchases.delete', { id: dishwasher });
+    expect(await isFor()).toBeNull();
+  });
+});
+
 describe('routine maintenance', () => {
   it('is one repeating task, due so long after it was last done, and in the way only when it is nearly due', async () => {
     const id = await home(),

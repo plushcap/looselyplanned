@@ -19,6 +19,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import type { ActionInput } from '@lp/server/api';
 import { ItemFiles } from '../files.tsx';
+import { Specs, StoreLinks } from '../kept.tsx';
 import { errorText, refresh, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { carPath, leftText, milesOf, partName, sourceText, type Car as OneCar, type CarLine } from '../lib/autos.ts';
 import { changed } from '../lib/changed.ts';
@@ -44,7 +45,7 @@ import {
   toast,
 } from '../ui.tsx';
 import { History, Maintenance, RoutinePage, WorkPage } from './auto-routines.tsx';
-import { Parts, Specs, StoreLinks } from './auto-parts.tsx';
+import { Parts } from './auto-parts.tsx';
 
 const TABS = [
   ['maintenance', 'Maintenance'],
@@ -584,7 +585,7 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
   else if (routine) body = <RoutinePage key={routine.id} c={c} r={routine} can={can} />;
   else if (work) body = <WorkPage key={work.id} c={c} h={work} can={can} />;
   else if (tab === 'parts') body = <Parts c={c} can={can} />;
-  else if (tab === 'specs') body = <Specs c={c} can={can} />;
+  else if (tab === 'specs') body = <Specs of={{ type: 'auto', ...c }} can={can} />;
   else if (tab === 'history') body = <History c={c} can={can} />;
   else if (tab === 'documents')
     body = (

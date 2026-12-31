@@ -101,6 +101,10 @@ ALTER TABLE purchases ADD COLUMN home_id uuid, ADD COLUMN room_id uuid,
   ADD FOREIGN KEY (household_id, home_id, room_id) REFERENCES rooms (household_id, home_id, id) ON DELETE SET NULL (room_id);
 CREATE INDEX purchases_home ON purchases (home_id) WHERE home_id IS NOT NULL;
 CREATE INDEX purchases_room ON purchases (room_id) WHERE room_id IS NOT NULL;
+-- The appliance a house's part is for, such as the dishwasher its rack wheels fit.
+ALTER TABLE parts ADD COLUMN appliance_id uuid,
+  ADD FOREIGN KEY (household_id, appliance_id) REFERENCES purchases (household_id, id) ON DELETE SET NULL (appliance_id);
+CREATE INDEX parts_appliance ON parts (appliance_id) WHERE appliance_id IS NOT NULL;
 
 CREATE TABLE task_rooms (
   id uuid NOT NULL DEFAULT uuidv7() UNIQUE,

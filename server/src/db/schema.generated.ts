@@ -1354,6 +1354,7 @@ export interface PartKinds {
 }
 
 export interface Parts {
+  applianceId: string | null;
   createdAt: Generated<Timestamp>;
   householdId: Generated<string>;
   id: Generated<string>;

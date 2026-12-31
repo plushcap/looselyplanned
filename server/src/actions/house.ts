@@ -67,6 +67,22 @@ const doneFields = {
   notes: text().describe('What to know next time.'),
   supplies: z.array(used.extend({ place })).max(50).describe('What was used. The whole list. It comes off the count.'),
 };
+const supplyFields = {
+  ...partFields,
+  applianceId: id.nullable().describe('The purchase in this house that it is for, such as the dishwasher.'),
+};
+/** A supply is for something in the same house. */
+async function checkAppliance(homeId: string, applianceId: string | null | undefined): Promise<void> {
+  if (!applianceId) return;
+  const there = await db()
+    .selectFrom('purchases')
+    .select('id')
+    .where('id', '=', applianceId)
+    .where('homeId', '=', homeId)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+  if (!there) throw invalid('That appliance isn’t in this house.');
+}
 const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
 const area = { area: 'purchases', need: 'all', mcp: 'open' } as const;
 /** Before anyone is asked to approve what would then be refused. */
@@ -210,6 +226,12 @@ export const house = {
             .where('purchaseId', 'in', things)
             .execute(),
         ];
+      const isFor = await db()
+        .selectFrom('parts')
+        .select(['id', 'applianceId'])
+        .where('ownerId', '=', home.id)
+        .where('applianceId', 'in', orNone(appliances.map((a) => a.id)))
+        .execute();
       const filesOn = (x: string) => files.find((f) => f.of === x)?.n ?? 0;
       return {
         ...home,
@@ -230,7 +252,10 @@ export const house = {
           links: links.filter((l) => l.of === r.id).map(({ of: _o, ...l }) => l),
           files: filesOn(r.id),
         })),
-        kinds: await kindsOf(home.id),
+        kinds: (await kindsOf(home.id)).map((k) => ({
+          ...k,
+          parts: k.parts.map((p) => ({ ...p, applianceId: isFor.find((x) => x.id === p.id)?.applianceId ?? null })),
+        })),
         ...(await specsOf(home.id)),
         appliances: appliances.map((a) => ({ ...a, coverage: coverage(a.coveredUntil, now) })),
         projects: projects.map((p) => ({
@@ -467,9 +492,10 @@ export const house = {
     ...area,
     summary: 'Add something a house keeps on hand, such as a filter, with how many there are and where to buy it',
     effect: 'write',
-    input: z.strictObject({ homeId: id, ...some(partFields), kind: partFields.kind, name: partFields.name }),
+    input: z.strictObject({ homeId: id, ...some(supplyFields), kind: partFields.kind, name: partFields.name }),
     run: async (_ctx, { homeId, ...i }) => {
       await getHome(homeId, true);
+      await checkAppliance(homeId, i.applianceId);
       return createPart({ purchaseId: homeId }, i);
     },
   }),
@@ -477,10 +503,11 @@ export const house = {
     ...area,
     summary: 'Change a supply, how many are on hand, or where to buy it. Stores that are sent replace the whole list',
     effect: 'write',
-    input: z.strictObject({ id, ...some(partFields) }),
+    input: z.strictObject({ id, ...some(supplyFields) }),
     consent: (ctx, i) => dropsAny(ctx, [[i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
     run: async (_ctx, { id: partId, ...i }) => {
       const purchaseId = await holdHomeOf('parts', partId, 'supply');
+      await checkAppliance(purchaseId, i.applianceId);
       await updatePart({ purchaseId }, partId, i);
     },
   }),

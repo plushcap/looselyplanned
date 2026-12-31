@@ -177,8 +177,8 @@ export function useDo() {
   );
 }
 /** What tasks and files can be linked to. */
-export type LinkRef = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'auto'; id: string };
-/** The same, and the parts of a car that hold files of their own. */
+export type LinkRef = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'auto' | 'room'; id: string };
+/** The same, and the parts of a car or a house that hold files of their own. */
 export type OwnerRef = LinkRef | { type: 'routine' | 'auto_service'; id: string };
 export function uploadFile(
   file: File,

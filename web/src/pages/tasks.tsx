@@ -43,6 +43,7 @@ import {
 import { AssigneeSelect, MilestoneRows, TaskDates, TaskPlan } from './task-plan.tsx';
 import { TaskSide, TasksOverview } from './tasks-overview.tsx';
 
+const TaskHouse = lazy(() => import('./house-cards.tsx').then((m) => ({ default: m.TaskHouse })));
 const TaskRoutine = lazy(() => import('./auto-routines.tsx').then((m) => ({ default: m.TaskRoutine })));
 type LinkType = LinkRef['type'];
 /** Pick something to link: searched by name, people listed. */
@@ -64,6 +65,7 @@ export function LinkPicker({
     }),
     trips = useAction('trips.list', {}, can('trip', access.trips !== 'none')).data ?? [],
     cars = useAction('autos.list', {}, can('auto', access.autos !== 'none')).data?.cars ?? [],
+    houses = useAction('house.list', {}, can('room', access.purchases !== 'none')).data ?? [],
     people = usePeople();
   const options = [
     ...(types.includes('person') ? people : []).map((p) => ({ id: `person:${p.id}`, name: p.name, group: 'Family' })),
@@ -86,6 +88,9 @@ export function LinkPicker({
       meta: c.description,
       group: 'Autos',
     })),
+    ...(can('room', access.purchases !== 'none') ? houses : []).flatMap((h) =>
+      h.rooms.map((r) => ({ id: `room:${r.id}`, name: r.name, meta: h.name, group: 'Rooms' })),
+    ),
   ];
   const find = findEach({
     ...(can('purchase', access.purchases !== 'none') && { purchase: ['Purchases', findPurchases] as const }),
@@ -406,7 +411,9 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
     readOnly = me.access.tasks === 'view',
     repeats = repeatsText(t),
     // A car's routine maintenance: when it is due is worked out from the car.
-    ofCar = !!t.routineId;
+    ofCar = !!t.routineId && !t.house,
+    // Routine maintenance goes with the car's or the house's area too.
+    keeps = !t.currentTurn || (t.house ? me.access.purchases : me.access.autos) === 'all';
   const move = (by: -1 | 1) =>
     void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
   return (
@@ -529,12 +536,14 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                         <ItemRow
                           type={l.type}
                           id={l.id}
+                          autoId={l.autoId}
+                          homeId={l.homeId}
                           title={l.name}
                           meta={l.milestone ? `${TYPE_NAME[l.type]} · ${l.milestone.name}` : TYPE_NAME[l.type]}
                           end={<span />}
                         />
                       </div>
-                      {!readOnly && !(ofCar && l.type === 'auto') && (
+                      {!readOnly && !(ofCar && l.type === 'auto') && l.id !== t.house?.homeId && (
                         <button
                           type="button"
                           className="icon-btn"
@@ -571,7 +580,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                 Added by {t.createdByName ?? 'someone who has left'}
                 {repeats && ` · ${repeats}`}
               </p>
-              {!readOnly && (!t.currentTurn || me.access.autos === 'all') && (
+              {!readOnly && keeps && (
                 <button type="button" className="link danger" onClick={() => setOpen('delete')}>
                   <Trash2 aria-hidden />
                   Delete task
@@ -581,9 +590,14 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
           </div>
         </fieldset>
       </section>
+      {t.house && (
+        <Suspense>
+          <TaskHouse homeId={t.house.homeId} id={t.house.id} />
+        </Suspense>
+      )}
       {open === 'link' && (
         <LinkPicker
-          types={['project', 'trip', 'contact', 'person', 'purchase', 'auto']}
+          types={['project', 'trip', 'contact', 'person', 'purchase', 'auto', 'room']}
           onClose={() => setOpen(null)}
           onPick={(to) => go('tasks.link', { id, to })}
         />
@@ -600,7 +614,9 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
         >
           “{t.title}” leaves every list it is on.
           {t.currentTurn &&
-            ' It won’t come round again, and its steps and links go. What was done stays in the car’s history.'}
+            (t.house
+              ? ' It won’t come round again, and its steps and links go.'
+              : ' It won’t come round again, and its steps and links go. What was done stays in the car’s history.')}
         </Confirm>
       )}
     </div>
