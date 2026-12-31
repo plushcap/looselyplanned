@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFile, readdir } from 'node:fs/promises';
@@ -25,7 +25,7 @@ import { setEmailTransport, type SmtpSettings } from '../services/email.ts';
 import { inviteEmail } from '../services/email-templates.ts';
 import { dailyRound, expireApprovals } from '../services/jobs.ts';
 import { startFakeAws, type FakeAws } from './fake-aws.ts';
-import { addMember, agentFor, as, freshHousehold } from './helpers.ts';
+import { addMember, addPasskey, agentFor, as, freshHousehold, signedIn } from './helpers.ts';
 
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, token: string, csrf: string, server: Server, base: string;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
@@ -40,12 +40,7 @@ beforeAll(async () => {
   await new Promise((r) => server.once('listening', r));
   base = `http://localhost:${(server.address() as AddressInfo).port}`;
   // Stands in for a second factor, which its own tests cover.
-  await withAuth(() =>
-    db()
-      .insertInto('passkeys')
-      .values({ memberId: owner.memberId, credentialId: 'x', publicKey: Buffer.from('x'), label: 'Test' })
-      .execute(),
-  );
+  await addPasskey(owner, 'x');
 });
 afterAll(() => server.close());
 
@@ -887,8 +882,14 @@ describe('OAuth and MCP', () => {
 
 describe('tokens for MCP clients that can’t use OAuth', () => {
   /** Someone who confirmed it is them a moment ago. */
-  const justConfirmed = (who: Ctx): Ctx =>
-    ({ ...who, session: { ...(who.session ?? { id: randomUUID() }), reauthenticatedAt: new Date() } }) as Ctx;
+  const here = new Map<string, Ctx>();
+  beforeAll(async () => {
+    for (const who of [adult, teen, kid]) here.set(who.memberId, await signedIn(who));
+  });
+  const justConfirmed = (who: Ctx): Ctx => {
+    const at = here.get(who.memberId) ?? who;
+    return { ...at, session: { id: at.session!.id, reauthenticatedAt: new Date() } };
+  };
   const mcp = async (bearer: string) => {
     const client = new Client({ name: 'token-test', version: '1' });
     await client.connect(
@@ -964,11 +965,12 @@ describe('tokens for MCP clients that can’t use OAuth', () => {
     await expect(
       run(justConfirmed(owner), 'agents.set_client_access', { id: made.id, scopes: ['tasks:write', 'trips:write'] }),
     ).rejects.toMatchObject({ status: 403 });
-    await run(adult, 'agents.set_client_access', {
-      id: made.id,
-      scopes: ['tasks:read'],
+    const notConfirmed = (who: Ctx): Ctx => ({
+      ...who,
+      session: { id: justConfirmed(who).session!.id, reauthenticatedAt: null },
     });
-    await run(owner, 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] });
+    await run(notConfirmed(adult), 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] });
+    await run(notConfirmed(owner), 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] });
     expect((await run(owner, 'agents.clients')).find((c: { id: string }) => c.id === made.id).scopes).toEqual([
       'tasks:read',
     ]);

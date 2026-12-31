@@ -444,8 +444,10 @@ export interface ContactTags {
 }
 
 export interface Credentials {
+  countedAt: Timestamp | null;
   createdAt: Generated<Timestamp>;
   failedAttempts: Generated<number>;
+  hadPassword: Generated<boolean>;
   lockedUntil: Timestamp | null;
   memberId: string;
   passwordHash: string | null;
@@ -455,6 +457,7 @@ export interface Credentials {
   totpSecretSealed: string | null;
   updatedAt: Generated<Timestamp>;
   username: string | null;
+  wrongCodes: Generated<number>;
 }
 
 export interface DateWishes {
@@ -1512,6 +1515,7 @@ export interface PushSubscriptions {
   householdId: Generated<string>;
   id: Generated<string>;
   memberId: Generated<string>;
+  sessionId: string;
   subscriptionSealed: string;
 }
 
@@ -1575,6 +1579,7 @@ export interface SchemaMigrations {
 
 export interface Sessions {
   createdAt: Generated<Timestamp>;
+  deviceId: string | null;
   expiresAt: Timestamp;
   id: Generated<string>;
   lastUsedAt: Generated<Timestamp>;

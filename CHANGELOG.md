@@ -5,6 +5,21 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Wrong passwords are forgotten with time, one every two minutes, so somebody guessing at a name no longer keeps its
+  person waiting. A right password doesn't count as a wrong one, even with the code still to come, unless the
+  account is waiting already. Wrong codes after a right password are kept until its person signs in.
+- Changing a password also ends an invitation nobody has used yet. What a signed-out device had begun, such as a new
+  password or a connection for an assistant, isn't finished.
+- Signing in on a browser ends the session it had before, and signing out works even when the session has already ended.
+- A phone or a computer gets notifications only while it is signed in: signing out, there or from Settings, stops
+  them. One nobody has used for a while still gets them, until its sign-in runs out or is ended. After this update a
+  device that had them turns them on again by itself when the app is next opened on it.
+- Devices approved for kids stop working when the adult who approved them leaves or is no longer an adult, and
+  removing a device signs out the kid on it. Kids enter their PIN again once after this update.
+- An email address, which invitations are sent to, is changed by its own person or by whoever makes invitations, and
+  by any adult for a Kid. An assistant can't change it. Someone is told when another person changes their
+  address, or makes an invitation that replaces how they sign in.
+- Settings › Backups shows how a copy to S3 went as soon as it ends. It could show the copy before for up to 15 seconds.
 - Documents has folders you arrange yourself. Make them in Documents, or inside the folder of a purchase, project, trip,
   car, contact or person, and drag files and folders to where they belong or into the order you like. Choose several files
   to move or delete them together, or use “Move to…” on a phone. Deleting a folder deletes nothing in it: what it held

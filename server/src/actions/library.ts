@@ -18,7 +18,7 @@ import {
   page,
   text,
 } from '../core/action.ts';
-import { requireWriteScope, type Ctx } from '../core/context.ts';
+import { isAdult, requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
@@ -53,6 +53,7 @@ import {
   ownFolder,
   type Chip,
 } from '../services/links.ts';
+import { notify } from '../services/notify.ts';
 import { adultsWhoSee, whoSeesHidden } from '../services/readers.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import {
@@ -1127,7 +1128,7 @@ const profileFields = {
   legalName: text(200).nullable(),
   birthDate: date.nullable(),
   phone: text(40).nullable(),
-  email: z.email().max(320).nullable(),
+  email: z.email().max(320).nullable().describe('Changed only in the app: leave it out'),
   schoolOrWork: text(200).nullable(),
   allergies: text(1000).nullable(),
   emergencyContact: text(300).nullable(),
@@ -1143,6 +1144,30 @@ const getMember = async (mid: string) =>
   (() => {
     throw notFound('person');
   })();
+const NOT_BY_AGENT = 'An email address is changed in the app, not by an agent.';
+const isNewEmail = async (memberId: string, email: string | null): Promise<boolean> =>
+  ((await db().selectFrom('memberProfiles').select('email').where('memberId', '=', memberId).executeTakeFirst())
+    ?.email ?? null) !== email;
+/**
+ * An invitation, which can replace how someone signs in, is sent to this address. So only they change it, or whoever makes
+ * invitations; an adult too for a Kid, who can't be invited. Never an agent (the database holds to all of this, too:
+ * `guard_profile_email`). Someone else changing it is logged and told.
+ */
+async function changeEmail(ctx: Ctx, m: { id: string; role: string }, email: string | null): Promise<void> {
+  if ((!ctx.agent && m.id === ctx.memberId) || !(await isNewEmail(m.id, email))) return;
+  if (ctx.agent) throw forbidden(NOT_BY_AGENT);
+  if (ctx.access.settings !== 'all' && !(m.role === 'kid' && isAdult(ctx)))
+    throw forbidden('Each person changes their own email address, or the Owner does. An adult changes a Kid’s.');
+  await audit('member.email_changed', ctx, { memberId: m.id });
+  await elevate('system', () =>
+    notify([m.id], {
+      kind: 'system',
+      title: `${ctx.memberName} changed your email address`,
+      body: 'Invitations to sign in are sent to it. If you didn’t expect that, talk to them.',
+      link: `/family/${m.id}`,
+    }),
+  );
+}
 const seesProfile = (ctx: Ctx, memberId: string): void => {
   if (
     ctx.access.family !== 'all' &&
@@ -1227,10 +1252,16 @@ export const family = {
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(profileFields).partial().shape }),
     ownOnly: (ctx, i) => i.id === ctx.memberId,
+    // Before anyone is asked to approve what would then be refused.
+    consent: async (_ctx, i) => {
+      if (i.email !== undefined && (await isNewEmail(i.id, i.email))) throw forbidden(NOT_BY_AGENT);
+      return null;
+    },
     run: async (ctx, { id: mid, name: newName, tint, ...i }) => {
       requireWriteScope(ctx, 'family');
       if (ctx.access.family !== 'all' && !(mid === ctx.memberId && ctx.access.family === 'own')) throw forbidden();
-      await getMember(mid);
+      const m = await getMember(mid);
+      if (i.email !== undefined) await changeEmail(ctx, m, i.email);
       const shown = given({ name: newName, tint }),
         set = given(i);
       if (Object.keys(shown).length) await db().updateTable('members').set(shown).where('id', '=', mid).execute();

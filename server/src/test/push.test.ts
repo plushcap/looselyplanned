@@ -3,10 +3,10 @@ import { sendNotification } from 'web-push';
 import { registry } from '../actions/registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { withScope } from '../db/db.ts';
+import { db, withAuth, withScope } from '../db/db.ts';
 import { notify } from '../services/notify.ts';
 import { sendPushes, sendTestPush } from '../services/push.ts';
-import { addMember, freshHousehold } from './helpers.ts';
+import { addMember, freshHousehold, signedIn } from './helpers.ts';
 
 vi.mock('web-push', async (original) => ({ ...(await original<object>()), sendNotification: vi.fn() }));
 const sent = vi.mocked(sendNotification);
@@ -31,7 +31,7 @@ const messages = () =>
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  adult = await addMember(owner, 'Alex', 'adult');
+  adult = await signedIn(await addMember(owner, 'Alex', 'adult'));
   await run(owner, 'notifications.subscribe', { subscription: phone('olive') });
   await run(adult, 'notifications.subscribe', { subscription: phone('alex') });
 });
@@ -81,6 +81,21 @@ describe('notifications on a phone', () => {
     await sendTestPush(owner, phone('olive').endpoint);
     expect(messages()).toMatchObject([{ to: phone('olive').endpoint, notification: { title: 'Notifications work' } }]);
     await expect(sendTestPush(owner, phone('alex').endpoint)).rejects.toMatchObject({ code: 'DEVICE_NOT_SUBSCRIBED' });
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+  it('stop as soon as the sign-in has run out', async () => {
+    const late = await signedIn(await addMember(owner, 'Lou', 'teen'));
+    await run(late, 'notifications.subscribe', { subscription: phone('lou') });
+    const until = (expiresAt: Date) =>
+      withAuth(() => db().updateTable('sessions').set({ expiresAt }).where('id', '=', late.session!.id).execute());
+    const tell = async () => {
+      await system(() => notify([late.memberId], { kind: 'date', title: 'Late', link: '/' }));
+      await sendPushes(owner.householdId);
+    };
+    await tell();
+    expect(sent).toHaveBeenCalledTimes(1);
+    await until(new Date(Date.now() - 1000));
+    await tell();
     expect(sent).toHaveBeenCalledTimes(1);
   });
   it('stay on when a push service fails, and stop when it says the device has gone', async () => {

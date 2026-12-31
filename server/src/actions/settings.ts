@@ -13,15 +13,23 @@ import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, timeZone } from '../core/action.ts';
-import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
+import {
+  SCOPE_AREAS,
+  isAdult,
+  requireAgentAllowed,
+  requireAccess,
+  requireWriteScope,
+  type Ctx,
+} from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
-import { endAccess, recentlyReauthenticated } from '../auth/service.ts';
+import { endAccess, endDevices, loadCtx, recentlyReauthenticated, stillSignedIn } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
 import { assertNoRoutines } from '../services/autos.ts';
 import { lockRoutineCategories } from '../services/planning.ts';
+import { notify } from '../services/notify.ts';
 import { describeRequests, expireRequests } from '../services/requests.ts';
 import { hashEndpoint } from '../services/push.ts';
 import { ensureFolder } from '../services/folders.ts';
@@ -59,7 +67,7 @@ const categoryFields = {
     .enum(['everyone', 'owner'])
     .describe("'owner' hides its tasks from everyone but who made them and who does them."),
 };
-const getAgentFor = async (ctx: Ctx, memberId: string) => {
+const getAgentFor = async (ctx: Ctx, memberId: string, turnsOff = false) => {
   if (memberId !== ctx.memberId && ctx.access.settings !== 'all') throw forbidden();
   const m = await db()
     .selectFrom('members')
@@ -68,7 +76,8 @@ const getAgentFor = async (ctx: Ctx, memberId: string) => {
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!m) throw notFound('person');
-  if (m.role === 'kid') throw invalid('Kids can’t have an agent.');
+  // One they had before they were a kid can still be turned off.
+  if (m.role === 'kid' && !turnsOff) throw invalid('Kids can’t have an agent.');
   return m;
 };
 
@@ -346,6 +355,8 @@ export const settings = {
     run: async (ctx, i) => {
       const endpointHash = hashEndpoint(i.subscription.endpoint),
         sid = randomUUID();
+      // Ending this sign-in at the same time waits, and then finds the row to take with it.
+      await elevate('auth', () => stillSignedIn(ctx));
       // One person per device: whoever turned it on last. The earlier row may be someone else's.
       await elevate('system', () =>
         db().deleteFrom('pushSubscriptions').where('endpointHash', '=', endpointHash).execute(),
@@ -354,6 +365,7 @@ export const settings = {
         .insertInto('pushSubscriptions')
         .values({
           id: sid,
+          sessionId: ctx.session!.id,
           endpointHash,
           subscriptionSealed: seal(JSON.stringify(i.subscription), `push_subscriptions:${sid}`),
         })
@@ -373,16 +385,18 @@ export const settings = {
     },
   }),
   'notifications.subscribed': action({
-    summary: 'Whether this device gets your notifications',
+    summary: 'Whether this device gets your notifications, for as long as you are signed in here',
     area: null,
     effect: 'read',
     mcp: 'app_only',
     input: z.strictObject({ endpoint: z.string().max(2000) }),
-    run: async (_ctx, i) => ({
+    // One from an earlier sign-in here would end with that one, so the app makes it again.
+    run: async (ctx, i) => ({
       on: !!(await db()
         .selectFrom('pushSubscriptions')
         .select('id')
         .where('endpointHash', '=', hashEndpoint(i.endpoint))
+        .where('sessionId', '=', ctx.session?.id ?? null)
         .executeTakeFirst()),
     }),
   }),
@@ -566,7 +580,21 @@ export const settings = {
       // Whose choice it is follows the role: what an adult chose for a Teen doesn't go on once they are an Adult.
       if (was.role !== i.role) await endHealthAccess(i.id);
       // Kids use a PIN on a device an adult approved, everyone else a password or passkey: neither carries over.
-      if ((was.role === 'kid') !== (i.role === 'kid')) await elevate('auth', () => endAccess(i.id));
+      const ends = (was.role === 'kid') !== (i.role === 'kid');
+      if (ends || i.role !== 'adult')
+        await elevate('auth', async () => {
+          if (ends) await endAccess(i.id, false);
+          if (i.role !== 'adult') await endDevices('approvedBy', i.id);
+        });
+      if (ends)
+        await elevate('system', () =>
+          notify([i.id], {
+            kind: 'system',
+            title: `${ctx.memberName} changed your role`,
+            body: 'It ended the way you signed in before, and signed you out everywhere. If you didn’t expect it, talk to them.',
+            link: '/settings/account',
+          }),
+        );
       await audit('member.role_changed', ctx, i);
     },
   }),
@@ -634,9 +662,11 @@ export const settings = {
           .executeTakeFirst())
       )
         throw invalid('The Owner can’t be removed.');
-      await elevate('auth', () => endAccess(i.id));
+      await elevate('auth', async () => {
+        await endAccess(i.id, true);
+        await endDevices('approvedBy', i.id);
+      });
       await endHealthAccess(i.id);
-      await elevate('system', () => db().deleteFrom('pushSubscriptions').where('memberId', '=', i.id).execute());
       await audit('member.removed', ctx, { memberId: i.id });
     },
   }),
@@ -648,7 +678,12 @@ export const settings = {
     reauth: true,
     input: z.strictObject({ memberId: id, name: name(40), enabled: z.boolean().default(true) }),
     run: async (ctx, i) => {
-      await getAgentFor(ctx, i.memberId);
+      const theirs = await elevate('auth', async () => {
+        await stillSignedIn(ctx);
+        return loadCtx(i.memberId);
+      });
+      await getAgentFor(ctx, i.memberId, !i.enabled);
+      if (i.enabled && theirs) requireAgentAllowed(theirs, i.memberId === ctx.memberId ? 'Your' : 'Their');
       await db()
         .insertInto('agents')
         .values(i)
@@ -721,8 +756,9 @@ export const settings = {
       days: z.union([z.literal(30), z.literal(90), z.literal(365)]),
     }),
     run: async (ctx, i) => {
-      if (ctx.role === 'kid' || ctx.access.agent === 'none') throw forbidden('Your role can’t have an agent.');
-      const scopes = grantable(ctx, i.scopes);
+      const now = await elevate('auth', () => stillSignedIn(ctx));
+      requireAgentAllowed(now);
+      const scopes = grantable(now, i.scopes);
       // Upserted as the person, so the policy that lets them name only their own agent decides.
       const agent = await db()
         .insertInto('agents')
@@ -764,6 +800,7 @@ export const settings = {
     mcp: 'app_only',
     input: z.strictObject({ id, scopes: tokenScopes }),
     run: async (ctx, i) => {
+      const now = await elevate('auth', () => stillSignedIn(ctx));
       // The policy lets only the client's own person, or whoever runs settings, see and change it.
       const c = await db()
         .selectFrom('mcpClients as c')
@@ -782,7 +819,7 @@ export const settings = {
         // Only the person gives their agent more, and only having just proved it is them. Less applies at once.
         if (c.memberId !== ctx.memberId) throw forbidden('Only the agent’s own person can give it more.');
         if (!recentlyReauthenticated(ctx)) throw reauthRequired();
-        grantable(ctx, scopes);
+        grantable(now, scopes);
       }
       await db().updateTable('mcpClients').set({ scopes }).where('id', '=', i.id).execute();
       await audit('client.access_changed', ctx, { clientId: i.id, scopes, widened: widens });

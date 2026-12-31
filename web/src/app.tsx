@@ -4,10 +4,10 @@ import type { Area } from '@lp/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { Component, Suspense, lazy, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { call, errorText, useAction, useDo, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
+import { call, useAction, useDo, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
 import { badge, keepPush, useInstall } from './lib/device.ts';
 import { menuFor } from './lib/menu.ts';
-import { signOut } from './lib/offline.ts';
+import { signOutHere } from './lib/offline.ts';
 import { Menu } from './panes.tsx';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
 import { Avatar, Empty, Loading, Modal, Problem, Toasts, askToLog, toast, type Ticked } from './ui.tsx';
@@ -240,13 +240,7 @@ const ProfileMenu = ({ me }: { me: SignedIn }) => (
             Settings
           </Link>
         )}
-        <button
-          type="button"
-          className="menu-item"
-          onClick={() =>
-            void signOut().catch((e: unknown) => toast(`You’re still signed in. ${errorText(e)}`, { bad: true }))
-          }
-        >
+        <button type="button" className="menu-item" onClick={signOutHere}>
           <LogOut aria-hidden />
           Sign out
         </button>

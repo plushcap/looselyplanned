@@ -14,7 +14,7 @@ import { decideApproval } from '../services/approvals.ts';
 import { prepareUpload } from '../services/files.ts';
 import { dailyRound, retention } from '../services/jobs.ts';
 import { notify } from '../services/notify.ts';
-import { PASSWORD, addMember, agentFor, as, freshHousehold } from './helpers.ts';
+import { PASSWORD, addMember, agentFor, as, freshHousehold, signedIn } from './helpers.ts';
 
 // Who can see and change what, at the edges: each of these was once wrong.
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
@@ -32,7 +32,7 @@ const setRole = (who: Ctx, role: string) => run(owner, 'members.set_role', { id:
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
   [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
+    await signedIn(await addMember(owner, 'Ash', 'adult')),
     await addMember(owner, 'Tam', 'teen'),
     await addMember(owner, 'Kit', 'kid'),
   ];
@@ -930,7 +930,9 @@ describe('ending access', () => {
   const traces = (id: string) =>
     withAuth(async () => {
       let n = 0;
-      for (const t of ['credentials', 'passkeys', 'recoveryCodes', 'invitations'] as const)
+      const c = await db().selectFrom('credentials').selectAll().where('memberId', '=', id).executeTakeFirst();
+      if (c?.username || c?.passwordHash || c?.pinHash || c?.totpSecretSealed) n++;
+      for (const t of ['passkeys', 'recoveryCodes', 'invitations'] as const)
         n += (await db().selectFrom(t).select('memberId').where('memberId', '=', id).execute()).length;
       return n;
     });

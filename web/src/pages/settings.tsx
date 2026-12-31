@@ -30,7 +30,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, errorText, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { ago, moment, plural } from '../lib/format.ts';
 import { menuFor } from '../lib/menu.ts';
-import { signOut } from '../lib/offline.ts';
+import { signOutHere } from '../lib/offline.ts';
 import {
   Avatar,
   Badge,
@@ -107,7 +107,7 @@ function InviteDialog({ member, onClose }: { member: Member; onClose: () => void
           setReplace(true);
         }}
       >
-        {member.name} already signs in. When the new link is used, it replaces their password, passkeys and
+        {member.name} has signed in before. When the new link is used, it replaces their password, passkeys and
         authenticator app, and signs them out everywhere. They’re told, and it goes in the security log.
       </Confirm>
     );
@@ -263,6 +263,7 @@ function MemberCard({ m, s }: { m: Member; s: Settings }) {
         <FormDialog
           narrow
           title={`${m.name}’s role`}
+          intro="Changing to or from Kid ends how they sign in now. When an Adult becomes a Teen or a Kid, the devices they approved for kids stop working."
           submit="Save"
           onClose={() => setOpen(null)}
           initial={m}
@@ -290,7 +291,7 @@ function MemberCard({ m, s }: { m: Member; s: Settings }) {
             await act('members.remove', { id: m.id });
           }}
         >
-          Their sign-ins and agent stop at once. What they added stays.
+          Their sign-ins and agent stop at once, and so do the devices they approved for kids. What they added stays.
         </Confirm>
       )}
     </div>
@@ -1142,14 +1143,7 @@ function Account() {
           )}
         </section>
       )}
-      <button
-        type="button"
-        className="btn"
-        style={{ justifySelf: 'start' }}
-        onClick={() =>
-          void signOut().catch((e: unknown) => toast(`You’re still signed in. ${errorText(e)}`, { bad: true }))
-        }
-      >
+      <button type="button" className="btn" style={{ justifySelf: 'start' }} onClick={signOutHere}>
         <LogOut aria-hidden />
         Sign out
       </button>

@@ -1,6 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { config } from '../core/config.ts';
-import { csrfToken, ctxForSession, loadCtx, sessionCookie, setup, setupCode } from '../auth/service.ts';
+import {
+  acceptInvite,
+  csrfToken,
+  ctxForSession,
+  invite,
+  loadCtx,
+  sessionCookie,
+  setup,
+  setupCode,
+} from '../auth/service.ts';
 import type { Ctx } from '../core/context.ts';
 import { ensureFolder } from '../services/folders.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
@@ -45,8 +55,46 @@ export async function addMember(owner: Ctx, name: string, role: Exclude<Role, 'o
   });
   return (await withAuth(() => loadCtx(id)))!;
 }
+/** The same person, signed in on a device of their own. */
+export async function signedIn(who: Ctx): Promise<Ctx> {
+  const { id } = await withAuth(() =>
+    db()
+      .insertInto('sessions')
+      .values({
+        memberId: who.memberId,
+        tokenHash: randomUUID(),
+        method: 'password',
+        expiresAt: new Date(Date.now() + 86_400_000),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow(),
+  );
+  return { ...who, session: { id, reauthenticatedAt: new Date() } };
+}
+/** An invitation to join, or to replace how they sign in: the token its link holds. */
+export const inviteToken = async (owner: Ctx, who: Ctx, replace = false): Promise<string> =>
+  (await invite(owner, who.memberId, replace)).url.split('#')[1]!;
+/** Someone who joined by invitation, and signs in with their first name in small letters and PASSWORD. */
+export async function joined(owner: Ctx, name: string, role: 'adult' | 'teen') {
+  const token = await inviteToken(owner, await addMember(owner, name, role));
+  const session = await acceptInvite({ token, username: name.toLowerCase(), password: PASSWORD }),
+    cookie = sessionCookie(session.token);
+  return { who: (await ctxForSession(cookie))!.ctx, session, cookie };
+}
+/** A passkey nothing can answer for: it stands in for a second factor. */
+export const addPasskey = (who: Ctx, credentialId: string): Promise<unknown> =>
+  withAuth(() =>
+    db()
+      .insertInto('passkeys')
+      .values({ memberId: who.memberId, credentialId, publicKey: Buffer.from('x'), label: 'Test' })
+      .onConflict((oc) => oc.doNothing())
+      .execute(),
+  );
 export const as = <T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> =>
-  withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, fn);
+  withScope(
+    { kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId, agentScopes: ctx.agent?.scopes },
+    fn,
+  );
 /** That person's agent, on a client given these areas. */
 export async function agentFor(who: Ctx, scopes = SCOPES): Promise<Ctx> {
   const id = await withAuth(async () => {

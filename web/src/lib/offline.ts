@@ -1,6 +1,7 @@
 import { dehydrate, hydrate, type DehydratedState } from '@tanstack/react-query';
-import { queryClient, send, tellOtherTabs, type SignedIn, type SignedOut } from './api.ts';
-import { badge, turnOffPush } from './device.ts';
+import { errorText, queryClient, send, tellOtherTabs, type SignedIn, type SignedOut } from './api.ts';
+import { badge, forgetPush } from './device.ts';
+import { toast } from '../ui.tsx';
 
 /** How long what was kept can be read with no connection. */
 export const OFFLINE_FOR_MS = 3 * 86_400_000;
@@ -179,12 +180,19 @@ export async function openSaved(): Promise<SignedIn | null> {
 
 /** Sign out, and leave nothing of this person on the device: no notices, nothing kept. Throws when it couldn't. */
 export async function signOut(): Promise<void> {
-  await turnOffPush();
   await send('POST', '/sign-out', { body: {} });
   badge(0);
   // The other tabs first: one that is about to save would put this person's pages back.
   tellOtherTabs();
   await forget();
   queryClient.clear();
+  // What is on the page is theirs, and the browser may take a moment over the notices.
+  document.body.hidden = true;
+  // Going back can bring this very page out of the browser's memory: it starts again, signed out.
+  addEventListener('pageshow', (e) => e.persisted && location.reload());
+  await forgetPush();
   location.assign('/');
 }
+/** What a button to sign out does: says so when it didn't work. */
+export const signOutHere = (): void =>
+  void signOut().catch((e: unknown) => toast(`You’re still signed in. ${errorText(e)}`, { bad: true }));

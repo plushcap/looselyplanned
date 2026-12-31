@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { config, mcpUrl } from '../core/config.ts';
-import { SCOPE_AREAS, type Ctx } from '../core/context.ts';
+import { SCOPE_AREAS, requireAgentAllowed, type Ctx } from '../core/context.ts';
+import { stillSignedIn } from '../auth/service.ts';
 import { hashToken, newToken, sameText } from '../core/crypto.ts';
-import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
+import { AppError, conflict, invalid } from '../core/errors.ts';
 import { db, withAuth } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
 
@@ -105,7 +106,7 @@ async function checkRequest(p: AuthorizeParams): Promise<{ name: string }> {
 /** What the consent page shows. */
 export async function describeRequest(ctx: Ctx, p: AuthorizeParams) {
   const client = await checkRequest(p);
-  if (ctx.role === 'kid' || ctx.access.agent === 'none') throw forbidden('Your role can’t have an agent.');
+  requireAgentAllowed(ctx);
   const agent = await withAuth(() =>
     db().selectFrom('agents').select(['name', 'enabled']).where('memberId', '=', ctx.memberId).executeTakeFirst(),
   );
@@ -140,11 +141,11 @@ export async function approveRequest(
   agentName: string,
 ): Promise<{ redirectTo: string }> {
   const client = await checkRequest(p);
-  if (ctx.agent || ctx.role === 'kid' || ctx.access.agent === 'none') throw forbidden('Your role can’t have an agent.');
   if (!scopes.length || scopes.some((s) => !SCOPES.includes(s)))
     throw invalid('Choose at least one thing this client may reach.');
   const code = newToken('lpc');
   await withAuth(async () => {
+    requireAgentAllowed(await stillSignedIn(ctx));
     const agent = await db()
       .insertInto('agents')
       .values({ householdId: ctx.householdId, memberId: ctx.memberId, name: agentName })

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { FILE_KINDS, SYNC_EVERY, SYNC_TIMES_MAX } from '@lp/shared';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
-import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit, type Options } from 'express-rate-limit';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { z } from 'zod';
@@ -40,9 +40,10 @@ import { pushPublicKey, sendTestPush } from '../services/push.ts';
 
 declare module 'express-serve-static-core' {
   interface Request {
-    ctx?: Ctx;
-    sessionId?: string;
-    mfaSetupRequired?: boolean;
+    ctx?: Ctx | undefined;
+    sessionId?: string | undefined;
+    arrivedAt: number;
+    mfaSetupRequired?: boolean | undefined;
   }
 }
 
@@ -66,17 +67,36 @@ const setCookie = (res: Response, n: string, value: string, days: number): void 
   });
 };
 /** By address unless `key` says otherwise: a person, or an address and the name it tries. */
-const limiter = (limit: number, minutes: number, key?: (req: Request) => string): RequestHandler =>
+const limiter = (
+  limit: number,
+  minutes: number,
+  key?: (req: Request) => string,
+  more: Partial<Options> = {},
+): RequestHandler =>
   rateLimit({
     windowMs: minutes * 60_000,
     limit,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     skip: () => config().NODE_ENV === 'test',
+    ...more,
     ...(key ? { keyGenerator: key } : {}),
     handler: (_req, _res, next) =>
       next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a few minutes, then try again.')),
   });
+
+/**
+ * Reads a body, then who is asking again if the request came a while ago: they were looked up before it was waited for,
+ * and a sign-in that ended meanwhile must not finish what it began.
+ */
+const thenAgain =
+  (read: RequestHandler, who: RequestHandler): RequestHandler =>
+  (req, res, next) => {
+    void read(req, res, (error?: unknown) => {
+      if (error || Date.now() - req.arrivedAt < 1000) next(error);
+      else Promise.resolve(who(req, res, next)).catch(next);
+    });
+  };
 
 const parse = <T extends z.ZodType>(schema: T, value: unknown): z.output<T> => {
   const r = schema.safeParse(value);
@@ -178,7 +198,8 @@ export function createApp(): express.Express {
       strictTransportSecurity: secure() ? { maxAge: 31_536_000, includeSubDomains: true } : false,
     }),
   );
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    req.arrivedAt = Date.now();
     res.setHeader(
       'Permissions-Policy',
       'camera=(self), geolocation=(), microphone=(), payment=(), publickey-credentials-get=(self), publickey-credentials-create=(self)',
@@ -197,7 +218,14 @@ export function createApp(): express.Express {
   // ── OAuth and MCP: bearer tokens, never cookies ──────────────────────────────────
   app.use(metadataRouter());
   const mcpPath = new URL(config().MCP_URL ?? '/mcp', config().APP_URL).pathname;
-  app.use(mcpPath, limiter(600, 1), bearer(), express.json({ limit: '15mb' }), oneMessage, mcpHandler());
+  app.use(
+    mcpPath,
+    limiter(600, 1),
+    bearer(),
+    thenAgain(express.json({ limit: '15mb' }), bearer()),
+    oneMessage,
+    mcpHandler(),
+  );
   app.post('/oauth/register', limiter(20, 60), express.json({ limit: '20kb' }), async (req, res) => {
     res.status(201).json(await oauth.registerClient(req.body));
   });
@@ -230,14 +258,16 @@ export function createApp(): express.Express {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
-  api.use(async (req, _res, next) => {
+  const whoAsks: RequestHandler = async (req, _res, next) => {
     const cookie = readCookie(req, 'lp_session');
     const found = cookie ? await auth.ctxForSession(cookie) : null;
-    if (found) {
-      req.ctx = found.ctx;
-      req.sessionId = found.ctx.session!.id;
-      req.mfaSetupRequired = found.mfaSetupRequired;
-    }
+    req.ctx = found?.ctx;
+    req.sessionId = found?.ctx.session!.id;
+    req.mfaSetupRequired = found?.mfaSetupRequired;
+    next();
+  };
+  api.use(whoAsks);
+  api.use((req, _res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (req.headers.origin !== new URL(config().APP_URL).origin)
         throw forbidden('This request came from another site.');
@@ -249,10 +279,12 @@ export function createApp(): express.Express {
   // The browser tests are one person doing in two minutes what a household does in days.
   const each = isProduction() ? 3000 : 6000;
   api.use(limiter(each, 5, (req) => (req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? ''))));
-  const json = express.json({ limit: '15mb' }),
-    small = express.json({ limit: '100kb' }),
+  const json = thenAgain(express.json({ limit: '15mb' }), whoAsks),
+    small = thenAgain(express.json({ limit: '100kb' }), whoAsks),
     guess = limiter(30, 15);
-  // Wrong passwords for one name from one address stop here, well before the account itself waits.
+  // Wrong passwords for one name from one address stop here, well before the account itself waits. A right one doesn't
+  // count, nor does one that only has its code or passkey still to come. While the account waits every try counts, right
+  // or not: telling them apart here would show whoever is guessing that they had it.
   const nameGuess = limiter(
     5,
     15,
@@ -260,10 +292,16 @@ export function createApp(): express.Express {
       `${ipKeyGenerator(req.ip ?? '')}|${String((req.body as { username?: unknown } | undefined)?.username ?? '')
         .trim()
         .toLowerCase()}`,
+    {
+      skipSuccessfulRequests: true,
+      requestWasSuccessful: (_req, res) => res.statusCode < 400 || !!res.locals['right'],
+    },
   );
   // Signed-in steps count per person, so a household behind one address doesn't share them.
   const ownGuess = limiter(30, 15, (req) => (req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? '')));
-  const enter = (res: Response, s: auth.NewSession): void => {
+  /** One browser has one session: the one it had, whoever's that was, ends with its notifications. */
+  const enter = async (req: Request, res: Response, s: auth.NewSession): Promise<void> => {
+    await auth.signOut(readCookie(req, 'lp_session'));
     setCookie(res, 'lp_session', auth.sessionCookie(s.token), config().SESSION_DAYS);
     res.json({ csrf: s.csrf, mfaSetupRequired: s.mfaSetupRequired });
   };
@@ -308,6 +346,7 @@ export function createApp(): express.Express {
   });
   api.post('/setup', guess, small, async (req, res) =>
     enter(
+      req,
       res,
       await auth.setup(
         parse(
@@ -325,27 +364,27 @@ export function createApp(): express.Express {
       ),
     ),
   );
-  api.post('/sign-in/password', guess, small, nameGuess, async (req, res) =>
-    enter(
-      res,
-      await auth.signInWithPassword(
-        parse(z.strictObject({ username: z.string().max(100), password, code }), req.body),
-        agentOf(req),
-      ),
-    ),
-  );
+  api.post('/sign-in/password', guess, small, nameGuess, async (req, res) => {
+    const input = parse(z.strictObject({ username: z.string().max(100), password, code }), req.body);
+    const session = await auth.signInWithPassword(input, agentOf(req)).catch((error: unknown) => {
+      res.locals['right'] = error instanceof AppError && ['CODE_REQUIRED', 'PASSKEY_REQUIRED'].includes(error.code);
+      throw error;
+    });
+    await enter(req, res, session);
+  });
   api.post('/sign-in/passkey/options', guess, async (_req, res) => {
     res.json(await auth.passkeySignInOptions());
   });
   api.post('/sign-in/passkey', guess, small, async (req, res) =>
-    enter(res, await auth.signInWithPasskey(parse(passkeyAnswer, req.body) as never, agentOf(req))),
+    enter(req, res, await auth.signInWithPasskey(parse(passkeyAnswer, req.body) as never, agentOf(req))),
   );
   api.post('/sign-in/pin', guess, small, async (req, res) => {
     const b = parse(z.strictObject({ memberId: z.uuid(), pin: z.string().max(20) }), req.body);
-    enter(res, await auth.signInWithPin(readCookie(req, 'lp_device'), b.memberId, b.pin, agentOf(req)));
+    await enter(req, res, await auth.signInWithPin(readCookie(req, 'lp_device'), b.memberId, b.pin, agentOf(req)));
   });
   api.post('/join', guess, small, async (req, res) =>
     enter(
+      req,
       res,
       await auth.acceptInvite(
         parse(z.strictObject({ token: z.string().max(200), username, password }), req.body),
@@ -354,7 +393,8 @@ export function createApp(): express.Express {
     ),
   );
   api.post('/sign-out', async (req, res) => {
-    await auth.signOut(ctxOf(req));
+    // One that has ended already is signed out just as well.
+    await auth.signOut(readCookie(req, 'lp_session'));
     res.clearCookie(cookieName('lp_session'), { path: '/', secure: secure(), httpOnly: true, sameSite: 'lax' });
     res.json({ ok: true });
   });
@@ -542,7 +582,10 @@ export function createApp(): express.Express {
     return withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, () => fn(ctx));
   };
   /** A file's bytes as the body, up to the upload limit. */
-  const rawBody = express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024, inflate: false });
+  const rawBody = thenAgain(
+    express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024, inflate: false }),
+    whoAsks,
+  );
   const tooMany = () => new AppError(429, 'TOO_MANY_REQUESTS', 'Too many files at once. Try again in a minute.');
   /**
    * Each file is held whole, so one person has only so many going at once: the rest wait, unread. A turn lasts until the
