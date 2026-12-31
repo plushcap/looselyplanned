@@ -17,6 +17,8 @@ import {
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ItemFiles } from '../files.tsx';
+import { WebLinks, whereFields } from '../kept.tsx';
+import type { House } from '../lib/house.ts';
 import { call, refresh, useAct, useAction, useDo, useMe, useActionPages } from '../lib/api.ts';
 import { fullDate, money, plural, shortDate } from '../lib/format.ts';
 import {
@@ -142,13 +144,16 @@ export function Notes({ value, save, canEdit }: { value: string; save: (notes: s
 }
 export const STATUS = { active: 'Active', planned: 'Planned', on_hold: 'On hold', done: 'Done' } as const;
 type Status = keyof typeof STATUS;
-function ProjectForm({
+/** `house` asks where in it the work is, and links the project to that. */
+export function ProjectForm({
   initial,
   onClose,
   id,
+  house,
 }: {
   initial?: Record<string, unknown>;
   id?: string;
+  house?: Pick<House, 'id' | 'rooms' | 'appliances'>;
   onClose: (id?: string) => void;
 }) {
   const act = useAct(),
@@ -176,9 +181,11 @@ function ProjectForm({
             options: [
               ['active', STATUS.active],
               ['planned', STATUS.planned],
+              ...(house ? [['done', 'Already done'] as const] : []),
             ],
           } satisfies FieldSpec,
         ]),
+    ...(house ? whereFields(house) : []),
     { name: 'ownerIds', label: 'Who is on it', type: 'people' },
   ];
   return (
@@ -187,11 +194,20 @@ function ProjectForm({
       submit={id ? 'Save' : 'Add project'}
       onClose={() => onClose()}
       fields={fields}
-      initial={initial ?? { startedOn: me.today, ownerIds: [me.member.id] }}
-      onSubmit={async (v) => {
+      initial={id ? (initial ?? {}) : { startedOn: me.today, ownerIds: [me.member.id], ...initial }}
+      onSubmit={async ({ roomId, applianceId, ...v }) => {
         if (id) await act('projects.update', { id, ...v });
         else {
-          const r = await act('projects.create', v as ActionInput<'projects.create'>);
+          const r = await act('projects.create', {
+            ...v,
+            ...(house && {
+              links: [
+                { type: 'purchase', id: house.id, about: true },
+                ...(roomId ? [{ type: 'room', id: roomId }] : []),
+                ...(applianceId ? [{ type: 'purchase', id: applianceId, about: true }] : []),
+              ],
+            }),
+          } as ActionInput<'projects.create'>);
           onClose(r.id);
         }
       }}
@@ -232,7 +248,7 @@ function ProjectBudget({ p, canEdit }: { p: Whole; canEdit: boolean }) {
       line,
     })),
     ...p.purchases
-      .filter((b) => b.priceCents !== null)
+      .filter((b) => b.priceCents !== null && !b.isAbout)
       .map((bought) => ({
         id: bought.id,
         name: bought.name,
@@ -608,6 +624,7 @@ function Project({ id }: { id: string }) {
       ...p.trips.map((c) => ({ type: 'trip' as const, ...c })),
       ...p.purchases.map((c) => ({ type: 'purchase' as const, ...c })),
       ...p.autos.map((c) => ({ type: 'auto' as const, ...c })),
+      ...p.rooms.map((c) => ({ type: 'room' as const, ...c })),
     ],
     late = p.milestones.filter((m) => m.late).length,
     day = (d: string | null): string => (d ? shortDate(d, me.today) : 'None');
@@ -782,6 +799,7 @@ function Project({ id }: { id: string }) {
               </button>
             )}
           </section>
+          <WebLinks links={p.links} can={can.project} save={(webLinks) => act('projects.update', { id, webLinks })} />
           <ItemFiles
             of={{ type: 'project', id }}
             folder={p.folder}
@@ -836,7 +854,7 @@ function Project({ id }: { id: string }) {
       )}
       {dialog === 'link' && (
         <LinkPicker
-          types={['contact', 'trip', 'purchase', 'auto']}
+          types={['contact', 'trip', 'purchase', 'auto', 'room']}
           onClose={() => setDialog(null)}
           onPick={(to) => go('projects.link', { id, to: to as { type: 'contact'; id: string } })}
         />

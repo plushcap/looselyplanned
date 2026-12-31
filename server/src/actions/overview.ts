@@ -6,6 +6,7 @@ import type { Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import { turnsOf } from '../services/autos.ts';
+import { isHome } from '../services/house.ts';
 import { tasksOnHold } from '../services/planning.ts';
 import { listIds } from './library.ts';
 import { trips } from './plans.ts';
@@ -25,8 +26,12 @@ export interface CalendarItem {
   /** Whose it is: a task's assignee, or the person an ID or a visit belongs to. */
   memberId: string | null;
 }
-/** A task `t` by its name, and the car it is for when it is routine maintenance: two cars each want their oil changed. */
-const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join autos a on a.id = r.auto_id where r.id = t.routine_id), '')`;
+/**
+ * A task `t` by its name, and the car it is for when it is routine maintenance: two cars each want their oil changed. So do
+ * two houses their gutters cleaned, where there are two.
+ */
+const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join autos a on a.id = r.auto_id where r.id = t.routine_id),
+  (select ' · ' || h.item from routines r join purchases h on h.id = r.purchase_id where r.id = t.routine_id and (select count(distinct purchase_id) from routines) > 1), '')`;
 /** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
 export async function calendarItems(
   from: string,
@@ -241,7 +246,8 @@ export const overview = {
     },
   }),
   'search.all': action({
-    summary: 'Search everything: tasks, projects, trips, purchases, cars, contacts, documents and folders',
+    summary:
+      'Search everything: tasks, projects, trips, purchases, cars, houses and their rooms, contacts, documents and folders',
     area: null,
     effect: 'read',
     mcp: 'open',
@@ -250,20 +256,27 @@ export const overview = {
       const q = like(i.search.trim()),
         turns = await turnsOf();
       const { rows } = await sql<{
-        type: 'task' | 'project' | 'trip' | 'purchase' | 'auto' | 'contact' | 'document' | 'folder';
+        type: 'task' | 'project' | 'trip' | 'purchase' | 'auto' | 'house' | 'room' | 'contact' | 'document' | 'folder';
         id: string;
+        /** The house, of a room. */
+        homeId: string | null;
         title: string;
         detail: string;
       }>`
-        (select 'task' as type, t.id, ${taskName} as title, case when t.completed_at is null then '' else 'Done' end as detail from tasks t where t.deleted_at is null and (t.title ilike ${q} or t.notes ilike ${q}) order by t.completed_at nulls first, t.rank limit 10) union all
-        (select 'project', id, name, '' from projects where deleted_at is null and (name ilike ${q} or notes ilike ${q}) limit 10) union all
-        (select 'trip', id, name, destination from trips where deleted_at is null and (name ilike ${q} or destination ilike ${q}) limit 10) union all
-        (select 'purchase', id, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
-        (select 'auto', a.id, a.name, a.description from autos a where a.deleted_at is null and (a.name ilike ${q} or a.description ilike ${q} or exists (select 1 from routines r where r.auto_id = a.id and r.steps ilike ${q} and exists (select 1 from tasks t where t.routine_id = r.id and t.id = any(${turns}::uuid[])))
-          or exists (select 1 from auto_parts p where p.auto_id = a.id and (p.name ilike ${q} or p.part_no ilike ${q})) or exists (select 1 from auto_spec_lines l where l.auto_id = a.id and (l.name ilike ${q} or l.value ilike ${q}))) limit 10) union all
-        (select 'contact', c.id, c.display_name, coalesce(c.nickname, '') from contacts c where c.deleted_at is null and c.status <> 'merged' and (c.display_name ilike ${q} or c.nickname ilike ${q} or c.notes ilike ${q} or exists (select 1 from contact_methods m where m.contact_id = c.id and m.value ilike ${q})) limit 10) union all
-        (select 'document', id, name, kind from documents where deleted_at is null and identity_document_id is null and name ilike ${q} limit 10) union all
-        (select 'folder', id, name, '' from folders where deleted_at is null and root is null and name ilike ${q} limit 10)`.execute(
+        (select 'task' as type, t.id, null::uuid as home_id, ${taskName} as title, case when t.completed_at is null then '' else 'Done' end as detail from tasks t where t.deleted_at is null and (t.title ilike ${q} or t.notes ilike ${q}) order by t.completed_at nulls first, t.rank limit 10) union all
+        (select 'project', id, null, name, '' from projects where deleted_at is null and (name ilike ${q} or notes ilike ${q}) limit 10) union all
+        (select 'trip', id, null, name, destination from trips where deleted_at is null and (name ilike ${q} or destination ilike ${q}) limit 10) union all
+        (select 'purchase', id, null, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
+        (select 'auto', a.id, null, a.name, a.description from autos a where a.deleted_at is null and (a.name ilike ${q} or a.description ilike ${q} or exists (select 1 from routines r where r.auto_id = a.id and r.steps ilike ${q} and exists (select 1 from tasks t where t.routine_id = r.id and t.id = any(${turns}::uuid[])))
+          or exists (select 1 from parts p where p.owner_id = a.id and (p.name ilike ${q} or p.part_no ilike ${q})) or exists (select 1 from spec_lines l where l.owner_id = a.id and (l.name ilike ${q} or l.value ilike ${q}))) limit 10) union all
+        (select case when ${isHome} then 'house' else 'purchase' end, p.id, null, p.item, p.location from purchases p where p.deleted_at is null and not (p.item ilike ${q} or p.store ilike ${q} or p.serial ilike ${q} or p.model ilike ${q})
+          and (p.location ilike ${q} and ${isHome} or p.id in (select r.purchase_id from routines r join tasks t on t.routine_id = r.id where r.purchase_id is not null and r.steps ilike ${q} and t.id = any(${turns}::uuid[])
+            union all select x.owner_id from parts x where x.name ilike ${q} or x.part_no ilike ${q} union all select l.owner_id from spec_lines l where l.name ilike ${q} or l.value ilike ${q})) limit 10) union all
+        (select 'room', r.id, h.id, r.name, h.item from rooms r join purchases h on h.id = r.home_id where h.deleted_at is null and (r.name ilike ${q} or r.notes ilike ${q}
+          or exists (select 1 from paints p where p.room_id = r.id and (p.brand ilike ${q} or p.color ilike ${q} or p.code ilike ${q}))) limit 10) union all
+        (select 'contact', c.id, null, c.display_name, coalesce(c.nickname, '') from contacts c where c.deleted_at is null and c.status <> 'merged' and (c.display_name ilike ${q} or c.nickname ilike ${q} or c.notes ilike ${q} or exists (select 1 from contact_methods m where m.contact_id = c.id and m.value ilike ${q})) limit 10) union all
+        (select 'document', id, null, name, kind from documents where deleted_at is null and identity_document_id is null and name ilike ${q} limit 10) union all
+        (select 'folder', id, null, name, '' from folders where deleted_at is null and root is null and name ilike ${q} limit 10)`.execute(
         db(),
       );
       return rows;

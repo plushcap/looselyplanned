@@ -1,22 +1,7 @@
 import type { ActionInput } from '@lp/server/api';
-import { mi, withScheme } from '@lp/shared';
-import {
-  Check,
-  CirclePlay,
-  Clock,
-  FileText,
-  Layers,
-  Link2,
-  Paperclip,
-  Pencil,
-  Plus,
-  SquareCheck,
-  Trash2,
-  TriangleAlert,
-  Wrench,
-  X,
-} from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { mi } from '@lp/shared';
+import { Check, FileText, Layers, Link2, Paperclip, Pencil, Plus, SquareCheck, Trash2, Wrench, X } from 'lucide-react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ItemFiles, kindOptions, uploadAll } from '../files.tsx';
 import { call, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
@@ -24,12 +9,10 @@ import {
   about,
   byDate,
   carPath,
-  isVideo,
   leftText,
   milesOf,
   partName,
   rhythm,
-  siteOf,
   type Car,
   type Routine,
   type Work,
@@ -37,10 +20,10 @@ import {
 import { changed } from '../lib/changed.ts';
 import { NEW, findContacts } from '../lib/choices.ts';
 import { fileSize, fullDate, money, plural, shortDate } from '../lib/format.ts';
+import { Attached, LinkFact, Shelf, State, Steps, StoreLinks, WebLinks, stepsOf } from '../kept.tsx';
 import { Bar, Fact } from '../panes.tsx';
 import { Choose } from '../picker.tsx';
 import {
-  Badge,
   Confirm,
   Empty,
   FormDialog,
@@ -51,24 +34,8 @@ import {
   type FieldSpec,
   type Values,
 } from '../ui.tsx';
-import { Shelf, StoreLinks } from './auto-parts.tsx';
 import { STATUS } from './projects.tsx';
 import { LinkPicker, LinkedTasks } from './tasks.tsx';
-
-const State = ({ r }: { r: Pick<Routine, 'state'> }) =>
-  r.state === 'late' ? (
-    <Badge tint="rose" icon={TriangleAlert}>
-      Overdue
-    </Badge>
-  ) : r.state === 'soon' ? (
-    <Badge tint="amber" icon={Clock}>
-      Due soon
-    </Badge>
-  ) : (
-    <Badge tint="green" icon={Check}>
-      {r.state === 'done' ? 'Done' : 'On track'}
-    </Badge>
-  );
 
 /** What it is, when it comes due and whose it is. The rest of it is on its page. */
 function RoutineForm({ c, routine: given, onClose }: { c: Car; routine?: Routine; onClose: (id?: string) => void }) {
@@ -220,14 +187,7 @@ export function Maintenance({ c, can, onGear }: { c: Car; can: boolean; onGear: 
                         {r.name}
                       </Link>
                       <span className="meta">{rhythm(r)}</span>
-                      {r.links.length + r.files > 0 && (
-                        <span className="meta has">
-                          <Paperclip aria-hidden />
-                          {[r.links.length && plural(r.links.length, 'link'), r.files && plural(r.files, 'document')]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </span>
-                      )}
+                      <Attached r={r} />
                     </td>
                     <td data-label="Last done">
                       {r.last ? (
@@ -405,96 +365,9 @@ function NeedsForm({ c, r, onClose }: { c: Car; r: Routine; onClose: () => void 
     />
   );
 }
-/** Videos and pages about a routine. They open where they are: nothing of theirs is loaded here. */
-const LinkFact = ({ l, end }: { l: Routine['links'][number]; end?: ReactNode }) => (
-  <Fact icon={isVideo(l.url) ? CirclePlay : Link2} meta={l.title && siteOf(l.url)} end={end}>
-    <a href={l.url} target="_blank" rel="noreferrer">
-      {l.title || (isVideo(l.url) ? 'Video' : siteOf(l.url))}
-    </a>
-  </Fact>
-);
-function RoutineLinks({ r, can }: { r: Routine; can: boolean }) {
-  const act = useAct(),
-    go = useDo(),
-    [open, setOpen] = useState<number | 'new' | null>(null),
-    all = r.links.map(({ title, url }) => ({ title, url })),
-    at = typeof open === 'number' ? all[open] : undefined;
-  return (
-    <section className="card pad stack sm">
-      <div className="row between wrap">
-        <h2>Videos and links</h2>
-        {can && (
-          <button type="button" className="link" onClick={() => setOpen('new')}>
-            <Plus aria-hidden />
-            Add a link
-          </button>
-        )}
-      </div>
-      {r.links.length ? (
-        <div>
-          {r.links.map((l, n) => (
-            <LinkFact
-              key={l.id}
-              l={l}
-              end={
-                can && (
-                  <span className="row">
-                    <button
-                      type="button"
-                      className="link"
-                      aria-label={`Edit ${l.title || siteOf(l.url)}`}
-                      onClick={() => setOpen(n)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Remove ${l.title || siteOf(l.url)}`}
-                      onClick={() =>
-                        void go(
-                          'autos.update_routine',
-                          { id: r.id, links: all.filter((_, x) => x !== n) },
-                          'Link removed',
-                        )
-                      }
-                    >
-                      <X aria-hidden />
-                    </button>
-                  </span>
-                )
-              }
-            />
-          ))}
-        </div>
-      ) : (
-        <p className="muted">Add a YouTube video or a page that shows how it’s done.</p>
-      )}
-      {open !== null && (
-        <FormDialog
-          narrow
-          title={at ? 'Edit link' : 'Add a link'}
-          submit={at ? 'Save' : 'Add link'}
-          onClose={() => setOpen(null)}
-          initial={at ?? {}}
-          fields={[
-            { name: 'url', label: 'Link', required: true, max: 2000, placeholder: 'https://www.youtube.com/watch?v=…' },
-            { name: 'title', label: 'What it is', max: 200, placeholder: 'Oil change, start to finish' },
-          ]}
-          onSubmit={(v) => {
-            const link = { title: String(v['title']).trim(), url: withScheme(String(v['url'])) };
-            return act('autos.update_routine', {
-              id: r.id,
-              links: at ? all.map((l, n) => (n === open ? link : l)) : [...all, link],
-            });
-          }}
-        />
-      )}
-    </section>
-  );
-}
 export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean }) {
   const { today } = useMe(),
+    act = useAct(),
     go = useDo(),
     nav = useNavigate(),
     [open, setOpen] = useState<'edit' | 'log' | 'delete' | 'specs' | 'parts' | null>(null),
@@ -553,7 +426,12 @@ export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean })
             {steps.length ? <Steps steps={steps} /> : <p className="muted">No steps written down yet.</p>}
             {r.notes && <p className="pre">{r.notes}</p>}
           </section>
-          <RoutineLinks r={r} can={can} />
+          <WebLinks
+            links={r.links}
+            can={can}
+            save={(links) => act('autos.update_routine', { id: r.id, links })}
+            example="Oil change, start to finish"
+          />
         </div>
         <div className="stack">
           <section className="card pad stack sm">
@@ -986,19 +864,6 @@ const Ready = ({ lines }: { lines: { id: string; name: string; value: string }[]
       </div>
     ))}
   </dl>
-);
-const stepsOf = (r: Routine): string[] =>
-  r.steps
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
-const Steps = ({ steps }: { steps: string[] }) => (
-  <ol className="steps roomy">
-    {steps.map((s, n) => (
-      // oxlint-disable-next-line react/no-array-index-key -- two steps can say the same
-      <li key={n}>{s}</li>
-    ))}
-  </ol>
 );
 /** Big repairs, each a project of its own. */
 function Projects({ c }: { c: Car }) {

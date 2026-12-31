@@ -30,6 +30,8 @@ test('a task: add it, rank it by keyboard and by dragging, finish it and take th
   const up = at > 0 ? -1 : 1;
   await handles.nth(at).press(up < 0 ? 'ArrowUp' : 'ArrowDown');
   await expect.poll(async () => (await order(page)).findIndex((t) => t.includes('Order firewood'))).toBe(at + up);
+  // The key moved a row near the end, and the page went down to it: hovering brings the first back into reach.
+  await handles.nth(0).hover();
   const now = await order(page),
     from = (await handles.nth(0).boundingBox())!,
     to = (await rows.nth(2).boundingBox())!;
@@ -532,7 +534,7 @@ test('linking offers only what can be linked there', async ({ page }) => {
   await page.goto('/projects');
   await page.getByRole('link', { name: 'Finish the basement' }).click();
   await page.getByRole('main').getByRole('button', { name: 'Link something' }).click();
-  await expect.poll(headings).toEqual(['Trips', 'Autos', 'Purchases', 'Contacts']);
+  await expect.poll(headings).toEqual(['Trips', 'Autos', 'Rooms', 'Purchases', 'Contacts']);
 });
 test('a doctor comes from Contacts, is archived and brought back, and shows on their contact', async ({ page }) => {
   await page.goto('/healthcare/doctors');
@@ -1916,6 +1918,97 @@ test('a car’s routine maintenance is a task: how to do it is on it, and tickin
   await expect(page.getByRole('heading', { name: 'Rebuild the engine', level: 1 })).toBeVisible();
   await page.getByRole('link', { name: 'Hatchback' }).click();
   await expect(page.getByRole('link', { name: 'Rebuild the engine' })).toBeVisible();
+});
+test('a house: add a room with its paint, a supply, and routine maintenance that uses it, then mark it done', async ({
+  page,
+}) => {
+  const dialog = page.getByRole('dialog'),
+    inDialog = (name: string) => dialog.getByRole('button', { name, exact: true });
+  await page.goto('/house');
+  await page.getByRole('button', { name: 'Add a house' }).click();
+  await dialog.getByLabel('What you call it').fill('Lake cabin');
+  await inDialog('Add house').click();
+  await expect(page.getByRole('heading', { name: 'Lake cabin', level: 1 })).toBeVisible();
+  const at = page.url(),
+    tab = (name: string) =>
+      page
+        .getByRole('tab', { name })
+        .or(page.getByRole('link', { name, exact: true }))
+        .first()
+        .click();
+
+  await tab('Rooms and paint');
+  await page.getByRole('button', { name: 'Add a room' }).click();
+  await dialog.getByLabel('Name', { exact: true }).fill('Den');
+  await inDialog('Add room').click();
+  await expect(page.getByRole('heading', { name: 'Den' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add a color' }).click();
+  await expect(dialog.getByLabel('Where')).toHaveValue('Walls');
+  await dialog.getByLabel('Color', { exact: true }).fill('Example Green');
+  await dialog.getByLabel('Swatch').fill('#3f6b4f');
+  await inDialog('Add color').click();
+  await expect(page.getByRole('button', { name: /Example Green/ })).toBeVisible();
+  await expect(page.locator('.paint .swatch i')).toHaveCSS('background-color', 'rgb(63, 107, 79)');
+
+  await tab('Supplies');
+  await page.getByRole('button', { name: 'Add a supply' }).click();
+  await pick(page, 'What it is', 'Water filter', true);
+  await dialog.getByLabel('Brand and name').fill('Good Filter');
+  await dialog.getByLabel('How many on hand').fill('1');
+  await dialog.getByLabel('Store 1, link').fill('walmart.com/ip/2');
+  await inDialog('Add supply').click();
+  await page.getByRole('button', { name: 'One more Water filter, Good Filter' }).click();
+  await expect(page.locator('.count b')).toHaveText('2');
+
+  await tab('Maintenance');
+  await page.getByRole('button', { name: 'Add routine maintenance' }).click();
+  await dialog.getByLabel('What to do').fill('Change the water filter');
+  await dialog.getByLabel('Repeats every').fill('30');
+  await dialog.getByLabel('Counted in').selectOption('day');
+  await dialog.getByLabel('Room').selectOption({ label: 'Den' });
+  await dialog.getByLabel('How to do it, a step on each line').fill('Turn the water off.');
+  await dialog.getByRole('button', { name: 'Add a supply it uses' }).click();
+  await pick(page, 'Supply 1', 'Water filter');
+  await dialog.getByLabel('Supply 1, where it goes').fill('Under the sink');
+  await inDialog('Add').click();
+  await expect(page.getByText('30 days left')).toBeVisible();
+
+  // Marked done here, then again from its task, where it says what it used once it is ticked.
+  await page.getByRole('button', { name: 'Mark Change the water filter done' }).click();
+  await expect(dialog.getByLabel(/Under the sink/).first()).toBeChecked();
+  await expect(dialog.getByText('1 comes off the count.', { exact: false })).toBeVisible();
+  await dialog.getByLabel('Notes for next time').fill('Hand tight only.');
+  await inDialog('Mark done').click();
+  await expect(dialog).toBeHidden();
+  await page.getByRole('link', { name: 'Change the water filter' }).click();
+  await expect(page.getByRole('heading', { name: 'In the house' })).toBeVisible();
+  await expect(page.getByText('Turn the water off.')).toBeVisible();
+  await expect(page.getByText(/Hand tight only\./)).toBeVisible();
+  await expect(page.locator('.count b')).toHaveText('1');
+  await page
+    .getByRole('region', { name: 'Change the water filter' })
+    .getByRole('button', { name: 'Done', exact: true })
+    .click();
+  await expect(dialog.getByText('It is marked done.', { exact: false })).toBeVisible();
+  await inDialog('Save').click();
+  await expect(dialog).toBeHidden();
+  await page.goto(`${at}/supplies`);
+  await expect(page.locator('.count b')).toHaveText('0');
+  await expect(page.getByText('Buy 1 more')).toBeVisible();
+
+  await page.goto(`${at}/appliances`);
+  await page.getByRole('button', { name: 'Add an appliance' }).click();
+  await pick(page, 'What it is', 'Garbage disposal', true);
+  await dialog.getByLabel('Room').selectOption({ label: 'Den' });
+  await inDialog('Add').click();
+  await page.getByRole('link', { name: 'Garbage disposal' }).click();
+  await page.getByRole('button', { name: 'New project' }).click();
+  await dialog.getByLabel('Name', { exact: true }).fill('Replace the disposal');
+  await dialog.getByLabel('Status').selectOption({ label: 'Already done' });
+  await inDialog('Add project').click();
+  await expect(page.getByRole('link', { name: 'Replace the disposal' })).toBeVisible();
+  await page.goto(`${at}/projects`);
+  await expect(page.getByRole('link', { name: 'Replace the disposal' })).toBeVisible();
 });
 test('Home Assistant gives a car its mileage', async ({ page }) => {
   let miles = '12345.6';

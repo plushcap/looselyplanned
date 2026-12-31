@@ -21,13 +21,15 @@ export const keepDay = (rule: RepeatRule, from: string): RepeatRule =>
   rule.day === undefined && (rule.unit === 'month' || rule.unit === 'year')
     ? { ...rule, day: Number(from.slice(8)) }
     : rule;
+/** How many days after `from` the next one is, for a rule by days or weeks. */
+export function daysAhead(rule: RepeatRule, from: string): number {
+  if (rule.unit === 'day') return rule.every;
+  const ahead = rule.weekday === undefined ? 0 : (rule.weekday - toUtc(from).getUTCDay() + 7) % 7;
+  return ahead === 0 ? 7 * rule.every : ahead + 7 * (rule.every - 1);
+}
 /** The next date strictly after `from`. */
 export function nextDate(rule: RepeatRule, from: string): string {
-  if (rule.unit === 'day') return addDays(from, rule.every);
-  if (rule.unit === 'week') {
-    const ahead = rule.weekday === undefined ? 0 : (rule.weekday - toUtc(from).getUTCDay() + 7) % 7;
-    return addDays(from, ahead === 0 ? 7 * rule.every : ahead + 7 * (rule.every - 1));
-  }
+  if (rule.unit === 'day' || rule.unit === 'week') return addDays(from, daysAhead(rule, from));
   return addMonths(from, rule.unit === 'month' ? rule.every : 12 * rule.every, rule.day ?? Number(from.slice(8)));
 }
 export function previewDates(rule: RepeatRule, from: string, count = 3, until?: string | null): string[] {

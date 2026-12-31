@@ -38,6 +38,8 @@ import {
   type FieldSpec,
   type Values,
 } from '../ui.tsx';
+import { WebLinks } from '../kept.tsx';
+import { PurchaseHouse, PurchaseIsHouse, placeField, placeFrom } from './house-cards.tsx';
 import { Notes } from './projects.tsx';
 import { CategoryTile } from './purchase-categories.tsx';
 import { PurchaseSide, PurchasesOverview } from './purchases-overview.tsx';
@@ -67,7 +69,8 @@ function PurchaseForm({
 }) {
   const act = useAct(),
     me = useMe(),
-    categories = useAction('purchases.list_categories', {}).data ?? [];
+    categories = useAction('purchases.list_categories', {}).data ?? [],
+    houses = useAction('house.list', {}, !id).data ?? [];
   const property = (v: Values) => categories.find((c) => c.id === v['categoryId'])?.kind === 'property',
     item = (v: Values) => !property(v);
   const fields: FieldSpec[] = [
@@ -93,6 +96,8 @@ function PurchaseForm({
       half: true,
       when: (v: Values) => item(v) || !!v[name],
     })),
+    // Once it is bought, its own card says where in the house it is.
+    ...(id ? [] : placeField(houses, item)),
   ];
   return (
     <FormDialog
@@ -104,7 +109,7 @@ function PurchaseForm({
       onSubmit={async (v) => {
         if (id) await act('purchases.update', { id, ...v });
         else {
-          const r = await act('purchases.create', v as ActionInput<'purchases.create'>);
+          const r = await act('purchases.create', placeFrom(v, houses) as ActionInput<'purchases.create'>);
           onClose(r.id);
         }
       }}
@@ -172,6 +177,7 @@ function Purchase({ id }: { id: string }) {
     { data: p, error } = useAction('purchases.get', { id }),
     me = useMe(),
     go = useDo(),
+    act = useAct(),
     nav = useNavigate(),
     can = me.access.purchases === 'all',
     [open, setOpen] = useState<'edit' | 'delete' | 'warranty' | Warranty | null>(null);
@@ -328,6 +334,8 @@ function Purchase({ id }: { id: string }) {
               </p>
             )}
           </section>
+          {p.isHome && <PurchaseIsHouse p={p} />}
+          {!p.isHome && p.home && <PurchaseHouse p={p} homeId={p.home.id} can={can} />}
           <LinkedTasks tasks={p.tasks} link={{ type: 'purchase', id }} name={p.item} />
           <Notes value={p.notes} canEdit={can} save={(notes) => void go('purchases.update', { id, notes })} />
         </div>
@@ -343,6 +351,7 @@ function Purchase({ id }: { id: string }) {
                 : 'Drop receipts, warranty cards or photos'
             }
           />
+          <WebLinks links={p.links} can={can} save={(links) => act('purchases.update', { id, links })} />
           {can && (
             <button type="button" className="link danger" onClick={() => setOpen('delete')}>
               <Trash2 aria-hidden />
