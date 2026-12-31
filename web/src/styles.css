@@ -4778,6 +4778,10 @@ button.paint {
 }
 .docs-table .filed {
   max-width: calc(100% - 42px);
+  white-space: normal;
+}
+.docs-table .filed svg {
+  flex: none;
 }
 .docs-table .w {
   width: 200px;

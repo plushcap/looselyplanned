@@ -50,6 +50,8 @@ test('sets up a household, then requires a passkey', async () => {
   await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening), Alex/ })).toBeVisible();
 });
 test('signs out, and in again with the passkey', async () => {
+  // It also makes everything the other tests look at.
+  test.setTimeout(120_000);
   await page.goto('/settings/account');
   await page.getByRole('button', { name: 'Sign out' }).last().click();
   await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
