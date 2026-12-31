@@ -1,10 +1,12 @@
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
-import { runAction } from '../core/action.ts';
+import { memberScope, runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
 import { decideApproval } from '../services/approvals.ts';
+import { isPrivateFile, lockFolders } from '../services/folders.ts';
+import { namesPrivate } from '../services/requests.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // People arrange files in folders of their own, in the library and inside an item's folder.
@@ -84,6 +86,22 @@ describe('folders in an item', () => {
   });
 });
 
+describe('files that can be shown on an item too', () => {
+  it('leave out its own, those on it already and health files', async () => {
+    const of = await purchase('Boiler'),
+      inside = await folder(owner, 'Papers', { for: of });
+    await upload(owner, 'boiler home.pdf', { for: of });
+    await upload(owner, 'boiler inside.pdf', { folderId: inside });
+    await run(owner, 'documents.link', { id: await upload(owner, 'boiler linked.pdf'), to: of });
+    await upload(owner, 'boiler loose.pdf');
+    await run(owner, 'health.upload_document', { name: 'boiler burn.pdf', documentType: 'other', contentBase64: PDF });
+    const found = async (more: object) =>
+      (await run(owner, 'documents.search', { search: 'boiler', ...more })).files.map((f: any) => f.name);
+    expect(await found({})).toHaveLength(5);
+    expect(await found({ notOn: of })).toEqual(['boiler loose.pdf']);
+  });
+});
+
 describe('moving files', () => {
   it('moves all of them, or none', async () => {
     const to = await folder(owner, 'Taxes'),
@@ -134,8 +152,17 @@ describe('a contact made private', () => {
     await refused(run(adult, 'contacts.update', { id, visibility: 'only_me' }), 409);
     await refused(run(await agentFor(adult), 'contacts.update', { id, visibility: 'only_me' }), 409);
     expect(await names(owner, { search: 'return.pdf' })).toEqual(['return.pdf']);
+    // An agent that may not see Documents is told the same.
+    const blind = await agentFor(adult, [
+      'contacts:read',
+      'contacts:write',
+      'private_contacts:read',
+      'private_contacts:write',
+    ]);
+    await refused(run(blind, 'contacts.update', { id, visibility: 'only_me' }), 409);
     await run(owner, 'documents.move_folder', { id: taxes, parentId: null });
     await run(adult, 'contacts.update', { id, visibility: 'only_me' });
+    await run(adult, 'contacts.update', { id, visibility: 'only_me', notes: 'Rings twice' });
     expect(await names(owner, { search: 'quote.pdf' })).toEqual([]);
   });
 });
@@ -491,6 +518,101 @@ describe('what an agent asks', () => {
         parentId: doctors,
       }),
     ).toMatchObject({ ok: true });
+  });
+  it('of a Teen about something shared is never the Teen’s to approve', async () => {
+    const agent = await agentFor(teen),
+      { id } = await run(teen, 'contacts.create', { displayName: 'Diary keeper', visibility: 'only_me' }),
+      diary = await upload(teen, 'diary page.pdf', { for: { type: 'contact', id } }),
+      homework = await upload(teen, 'essay.pdf'),
+      school = await folder(teen, 'School');
+    await refused(run(agent, 'documents.move', { ids: [diary, homework], folderId: school }));
+    expect(await run(agent, 'documents.move', { ids: [homework], folderId: school })).toMatchObject({
+      status: 'pending_approval',
+    });
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).toContain('essay.pdf');
+    // A health file is as private as its record.
+    const kept = await run(teen, 'health.upload_document', {
+      name: 'own result.pdf',
+      documentType: 'other',
+      contentBase64: PDF,
+    });
+    await run(teen, 'health.update_document', { id: kept.id, visibility: 'only_me' });
+    const result = (await run(teen, 'documents.search', { search: 'own result.pdf' })).files[0].id;
+    await withScope(memberScope(teen), async () => {
+      expect(await isPrivateFile(result)).toBe(true);
+      expect(await namesPrivate({ id: result }, [])).toBe('item');
+    });
+    // And the adults aren't asked for what would then be refused.
+    const health = await section('health');
+    await refused(folder(agent, 'Labs', { parentId: health }), 400);
+    await refused(folder(agent, 'Mine', { for: { type: 'person', id: teen.memberId } }));
+    await refused(folder(agent, 'Lost', { for: { type: 'project', id: school } }), 400);
+    await refused(upload(agent, 'x.pdf', { for: { type: 'person', id: teen.memberId } }));
+    await refused(upload(agent, 'x.pdf', { folderId: health }), 400);
+  });
+  it('is asked again once something else would be shown or hidden', async () => {
+    const agent = await agentFor(adult),
+      { id } = await run(adult, 'contacts.create', { displayName: 'Swap', visibility: 'only_me' }),
+      inside = await folder(adult, 'Inside', { for: { type: 'contact', id } }),
+      ask = async (name: string, input: object) => (await run(agent, name, input)).approvalId as string,
+      [a, b] = [await upload(adult, 'a.pdf', { folderId: inside }), await upload(adult, 'b.pdf')];
+    // As many files as before, and not the same ones.
+    const shows = await ask('documents.move', { ids: [a, b], folderId: null });
+    await run(adult, 'documents.move', { ids: [a], folderId: null });
+    await run(adult, 'documents.move', { ids: [b], folderId: inside });
+    await refused(decideApproval(adult, shows, true), 409);
+    const hides = await ask('documents.move', { ids: [a, b], folderId: inside });
+    await run(adult, 'documents.move', { ids: [a], folderId: inside });
+    await run(adult, 'documents.move', { ids: [b], folderId: null });
+    await refused(decideApproval(adult, hides, true), 409);
+    const open = await folder(adult, 'Open'),
+      away = await ask('documents.move_folder', { id: open, parentId: inside });
+    await upload(adult, 'since then.pdf', { folderId: open });
+    await refused(decideApproval(adult, away, true), 409);
+    // The name of a folder says something too, with nothing in it.
+    const out = await ask('documents.move_folder', { id: inside, parentId: null });
+    await folder(adult, 'Named after a secret', { parentId: inside });
+    await refused(decideApproval(adult, out, true), 409);
+  });
+  it('never waits for a person who waits for it', async () => {
+    const agent = await agentFor(owner),
+      teens = await agentFor(teen);
+    /** Both are under way, one and then the other, before either has the folders. */
+    const behind = async (what: string, ...both: (() => Promise<unknown>)[]) => {
+      const done: Promise<unknown>[] = [];
+      await withScope({ kind: 'system', householdId: owner.householdId }, async () => {
+        await lockFolders();
+        for (const start of both) {
+          const p = start();
+          p.catch(() => undefined);
+          done.push(p);
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      });
+      const codes = (await Promise.allSettled(done)).map((r) => (r.status === 'rejected' ? r.reason.code : null));
+      expect(codes, what).not.toContain('CHANGED_AT_ONCE');
+      expect(codes, what).toContain(null);
+    };
+    for (const [type, name, input] of [
+      ['project', 'projects', { name: 'At once' }],
+      ['trip', 'trips', { name: 'At once' }],
+      ['purchase', 'purchases', { item: 'At once' }],
+      ['auto', 'autos', { name: 'At once' }],
+      ['contact', 'contacts', { displayName: 'At once' }],
+    ] as const) {
+      const made = async () => {
+        const { id } = await run(owner, `${name}.create`, input);
+        await upload(owner, 'plan.pdf', { for: { type, id } });
+        return id as string;
+      };
+      let id = await made();
+      const deleted = () => run(owner, `${name}.delete`, { id, files: 'delete' });
+      let { approvalId } = await run(agent, `${name}.delete`, { id, files: 'delete' });
+      await behind(`${type}, deleted twice`, () => decideApproval(owner, approvalId, true), deleted);
+      id = await made();
+      ({ approvalId } = await run(teens, 'documents.create_folder', { name: 'New', for: { type, id } }));
+      await behind(`${type}, added to`, deleted, () => decideApproval(owner, approvalId, true));
+    }
   });
   it('is done while others change the same things, with nothing left behind', async () => {
     const agent = await agentFor(owner);

@@ -994,7 +994,7 @@ function Browser({
       {open?.do === 'library' && of && (
         <FindWindow
           title="Add one already in Documents"
-          find={filesToLink(of, (f) => !!f && byId.has(f))}
+          find={filesToLink(of)}
           onPick={(c) => {
             void tell('documents.link', { id: c.id, to: of }, `${c.name} shows here too`);
             setOpen(null);

@@ -143,6 +143,8 @@ const EVERY_LIVE = Object.keys(NAMED)
 const EVERY_TABLE = Object.keys(NAMED)
   .map((table) => `select '${table}' as name from ${table} x, asked where x.id = asked.id`)
   .join(' union ');
+/** What has a folder, or is in one. */
+const KEEPS_FILES = ['folders', 'documents', 'autos', 'contacts', 'projects', 'purchases', 'trips'];
 /** The car or the house that each of these belongs to: whatever changes one of them holds that first. */
 const KEEPERS = [
   'select r.owner_id as id from routines r join tasks x on x.routine_id = r.id',
@@ -170,7 +172,7 @@ export async function holdNamed(input: Record<string, unknown>, gone: string[] =
     );
     const tables = new Set(rows.map((r) => r.name));
     // Before the items, as whoever adds a file to one of them does.
-    if (deletes || tables.has('folders') || tables.has('documents')) await lockFolders();
+    if (deletes || KEEPS_FILES.some((t) => tables.has(t))) await lockFolders();
     const keepers = (
       await sql<{
         id: string | null;

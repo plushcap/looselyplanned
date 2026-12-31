@@ -1,5 +1,5 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { call } from './api.ts';
+import { call, type OwnerRef } from './api.ts';
 import { fullDate, moment } from './format.ts';
 
 // What a picker lists, whatever kind of thing it is. picker.tsx shows it.
@@ -128,18 +128,12 @@ export const findFiles: Finder = {
     };
   },
 };
-/** The ones that can be shown on an item too: not those `inside` its folder, nor a health file. */
-export const filesToLink = (
-  of: { type: string; id: string },
-  inside: (folderId: string | null) => boolean,
-): Finder => ({
+/** The ones that can still be shown on an item too. */
+export const filesToLink = (of: OwnerRef): Finder => ({
   key: ['files', of.type, of.id],
   find: async (search, page) => {
-    const { files } = await call('documents.search', { search, limit: PAGE, offset: page * PAGE }, true);
-    return {
-      choices: files.filter((f) => f.kind !== 'health' && !inside(f.folderId)).map(asFile),
-      more: files.length === PAGE,
-    };
+    const { files } = await call('documents.search', { search, notOn: of, limit: PAGE, offset: page * PAGE }, true);
+    return { choices: files.map(asFile), more: files.length === PAGE };
   },
 });
 /** Several finders as one, each under its own heading. A choice's id is its key, a colon, and its own id. */

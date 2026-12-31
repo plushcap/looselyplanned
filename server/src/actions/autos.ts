@@ -36,7 +36,15 @@ import {
   type Car,
 } from '../services/autos.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
-import { dropsFiles, ensureFolder, findFolder, foldersOf, renameFolder, settleFiles } from '../services/folders.ts';
+import {
+  dropsFiles,
+  ensureFolder,
+  findFolder,
+  foldersOf,
+  lockFolders,
+  renameFolder,
+  settleFiles,
+} from '../services/folders.ts';
 import { ENTITY, isConnected } from '../services/home-assistant.ts';
 import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
 import {
@@ -567,6 +575,8 @@ export const autos = {
       return dropsFiles('auto')(ctx, i);
     },
     run: async (ctx, i) => {
+      // Before it is held, as whoever adds a file to it does.
+      await lockFolders();
       await holdIt(i.id);
       const routines = await routinesOfCar(i.id);
       mayChangeTasksOf(ctx, routines);

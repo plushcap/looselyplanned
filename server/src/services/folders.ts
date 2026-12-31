@@ -203,6 +203,7 @@ export const contentsOf = (folderId: string) =>
       makers: (string | null)[];
       owners: (string | null)[];
       files: string[];
+      folders: string[];
     }>`
       with recursive f as (select folders.*, 1 as level from folders where id = ${folderId}
         union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null),
@@ -211,7 +212,8 @@ export const contentsOf = (folderId: string) =>
         exists (select 1 from f where ${isItems}) as items,
         array(select created_by from f union select created_by from d) as makers,
         array(select distinct created_by from d) as owners,
-        array(select id from d) as files`.execute(db());
+        array(select id from d) as files,
+        array(select id from f) as folders`.execute(db());
     return rows[0]!;
   });
 /** The files in these folders that go with their item: what a request names, and what is deleted. */

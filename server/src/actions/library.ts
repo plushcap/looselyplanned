@@ -7,6 +7,7 @@ import {
   action,
   asksPerson,
   asksToShare,
+  nobodyToAsk,
   byId,
   date,
   drops,
@@ -362,6 +363,28 @@ async function toDelete(ctx: Ctx, fid: string) {
   }
   return folder;
 }
+type Adding = { for?: ForItem | undefined; folderId?: string | undefined };
+/** Whose health file it becomes, if anyone's: what is added to a person's Health folder is kept by Health's rules. */
+async function mayAdd(ctx: Ctx, i: Adding): Promise<string | null> {
+  await holdFolders();
+  if (i.for) await addsTo(ctx, i.for);
+  const person = i.folderId ? (await destination(i.folderId)).healthPerson : null;
+  if (person && ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
+  return person;
+}
+/** Refused where a folder can't be added. An item's own may not be made yet. */
+async function mayAddFolder(ctx: Ctx, i: { for?: ForItem | undefined; parentId?: string | undefined }) {
+  await lockFolders();
+  if (i.for) await addsTo(ctx, i.for);
+  const parentId = i.for
+    ? (await elevate('system', async () => findFolder(await homeOf(i.for!))))?.id
+    : i.parentId && (await getFolder(i.parentId)).id;
+  if (!parentId) return;
+  if (i.parentId && (await getFolder(i.parentId)).root === 'health')
+    throw invalid('Open a person’s Health folder to add one there.');
+  await assertRoomBelow(parentId);
+  await healthFolderChange(ctx, parentId);
+}
 /** Every file comes through here: the web app's upload and documents.upload alike. */
 export async function addDocument(
   ctx: Ctx,
@@ -383,19 +406,9 @@ export async function addDocument(
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     await getId(i.identityDocumentId!);
   } else if (ctx.access.documents !== 'all' && ctx.access.documents !== 'own') throw forbidden();
-  if (!i.identityDocumentId) await holdFolders();
-  if (i.for) await addsTo(ctx, i.for);
-  const folderId = i.identityDocumentId
-    ? null
-    : i.for
-      ? await ensureFolder(await homeOf(i.for))
-      : i.folderId
-        ? (await getFolder(i.folderId)).id
-        : null;
-  // Whatever is added to a person's Health folder is one of their health files, kept by Health's rules.
-  const healthPerson = i.folderId ? (await destination(i.folderId)).healthPerson : null;
+  const healthPerson = i.identityDocumentId ? null : await mayAdd(ctx, i),
+    folderId = i.for ? await ensureFolder(await homeOf(i.for)) : (i.folderId ?? null);
   if (healthPerson) {
-    if (ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
     return addHealthDocument(
       ctx,
       {
@@ -534,28 +547,37 @@ export const documents = {
     area: 'documents',
     effect: 'read',
     mcp: 'open',
-    input: z.strictObject({ search: text(200), ...page }),
-    run: async (_ctx, i) => ({
-      files: await db()
-        .selectFrom('documents')
-        .select(['id', 'name', 'kind', 'mime', 'sizeBytes', 'folderId', 'createdAt', 'expiresOn'])
-        .where('deletedAt', 'is', null)
-        .where('identityDocumentId', 'is', null)
-        .where('name', 'ilike', like(i.search))
-        .orderBy('createdAt', 'desc')
-        .limit(i.limit)
-        .offset(i.offset)
-        .execute(),
-      folders: await db()
-        .selectFrom('folders')
-        .select(['id', 'name'])
-        .where('deletedAt', 'is', null)
-        .where('root', 'is', null)
-        .where('name', 'ilike', like(i.search))
-        .orderBy('name', 'desc')
-        .limit(50)
-        .execute(),
+    input: z.strictObject({
+      search: text(200),
+      notOn: owner.optional().describe('Only files that can still be linked to this item.'),
+      ...page,
     }),
+    run: async (ctx, i) => {
+      if (i.notOn) await seesFilesOf(ctx, i.notOn);
+      const of = i.notOn && (await filesOf(i.notOn));
+      return {
+        files: await db()
+          .selectFrom('documents as d')
+          .select(['id', 'name', 'kind', 'mime', 'sizeBytes', 'folderId', 'createdAt', 'expiresOn'])
+          .where('deletedAt', 'is', null)
+          .where('identityDocumentId', 'is', null)
+          .where('name', 'ilike', like(i.search))
+          .$if(!!of, (q) => q.where('healthDocumentId', 'is', null).where(sql<boolean>`(${of!.shown}) is not true`))
+          .orderBy('createdAt', 'desc')
+          .limit(i.limit)
+          .offset(i.offset)
+          .execute(),
+        folders: await db()
+          .selectFrom('folders')
+          .select(['id', 'name'])
+          .where('deletedAt', 'is', null)
+          .where('root', 'is', null)
+          .where('name', 'ilike', like(i.search))
+          .orderBy('name', 'desc')
+          .limit(50)
+          .execute(),
+      };
+    },
   }),
   'documents.upload': action({
     summary: 'Add a file to an item or a folder. An item’s folder is made for it',
@@ -574,6 +596,7 @@ export const documents = {
       })
       .refine((i) => !i.folderId || !i.for, { message: ONE_PLACE }),
     ownOnly: async (_ctx, i) => i.visibility === 'only_me' || (await isPrivatePlace(i.folderId, i.for)),
+    consent: async (ctx, i) => (await mayAdd(ctx, i), null),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: addDocument,
   }),
@@ -826,13 +849,17 @@ export const documents = {
       const to = await destination(i.folderId),
         hides: string[] = [],
         shows: string[] = [];
+      let secret = 0;
       for (const did of new Set(i.ids)) {
         const d = await getDocument(did);
         mayMove(ctx, d, to);
         const was = await isPrivateFile(did),
           now = d.visibility === 'only_me' || to.isPrivate;
+        if (was) secret++;
         if (was !== now) (now ? hides : shows).push(did);
       }
+      // A Teen answers for what is private, never for what is shared and moves along with it.
+      if (ctx.access.agent === 'asks' && secret && secret < new Set(i.ids).size) throw nobodyToAsk(ctx);
       if (hides.length) return drops(`Hides ${hides.length} of these files from everyone else.`, [], hides);
       return shows.length && asksToShare(ctx)
         ? asksPerson(`Moves ${shows.length} of these files out of a private folder, so others can see them.`, shows)
@@ -873,16 +900,10 @@ export const documents = {
       .strictObject({ name: name(200), parentId: id.optional(), for: owner.optional() })
       .refine((i) => !i.parentId || !i.for, { message: ONE_PLACE }),
     ownOnly: (_ctx, i) => isPrivatePlace(i.parentId, i.for),
+    consent: async (ctx, i) => (await mayAddFolder(ctx, i), null),
     run: async (ctx, i) => {
-      await lockFolders();
-      if (i.for) await addsTo(ctx, i.for);
+      await mayAddFolder(ctx, i);
       const parentId = i.for ? await ensureFolder(await homeOf(i.for)) : (i.parentId ?? null);
-      if (parentId) {
-        if ((await getFolder(parentId)).root === 'health')
-          throw invalid('Open a person’s Health folder to add one there.');
-        await assertRoomBelow(parentId);
-      }
-      await healthFolderChange(ctx, parentId);
       return db().insertInto('folders').values({ name: i.name, parentId }).returning('id').executeTakeFirstOrThrow();
     },
   }),
@@ -896,13 +917,11 @@ export const documents = {
     ownOnly: (_ctx, i) => isPrivateFolder(i.id),
     // Out of a private contact's folder, everyone would see it.
     consent: async (ctx, i) => {
-      const { was, now, held } = await folderMove(ctx, i);
-      if (now && !was) return drops('Hides this folder, with everything in it, from everyone else.', [], held.files);
+      const { was, now, held } = await folderMove(ctx, i),
+        all = [...held.files, ...held.folders];
+      if (now && !was) return drops('Hides this folder, with everything in it, from everyone else.', [], all);
       return was && !now && asksToShare(ctx)
-        ? asksPerson(
-            'Moves this folder, with everything in it, out of a private one, so others can see it.',
-            held.files,
-          )
+        ? asksPerson('Moves this folder, with everything in it, out of a private one, so others can see it.', all)
         : null;
     },
     run: async (ctx, i) => {

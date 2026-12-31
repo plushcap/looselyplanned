@@ -32,7 +32,7 @@ export const drops = (why: string, gone: string[] = [], same: string[] = []): As
   same,
 });
 /** The adults would learn of what is private from being asked about it, and a Teen doesn't answer for what is shared. */
-const nobodyToAsk = (ctx: Ctx): AppError =>
+export const nobodyToAsk = (ctx: Ctx): AppError =>
   forbidden(
     `This changes something shared and involves something private, so nobody can be asked about it. ${ctx.memberName} can do it in the app.`,
   );
@@ -126,7 +126,7 @@ export interface PendingApproval {
   approvalId: string;
   message: string;
 }
-const memberScope = (ctx: Ctx) =>
+export const memberScope = (ctx: Ctx) =>
   ({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId, agentScopes: ctx.agent?.scopes }) as const;
 
 async function logActivity(

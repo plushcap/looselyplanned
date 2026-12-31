@@ -543,7 +543,10 @@ const isPrivateAttachment = async (aid: string): Promise<boolean> => {
  */
 async function noOthersFiles(ctx: Ctx, cid: string): Promise<void> {
   await lockFolders();
-  const folder = await findFolder({ type: 'contact', id: cid });
+  // Private already, it hides nothing more.
+  if (await isPrivate(cid)) return;
+  // Seen whole: an agent may not be allowed Documents.
+  const folder = await elevate('system', () => findFolder({ type: 'contact', id: cid }));
   if (folder && (await contentsOf(folder.id)).owners.some((m) => m !== ctx.memberId))
     throw conflict('Someone else has files in this contact’s folder, so it stays shared. Move them out first.');
 }
