@@ -13,15 +13,24 @@ import {
   MoreHorizontal,
   Pencil,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { KIND_ICON, KIND_NAME, kindOptions, uploadAll, type FileKind } from './files.tsx';
+import {
+  DropArea,
+  EditFile,
+  KIND_ICON,
+  KIND_NAME,
+  LinkFile,
+  WHO,
+  added,
+  kindOptions,
+  uploadAll,
+  type FileKind,
+} from './files.tsx';
 import {
   call,
-  isAdult,
   refresh,
   useAct,
   useAction,
@@ -32,8 +41,7 @@ import {
   type OwnerRef,
 } from './lib/api.ts';
 import { findFiles } from './lib/choices.ts';
-import { fileSize, fileType, fullDate, moment, plural } from './lib/format.ts';
-import { LinkPicker } from './pages/tasks.tsx';
+import { fileSize, fileType, fullDate, plural } from './lib/format.ts';
 import { Menu } from './panes.tsx';
 import { Choose, FindWindow } from './picker.tsx';
 import {
@@ -48,6 +56,7 @@ import {
   TYPE_ICON,
   errorToast,
   fileHref,
+  pathOf,
   toast,
   usePeople,
   useSettled,
@@ -71,17 +80,15 @@ const FILES = 'application/x-lp-files',
   FOLDER = 'application/x-lp-folder',
   OPEN_AFTER = 600;
 const AT_ONCE = 100;
-/** Where an item's page is, by the type its folder says. */
-const PAGE_OF: Record<string, [path: string, name: string]> = {
-  project: ['projects', 'project'],
-  trip: ['trips', 'trip'],
-  contact: ['contacts', 'contact'],
-  purchase: ['purchases', 'purchase'],
-  auto: ['autos', 'car'],
-  person: ['family', 'person'],
+/** What an item is called on the button that opens it. */
+const CALLED: Record<string, string | undefined> = {
+  project: 'project',
+  trip: 'trip',
+  contact: 'contact',
+  purchase: 'purchase',
+  auto: 'car',
+  person: 'person',
 };
-const WHO: Record<string, string> = { adults: 'Adults only', only_me: 'Only you' };
-const added = (f: DocFile): string => moment(f.createdAt).split(',').slice(0, 2).join(',');
 const whatIs = (f: DocFile): string =>
   f.kind === 'health' ? 'Health record' : f.kind === 'other' ? fileType(f.mime) : KIND_NAME[f.kind as FileKind];
 const carried = (e: DragEvent): 'files' | 'folder' | 'upload' | null => {
@@ -95,7 +102,8 @@ const zoneOf = (e: DragEvent): Zone => {
 };
 interface Node {
   f: DocFolder;
-  depth: number;
+  /** The folders it is in, from the top. */
+  up: string[];
   total: number;
   path: string;
   kids: boolean;
@@ -103,22 +111,16 @@ interface Node {
 /** Every folder below one, each followed by what is in it. */
 function nodesOf(folders: DocFolder[], top: string | null): Node[] {
   const under = Map.groupBy(folders, (f) => f.parentId);
-  const walk = (parent: string | null, depth: number, before: string): Node[] =>
+  const walk = (parent: string | null, up: string[], before: string): Node[] =>
     (under.get(parent) ?? []).flatMap((f) => {
       const path = before ? `${before} › ${f.name}` : f.name,
-        inside = walk(f.id, depth + 1, path);
+        inside = walk(f.id, [...up, f.id], path);
       return [
-        {
-          f,
-          depth,
-          path,
-          kids: inside.length > 0,
-          total: f.files + inside.filter((n) => n.depth === depth + 1).reduce((a, n) => a + n.total, 0),
-        },
+        { f, up, path, kids: inside.length > 0, total: f.files + inside.reduce((a, n) => a + n.f.files, 0) },
         ...inside,
       ];
     });
-  return walk(top, 0, '');
+  return walk(top, [], '');
 }
 
 const menuItem = (close: () => void) =>
@@ -190,6 +192,7 @@ function Browser({
     [ticked, setTicked] = useState<ReadonlySet<string>>(new Set()),
     [opened, setOpened] = useState<ReadonlySet<string>>(new Set()),
     [dragging, setDragging] = useState<string | null>(null),
+    [carrying, setCarrying] = useState<DocFile[]>([]),
     [over, setOver] = useState<{ key: string; zone: Zone } | null>(null),
     [busy, setBusy] = useState(''),
     [picked, setPicked] = useState<string | null>(null),
@@ -203,17 +206,18 @@ function Browser({
       | { do: 'library' }
       | null
     >(null),
-    pill = useRef<HTMLDivElement>(null),
-    input = useId();
+    pill = useRef<HTMLDivElement>(null);
   const home = data?.home ?? null;
   const nodes = useMemo(() => nodesOf(data?.folders ?? [], home), [data, home]);
   const byId = new Map(nodes.map((n) => [n.f.id, n]));
+  /** A folder and those it is in, from the top. */
   const above = (id: string | null): string[] => {
-    const up: string[] = [];
-    for (let n = id ? byId.get(id) : undefined; n; n = n.f.parentId ? byId.get(n.f.parentId) : undefined)
-      up.unshift(n.f.id);
-    return up;
+    const n = id ? byId.get(id) : undefined;
+    return n ? [...n.up, n.f.id] : [];
   };
+  /** Where a drag is. It says so many times a second, and only a change is worth drawing. */
+  const hover = (key: string, zone: Zone = 'into') =>
+    setOver((o) => (o?.key === key && o.zone === zone ? o : { key, zone }));
   const show = (more: string[]) => setOpened((o) => new Set([...o, ...more]));
   useEffect(() => {
     if (byId.has(at)) show(above(at));
@@ -234,7 +238,7 @@ function Browser({
         ...(search && { search }),
       },
       (p) => p.files.length,
-      { enabled: !!data && (!!place || byId.has(at)) },
+      { enabled: !!place || byId.has(at) },
     );
   if (!data) return error ? <Problem error={error} /> : <Loading />;
 
@@ -249,7 +253,7 @@ function Browser({
     count = search ? shown.length : here ? here.f.files : at === 'loose' ? loose : at === 'elsewhere' ? elsewhere : all;
   const word = search.toLowerCase(),
     subs = search
-      ? nodes.filter((n) => n.f.name.toLowerCase().includes(word) && (!here || above(n.f.parentId).includes(at)))
+      ? nodes.filter((n) => n.f.name.toLowerCase().includes(word) && (!here || n.up.includes(at)))
       : here
         ? nodes.filter((n) => n.f.parentId === at)
         : [];
@@ -335,14 +339,19 @@ function Browser({
     if (key === 'loose') return mayGo(dragging, null) ? { parent: null } : null;
     const on = byId.get(key)?.f;
     if (!on || key === dragging) return null;
-    if (zone === 'into' || on.root || on.item)
-      return mayGo(dragging, key) && byId.get(dragging)?.f.parentId !== key ? { parent: key } : null;
+    if (zone === 'into') return mayGo(dragging, key) && byId.get(dragging)?.f.parentId !== key ? { parent: key } : null;
     const parent = on.parentId === home ? null : on.parentId;
     if (!mayGo(dragging, parent)) return null;
     const row = nodes.filter((n) => n.f.parentId === on.parentId && !n.f.root && !n.f.item && n.f.id !== dragging);
     return { parent, before: zone === 'before' ? key : (row[row.findIndex((n) => n.f.id === key) + 1]?.f.id ?? null) };
   };
-  const takes = (key: string) => can && key !== 'all' && key !== 'elsewhere' && !byId.get(key)?.f.root;
+  /** Whether files can go there: a health file stays with its person, and nothing else goes with them. */
+  const mayHold = (files: DocFile[], to: string | null): boolean => {
+    const health = healthOf(to);
+    return !(to && byId.get(to)?.f.root) && files.every((f) => healthOf(f.folderId) === health);
+  };
+  const takes = (key: string, what: 'files' | 'upload') =>
+    key !== 'all' && key !== 'elsewhere' && mayHold(what === 'files' ? carrying : [], key === 'loose' ? null : key);
   const dropOn = (key: string) =>
     can && {
       onDragOver: (e: DragEvent) => {
@@ -351,15 +360,16 @@ function Browser({
         e.stopPropagation();
         let zone: Zone = what === 'folder' && byId.has(key) ? zoneOf(e) : 'into';
         if (what === 'folder' && (byId.get(key)?.f.root || byId.get(key)?.f.item)) zone = 'into';
-        if (what === 'folder' ? !placeOf(key, zone) : !takes(key)) {
+        if (what === 'folder' ? !placeOf(key, zone) : !takes(key, what)) {
           if (what === 'upload') e.preventDefault();
           // A closed section still opens, to reach what is in it.
-          setOver(byId.has(key) && what !== 'folder' ? { key, zone: 'into' } : null);
+          if (byId.has(key) && what !== 'folder') hover(key);
+          else setOver(null);
           return;
         }
         e.preventDefault();
         e.dataTransfer.dropEffect = what === 'upload' ? 'copy' : 'move';
-        setOver((o) => (o?.key === key && o.zone === zone ? o : { key, zone }));
+        hover(key, zone);
       },
       onDragLeave: (e: DragEvent) => {
         if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null))
@@ -377,18 +387,15 @@ function Browser({
           const p = placeOf(key, zone);
           if (dragging && p) void moveFolder(dragging, p);
           setDragging(null);
-        } else if (!takes(key)) return;
+        } else if (!takes(key, what)) return;
         else if (what === 'files') {
-          const ids = e.dataTransfer.getData(FILES).split(',');
-          void move(
-            mine.filter((f) => ids.includes(f.id)),
-            to,
-          );
+          void move(carrying, to);
+          setCarrying([]);
         } else void upload([...e.dataTransfer.files], to);
       },
     };
   const mark = (key: string) =>
-    over?.key !== key || (!dragging && !takes(key)) ? '' : over.zone === 'into' ? 'drop-into' : `drop-${over.zone}`;
+    over?.key !== key || (!dragging && !takes(key, carrying.length ? 'files' : 'upload')) ? '' : `drop-${over.zone}`;
   const dragFolder = (f: DocFolder) =>
     can &&
     !f.root &&
@@ -458,7 +465,7 @@ function Browser({
     <li
       key={key}
       className={`${at === key ? 'on' : ''} ${mark(key)} ${dragging === key ? 'dragging' : ''}`}
-      style={{ paddingLeft: `calc(${n?.depth ?? 0} * 16px)` }}
+      style={{ paddingLeft: `calc(${n?.up.length ?? 0} * 16px)` }}
       {...dropOn(key)}
       {...(n ? dragFolder(n.f) : {})}
     >
@@ -485,11 +492,7 @@ function Browser({
       {(n && folderMenu(n.f)) || <span className="no-menu" />}
     </li>
   );
-  const seen = nodes.filter((n) =>
-    above(n.f.id)
-      .slice(0, -1)
-      .every((x) => opened.has(x)),
-  );
+  const seen = nodes.filter((n) => n.up.every((x) => opened.has(x)));
   const choices: [string, string][] = [
     ['', of ? 'No folder' : 'Documents, in no folder'],
     ...nodes.filter((n) => !n.f.root).map((n) => [n.f.id, n.path] as [string, string]),
@@ -500,16 +503,16 @@ function Browser({
     : (here?.f.name ?? (at === 'loose' ? 'Not in a folder' : at === 'elsewhere' ? 'Kept elsewhere' : everything));
   const tickAll = mine.length > 0 && chosen.length === mine.length;
   const whole = of ? null : itemOf(here ? at : null),
-    page = whole && PAGE_OF[whole.type],
+    called = whole && CALLED[whole.type],
     health = healthOf(target);
   const openItem =
     whole?.type === 'health' ? (
       <Link className="btn" to={`/healthcare/documents?p=${whole.id}`}>
         Open in Healthcare
       </Link>
-    ) : whole && page && (whole.type !== 'person' || whole.id === me.member.id || me.access.family === 'all') ? (
-      <Link className="btn" to={`/${page[0]}/${whole.id}`}>
-        Open the {page[1]}
+    ) : whole && called && (whole.type !== 'person' || whole.id === me.member.id || me.access.family === 'all') ? (
+      <Link className="btn" to={pathOf(whole.type, whole.id)}>
+        Open the {called}
       </Link>
     ) : null;
   return (
@@ -518,7 +521,7 @@ function Browser({
       onDragOver={(e) => {
         if (!can || carried(e) !== 'upload') return;
         e.preventDefault();
-        setOver({ key: 'page', zone: 'into' });
+        hover('page');
       }}
       onDragLeave={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setOver(null);
@@ -576,26 +579,12 @@ function Browser({
                   <Choose label="What the files are" value={kind} onChange={setKind} options={kindOptions(property)} />
                 </div>
               )}
-              <div className={`drop ${over?.key === 'page' ? 'over' : ''}`}>
-                <Upload aria-hidden />
-                <p className="muted" role="status">
-                  {busy || hint}
-                </p>
-                <input
-                  id={input}
-                  className="sr"
-                  type="file"
-                  multiple
-                  disabled={!!busy}
-                  onChange={(e) => {
-                    void upload([...(e.target.files ?? [])], target || null);
-                    e.target.value = '';
-                  }}
-                />
-                <label htmlFor={input} className="btn quiet">
-                  Choose files
-                </label>
-              </div>
+              <DropArea
+                over={over?.key === 'page'}
+                text={busy || hint}
+                busy={!!busy}
+                onFiles={(list) => void upload(list, target || null)}
+              />
               {of && showLinked && (
                 <button type="button" className="link" onClick={() => setOpen({ do: 'library' })}>
                   <Library aria-hidden />
@@ -652,18 +641,16 @@ function Browser({
               </div>
             ) : (
               <div className="grow">
-                {here && above(at).length > 1 && (
+                {here && here.up.length > 0 && (
                   <nav aria-label="Folders above" className="meta">
-                    {above(at)
-                      .slice(0, -1)
-                      .map((x) => (
-                        <span key={x}>
-                          <button type="button" className="crumb" onClick={() => go(x)}>
-                            {byId.get(x)!.f.name}
-                          </button>
-                          {' › '}
-                        </span>
-                      ))}
+                    {here.up.map((x) => (
+                      <span key={x}>
+                        <button type="button" className="crumb" onClick={() => go(x)}>
+                          {byId.get(x)!.f.name}
+                        </button>
+                        {' › '}
+                      </span>
+                    ))}
                   </nav>
                 )}
                 <h2>
@@ -754,13 +741,17 @@ function Browser({
                         className={ticked.has(f.id) ? 'on' : ''}
                         draggable={movable}
                         onDragStart={(e) => {
-                          const ids = ticked.has(f.id) ? chosen.map((x) => x.id) : [f.id];
-                          e.dataTransfer.setData(FILES, ids.join(','));
+                          const files = ticked.has(f.id) ? chosen : [f];
+                          setCarrying(files);
+                          e.dataTransfer.setData(FILES, files.map((x) => x.id).join(','));
                           e.dataTransfer.effectAllowed = 'move';
-                          pill.current!.textContent = ids.length === 1 ? f.name : `${ids.length} files`;
+                          pill.current!.textContent = files.length === 1 ? f.name : `${files.length} files`;
                           e.dataTransfer.setDragImage(pill.current!, -8, 12);
                         }}
-                        onDragEnd={() => setOver(null)}
+                        onDragEnd={() => {
+                          setCarrying([]);
+                          setOver(null);
+                        }}
                       >
                         {can && (
                           <td aria-label={movable ? undefined : 'Kept elsewhere'}>
@@ -878,52 +869,19 @@ function Browser({
         />
       )}
       {open?.do === 'edit' && (
-        <FormDialog
-          title="Edit file"
-          submit="Save"
-          initial={open.f}
+        <EditFile
+          f={open.f}
+          property={property}
           onClose={() => setOpen(null)}
-          fields={[
-            { name: 'name', label: 'Name', required: true, max: 200 },
-            // What a health file is, and who sees it, is changed in Healthcare.
-            ...(open.f.kind === 'health'
-              ? []
-              : ([
-                  { name: 'kind', label: 'What it is', type: 'select', options: kindOptions(property), half: true },
-                  { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
-                  {
-                    name: 'visibility',
-                    label: 'Who can see it',
-                    type: 'select',
-                    options: [
-                      ['everyone', 'Everyone with Documents'],
-                      ...(isAdult(me) ? [['adults', 'Adults only'] as const] : []),
-                      ['only_me', 'Only me'],
-                    ],
-                  },
-                ] as const)),
-          ]}
           intro={
             <span className="meta">
               Added {added(open.f)}
               {open.f.addedBy && ` by ${open.f.addedBy}`}
             </span>
           }
-          onSubmit={(v) =>
-            act(
-              'documents.update',
-              open.f.kind === 'health' ? { id: open.f.id, name: String(v['name']) } : { id: open.f.id, ...v },
-            )
-          }
         />
       )}
-      {open?.do === 'link' && (
-        <LinkPicker
-          types={['project', 'trip', 'purchase', 'auto', 'room', 'contact', 'person']}
-          onClose={() => setOpen(null)}
-          onPick={(to) => tell('documents.link', { id: open.f.id, to }, `${open.f.name} shows there too`)}
-        />
-      )}
+      {open?.do === 'link' && <LinkFile f={open.f} onClose={() => setOpen(null)} />}
       {(open?.do === 'move' || open?.do === 'move-folder') && (
         <FindWindow
           title={
@@ -933,15 +891,11 @@ function Browser({
           }
           label="Search folders"
           options={[
-            ...((open.do === 'move' ? !open.files.some((f) => f.kind === 'health') : mayGo(open.f.id, null))
+            ...((open.do === 'move' ? mayHold(open.files, null) : mayGo(open.f.id, null))
               ? [{ id: '-', name: of ? 'No folder' : 'Documents, in no folder' }]
               : []),
             ...nodes
-              .filter((n) =>
-                open.do === 'move'
-                  ? !n.f.root && open.files.every((f) => healthOf(f.folderId) === healthOf(n.f.id))
-                  : mayGo(open.f.id, n.f.id),
-              )
+              .filter((n) => (open.do === 'move' ? mayHold(open.files, n.f.id) : mayGo(open.f.id, n.f.id)))
               .map((n) => ({ id: n.f.id, name: n.path })),
           ]}
           onPick={(c) => {
@@ -970,12 +924,12 @@ function Browser({
           action="Delete folder"
           onClose={() => setOpen(null)}
           onConfirm={async () => {
-            if (at === open.f.id) go(open.f.parentId && open.f.parentId !== home ? open.f.parentId : 'all');
+            if (at === open.f.id) go(byId.get(at)?.up.at(-1) ?? 'all');
             await tell('documents.delete_folder', { id: open.f.id }, 'Folder deleted');
           }}
         >
           No file is deleted. What is in it moves up to{' '}
-          {open.f.parentId && open.f.parentId !== home ? byId.get(open.f.parentId)?.f.name : 'the top'}.
+          {byId.get(byId.get(open.f.id)?.up.at(-1) ?? '')?.f.name ?? 'the top'}.
         </Confirm>
       )}
       {open?.do === 'library' && of && (

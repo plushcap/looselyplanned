@@ -67,8 +67,7 @@ export function toast(text: string, o: { bad?: boolean; undo?: () => void } = {}
   setNotices([...notices.slice(-2), n]);
   setTimeout(() => setNotices(notices.filter((x) => x.id !== n.id)), o.bad || o.undo ? 8000 : 4000);
 }
-export const errorToast = (e: unknown): void =>
-  toast(e instanceof Error ? e.message : 'Something went wrong. Try again.', { bad: true });
+export const errorToast = (e: unknown): void => toast(errorText(e), { bad: true });
 export function Toasts() {
   const list = useSyncExternalStore(
     (w) => {
@@ -563,7 +562,7 @@ interface Within {
   homeId?: string | null | undefined;
 }
 /** Where an item is. What is part of a car or a house is on its page. */
-const pathOf = (type: string, id: string, { autoId, homeId }: Within): string =>
+export const pathOf = (type: string, id: string, { autoId, homeId }: Within = {}): string =>
   autoId
     ? carPath(autoId, type === 'routine' ? 'maintenance' : 'history', id)
     : homeId
@@ -603,8 +602,6 @@ export const ItemRow = ({
   id,
   title,
   meta,
-  icon,
-  tint,
   end,
   ...within
 }: {
@@ -612,12 +609,10 @@ export const ItemRow = ({
   id: string;
   title: string;
   meta?: ReactNode;
-  icon?: LucideIcon;
-  tint?: Tint;
   end?: ReactNode;
 } & Within) => (
   <ItemLink type={type} id={id} {...within} className="item">
-    <Tile icon={icon ?? TYPE_ICON[type]!} tint={tint ?? 'quiet'} />
+    <Tile icon={TYPE_ICON[type]!} tint="quiet" />
     <span className="grow">
       <span className="title">{title}</span>
       {meta && <span className="meta">{meta}</span>}

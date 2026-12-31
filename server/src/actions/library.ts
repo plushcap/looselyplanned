@@ -170,8 +170,7 @@ async function linkable(ctx: Ctx, did: string, to: z.infer<typeof owner>) {
   const d = await getDocument(did);
   if (d.kind === 'id') throw invalid('An ID scan stays with its ID.');
   if (d.healthDocumentId) throw invalid('Link a health file to health records, on its Healthcare page.');
-  if (ctx.agent && to.type === 'person') throw forbidden('Agents can never add or open a person’s own family files.');
-  await assertVisible(to);
+  await seesFilesOf(ctx, to);
   if (to.type === 'contact') await changeableContact(ctx, to.id);
   return d;
 }
@@ -191,20 +190,23 @@ async function addsTo(ctx: Ctx, of: ForItem): Promise<void> {
   // Another person's family papers are for whoever has everyone's.
   if (of.type === 'person' && ctx.access.documents !== 'all' && of.id !== ctx.memberId) throw forbidden();
 }
-/** An item's own folder, and the files shown there from elsewhere. A part of a car or a house has only those. */
+/** The files of an item, by the folders they are in and the links that show them there. A part of a car or a house has only links. */
 async function filesOf(of: ForItem) {
   const own = ownFolder(of),
     folder = (own && (await findFolder(own))) ?? null;
-  const linked =
+  const inside = folder ? (await foldersIn(folder.id).execute(db())).rows.map((r) => r.id) : [];
+  const linked = (
     of.type === 'contact'
-      ? db().selectFrom('contactDocuments').select('documentId').where('contactId', '=', of.id)
-      : db().selectFrom('documentLinks').select('documentId').where(DOCUMENT_LINK_COLUMN[of.type], '=', of.id);
-  return {
-    folder,
-    /** In its folder, or one inside it. */
-    kept: folder ? sql<boolean>`coalesce(d.folder_id in ${foldersIn(folder.id)}, false)` : sql<boolean>`false`,
-    linked: sql<boolean>`d.id in (${linked})`,
-  };
+      ? await db().selectFrom('contactDocuments').select('documentId').where('contactId', '=', of.id).execute()
+      : await db()
+          .selectFrom('documentLinks')
+          .select('documentId')
+          .where(DOCUMENT_LINK_COLUMN[of.type], '=', of.id)
+          .execute()
+  ).map((r) => r.documentId);
+  /** In its folder, or one inside it. */
+  const kept = sql<boolean>`coalesce(d.folder_id = any(${inside}::uuid[]), false)`;
+  return { folder, inside, kept, shown: sql<boolean>`(${kept} or d.id = any(${linked}::uuid[]))` };
 }
 type Line = { id: string; folderId: string | null; kept: boolean; links: Chip[] };
 /** Files as an item's page shows them: one linked here from elsewhere says where it lives. */
@@ -226,31 +228,32 @@ async function onItem<T extends Line>(files: T[], of: ForItem | undefined) {
     links: f.links.filter((l) => !(l.type === of?.type && l.id === of.id)),
   }));
 }
+/** What putting a file in a folder comes to. A section of the app holds folders, never a file. */
+async function destination(folderId: string | null) {
+  if (folderId && (await getFolder(folderId)).root)
+    throw invalid('Open an item, or one of your own folders, to add a file there.');
+  return { folderId, healthPerson: await healthPersonOf(folderId), isPrivate: await isPrivateFolder(folderId) };
+}
 /** Put a file in another folder, or in none. Every way of moving one comes through here. */
 async function moveDocument(
   ctx: Ctx,
   d: Awaited<ReturnType<typeof getDocument>>,
-  folderId: string | null,
+  to: Awaited<ReturnType<typeof destination>>,
 ): Promise<void> {
   if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
   if (d.healthDocumentId) {
     if (ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
-    if (!folderId) throw invalid('A health file stays in its person’s Health folder.');
-    return refileHealthFile(d.healthDocumentId, { folderId });
+    if (!to.folderId) throw invalid('A health file stays in its person’s Health folder.');
+    return refileHealthFile(d.healthDocumentId, { folderId: to.folderId });
   }
-  if (folderId) {
-    if ((await getFolder(folderId)).root)
-      throw invalid('Open an item, or one of your own folders, to add a file there.');
-    if (await healthPersonOf(folderId))
-      throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
-    if (d.createdBy !== ctx.memberId && (await isPrivateFolder(folderId)))
-      throw forbidden('Only the person who added this file can move it to a private folder.');
-  }
-  await db().updateTable('documents').set({ folderId }).where('id', '=', d.id).execute();
+  if (to.healthPerson) throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
+  if (to.isPrivate && d.createdBy !== ctx.memberId)
+    throw forbidden('Only the person who added this file can move it to a private folder.');
+  await db().updateTable('documents').set({ folderId: to.folderId }).where('id', '=', d.id).execute();
 }
-/** Whether moving this file takes it out of what is one person's alone. */
-const sharesByMoving = async (did: string): Promise<boolean> =>
-  (await getDocument(did)).visibility !== 'only_me' && (await isPrivate(did));
+/** Whether moving this file there takes it out of what is one person's alone. */
+const sharesByMoving = async (did: string, to: string | null): Promise<boolean> =>
+  (await getDocument(did)).visibility !== 'only_me' && (await isPrivate(did)) && !(await isPrivateFolder(to));
 /** Folders next to each other: the ones people made in their order, then the ones the app keeps. */
 type Beside = { id: string; name: string; root: string | null; position: number | null } & Record<string, unknown>;
 const SECTIONS = ['projects', 'purchases', 'trips', 'contacts', 'autos', 'family', 'health'];
@@ -290,10 +293,8 @@ export async function addDocument(
       : i.folderId
         ? (await getFolder(i.folderId)).id
         : null;
-  if (folderId && i.folderId && (await getFolder(folderId)).root)
-    throw invalid('Open an item, or one of your own folders, to add a file there.');
   // Whatever is added to a person's Health folder is one of their health files, kept by Health's rules.
-  const healthPerson = i.folderId ? await healthPersonOf(folderId) : null;
+  const healthPerson = i.folderId && !i.for ? (await destination(i.folderId)).healthPerson : null;
   if (healthPerson) {
     if (ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
     return addHealthDocument(
@@ -375,6 +376,7 @@ export const documents = {
           'f.memberId',
           'f.healthMemberId',
           'f.autoId',
+          'f.position',
           'f.createdAt',
           (eb) =>
             eb
@@ -393,8 +395,6 @@ export const documents = {
         ])
         .where('f.deletedAt', 'is', null)
         .where('f.parentId', folder ? '=' : 'is', folder?.id ?? null)
-        .orderBy('f.root', (o) => o.asc().nullsLast())
-        .orderBy('f.name', 'desc')
         .execute();
       const files = await withLinks(
         await fileLines()
@@ -425,7 +425,7 @@ export const documents = {
           healthOf: await healthPersonOf(folder.id),
         },
         path,
-        folders: folders.map((f) => ({ ...f, files: Number(f.files), folders: Number(f.folders) })),
+        folders: folders.toSorted(inOrder).map((f) => ({ ...f, files: Number(f.files), folders: Number(f.folders) })),
         files,
       };
     },
@@ -490,13 +490,9 @@ export const documents = {
     input: z.strictObject({ for: owner }),
     run: async (ctx, i) => {
       await seesFilesOf(ctx, i.for);
-      const { folder, kept, linked } = await filesOf(i.for);
+      const { folder, kept, shown } = await filesOf(i.for);
       const files = await withLinks(
-        await fileLines()
-          .select(kept.as('kept'))
-          .where(sql<boolean>`(${kept} or ${linked})`)
-          .orderBy('d.createdAt', 'desc')
-          .execute(),
+        await fileLines().select(kept.as('kept')).where(shown).orderBy('d.createdAt', 'desc').execute(),
       );
       return { folder, files: await onItem(files, i.for) };
     },
@@ -519,23 +515,24 @@ export const documents = {
               .selectFrom('folders')
               .select(['id', 'parentId', 'name', 'root', 'position', ...Object.values(FOLDER_COLUMN)])
               .where('deletedAt', 'is', null)
-              .$if(!!home, (q) => q.where('id', 'in', foldersIn(home!)))
+              .$if(!!of, (q) => q.where('id', 'in', of!.inside))
               .execute();
       const counts = await db()
         .selectFrom('documents as d')
-        .select((eb) => ['d.folderId', (of?.kept ?? sql<boolean>`true`).as('kept'), eb.fn.countAll<number>().as('n')])
+        .select((eb) => ['d.folderId', eb.fn.countAll<number>().as('n')])
         .where('d.deletedAt', 'is', null)
         .where('d.identityDocumentId', 'is', null)
-        .$if(!!of, (q) => q.where(sql<boolean>`(${of!.kept} or ${of!.linked})`))
-        .groupBy(['d.folderId', 'kept'])
+        .$if(!!of, (q) => q.where(of!.shown))
+        .groupBy('d.folderId')
         .execute();
-      const sum = (which: (c: (typeof counts)[number]) => boolean): number =>
-        counts.filter(which).reduce((n, c) => n + Number(c.n), 0);
+      const right = new Map(counts.map((c) => [c.folderId, Number(c.n)])),
+        inside = of && new Set(of.inside);
+      const total = (list: [string | null, number][]) => list.reduce((n, [, c]) => n + c, 0);
       return {
         home,
-        all: sum(() => true),
-        loose: of && !home ? 0 : sum((c) => c.kept && c.folderId === home),
-        elsewhere: sum((c) => !c.kept),
+        all: total([...right]),
+        loose: of && !home ? 0 : (right.get(home) ?? 0),
+        elsewhere: inside ? total([...right].filter(([f]) => !f || !inside.has(f))) : 0,
         folders: folders
           .filter((f) => f.id !== home)
           .toSorted(inOrder)
@@ -549,7 +546,7 @@ export const documents = {
               name: f.name,
               root: f.root,
               item: type ? { type, id: f[FOLDER_COLUMN[type]]! } : null,
-              files: sum((c) => c.kept && c.folderId === f.id),
+              files: right.get(f.id) ?? 0,
             };
           }),
       };
@@ -575,9 +572,11 @@ export const documents = {
         home = of?.folder?.id ?? null;
       const found = fileLines()
         .select((of?.kept ?? sql<boolean>`true`).as('kept'))
-        .$if(!!of, (q) => q.where(sql<boolean>`(${of!.kept} or ${of!.linked})`))
+        .$if(!!of, (q) => q.where(of!.shown))
         .$if(!!i.folderId, (q) =>
-          i.search ? q.where('d.folderId', 'in', foldersIn(i.folderId!)) : q.where('d.folderId', '=', i.folderId!),
+          i.search
+            ? q.where('d.folderId', 'in', sql<string>`(${foldersIn(i.folderId!)})`)
+            : q.where('d.folderId', '=', i.folderId!),
         )
         .$if(i.place === 'kept' && !!of, (q) => q.where(of!.kept))
         .$if(i.place === 'elsewhere', (q) => q.where(of ? sql<boolean>`not ${of.kept}` : sql<boolean>`false`))
@@ -682,7 +681,8 @@ export const documents = {
     // Moving a file out of a private folder shares it as much as changing who sees it.
     consent: async (ctx, i) =>
       asksToShare(ctx) &&
-      ((i.visibility && i.visibility !== 'only_me') || (i.folderId !== undefined && (await sharesByMoving(i.id)))) &&
+      ((i.visibility && i.visibility !== 'only_me') ||
+        (i.folderId !== undefined && (await sharesByMoving(i.id, i.folderId)))) &&
       (await isPrivate(i.id))
         ? 'person'
         : null,
@@ -700,7 +700,7 @@ export const documents = {
         const set = given(i);
         if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
       }
-      if (folderId !== undefined) await moveDocument(ctx, d, folderId);
+      if (folderId !== undefined) await moveDocument(ctx, d, await destination(folderId));
     },
   }),
   'documents.move': action({
@@ -714,11 +714,12 @@ export const documents = {
       return true;
     },
     consent: async (ctx, i) => {
-      if (asksToShare(ctx)) for (const did of i.ids) if (await sharesByMoving(did)) return 'person';
+      if (asksToShare(ctx)) for (const did of i.ids) if (await sharesByMoving(did, i.folderId)) return 'person';
       return null;
     },
     run: async (ctx, i) => {
-      for (const did of new Set(i.ids)) await moveDocument(ctx, await getDocument(did), i.folderId);
+      const to = await destination(i.folderId);
+      for (const did of new Set(i.ids)) await moveDocument(ctx, await getDocument(did), to);
     },
   }),
   'documents.delete': action({
@@ -777,12 +778,10 @@ export const documents = {
         parent = i.parentId ? await getFolder(i.parentId) : null;
       if (folder.root) throw invalid('This is a section of the app, so it stays where it is.');
       const held = await contentsOf(i.id);
-      if (parent && parent.id !== folder.parentId) {
-        const { rows } = await sql`select 1 where ${parent.id} in ${foldersIn(i.id)}`.execute(db());
+      if (i.parentId !== folder.parentId) {
+        const { rows } = await sql`select 1 where ${i.parentId}::uuid in (${foldersIn(i.id)})`.execute(db());
         if (rows.length) throw invalid('A folder can’t go inside itself.');
-        await assertRoomBelow(parent.id, held.levels);
-      }
-      if ((parent?.id ?? null) !== folder.parentId) {
+        if (parent) await assertRoomBelow(parent.id, held.levels);
         const from = await placeOf(i.id),
           to = parent ? await placeOf(parent.id) : { section: null, inItem: false };
         if (held.items && (to.section !== from.section || to.inItem))

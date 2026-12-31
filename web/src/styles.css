@@ -4653,7 +4653,6 @@ button.paint {
 }
 .docs .tree .name i {
   font: 400 var(--fine) var(--sans);
-  font-size: var(--fine);
   color: var(--muted);
 }
 .docs .tree .link {

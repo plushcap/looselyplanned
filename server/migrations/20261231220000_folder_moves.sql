@@ -3,6 +3,8 @@
 ALTER TABLE folders ADD COLUMN position integer;
 COMMENT ON COLUMN folders.position IS 'Its place among its neighbors once someone has ordered them. Those without one come after, by name.';
 CREATE INDEX folders_parent ON folders (parent_id) WHERE deleted_at IS NULL;
+-- Files are listed newest first, a page at a time.
+CREATE INDEX documents_newest ON documents (created_at DESC, id) WHERE deleted_at IS NULL;
 
 -- Whoever sees only their own files sees those in their Family folder, and now those in the folders inside it.
 CREATE OR REPLACE FUNCTION can_see_document(creator uuid, folder uuid, identity uuid, health uuid, vis item_visibility)

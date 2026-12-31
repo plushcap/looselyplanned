@@ -97,8 +97,8 @@ export const foldersOf = (column: ItemColumn, ids: string[]) =>
     ) select id, item from f)`;
 /** A folder and every one inside it. */
 export const foldersIn = (folderId: string) =>
-  sql<string>`(with recursive f as (select id from folders where id = ${folderId} and deleted_at is null
-      union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f)`;
+  sql<{ id: string }>`with recursive f as (select id from folders where id = ${folderId} and deleted_at is null
+      union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`;
 /** One change to where folders are at a time: two together could put each inside the other. */
 export const lockFolders = () => sql`select pg_advisory_xact_lock(hashtext('lp-folders'))`.execute(db());
 /** Renaming an item, or changing its date, renames its folder. */
@@ -141,13 +141,11 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
       await sql`delete from document_links l where l.routine_id in (select id from routines where purchase_id = ${o.id})
         or l.room_id in (select id from rooms where home_id = ${o.id})`.execute(db());
     const folders = (
-      await sql<{
-        id: string;
-      }>`with recursive f as (select id from folders where ${sql.ref(FOLDER_COLUMN[o.type])} = ${o.id} and deleted_at is null
-    union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`.execute(
-        db(),
-      )
-    ).rows.map((r) => r.id);
+      await db()
+        .selectFrom(foldersOf(FOLDER_COLUMN[o.type], [o.id]).as<'f'>('f'))
+        .select('f.id')
+        .execute()
+    ).map((r) => r.id);
     const linked = folders.length
       ? (
           await sql<{
@@ -204,13 +202,14 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
       .execute();
   });
 }
+/** That a folder is an item's own. */
+const isItems = sql`num_nonnulls(${sql.join(Object.values(FOLDER_COLUMN).map((c) => sql.ref(c)))}) > 0`;
 /** Where a folder is, seen whole: the section it is in, and the item whose folder it is or is inside. */
 export const placeOf = (folderId: string) =>
   elevate('system', async () => {
     const { rows } = await sql<{ section: string | null; inItem: boolean }>`with recursive up as (
         select * from folders where id = ${folderId} union all select p.* from folders p join up on p.id = up.parent_id)
-      select max(root) as section, bool_or(num_nonnulls(project_id, trip_id, contact_id, purchase_id, member_id,
-        health_member_id, auto_id) > 0) as "inItem" from up`.execute(db());
+      select max(root) as section, bool_or(${isItems}) as "inItem" from up`.execute(db());
     return rows[0]!;
   });
 /** What a folder holds, all the way down, seen whole: what this person can't see counts too. */
@@ -221,7 +220,7 @@ export const contentsOf = (folderId: string) =>
         union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null),
       d as (select id, created_by from documents where folder_id in (select id from f) and deleted_at is null)
       select (select max(level) from f) as levels,
-        exists (select 1 from f where num_nonnulls(project_id, trip_id, contact_id, purchase_id, member_id, health_member_id, auto_id) > 0) as items,
+        exists (select 1 from f where ${isItems}) as items,
         array(select created_by from f union select created_by from d) as makers,
         array(select id from d) as files`.execute(db());
     return rows[0]!;
