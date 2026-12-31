@@ -4,8 +4,8 @@ import { z } from 'zod';
 import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
-import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
-import { discard, storePhoto } from '../services/files.ts';
+import { afterCommit, db, elevate, today } from '../db/db.ts';
+import { cutPhoto, discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import {
@@ -932,10 +932,13 @@ export const contacts = {
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
     ownOnly: async (_ctx, i) => isPrivate(i.id),
-    run: async (ctx, i) => {
+    prepare: async (ctx, i) => {
+      requireWriteScope(ctx, 'shared_contacts', 'private_contacts');
+      return i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'person') : null;
+    },
+    run: async (ctx, i, photo) => {
       const c = await changeable(ctx, i.id);
-      const photoKey = i.imageBase64 ? await storePhoto(Buffer.from(i.imageBase64, 'base64')) : null;
-      if (photoKey) onRollback(() => discard(photoKey));
+      const photoKey = photo && (await storePhoto(photo));
       await db().updateTable('contacts').set({ photoKey }).where('id', '=', c.id).execute();
       // The old photo goes only once nothing can bring its row back.
       const old = c.photoKey;

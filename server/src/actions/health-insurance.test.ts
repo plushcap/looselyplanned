@@ -7,6 +7,7 @@ import { readDocument } from './library.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { ownerClient } from '../db/migrate.ts';
+import { prepareUpload } from '../services/files.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
 
 // Everything on this card is made up.
@@ -35,8 +36,10 @@ const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAc
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const add = async (who: Ctx, input: object = {}) =>
   (await run(who, 'health.save_insurance', { ...CARD, ...input })).id as string;
-const snap = async (who: Ctx, id: string, side: 'front' | 'back' = 'front') =>
-  (await as(who, () => setCardPhoto(who, id, side, `Insurance card ${side}.png`, photo))).id;
+const snap = async (who: Ctx, id: string, side: 'front' | 'back' = 'front') => {
+  const file = await prepareUpload(who, photo);
+  return (await as(who, () => setCardPhoto(who, id, side, `Insurance card ${side}.png`, file))).id;
+};
 const cardOf = async (who: Ctx, id: string, memberId?: string) =>
   (await run(who, 'health.list_insurance', memberId ? { memberId } : {})).find((c: any) => c.id === id);
 const opens = (who: Ctx, did: string) => as(who, () => readHealthDocument(who, did));
@@ -121,9 +124,10 @@ describe('the photos of a card', () => {
   });
 
   it('are pictures, added by someone who may change the card', async () => {
-    const id = await add(owner);
+    const id = await add(owner),
+      pdf = await prepareUpload(owner, Buffer.from('%PDF-1.7 x'));
     await refused(
-      as(owner, () => setCardPhoto(owner, id, 'front', 'card.pdf', Buffer.from('%PDF-1.7 x'))),
+      as(owner, () => setCardPhoto(owner, id, 'front', 'card.pdf', pdf)),
       400,
     );
     await refused(snap(teen, id), 404);

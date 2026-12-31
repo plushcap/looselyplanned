@@ -7,15 +7,16 @@ import { action, asksToShare, byId, date, given, id, like, name, page, text } fr
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
-import { db, elevate, onRollback, today } from '../db/db.ts';
+import { db, elevate, today } from '../db/db.ts';
 import { turnOf } from '../services/autos.ts';
 import { audit } from '../services/audit.ts';
-import { discard, load, prepareUpload, store } from '../services/files.ts';
+import { load, prepareUpload, store, type Upload } from '../services/files.ts';
 import {
   DOCUMENT_LINK_COLUMN,
   FOLDER_COLUMN,
   ensureFolder,
   findFolder,
+  assertRoomBelow,
   healthPersonOf,
   isPrivateFolder,
   renameFolder,
@@ -126,7 +127,6 @@ export async function addDocument(
   ctx: Ctx,
   i: {
     name: string;
-    bytes: Buffer;
     kind?: string | undefined;
     folderId?: string | undefined;
     for?: z.infer<typeof owner> | undefined;
@@ -134,6 +134,7 @@ export async function addDocument(
     expiresOn?: string | null | undefined;
     visibility?: 'everyone' | 'adults' | 'only_me' | undefined;
   },
+  file: Upload,
 ): Promise<{ id: string }> {
   if ((i.kind === 'id') !== !!i.identityDocumentId) throw invalid('An ID scan is added to the ID it belongs to.');
   if (i.identityDocumentId && i.for) throw invalid('An ID scan stays with its ID.');
@@ -166,13 +167,12 @@ export async function addDocument(
         documentType: 'other',
         ...(i.visibility ? { visibility: i.visibility } : {}),
       },
-      i.bytes,
+      file,
     );
   }
-  const { bytes, mime } = await prepareUpload(i.bytes);
-  const documentId = randomUUID(),
+  const { bytes, mime } = file,
+    documentId = randomUUID(),
     { storageKey, key } = await store(bytes);
-  onRollback(() => discard(storageKey));
   await db()
     .insertInto('documents')
     .values({
@@ -340,7 +340,8 @@ export const documents = {
       (i.for?.type === 'contact' &&
         (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())
           ?.visibility === 'only_me'),
-    run: (ctx, { contentBase64, ...i }) => addDocument(ctx, { ...i, bytes: Buffer.from(contentBase64, 'base64') }),
+    prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
+    run: addDocument,
   }),
   'documents.of_item': action({
     summary:
@@ -533,6 +534,7 @@ export const documents = {
     run: async (ctx, i) => {
       if (i.parentId && (await getFolder(i.parentId)).root && (await getFolder(i.parentId)).root !== 'family')
         throw invalid('Folders here are made automatically.');
+      if (i.parentId) await assertRoomBelow(i.parentId);
       await healthFolderChange(ctx, i.parentId ?? null);
       return db()
         .insertInto('folders')

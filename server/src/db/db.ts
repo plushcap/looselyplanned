@@ -18,11 +18,17 @@ export const pool = new pg.Pool({
   user: config().DB_USER,
   password: () => secret('db_app_password'),
   max: config().DB_POOL_MAX,
+  // Wait for a free connection, but not for ever: a request nobody can serve is refused.
+  connectionTimeoutMillis: 30_000,
   options:
     '-c TimeZone=UTC -c statement_timeout=30000 -c lock_timeout=10000 -c idle_in_transaction_session_timeout=60000',
 });
-// An idle connection the server ends (a restore, a restart) must not end the process.
+// A connection the server ends (a restore, a restart, a transaction left idle too long) must not end the process. The
+// pool hears only of idle ones; one in use tells its own client, whose next query then fails by itself.
 pool.on('error', () => undefined);
+pool.on('connect', (client) => {
+  client.on('error', () => undefined);
+});
 const base = new Kysely<DB>({
   dialect: new PostgresDialect({ pool }),
   plugins: [new CamelCasePlugin({ maintainNestedObjectKeys: true })],

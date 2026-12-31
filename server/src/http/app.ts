@@ -22,19 +22,20 @@ import * as withings from '../services/withings.ts';
 import { readAgeHeader } from '../backup/format.ts';
 import { s3Commands } from '../backup/s3.ts';
 import { askS3, checkBackup, makeBackup } from '../backup/worker-client.ts';
-import { runAction, timeZone } from '../core/action.ts';
+import { date, runAction, timeZone } from '../core/action.ts';
 import { config, isProduction, mcpUrl } from '../core/config.ts';
-import type { Ctx } from '../core/context.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { sameText } from '../core/crypto.ts';
 import { AppError, forbidden, invalid, notFound, reauthRequired, unauthorized } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
+import { turns } from '../core/turns.ts';
 import { db, ping, today, withScope } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
 import * as oauth from '../mcp/oauth.ts';
-import { bearer, mcpHandler, metadataRouter } from '../mcp/server.ts';
+import { bearer, mcpHandler, metadataRouter, oneMessage } from '../mcp/server.ts';
 import { decideApproval } from '../services/approvals.ts';
 import * as mail from '../services/email.ts';
-import { loadPhoto } from '../services/files.ts';
+import { loadPhoto, prepareUpload, type Upload } from '../services/files.ts';
 import { pushPublicKey, sendTestPush } from '../services/push.ts';
 
 declare module 'express-serve-static-core' {
@@ -196,7 +197,7 @@ export function createApp(): express.Express {
   // ── OAuth and MCP: bearer tokens, never cookies ──────────────────────────────────
   app.use(metadataRouter());
   const mcpPath = new URL(config().MCP_URL ?? '/mcp', config().APP_URL).pathname;
-  app.use(mcpPath, limiter(600, 1), bearer(), express.json({ limit: '15mb' }), mcpHandler());
+  app.use(mcpPath, limiter(600, 1), bearer(), express.json({ limit: '15mb' }), oneMessage, mcpHandler());
   app.post('/oauth/register', limiter(20, 60), express.json({ limit: '20kb' }), async (req, res) => {
     res.status(201).json(await oauth.registerClient(req.body));
   });
@@ -541,8 +542,26 @@ export function createApp(): express.Express {
     return withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, () => fn(ctx));
   };
   /** A file's bytes as the body, up to the upload limit. */
-  const rawUpload = (req: Request, res: Response, next: NextFunction): void => {
-    express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024 })(req, res, next);
+  const rawBody = express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024, inflate: false });
+  const tooMany = () => new AppError(429, 'TOO_MANY_REQUESTS', 'Too many files at once. Try again in a minute.');
+  /**
+   * Each file is held whole, so one person has only so many going at once: the rest wait, unread. A turn lasts until the
+   * work is over and the answer has gone, even when whoever asked has left.
+   */
+  const turnsOf = (most: number) => {
+    const take = turns(most, 100, tooMany);
+    return (handler: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
+      async (req, res) => {
+        // One that left while who they are was looked up has closed already, and never says so again.
+        if (res.closed) return;
+        const closed = new Promise<void>((done) => res.once('close', done));
+        const free = await take(ctxOf(req).memberId, (leave) => void closed.then(leave));
+        try {
+          await handler(req, res);
+        } finally {
+          void closed.then(free);
+        }
+      };
   };
   /** express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out. */
   const bodyBytes = (req: Request): Buffer => {
@@ -550,10 +569,17 @@ export function createApp(): express.Express {
     if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
     return Buffer.from(body);
   };
+  const uploads = turnsOf(3),
+    downloads = turnsOf(4);
+  /** A file sent as the body. `open` checks and prepares it, once what was asked for is known to be allowed. */
+  const upload = (fn: (req: Request, open: () => Promise<Upload>) => Promise<unknown>): RequestHandler =>
+    uploads(async (req, res) => {
+      await new Promise<void>((done, fail) => rawBody(req, res, (e?: unknown) => (e ? fail(e as Error) : done())));
+      res.json(await fn(req, () => prepareUpload(ctxOf(req), bodyBytes(req))));
+    });
   api.post(
     '/files',
-    rawUpload,
-    ok((r) => {
+    upload(async (r, open) => {
       const q = parse(
         z.strictObject({
           name: name(200),
@@ -562,14 +588,14 @@ export function createApp(): express.Express {
           forId: z.uuid().optional(),
           folderId: z.uuid().optional(),
           identityDocumentId: z.uuid().optional(),
-          expiresOn: z.iso.date().optional(),
+          expiresOn: date.optional(),
           visibility: z.enum(['everyone', 'adults', 'only_me']).optional(),
         }),
         r.query,
       );
-      const bytes = bodyBytes(r);
+      const file = await open();
       return member(r, (ctx) =>
-        addDocument(ctx, { ...q, bytes, for: q.forType && q.forId ? { type: q.forType, id: q.forId } : undefined }),
+        addDocument(ctx, { ...q, for: q.forType && q.forId ? { type: q.forType, id: q.forId } : undefined }, file),
       );
     }),
   );
@@ -591,16 +617,20 @@ export function createApp(): express.Express {
         : "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'self'",
     );
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    // The whole file is held until it is read, so one nobody goes on reading is dropped.
+    res.setTimeout(60_000, () => res.destroy());
     res.end(d.bytes);
   };
-  api.get('/files/:id', async (req, res) =>
-    sendFile(req, res, await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])))),
+  api.get(
+    '/files/:id',
+    downloads(async (req, res) =>
+      sendFile(req, res, await member(req, (ctx) => readDocument(ctx, parse(z.uuid(), req.params['id'])))),
+    ),
   );
   // Health reports and scans: filed in Documents, in the person's Health folder, and shown by Health's rules.
   api.post(
     '/health-files',
-    rawUpload,
-    ok((r) => {
+    upload(async (r, open) => {
       // A query string carries the records as one list each of ids: ?testId=…&visitId=…
       const ids = z.union([z.uuid(), z.array(z.uuid()).max(50)]).optional();
       const q = parse(
@@ -613,7 +643,8 @@ export function createApp(): express.Express {
         }),
         r.query,
       );
-      const bytes = bodyBytes(r);
+      requireAccess(ctxOf(r), 'health', 'change');
+      const file = await open();
       const { isPrimary, testId, visitId, medicationCourseId, visionPrescriptionId, ...meta } = q;
       const all = (type: FileRecord['type'], v: string | string[] | undefined) =>
         (v === undefined ? [] : [v].flat()).map((x) => ({ type, id: x }));
@@ -624,23 +655,26 @@ export function createApp(): express.Express {
         ...all('vision', visionPrescriptionId),
       ];
       return member(r, (ctx) =>
-        addHealthDocument(ctx, { ...meta, records, ...(isPrimary ? { isPrimary: isPrimary === 'true' } : {}) }, bytes),
+        addHealthDocument(ctx, { ...meta, records, ...(isPrimary ? { isPrimary: isPrimary === 'true' } : {}) }, file),
       );
     }),
   );
   // One side of an insurance card, as a photo.
   api.post(
     '/insurance-cards/:id/:side',
-    rawUpload,
-    ok((r) => {
+    upload(async (r, open) => {
       const p = parse(z.strictObject({ id: z.uuid(), side: z.enum(['front', 'back']) }), r.params),
-        q = parse(z.strictObject({ name: name(200) }), r.query),
-        bytes = bodyBytes(r);
-      return member(r, (ctx) => setCardPhoto(ctx, p.id, p.side, q.name, bytes));
+        q = parse(z.strictObject({ name: name(200) }), r.query);
+      requireAccess(ctxOf(r), 'health', 'change');
+      const file = await open();
+      return member(r, (ctx) => setCardPhoto(ctx, p.id, p.side, q.name, file));
     }),
   );
-  api.get('/health-files/:id', async (req, res) =>
-    sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
+  api.get(
+    '/health-files/:id',
+    downloads(async (req, res) =>
+      sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
+    ),
   );
   /** A contact's photo, or a car's, by its row's key: what the policies let this person see. */
   const photoOf =

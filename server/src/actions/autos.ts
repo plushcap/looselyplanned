@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { action, byId, cents, date, dropsAny, given, id, name, some, text } from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
-import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
+import { afterCommit, db, elevate, today } from '../db/db.ts';
 import {
   carsWithRoutines,
   checkMiles,
@@ -21,7 +21,7 @@ import {
   undoRoutines,
   type Car,
 } from '../services/autos.ts';
-import { discard, storePhoto } from '../services/files.ts';
+import { cutPhoto, discard, storePhoto } from '../services/files.ts';
 import { ensureFolder, findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import { ENTITY, isConnected } from '../services/home-assistant.ts';
 import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
@@ -569,10 +569,10 @@ export const autos = {
       id,
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
-    run: async (_ctx, i) => {
+    prepare: async (ctx, i) => (i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'car') : null),
+    run: async (_ctx, i, photo) => {
       const car = await getCar(i.id);
-      const photoKey = i.imageBase64 ? await storePhoto(Buffer.from(i.imageBase64, 'base64'), 'car') : null;
-      if (photoKey) onRollback(() => discard(photoKey));
+      const photoKey = photo && (await storePhoto(photo));
       await db().updateTable('autos').set({ photoKey }).where('id', '=', car.id).execute();
       const old = car.photoKey;
       if (old) afterCommit(() => discard(old));

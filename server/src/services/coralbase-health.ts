@@ -14,7 +14,7 @@ import { insertHealthFile, type FileRecord } from '../actions/health.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
-import { sniff } from './files.ts';
+import { prepareUpload, sniff } from './files.ts';
 
 type Row = Record<string, unknown>;
 const TABLES = [
@@ -164,7 +164,8 @@ export async function importCoralbaseHealth(
   const call = async (name: string, input: unknown): Promise<{ id: string }> => {
     const a = registry[name]!;
     if (a.area) requireAccess(ctx, a.area, a.need ?? 'change');
-    return (await a.run(ctx, a.input.parse(input))) as { id: string };
+    const parsed = a.input.parse(input);
+    return (await a.run(ctx, parsed, await a.prepare?.(ctx, parsed))) as { id: string };
   };
 
   // People.
@@ -344,7 +345,7 @@ export async function importCoralbaseHealth(
     ];
     await insertHealthFile(
       values as Parameters<typeof insertHealthFile>[0],
-      { name: name.slice(0, 200), plain },
+      { ...(await prepareUpload(ctx, plain)), name: name.slice(0, 200) },
       row['id'] as string,
       records,
     );

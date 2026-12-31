@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { addDays, daysBetween, keepDay, nextDate, showsFrom, type RepeatRule } from '@lp/shared';
+import { LAST_DAY, addDays, daysBetween, keepDay, nextDate, showsFrom, type RepeatRule } from '@lp/shared';
 import { sql, type Selectable } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { db, elevate } from '../db/db.ts';
@@ -43,7 +43,7 @@ export async function finishTask(
   if ((!rule && !(t.repeatMiles && t.routineId)) || t.repeatLeft === 0) return none;
   if (rule && t.repeatAnchor === 'due' && t.dueOn) rule = keepDay(rule, t.dueOn);
   const dueOn = rule && nextDate(rule, t.repeatAnchor === 'done' ? on : (t.dueOn ?? on));
-  if (t.repeatUntil && dueOn && dueOn > t.repeatUntil) return none;
+  if (dueOn && dueOn > (t.repeatUntil ?? LAST_DAY)) return none;
   const nextId = await addTurn({
     ...t,
     repeatRule: rule,

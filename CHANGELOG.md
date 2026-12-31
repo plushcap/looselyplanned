@@ -5,6 +5,14 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- The server keeps going when its database closes a connection, and while many large pictures come in at once: each
+  person's files go up and down a few at a time, and other pages no longer wait for them. It refuses new files before
+  the disk is full, while about 1 GB is left. An approval given while the server is too busy goes back to waiting, so it
+  can be given again.
+- Dates you enter go from 1800 to 2200, and a repeating task ends there. Folders can be 20 levels deep.
+- An assistant sends one message in each request, as the current MCP protocol says. Lists of messages are refused.
+- Notifications go to each device by itself, so one that doesn't answer holds up no other. A person's 20 newest devices
+  get them.
 - Insurance cards are only in Healthcare now, on the Insurance tab, where they are added and changed as before. A person's
   page in Family links to theirs.
 - Health is now two pages. Fitness has Activity (which was the Fitness tab), Workouts, Body and Journal. Healthcare has

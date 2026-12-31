@@ -6,7 +6,7 @@ import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db } from '../db/db.ts';
-import { sniff } from '../services/files.ts';
+import type { Upload } from '../services/files.ts';
 import {
   insertHealthFile,
   keys,
@@ -97,18 +97,18 @@ export async function setCardPhoto(
   cardId: string,
   side: CardSide,
   fileName: string,
-  plain: Buffer,
+  file: Upload,
 ): Promise<{ id: string }> {
   requireAccess(ctx, 'health', 'change');
   // The page shows it as a picture, so it has to be one every browser can show.
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(sniff(plain)))
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mime))
     throw invalid('Choose a photo of the card: JPEG, PNG or WebP.');
   const card = await lockCard(cardId);
   const old = card[PHOTO[side]];
   if (old) await softDelete('healthDocuments', old);
   const made = await insertHealthFile(
     { memberId: card.memberId, visibility: card.visibility, documentType: 'insurance' },
-    { name: fileName, plain },
+    { ...file, name: fileName },
   );
   await db()
     .updateTable('healthInsurance')

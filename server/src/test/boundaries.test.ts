@@ -1,16 +1,17 @@
 import { readdir } from 'node:fs/promises';
 import sharp from 'sharp';
 import { sql } from 'kysely';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { actions, registry } from '../actions/registry.ts';
 import { acceptInvite, invite, loadCtx, setup, setupCode, signInWithPassword } from '../auth/service.ts';
 import { addRecipient, createBackup, backupPath, restoreBackup } from '../backup/service.ts';
 import { runAction } from '../core/action.ts';
 import { config } from '../core/config.ts';
 import type { Ctx } from '../core/context.ts';
-import { db, elevate, withAuth, withScope } from '../db/db.ts';
+import { db, elevate, pool, withAuth, withScope } from '../db/db.ts';
 import { describeRequest } from '../mcp/oauth.ts';
 import { decideApproval } from '../services/approvals.ts';
+import { prepareUpload } from '../services/files.ts';
 import { dailyRound, retention } from '../services/jobs.ts';
 import { notify } from '../services/notify.ts';
 import { PASSWORD, addMember, agentFor, as, freshHousehold } from './helpers.ts';
@@ -718,10 +719,11 @@ describe('uploads and devices', () => {
     const count = async () =>
         (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length,
       before = await count();
-    const { addDocument } = await import('../actions/library.ts');
+    const { addDocument } = await import('../actions/library.ts'),
+      file = await prepareUpload(owner, Buffer.from('%PDF-1.7 gone'));
     await expect(
       as(owner, async () => {
-        await addDocument(owner, { name: 'gone.pdf', bytes: Buffer.from('%PDF-1.7 gone') });
+        await addDocument(owner, { name: 'gone.pdf' }, file);
         throw new Error('later step failed');
       }),
     ).rejects.toThrow('later step failed');
@@ -736,7 +738,7 @@ describe('uploads and devices', () => {
     const withPhoto = await count();
     await expect(
       as(owner, async () => {
-        await registry['contacts.set_photo']!.run(owner, { id: c.id, imageBase64: null } as never);
+        await registry['contacts.set_photo']!.run(owner, { id: c.id, imageBase64: null } as never, null);
         throw new Error('later step failed');
       }),
     ).rejects.toThrow('later step failed');
@@ -756,6 +758,50 @@ describe('uploads and devices', () => {
       ),
     ).toHaveLength(6);
   });
+  it('wait in their person’s own line, which only gets so long', async () => {
+    const png = await sharp({ create: { width: 1500, height: 1500, channels: 3, background: 'blue' } })
+      .png()
+      .toBuffer();
+    const mine = Array.from({ length: 30 }, () => prepareUpload(owner, png)),
+      theirs = prepareUpload(adult, png);
+    const all = await Promise.allSettled(mine);
+    expect((await theirs).mime).toBe('image/png');
+    expect(all.filter((r) => r.status === 'fulfilled')).toHaveLength(22);
+    for (const r of all) if (r.status === 'rejected') expect(r.reason).toMatchObject({ status: 503, code: 'BUSY' });
+  });
+  it('are opened only for a client that may save them, and can be approved again when the server was busy', async () => {
+    const reader = await agentFor(owner, ['shared_contacts:read']);
+    await refused(run(reader, 'contacts.set_photo', { id: crypto.randomUUID(), imageBase64: 'AAAA' }));
+    const png = await sharp({ create: { width: 1500, height: 1500, channels: 3, background: 'red' } })
+        .png()
+        .toBuffer(),
+      { id } = await run(owner, 'contacts.create', { displayName: 'Shared face' }),
+      asked = await run(await agentFor(teen), 'contacts.set_photo', { id, imageBase64: png.toString('base64') });
+    const large = await sharp({ create: { width: 3500, height: 3500, channels: 3, background: 'red' } })
+        .png()
+        .toBuffer(),
+      line = Array.from({ length: 22 }, () => prepareUpload(teen, large));
+    await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ code: 'BUSY' });
+    await Promise.all(line);
+    expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
+  });
+  // The approval takes the first connection, its agent the second and its work the third.
+  it.each([2, 3])('can be approved again when connection %i was never free', async (n) => {
+    const { id } = await run(owner, 'contacts.create', { displayName: 'Busy' }),
+      asked = await run(await agentFor(teen), 'contacts.update', { id, displayName: 'Busier' });
+    const connect = pool.connect.bind(pool),
+      none = () => Promise.reject(new Error('timeout exceeded when trying to connect')),
+      spy = vi.spyOn(pool, 'connect');
+    for (let i = 1; i < n; i++) spy.mockImplementationOnce(connect);
+    // That one, and the next: writing down how it went.
+    spy.mockImplementationOnce(none).mockImplementationOnce(none);
+    try {
+      await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ status: 503, code: 'BUSY' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
+  });
   it('send a shared device’s notices to whoever turned them on last', async () => {
     const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'x', auth: 'y' } };
     await run(owner, 'notifications.subscribe', { subscription });
@@ -767,6 +813,50 @@ describe('uploads and devices', () => {
     expect(await who()).toEqual([adult.memberId]);
     await run(adult, 'notifications.unsubscribe', { endpoint: subscription.endpoint });
     expect(await who()).toEqual([]);
+  });
+  it('go to a person’s newest devices, at a push service’s usual address', async () => {
+    const at = (endpoint: string) => ({ subscription: { endpoint, keys: { p256dh: 'x', auth: 'y' } } });
+    for (const bad of ['https://fcm.googleapis.com:8443/fcm/send/abc', 'nope'])
+      await refused(run(adult, 'notifications.subscribe', at(bad)), 400);
+    await run(owner, 'notifications.subscribe', at('https://fcm.googleapis.com/fcm/send/mine'));
+    for (let i = 0; i < 22; i++)
+      await run(adult, 'notifications.subscribe', at(`https://fcm.googleapis.com/fcm/send/${i}`));
+    const on = async (who: Ctx, i: number | string) =>
+      (await run(who, 'notifications.subscribed', { endpoint: `https://fcm.googleapis.com/fcm/send/${i}` })).on;
+    expect([await on(adult, 0), await on(adult, 1), await on(adult, 2), await on(adult, 21)]).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+    expect(await on(owner, 'mine')).toBe(true);
+  });
+  it('outlive a connection the database ends while it is in use', async () => {
+    const client = await pool.connect();
+    await client.query("set idle_in_transaction_session_timeout = '50ms'");
+    await client.query('begin');
+    await new Promise((r) => setTimeout(r, 200));
+    await expect(client.query('select 1')).rejects.toThrow();
+    client.release(true);
+    expect(await run(owner, 'tasks.list')).toBeTruthy();
+  });
+  it('nest folders only so deep', async () => {
+    let parentId: string | undefined;
+    for (let i = 1; i <= 20; i++)
+      parentId = (
+        await run(owner, 'documents.create_folder', { name: `Level ${i}`, ...(parentId ? { parentId } : {}) })
+      ).id;
+    await refused(run(owner, 'documents.create_folder', { name: 'Level 21', parentId }), 400);
+  });
+  it('take days within the years the app works in, and end a repeat that would pass them', async () => {
+    await refused(run(owner, 'tasks.create', { title: 'Far', dueOn: '9999-12-31' }), 400);
+    await refused(run(owner, 'tasks.create', { title: 'Old', dueOn: '1066-10-14' }), 400);
+    const { id } = await run(owner, 'tasks.create', {
+      title: 'Last',
+      dueOn: '2200-12-31',
+      repeat: { unit: 'year', every: 1 },
+    });
+    expect((await run(owner, 'tasks.complete', { id })).nextId ?? null).toBeNull();
   });
   it('answer a malformed OAuth resource as a bad request', async () => {
     const redirect_uri = 'http://localhost:1234/cb',

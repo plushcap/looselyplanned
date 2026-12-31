@@ -29,9 +29,9 @@ import { action, asksToShare, byId, date, given, id, like, name, page, text } fr
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
-import { db, elevate, onRollback, today } from '../db/db.ts';
+import { db, elevate, today } from '../db/db.ts';
 import type { DB } from '../db/schema.generated.ts';
-import { discard, load, prepareUpload, store } from '../services/files.ts';
+import { load, prepareUpload, store, type Upload } from '../services/files.ts';
 import { ensureFolder, healthPersonOf } from '../services/folders.ts';
 import { insertContact, slugify } from './contacts.ts';
 import { holdContacts, providersInUse } from '../services/providers.ts';
@@ -727,16 +727,15 @@ async function linkFileRecords(did: string, memberId: string, records: FileRecor
  */
 export async function insertHealthFile(
   values: Record<string, unknown> & { memberId: string; visibility?: Visibility | undefined },
-  file: { name: string; plain: Buffer; folderId?: string | undefined },
+  file: Upload & { name: string; folderId?: string | undefined },
   documentId: string = randomUUID(),
   records: FileRecord[] = [],
 ): Promise<{ id: string }> {
   const folderId = file.folderId ?? (await ensureFolder({ type: 'health', id: values.memberId }));
   if (file.folderId && (await healthPersonOf(file.folderId)) !== values.memberId)
     throw invalid('Choose a folder in this person’s Health folder.');
-  const { bytes, mime } = await prepareUpload(file.plain);
+  const { bytes, mime } = file;
   const { storageKey, key: fileKey } = await store(bytes);
-  onRollback(() => discard(storageKey));
   await db()
     .insertInto('healthDocuments')
     .values({ ...values, id: documentId } as never)
@@ -763,7 +762,7 @@ export async function insertHealthFile(
 export async function addHealthDocument(
   ctx: Ctx,
   i: z.infer<typeof healthDocumentInput>,
-  plain: Buffer,
+  file: Upload,
 ): Promise<{ id: string }> {
   requireAccess(ctx, 'health', 'change');
   const memberId = await personOf(ctx, i.memberId);
@@ -773,7 +772,7 @@ export async function addHealthDocument(
   const { memberId: _m, name: fileName, folderId, records: _r, ...meta } = i;
   return insertHealthFile(
     { ...given({ ...meta, visibility }), memberId },
-    { name: fileName, plain, folderId },
+    { ...file, name: fileName, folderId },
     undefined,
     records,
   );
@@ -2395,7 +2394,8 @@ export const health = {
     mcp: 'open',
     input: healthDocumentInput.extend({ contentBase64: z.base64().max(14_000_000) }),
     ownOnly: (ctx, i) => (i.memberId ?? ctx.memberId) === ctx.memberId,
-    run: (ctx, { contentBase64, ...i }) => addHealthDocument(ctx, i, Buffer.from(contentBase64, 'base64')),
+    prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
+    run: (ctx, { contentBase64: _c, ...i }, file) => addHealthDocument(ctx, i, file),
   }),
   'health.download_document': action({
     summary: 'Read a health document (up to 10 MB)',

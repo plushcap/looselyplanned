@@ -438,7 +438,7 @@ async function tick(kinds: JobKinds): Promise<void> {
     fn().catch((err: unknown) => logger.error({ err, job: name }, 'A job failed'));
   if (kinds.household) {
     await run('approvals', () => expireApprovals(h.id));
-    await run('push', () => sendPushes(h.id));
+    beside('push', () => sendPushes(h.id));
     for (const [job, t] of Object.entries(trackers)) beside(job, () => t.syncDue(h.id));
     beside('mileage', () => mileageDue(h.id));
   }
