@@ -167,6 +167,7 @@ export const settings = {
         : null,
     run: async (ctx, { id: cid, ...i }) => {
       mayEditCategories(ctx);
+      if (i.visibility === 'owner') await lockRoutineCategories();
       const c = await getCategory(cid),
         set = given(i);
       if (i.visibility && i.visibility !== c.visibility && c.createdBy !== ctx.memberId) {
@@ -181,10 +182,7 @@ export const settings = {
         if (maker || ctx.role !== 'owner')
           throw forbidden('Only the person who added this category can change who sees its tasks.');
       }
-      if (i.visibility === 'owner' && c.visibility !== 'owner') {
-        await lockRoutineCategories();
-        await assertNoRoutines(cid);
-      }
+      if (i.visibility === 'owner' && c.visibility !== 'owner') await assertNoRoutines(cid);
       if (Object.keys(set).length) await db().updateTable('taskCategories').set(set).where('id', '=', cid).execute();
     },
   }),

@@ -1190,7 +1190,11 @@ export function WorkPage({ c, h, can }: { c: Car; h: Work; can: boolean }) {
               <h3>Routine maintenance</h3>
               {h.routines.map((x, n) => (
                 <Fact key={x.id ?? n} icon={Wrench}>
-                  {x.id ? <Link to={carPath(c.id, 'maintenance', x.id)}>{x.name}</Link> : x.name}
+                  {c.routines.some((r) => r.id === x.id) ? (
+                    <Link to={carPath(c.id, 'maintenance', x.id!)}>{x.name}</Link>
+                  ) : (
+                    x.name
+                  )}
                 </Fact>
               ))}
             </div>

@@ -714,6 +714,8 @@ describe('routine maintenance as a task', () => {
     // An ordinary task goes where its person likes.
     const { id: other } = await run(owner, 'tasks.create', { title: 'A surprise' });
     await run(owner, 'tasks.update', { id: other, categoryId: mine });
+    // As does a turn long done, which no car shows.
+    await run(owner, 'tasks.update', { id: taskId, categoryId: mine });
   });
   it('is refused a hidden category that is being hidden at that moment', async () => {
     const id = await car(),
@@ -821,6 +823,15 @@ describe('routine maintenance as a task', () => {
     await refused(run(agent, 'autos.update_work', { id: done, routineIds: [], other: 'X' }), 403);
     await refused(run(agent, 'autos.delete_work', { id: done }), 403);
     expect(await openOf(id)).toHaveLength(1);
+    // What the work covers can change while the agent waits for the car.
+    for (let n = 0; n < 6; n++) {
+      const { id: w } = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Waxed' });
+      await Promise.allSettled([
+        run(owner, 'autos.update_work', { id: w, routineIds: [r] }),
+        run(agent, 'autos.update_work', { id: w, routineIds: [], notes: 'Late' }),
+      ]);
+      expect((await history(id)).find((h: any) => h.id === w).routines).toMatchObject([{ id: r }]);
+    }
   });
   it('that is passed keeps the day it was first late, whatever the nightly round does', async () => {
     const id = await car(),

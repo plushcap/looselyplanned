@@ -449,7 +449,7 @@ export const tasks = {
       if (i.categoryId) await lockRoutineCategories();
       const { routine, t: was } = await holdTask(taskId);
       if (routine) {
-        if (i.categoryId) await assertShowsRoutines(i.categoryId);
+        if (i.categoryId && (await isCurrentTurn(was))) await assertShowsRoutines(i.categoryId);
         if ([repeat, repeatTimes, i.repeatAnchor, i.repeatUntil, i.startOn].some((x) => x !== undefined))
           throw invalid('How often this comes round is set on the car’s page.');
         if (i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
