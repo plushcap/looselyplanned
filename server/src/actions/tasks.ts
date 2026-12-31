@@ -227,7 +227,7 @@ export async function takeTasks(
       .where(column, '=', of)
       .where('deletedAt', 'is', null)
       .orderBy('id')
-      .forUpdate()
+      .forNoKeyUpdate()
       .execute();
   let lost = false,
     kept: string | null = null;

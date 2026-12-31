@@ -700,8 +700,9 @@ async function privateWithAll(
   stored?: Stored,
 ): Promise<Visibility | undefined> {
   let on: Visibility | null = null;
-  // A visit first, as hiding one goes on to what was made at it: two never wait for each other.
-  for (const r of records.toSorted((a, b) => Number(b.type === 'visit') - Number(a.type === 'visit'))) {
+  // In the order that hiding a visit goes through what was made at it: two never wait for each other.
+  const at = (r: FileRecord) => ['visit', 'test', 'course', 'vision'].indexOf(r.type);
+  for (const r of records.toSorted((a, b) => at(a) - at(b) || (a.id < b.id ? -1 : 1))) {
     const v = await hangsOn(fileTarget(r));
     on = v && on ? narrower(v, on) : (v ?? on);
   }
@@ -1169,15 +1170,19 @@ export const narrower = (a: Visibility, b: Visibility): Visibility => (NARROW.in
 export const isHidden = (v: string | undefined): v is 'only_me' | 'adults' => v === 'only_me' || v === 'adults';
 
 export type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
-/** A record that something is being put on, held until that is saved: hiding it waits, and then finds that too. */
-async function heldRecord(t: Record_, rid: string): Promise<Stored> {
+/**
+ * A record that something is being put on, held until that is saved: hiding it waits, and then finds that too. One to
+ * `change` is held against others who change it, so what is read of it is what it was.
+ */
+export async function heldRecord(t: Record_, rid: string, to: 'use' | 'change' = 'use'): Promise<Stored> {
   await recordOf(t, rid);
   await elevate('system', () =>
     db()
       .selectFrom(t as 'healthTests')
       .select('id')
       .where('id', '=', rid)
-      .forShare()
+      .$if(to === 'use', (q) => q.forShare())
+      .$if(to === 'change', (q) => q.forNoKeyUpdate())
       .execute(),
   );
   return recordOf(t, rid);
@@ -1256,14 +1261,19 @@ async function hangersPrivate(
     for (const made of ['healthTests', 'healthMedicationCourses', 'healthVisionPrescriptions'] as const) {
       if (o.kept)
         await db().updateTable(made).set({ visitId: null }).where('visitId', '=', rid).where(letsGo).execute();
+      // One by one in this order, in which a file put on several of them holds them too: two never wait for each other.
       const rows = await db()
-        .updateTable(made)
-        .set({ visibility: o.to })
+        .selectFrom(made)
+        .select('id')
         .where('visitId', '=', rid)
         .where(wider)
-        .returning('id')
+        .orderBy('id')
+        .forNoKeyUpdate()
         .execute();
-      for (const r of rows) await hangersPrivate(made, r.id, o);
+      for (const r of rows) {
+        await db().updateTable(made).set({ visibility: o.to }).where('id', '=', r.id).execute();
+        await hangersPrivate(made, r.id, o);
+      }
     }
   if (o.kept)
     await db()
