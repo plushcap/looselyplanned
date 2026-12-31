@@ -79,8 +79,8 @@ export interface Approvals {
   id: Generated<string>;
   inputSealed: string;
   operation: string;
+  reason: Generated<string>;
   status: Generated<string>;
-  summary: Generated<Json>;
 }
 
 export interface ApprovedDevices {

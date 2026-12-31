@@ -2,7 +2,20 @@ import { PRIORITIES, previewDates, repeatRule, showsFrom, type RepeatRule } from
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import {
+  action,
+  asksPerson,
+  asksToShare,
+  byId,
+  date,
+  drops,
+  given,
+  id,
+  like,
+  name,
+  page,
+  text,
+} from '../core/action.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
@@ -34,13 +47,16 @@ import {
   hiddenTask,
   lockRanks,
   lockWaits,
+  hiddenWork,
+  mayChangeWork,
   releaseWork,
+  workLost,
   tasksOnHold,
   waitsOf,
 } from '../services/planning.ts';
 import { DONE_SINCE, reopenTurn } from '../services/house.ts';
 import { usesParts } from '../services/parts.ts';
-import { finishTask, reopenTask, type Task } from '../services/repeats.ts';
+import { finishTask, losesNext, nextTurn, reopenTask, type Task } from '../services/repeats.ts';
 
 const fields = {
   title: name(200),
@@ -92,11 +108,12 @@ const isHidden = async (categoryId: string | undefined): Promise<boolean> =>
   !!categoryId &&
   (await db().selectFrom('taskCategories').select('visibility').where('id', '=', categoryId).executeTakeFirst())
     ?.visibility === 'owner';
+const HIDDEN = 'This task is hidden, so only you are asked.';
 // A hidden task can't be put to the adults to approve: they would read what it hides.
 const own = {
   ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id),
   consent: async (ctx: Ctx, i: { id: string }) =>
-    ctx.access.agent === 'asks' && !(await isOwn(ctx, i.id)) && (await hiddenTask(i.id)) ? ('person' as const) : null,
+    ctx.access.agent === 'asks' && !(await isOwn(ctx, i.id)) && (await hiddenTask(i.id)) ? asksPerson(HIDDEN) : null,
 };
 /** Whether what a time of a house's maintenance used or taught is written down, whoever may see the house. */
 const isFilledIn = async (t: Task): Promise<boolean> =>
@@ -263,9 +280,12 @@ async function takeTask(
     others = have.filter((m) => !sees.includes(m)),
     heir = have.find((m) => sees.includes(m)),
     own = task.createdBy === person && others.includes(person),
+    // Its work items would go with it, which takes someone who can change projects.
+    keepsWork = (await hiddenWork(taskId)) > 0 && !mayChangeWork(ctx),
     // Only others have it: they keep it where nobody else could take its place, and where an agent asks, whose deletes
     // wait for its person. What it was for just no longer names it.
-    left = !task.completedAt && (own || (!heir && others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)))),
+    left =
+      !task.completedAt && (own || (!heir && (keepsWork || (others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)))))),
     stays = !!task.completedAt || left;
   await db()
     .deleteFrom('notifications')
@@ -534,7 +554,7 @@ export const tasks = {
     ownOnly: (ctx, i) => !i.assigneeId || i.assigneeId === ctx.memberId,
     consent: async (ctx, i) =>
       ctx.access.agent === 'asks' && i.assigneeId && i.assigneeId !== ctx.memberId && (await isHidden(i.categoryId))
-        ? 'person'
+        ? asksPerson(HIDDEN)
         : null,
     run: async (ctx, i) => {
       const milestone = i.milestoneId ? await getMilestone(i.milestoneId) : null;
@@ -573,10 +593,19 @@ export const tasks = {
         house = !!t && (await isOfHouse(t));
       // Before anyone is asked to approve what would then be refused.
       if (house) requireHouse(ctx, 'sets how often');
-      if (asksToShare(ctx) && i.categoryId && (await hiddenTask(i.id)) && !(await isHidden(i.categoryId)))
-        return 'person';
+      if (asksToShare(ctx) && (i.categoryId || i.assigneeId) && (await hiddenTask(i.id))) {
+        if (i.categoryId && !(await isHidden(i.categoryId)))
+          return asksPerson('Takes this task out of the hidden category it is in, so others may see it.');
+        // Whoever a hidden task is for sees it.
+        const { createdBy, assigneeId } = await getTask(i.id);
+        if (i.assigneeId && ![createdBy, assigneeId, ctx.memberId].includes(i.assigneeId))
+          return asksPerson('Shows this hidden task to the person it is given to.');
+      }
       const ends = i.repeat === null || !!i.repeatUntil || typeof i.repeatTimes === 'number';
-      return (await own.consent(ctx, i)) ?? (house && !t.completedAt && ends ? 'drops' : null);
+      return (
+        (await own.consent(ctx, i)) ??
+        (house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null)
+      );
     },
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
       if (i.categoryId) await lockRoutineCategories();
@@ -629,6 +658,7 @@ export const tasks = {
       const t = await getTask(i.id);
       // Before anyone is asked to approve what would then be refused.
       if ((await isOfHouse(t)) && (!t.completedAt || (await isCurrentTurn(t)))) requireHouse(ctx, 'deletes it');
+      await workLost(ctx, i.id);
       return own.consent(ctx, i);
     },
     input: byId,
@@ -643,6 +673,7 @@ export const tasks = {
         await deleteRoutine(of.routineId);
         if (!t.completedAt) return;
       }
+      await workLost(ctx, i.id);
       await releaseWork(i.id);
       await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
@@ -691,12 +722,21 @@ export const tasks = {
       const t = await getTask(i.id);
       if (t.completedAt && (await isOfHouse(t)) && !(await elevate('system', () => isLastTurn(t))))
         throw invalid(DONE_SINCE);
-      return (await own.consent(ctx, i)) ?? ((await isFilledIn(t)) ? 'drops' : null);
+      return (
+        (await own.consent(ctx, i)) ??
+        ((await isFilledIn(t))
+          ? drops('Clears what was written down about this time it was done.')
+          : (await losesNext(t))
+            ? drops('Deletes the next task it made, which was changed since.')
+            : null)
+      );
     },
     input: byId,
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       const { of, t } = await holdTask(i.id, true);
       if (!t.completedAt) return;
+      const next = await nextTurn(t.id);
+      if (next) await workLost(ctx, next.id);
       if (of?.autoId) await untick(t, of.autoId);
       else if (of?.homeId) await reopenTurn(of.homeId, t);
       else await reopenTask(t.id);
@@ -770,11 +810,19 @@ export const tasks = {
     effect: 'write',
     mcp: 'open',
     ...own,
+    consent: async (ctx, i) => {
+      const n = i.to.type === 'project' ? await workLost(ctx, i.id, i.to.id) : 0;
+      return (
+        (await own.consent(ctx, i)) ??
+        (n ? drops(`Deletes ${n} work item${n === 1 ? '' : 's'} of this hidden task in that project.`) : null)
+      );
+    },
     input: z.strictObject({ id, to: linkRef }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       await getTask(i.id);
       if (i.to.type === 'project') {
         await assertVisible(i.to);
+        await workLost(ctx, i.id, i.to.id);
         await releaseWork(i.id, i.to.id);
       }
       if (i.to.type === 'auto' || i.to.type === 'purchase') {

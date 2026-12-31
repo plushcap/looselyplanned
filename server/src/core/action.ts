@@ -1,16 +1,26 @@
 import { FIRST_DAY, LAST_DAY, type Area } from '@lp/shared';
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { db, withScope } from '../db/db.ts';
 import { recentlyReauthenticated } from '../auth/service.ts';
 import { notify } from '../services/notify.ts';
 import { audit } from '../services/audit.ts';
 import { requireAccess, type Ctx, type Need } from './context.ts';
-import { seal } from './crypto.ts';
+import { openSealed, seal } from './crypto.ts';
 import { logger } from './logger.ts';
 import { AppError, conflict, forbidden, invalid, reauthRequired } from './errors.ts';
 
-/** What an agent's person must say yes to: something that is only theirs to share, or something a list no longer has. */
-type Consent = 'person' | 'drops' | null;
+/**
+ * What an agent's person must say yes to: something that is only theirs to share, or something that goes. And why, for
+ * whoever decides: fixed words and counts, never what the item says.
+ */
+export interface Asks {
+  for: 'person' | 'drops';
+  why: string;
+}
+type Consent = Asks | null;
+export const asksPerson = (why: string): Asks => ({ for: 'person', why });
+export const drops = (why: string): Asks => ({ for: 'drops', why });
 /**
  * One thing a person can do. Defined once, served twice: POST /api/actions/<name> for the web
  * app and a tool for MCP. `mcp: 'app_only'` is for what agents must never do, and nothing else.
@@ -103,12 +113,17 @@ async function logActivity(
   return row.id;
 }
 /** Who must say yes before an agent does this. Sharing something private is its person's to decide, never shown to anyone else. */
-async function approver(ctx: Ctx, a: Action, input: never): Promise<'person' | 'adults' | null> {
+async function approver(
+  ctx: Ctx,
+  a: Action,
+  input: never,
+): Promise<{ audience: 'person' | 'adults'; why: string } | null> {
   if (!ctx.agent || a.effect === 'read') return null;
-  const consent = await a.consent?.(ctx, input);
-  if (consent === 'person') return 'person';
-  if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) return 'adults';
-  return (consent === 'drops' || a.effect === 'delete') && ctx.settings.agentsAskBeforeDelete ? 'person' : null;
+  const consent = await a.consent?.(ctx, input),
+    why = consent?.why ?? '';
+  if (consent?.for === 'person') return { audience: 'person', why };
+  if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) return { audience: 'adults', why };
+  return (consent || a.effect === 'delete') && ctx.settings.agentsAskBeforeDelete ? { audience: 'person', why } : null;
 }
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
 export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';
@@ -116,23 +131,25 @@ export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSh
 /** The fields of a new item with none of them required, as a change has them. */
 export const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
 
+/** One whole list a call can replace: what it holds, what was sent, and what is there. */
+export type WholeList = [what: string, sent: readonly string[] | undefined, there: () => Promise<readonly string[]>];
 /** An agent that leaves something out of a whole list deletes it, and asks as for any delete. */
-export const dropsAny = async (
-  ctx: Ctx,
-  lists: [sent: readonly string[] | undefined, there: () => Promise<readonly string[]>][],
-): Promise<'drops' | null> => {
-  if (!ctx.settings.agentsAskBeforeDelete) return null;
-  for (const [sent, there] of lists) {
+export const dropsAny = async (ctx: Ctx, lists: WholeList[]): Promise<Asks | null> => {
+  if (!ctx.settings.agentsAskBeforeDelete && ctx.access.agent !== 'asks') return null;
+  const gone: string[] = [];
+  for (const [what, sent, there] of lists) {
     if (!sent) continue;
     // Each one sent stands for one that is there: two may be alike.
-    const left = [...sent];
-    for (const x of await there()) {
+    const left = [...sent],
+      had = await there();
+    const missing = had.filter((x) => {
       const at = left.indexOf(x);
-      if (at < 0) return 'drops';
-      left.splice(at, 1);
-    }
+      if (at >= 0) left.splice(at, 1);
+      return at < 0;
+    }).length;
+    if (missing) gone.push(`${missing} of ${had.length} ${what}`);
   }
-  return null;
+  return gone.length ? drops(`Removes ${gone.join(', and ')}`) : null;
 };
 
 /** Deletes that log an event of their own, with more to say. */
@@ -168,10 +185,10 @@ export async function runAction(
       throw forbidden('This client may only read that.');
     const prepared = await a.prepare?.(ctx, input);
     return await withScope(memberScope(ctx), async () => {
-      const audience = await approver(ctx, a, input);
-      if (audience && !ctx.approved) return requestApproval(ctx, name, a, input, audience);
+      const ask = await approver(ctx, a, input);
+      if (ask && !ctx.approved) return requestApproval(ctx, name, a, input, ask);
       // Roles and items change while a request waits, and with them who may say yes.
-      if (audience && !(audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId))
+      if (ask && !(ask.audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId))
         throw conflict('Someone else has to approve this now. Have the agent ask again.');
       const result = await a.run(ctx, input, prepared);
       if (!ctx.agent) {
@@ -216,29 +233,56 @@ export function friendly(error: unknown): unknown {
 
 /** What an approval's input is sealed to: its own request. */
 export const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
-/** What whoever decides is shown: short plain values, never ids, files or anything agents may not see. */
-export function summarize(input: Record<string, unknown>): [string, string][] {
-  return (
-    Object.entries(input)
-      .filter(
-        ([k, v]) =>
-          !/(id|base64)$/i.test(k) &&
-          !MCP_BLOCKED_KEYS.has(k) &&
-          v !== undefined &&
-          (v === null || typeof v !== 'object'),
-      )
-      .slice(0, 12)
-      // What is being cleared says so: to stop a task repeating is `repeat: none`.
-      .map(([k, v]) => [k, v === null ? 'none' : String(v).slice(0, 80)])
-  );
-}
+/** How many of an agent's requests can wait at once, and how many it makes in an hour: more would bury the one that matters. */
+const MOST_WAITING = 20,
+  MOST_AN_HOUR = 60;
 async function requestApproval(
   ctx: Ctx,
   name: string,
   a: Action,
   input: Record<string, unknown>,
-  audience: 'person' | 'adults',
+  { audience, why }: { audience: 'person' | 'adults'; why: string },
 ): Promise<PendingApproval> {
+  const waiting = (id: string): PendingApproval => ({
+    status: 'pending_approval',
+    approvalId: id,
+    message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this within 24 hours: in Loosely Planned, open Notifications (the bell at the top) and look under “Waiting for you”. Nothing has changed yet. Don't send it again.`,
+  });
+  // One at a time, so that calls sent together are counted together. A person has one agent, on however many clients.
+  await sql`select pg_advisory_xact_lock(hashtext('lp-approvals'), hashtext(${ctx.memberId}))`.execute(db());
+  const sent = JSON.stringify(input),
+    asked = await db()
+      .selectFrom('approvals as p')
+      .innerJoin('agentActivity as x', 'x.id', 'p.agentActivityId')
+      .select(['p.id', 'p.agentActivityId', 'p.operation', 'p.audience', 'x.clientId', 'p.createdAt'])
+      .select(sql<boolean>`p.status = 'pending' and p.expires_at > now()`.as('pending'))
+      .where('p.forMemberId', '=', ctx.memberId)
+      .where((eb) => eb.or([eb('p.status', '=', 'pending'), eb('p.createdAt', '>', new Date(Date.now() - 3_600_000))]))
+      .execute(),
+    pending = asked.filter((p) => p.pending);
+  for (const p of pending) {
+    if (p.operation !== name || p.audience !== audience || p.clientId !== ctx.agent!.clientId) continue;
+    const { inputSealed } = await db()
+      .selectFrom('approvals')
+      .select('inputSealed')
+      .where('id', '=', p.id)
+      .executeTakeFirstOrThrow();
+    // Sealed, the same input is the same length: a file that isn't is never opened to compare it.
+    if (
+      inputSealed.length === seal(sent, '').length &&
+      openSealed(inputSealed, approvalContext(p.agentActivityId)).toString('utf8') === sent
+    )
+      return waiting(p.id);
+  }
+  const lately = asked.filter((p) => p.createdAt.getTime() > Date.now() - 3_600_000).length;
+  if (pending.length >= MOST_WAITING || lately >= MOST_AN_HOUR)
+    throw new AppError(
+      429,
+      'TOO_MANY_REQUESTS',
+      pending.length >= MOST_WAITING
+        ? `${pending.length} requests are waiting for an answer already. Nothing has changed. Wait until they are answered.`
+        : 'This agent has asked for too much in the last hour. Nothing has changed. Try again later.',
+    );
   const activityId = await logActivity(ctx, name, a, input, 'pending');
   const { id } = await db()
     .insertInto('approvals')
@@ -247,8 +291,8 @@ async function requestApproval(
       forMemberId: ctx.memberId,
       audience,
       operation: name,
-      inputSealed: seal(JSON.stringify(input), approvalContext(activityId)),
-      summary: JSON.stringify(summarize(input)),
+      inputSealed: seal(sent, approvalContext(activityId)),
+      reason: why,
       expiresAt: new Date(Date.now() + 86_400_000),
     })
     .returning('id')
@@ -270,11 +314,7 @@ async function requestApproval(
     body: a.summary,
     link: '/notifications',
   });
-  return {
-    status: 'pending_approval',
-    approvalId: id,
-    message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this within 24 hours: in Loosely Planned, open Notifications (the bell at the top) and look under “Waiting for you”. Nothing has changed yet. Don't send it again.`,
-  };
+  return waiting(id);
 }
 
 // ── Inputs most actions share ────────────────────────────────────────────────────────

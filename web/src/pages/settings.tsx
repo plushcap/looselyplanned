@@ -18,6 +18,7 @@ import {
   Receipt,
   ScrollText,
   Tag,
+  TriangleAlert,
   User,
   Users,
   Watch,
@@ -480,8 +481,6 @@ const areaWords = (scopes: string[]): string => {
     words = (a: string[]) => a.join(', ').replaceAll('_', ' ');
   return [writes.length && `Change ${words(writes)}`, reads.length && `See ${words(reads)}`].filter(Boolean).join('. ');
 };
-const describeInput = (summary: unknown): string =>
-  (Array.isArray(summary) ? (summary as [string, string][]) : []).map(([k, v]) => `${k}: ${v}`).join(' · ');
 export function Approvals() {
   const { data } = useAction('approvals.list', {}),
     client = useQueryClient(),
@@ -512,7 +511,26 @@ export function Approvals() {
               <span className="strong">{a.operation.replace('.', ': ').replaceAll('_', ' ')}</span>
             </span>
           </div>
-          {describeInput(a.summary) && <p className="meta">{describeInput(a.summary)}</p>}
+          {/* The agent's words are only ever inside the list, each kept to its own line and its own direction. */}
+          <p>{a.does}.</p>
+          {a.reason && (
+            <p className="note">
+              <TriangleAlert aria-hidden />
+              <span>{a.reason}</span>
+            </p>
+          )}
+          {a.details.length > 0 && (
+            <dl className="asked">
+              {a.details.map(([label, value]) => (
+                <div key={`${label}: ${value}`}>
+                  <dt>{label}</dt>
+                  <dd>
+                    <bdi>{value}</bdi>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
           <p className="meta">Asked {ago(a.createdAt).toLowerCase()}</p>
           <div className="row wrap">
             <button type="button" className="btn primary" disabled={busy} onClick={() => decide(a.id, true)}>

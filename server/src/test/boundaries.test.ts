@@ -630,9 +630,18 @@ describe('a Teen’s agent', () => {
     );
     const bytes = Buffer.from('%PDF-1.7 diary.pdf').toString('base64');
     expect(JSON.stringify(row)).not.toContain(bytes);
-    expect(row.summary).toContainEqual(['name', 'diary.pdf']);
-    expect((row.summary as string[][]).map(([k]) => k)).not.toContain('contentBase64');
-    expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain(bytes);
+    expect(JSON.stringify(row)).not.toContain('diary.pdf');
+    const shown = (await run(adult, 'approvals.list')).find((a: { id: string }) => a.id === asked.approvalId);
+    expect(shown.details).toEqual(
+      expect.arrayContaining([
+        ['Name', 'diary.pdf'],
+        ['For', '“Shared trip” (trip)'],
+        ['Visibility', 'everyone in the household'],
+        ['Content', 'a file of 1 KB'],
+      ]),
+    );
+    expect(JSON.stringify(shown)).not.toContain(bytes);
+    expect(JSON.stringify(shown)).not.toContain('Sealed');
     await decideApproval(adult, asked.approvalId, true);
     expect((await run(owner, 'trips.get', { id: c.id })).folder).toBeTruthy();
   });
@@ -801,6 +810,39 @@ describe('uploads and devices', () => {
       spy.mockRestore();
     }
     expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
+  });
+  it('stays answered when how it went was saved, and somebody approved it again before that was known', async () => {
+    const { id } = await run(owner, 'contacts.create', { displayName: 'Lost answer' }),
+      asked = await run(await agentFor(teen), 'contacts.update', { id, displayName: 'Found answer' });
+    const connect = pool.connect.bind(pool),
+      spy = vi.spyOn(pool, 'connect');
+    let again: Promise<{ status: string }> | undefined;
+    spy
+      .mockImplementationOnce(connect)
+      .mockImplementationOnce(() => Promise.reject(new Error('timeout exceeded when trying to connect')))
+      .mockImplementationOnce(async () => {
+        const client = await connect(),
+          query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+        client.query = (async (...a: unknown[]) => {
+          const done = await query(...a);
+          if (!/^commit$/i.test(String((a[0] as { text?: string }).text ?? a[0]))) return done;
+          client.query = query as never;
+          again = decideApproval(owner, asked.approvalId, true);
+          await again;
+          throw new Error('Connection terminated unexpectedly');
+        }) as never;
+        return client;
+      });
+    try {
+      await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ code: 'BUSY' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await again).toEqual({ status: 'approved' });
+    const row = await system(() =>
+      db().selectFrom('approvals').select('status').where('id', '=', asked.approvalId).executeTakeFirstOrThrow(),
+    );
+    expect(row.status).toBe('approved');
   });
   it('send a shared device’s notices to whoever turned them on last', async () => {
     const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'x', auth: 'y' } };

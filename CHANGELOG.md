@@ -5,6 +5,17 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- When an assistant asks for your approval, the request now says what it is about by name, everything it would change,
+  and why you are asked: which list would lose something, or who would see something private. It is read afresh each
+  time you look, and names nothing you can't see yourself.
+- An assistant now also asks before it gives a hidden task to someone else, lets more people see a health record or a
+  file, replaces or removes a contact's or a car's photo, swaps a file on a contact, or reopens a task whose next turn
+  someone has changed since.
+- What a Teen's assistant asks about a relationship, job, file or folder that involves something private goes to the
+  Teen, never to the adults.
+- An assistant can have 20 requests waiting and make 60 an hour, and asking for the same thing twice makes one request.
+  Disconnecting it, or turning it off, ends what it was waiting for.
+- Work items that would go for good with a hidden task take someone who can change projects.
 - What is private shows less of itself. Adding a doctor, an optimal range or an imported record for someone no longer
   fails because of a private one they have, and merging two doctors keeps what each person sees apart. So a doctor can be
   in someone's care team twice, once for them alone.

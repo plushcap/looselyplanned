@@ -419,7 +419,10 @@ export const house = {
     effect: 'write',
     input: z.strictObject({ id, ...some(kept) }),
     consent: (ctx, i) =>
-      dropsAny(ctx, [linksKept('routineId', i.id, i.links), [i.supplies?.map(needKey), () => needKeys(i.id)]]),
+      dropsAny(ctx, [
+        linksKept('routineId', i.id, i.links),
+        ['supplies', i.supplies?.map(needKey), () => needKeys(i.id)],
+      ]),
     run: async (_ctx, i) => {
       const purchaseId = await holdHomeOf('routines', i.id, 'routine maintenance');
       if (i.steps !== undefined)
@@ -475,6 +478,7 @@ export const house = {
       requireTasks(ctx);
       return dropsAny(ctx, [
         [
+          'supplies used',
           i.supplies?.map((s) => `${s.partId} ${s.place}`),
           async () =>
             (
@@ -517,7 +521,7 @@ export const house = {
     summary: 'Change a supply, how many are on hand, or where to buy it. Stores that are sent replace the whole list',
     effect: 'write',
     input: z.strictObject({ id, ...some(supplyFields) }),
-    consent: (ctx, i) => dropsAny(ctx, [[i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
+    consent: (ctx, i) => dropsAny(ctx, [['stores', i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
     run: async (_ctx, { id: partId, ...i }) => {
       const purchaseId = await holdHomeOf('parts', partId, 'supply');
       await checkAppliance(purchaseId, i.applianceId);

@@ -3,7 +3,7 @@ import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/s
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { recentlyReauthenticated } from '../auth/service.ts';
-import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import { action, asksPerson, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
@@ -18,6 +18,7 @@ import {
   findFolder,
   assertRoomBelow,
   healthPersonOf,
+  isPrivateFile,
   isPrivateFolder,
   renameFolder,
 } from '../services/folders.ts';
@@ -36,6 +37,8 @@ import { allTasksOf } from './plans.ts';
 import { insertTask, mayHaveTask, takeTasks } from './tasks.ts';
 
 const owner = z.strictObject({ type: z.enum(OWNER_TYPES), id });
+/** Who sees a file, from its person alone to everyone. */
+const WIDER = ['only_me', 'adults', 'everyone'] as const;
 const visibility = z.enum(['everyone', 'adults', 'only_me']);
 const getFolder = async (fid: string) =>
   (await db()
@@ -64,11 +67,6 @@ const auditId = (
   d: { id: string; visibility: string },
   detail: Record<string, unknown> = {},
 ): Promise<void> => audit(event, ctx, d.visibility === 'only_me' ? {} : { identityDocumentId: d.id, ...detail });
-/** One person's alone: marked so, or in the folder of a private contact. */
-const isPrivate = async (did: string): Promise<boolean> => {
-  const d = await getDocument(did);
-  return d.visibility === 'only_me' || isPrivateFolder(d.folderId);
-};
 /** The task to renew an ID, linked to its holder. It names the ID, so it is no more open than the ID is. */
 async function renewalTask(
   d: {
@@ -457,7 +455,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: owner }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     run: async (ctx, i) => {
       const d = await linkable(ctx, i.id, i.to),
         own = ownFolder(i.to);
@@ -484,7 +482,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, from: owner }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     run: async (ctx, i) => {
       // Taking a file off a contact is a delete there, which waits for a person's approval.
       if (ctx.agent && i.from.type === 'contact')
@@ -531,15 +529,21 @@ export const documents = {
       expiresOn: date.nullable().optional(),
       visibility: visibility.optional(),
     }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     // Moving a file out of a private folder shares it as much as changing who sees it.
-    consent: async (ctx, i) =>
-      asksToShare(ctx) &&
-      ((i.visibility && i.visibility !== 'only_me') ||
-        (i.folderId !== undefined && (await getDocument(i.id)).visibility !== 'only_me')) &&
-      (await isPrivate(i.id))
-        ? 'person'
-        : null,
+    consent: async (ctx, i) => {
+      if (!asksToShare(ctx) || (!i.visibility && i.folderId === undefined)) return null;
+      const d = await getDocument(i.id),
+        wide = (v: string) => WIDER.indexOf(v as (typeof WIDER)[number]);
+      if (i.visibility && wide(i.visibility) > wide(d.visibility))
+        return asksPerson('Shows this file to more people than see it now.');
+      return i.folderId !== undefined &&
+        (i.visibility ?? d.visibility) !== 'only_me' &&
+        (await isPrivateFolder(d.folderId)) &&
+        !(await isPrivateFolder(i.folderId))
+        ? asksPerson('Moves this file out of a private folder, so others can see it.')
+        : null;
+    },
     run: async (ctx, { id: did, ...i }) => {
       const d = await getDocument(did);
       if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
@@ -569,7 +573,7 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');
@@ -589,6 +593,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ name: name(200), parentId: id.optional() }),
+    ownOnly: (_ctx, i) => isPrivateFolder(i.parentId ?? null),
     run: async (ctx, i) => {
       if (i.parentId && (await getFolder(i.parentId)).root && (await getFolder(i.parentId)).root !== 'family')
         throw invalid('Folders here are made automatically.');
@@ -607,6 +612,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(200) }),
+    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
     run: async (ctx, i) => {
       if (isAutomatic(await getFolder(i.id)))
         throw invalid('This folder is named after its item. Rename the item instead.');
@@ -620,6 +626,7 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
+    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
     run: async (ctx, i) => {
       const folder = await getFolder(i.id);
       if (isAutomatic(folder)) throw invalid('This folder belongs to an item.');

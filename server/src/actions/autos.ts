@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { addMonths, milesByMonth, repeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, dropsAny, given, id, name, some, text } from '../core/action.ts';
+import { action, byId, cents, date, drops, dropsAny, given, id, name, some, text } from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, today } from '../db/db.ts';
@@ -569,6 +569,7 @@ export const autos = {
       id,
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
+    consent: async (_ctx, i) => ((await getCar(i.id)).photoKey ? drops('Deletes the photo this car has now.') : null),
     prepare: async (ctx, i) => (i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'car') : null),
     run: async (_ctx, i, photo) => {
       const car = await getCar(i.id);
@@ -662,12 +663,13 @@ export const autos = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(routineFields) }),
-    consent: (ctx, i) => {
+    consent: async (ctx, i) => {
       if ([i.name, i.notes, i.assigneeId].some((x) => x !== undefined)) requireTasks(ctx);
       return dropsAny(ctx, [
         linksKept('routineId', i.id, i.links),
-        [i.parts?.map(needKey), () => needKeys(i.id)],
+        ['parts', i.parts?.map(needKey), () => needKeys(i.id)],
         [
+          'sizes',
           i.specs,
           async () =>
             (await db().selectFrom('autoRoutineSpecs').select('lineId').where('routineId', '=', i.id).execute()).map(
@@ -803,8 +805,8 @@ export const autos = {
       // What it takes off opens again, and what it puts on is done.
       if (i.routineIds) mayChangeTasksOf(ctx, differing(i.routineIds, await routinesOfWork(i.id)));
       return dropsAny(ctx, [
-        [i.routineIds, () => routinesOfWork(i.id)],
-        [i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
+        ['kinds of maintenance', i.routineIds, () => routinesOfWork(i.id)],
+        ['parts', i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
       ]);
     },
     run: async (ctx, { id: serviceId, routineIds, parts, ...i }) => {
@@ -898,7 +900,7 @@ export const autos = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(partFields) }),
-    consent: (ctx, i) => dropsAny(ctx, [[i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
+    consent: (ctx, i) => dropsAny(ctx, [['stores', i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
     run: async (_ctx, { id: partId, ...i }) => {
       const { autoId } = await holdOf('parts', partId, 'part');
       await updatePart({ autoId }, partId, i);

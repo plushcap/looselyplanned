@@ -1,7 +1,7 @@
 import { daysBetween } from '@lp/shared';
 import { sql } from 'kysely';
 import { requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
-import { invalid, notFound } from '../core/errors.ts';
+import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 import { notify } from './notify.ts';
 
@@ -141,6 +141,31 @@ export async function releaseWork(taskId: string, projectId?: string): Promise<v
       await sql`update work_items w set milestone_id = l.milestone_id, task_id = null from task_projects l
         where ${here} and l.task_id = w.task_id and l.project_id = w.project_id`.execute(db());
   });
+}
+
+/** How many work items go for good with a hidden task that is deleted, or taken out of this project. */
+export const hiddenWork = async (taskId: string, projectId?: string): Promise<number> =>
+  (await hiddenTask(taskId))
+    ? elevate('system', async () => {
+        const { n } = await db()
+          .selectFrom('workItems')
+          .select((e) => e.fn.countAll<string>().as('n'))
+          .where('taskId', '=', taskId)
+          .$if(!!projectId, (q) => q.where('projectId', '=', projectId!))
+          .executeTakeFirstOrThrow();
+        return Number(n);
+      })
+    : 0;
+export const mayChangeWork = (ctx: Ctx): boolean =>
+  ctx.access.projects === 'all' && (!ctx.agent || ctx.agent.scopes.includes('projects:write'));
+/** The same, for someone about to do that: work items are the project's, so it takes whoever may delete them there. */
+export async function workLost(ctx: Ctx, taskId: string, projectId?: string): Promise<number> {
+  const n = await hiddenWork(taskId, projectId);
+  if (n && !mayChangeWork(ctx))
+    throw forbidden(
+      'This hidden task has work items in a project, which would go with it. Someone who can change projects does this.',
+    );
+  return n;
 }
 
 export interface Roll {

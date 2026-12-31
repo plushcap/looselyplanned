@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
-import { invalid } from '../core/errors.ts';
+import { invalid, notFound } from '../core/errors.ts';
 
 /** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
 export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'health' | 'auto'; id: string };
@@ -232,4 +232,15 @@ export async function assertRoomBelow(folderId: string): Promise<void> {
       ) select max(depth) as depth from above`.execute(db()),
   );
   if (rows[0]!.depth >= DEEPEST) throw invalid('Folders can only go so deep. Add this one higher up.');
+}
+/** Whether a file is one person's alone: marked so, or in the folder of a private contact. */
+export async function isPrivateFile(did: string): Promise<boolean> {
+  const d = await db()
+    .selectFrom('documents')
+    .select(['visibility', 'folderId'])
+    .where('id', '=', did)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+  if (!d) throw notFound('document');
+  return d.visibility === 'only_me' || isPrivateFolder(d.folderId);
 }

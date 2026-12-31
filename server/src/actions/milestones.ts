@@ -1,7 +1,7 @@
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, given, id, name, text } from '../core/action.ts';
+import { action, asksPerson, byId, cents, date, given, id, name, text, type Asks } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { conflict, invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
@@ -249,13 +249,17 @@ async function assertPlace(
   if (!there) throw invalid('Choose a task of this project.');
 }
 /** Taking a work item out of a hidden task shows it to everyone with the project, so an agent's person is asked. */
-const shows = async (_ctx: Ctx, i: { id: string }): Promise<'person' | null> => {
+const shows = async (_ctx: Ctx, i: { id: string }): Promise<Asks | null> => {
   const w = await getWork(i.id);
-  return w.taskId && (await hiddenTask(w.taskId)) ? 'person' : null;
+  return w.taskId && (await hiddenTask(w.taskId))
+    ? asksPerson('Shows this work item to everyone with the project. The task it is part of is hidden.')
+    : null;
 };
 /** A Teen is asked about what is in a hidden task, never the adults, who would read it in the question. */
-const teens = async (ctx: Ctx, taskId: string | null | undefined): Promise<'person' | null> =>
-  ctx.access.agent === 'asks' && taskId && (await hiddenTask(taskId)) ? 'person' : null;
+const teens = async (ctx: Ctx, taskId: string | null | undefined): Promise<Asks | null> =>
+  ctx.access.agent === 'asks' && taskId && (await hiddenTask(taskId))
+    ? asksPerson('This is part of a hidden task, so only you are asked.')
+    : null;
 const workFields = {
   title: name(200),
   details: text(),
@@ -376,7 +380,10 @@ export const workItems = {
     effect: 'delete',
     mcp: 'open',
     // Everyone with the project sees a work item, so a Teen's agent needs an adult for this even with the Teen's own task.
-    consent: async (_ctx, i) => ((await hiddenTask(i.id)) ? 'person' : null),
+    consent: async (_ctx, i) =>
+      (await hiddenTask(i.id))
+        ? asksPerson('Shows what this hidden task says to everyone with the project, and deletes the task.')
+        : null,
     input: z.strictObject({ id, projectId: id }),
     run: async (ctx, i) => {
       const t = await getTask(i.id, true);

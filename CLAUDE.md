@@ -72,6 +72,10 @@ These are the patterns most likely to be violated. Treat them as hard rules.
 - Deletes and sharing something private (unless the Owner turned that off), and a Teen's agent changing shared things,
   wait for a person's approval (`approvals`). Sharing is asked of the person, never of the adults, who would see what is
   private. Approving re-runs every check, who must approve included, since both can change while it waits.
+- **A request says all of what it would do** (`services/requests.ts`). A `consent` gives its reason in fixed words
+  (`asksPerson`, `drops`), never with anything the agent sent. A new table whose ids a tool takes goes in `NAMED`, so its
+  items are asked about by name. A write that deletes something on the way asks as a delete does, and what joins two
+  things is as private as the more private one (`ownOnly`).
 - Tool names use underscores (`tasks_create`): clients refuse dots.
 
 ### Money, dates and identifiers

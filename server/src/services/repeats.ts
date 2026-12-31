@@ -101,6 +101,36 @@ export async function addTurn(t: Task): Promise<string | null> {
   return next.id;
 }
 
+/** The turn that finishing this one made, while nobody finished that. */
+export const nextTurn = (taskId: string) =>
+  db()
+    .selectFrom('tasks')
+    .selectAll()
+    .where('previousId', '=', taskId)
+    .where('completedAt', 'is', null)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+/** Whether opening a done task again would delete something people put on the next one since. */
+export async function losesNext(t: Task): Promise<boolean> {
+  const next = await nextTurn(t.id);
+  if (!next) return false;
+  // What was changed on routine maintenance is kept, by `reopenTask`.
+  if (!next.routineId && next.updatedAt.getTime() !== next.createdAt.getTime()) return true;
+  return elevate('system', async () => {
+    const added = [
+      sql`exists (select 1 from work_items where task_id = ${next.id})`,
+      sql`exists (select 1 from task_waits where task_id = ${next.id} or on_task_id = ${next.id})`,
+      ...Object.values(TASK_LINKS).map(
+        ({ table, column }) =>
+          sql`exists (select ${sql.ref(column)} from ${sql.table(table)} where task_id = ${next.id}
+            except select ${sql.ref(column)} from ${sql.table(table)} where task_id = ${t.id})`,
+      ),
+    ];
+    const { rows } = await sql<{ yes: boolean }>`select ${sql.join(added, sql` or `)} as yes`.execute(db());
+    return rows[0]!.yes;
+  });
+}
+
 /**
  * Open a done task again, and take back the next one it made, if nobody finished that. What routine maintenance
  * is called and how often it comes round belong to it, not to one turn: what was changed on the next one is kept. A house's

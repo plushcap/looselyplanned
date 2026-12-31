@@ -483,7 +483,10 @@ describe('routine maintenance', () => {
     expect(asked.status).toBe('pending_approval');
     // Whoever is asked sees what for.
     const waiting = await run(owner, 'approvals.list');
-    expect(waiting.find((x: any) => x.id === asked.approvalId).summary).toEqual([['repeat', 'none']]);
+    expect(waiting.find((x: any) => x.id === asked.approvalId)).toMatchObject({
+      reason: 'Ends this routine maintenance, now or later.',
+      details: expect.arrayContaining([['Repeat', 'none']]),
+    });
     // Nobody is asked for what would be refused.
     const teens = await agentFor(teen);
     await run(owner, 'tasks.update', { id: j.taskId, assigneeId: teen.memberId });

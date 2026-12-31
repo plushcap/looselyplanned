@@ -12,7 +12,7 @@ import {
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksToShare, byId, given, id, name, page, timeZone } from '../core/action.ts';
+import { action, asksPerson, asksToShare, byId, given, id, name, page, timeZone } from '../core/action.ts';
 import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
@@ -21,6 +21,7 @@ import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
 import { assertNoRoutines, lockRoutineCategories } from '../services/autos.ts';
+import { describeRequests, expireRequests } from '../services/requests.ts';
 import { hashEndpoint } from '../services/push.ts';
 import { ensureFolder } from '../services/folders.ts';
 import { audit } from '../services/audit.ts';
@@ -163,7 +164,7 @@ export const settings = {
     // Opening a hidden category shows everyone what is in it.
     consent: async (ctx, i) =>
       asksToShare(ctx) && i.visibility === 'everyone' && (await getCategory(i.id)).visibility === 'owner'
-        ? 'person'
+        ? asksPerson('Shows everyone this category and the tasks in it. They are hidden now.')
         : null,
     run: async (ctx, { id: cid, ...i }) => {
       mayEditCategories(ctx);
@@ -654,6 +655,8 @@ export const settings = {
           .executeTakeFirst())
       )
         throw notFound('connection');
+      // What it asked for can't be done any more, so nobody is left with it to answer.
+      await elevate('system', expireRequests);
       await audit('client.disconnected', ctx, { clientId: i.id });
     },
   }),
@@ -774,16 +777,17 @@ export const settings = {
     effect: 'read',
     mcp: 'app_only',
     input: z.strictObject({}),
-    run: (ctx) =>
-      db()
+    run: async (ctx) => {
+      const asked = await db()
         .selectFrom('approvals as p')
         .innerJoin('members as m', 'm.id', 'p.forMemberId')
         .leftJoin('agents as a', 'a.memberId', 'm.id')
         .select([
           'p.id',
           'p.operation',
-          'p.summary',
-          'p.audience',
+          'p.reason',
+          'p.agentActivityId',
+          'p.inputSealed',
           'p.createdAt',
           'p.expiresAt',
           'm.name as memberName',
@@ -796,7 +800,31 @@ export const settings = {
           q.where((eb) => eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)])),
         )
         .orderBy('p.createdAt')
-        .execute(),
+        .execute();
+      if (!asked.length) return [];
+      // What each action does, in our words. Activity is its own person's to read, and an adult answers for a Teen's agent.
+      const does = new Map(
+        (
+          await elevate('system', () =>
+            db()
+              .selectFrom('agentActivity')
+              .select(['id', 'summary'])
+              .where(
+                'id',
+                'in',
+                asked.map((p) => p.agentActivityId),
+              )
+              .execute(),
+          )
+        ).map((x) => [x.id, x.summary]),
+      );
+      const details = await describeRequests(asked);
+      return asked.map(({ inputSealed: _i, agentActivityId, ...p }, n) => ({
+        ...p,
+        does: does.get(agentActivityId) ?? '',
+        details: details[n]!,
+      }));
+    },
   }),
   'audit.list': action({
     summary: 'The security log',

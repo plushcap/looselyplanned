@@ -25,7 +25,20 @@ import {
 } from '@lp/shared';
 import { sql, type ExpressionBuilder, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import {
+  action,
+  asksPerson,
+  asksToShare,
+  byId,
+  date,
+  given,
+  id,
+  like,
+  name,
+  page,
+  text,
+  type Asks,
+} from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
@@ -145,12 +158,13 @@ export async function recordOf(t: Record_, rid: string): Promise<Stored> {
 /** Making a private record seen by others is its person's to decide, as it is everywhere. */
 export const shares =
   (t: Record_) =>
-  async (ctx: Ctx, i: { id?: string | undefined; visibility?: Visibility | undefined }): Promise<'person' | null> => {
+  async (ctx: Ctx, i: { id?: string | undefined; visibility?: Visibility | undefined }): Promise<Asks | null> => {
     if (!asksToShare(ctx) || !i.id || !i.visibility || i.visibility === 'only_me') return null;
     const was = await recordOf(t, i.id);
-    // What the adults keep from someone is theirs to show, not an agent's.
-    const shown = was.visibility === 'adults' && i.visibility !== 'adults' && was.memberId !== ctx.memberId;
-    return was.visibility === 'only_me' || shown ? 'person' : null;
+    // Any wider than it is, whoever's it is: what the adults keep from someone is theirs to show, not an agent's.
+    return narrower(i.visibility, was.visibility) !== i.visibility
+      ? asksPerson('Shows this record to more people than see it now.')
+      : null;
   };
 export const ownRecord =
   (t: Record_) =>
