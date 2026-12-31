@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { queryClient } from './api.ts';
 import { keepPush, turnOffPush } from './device.ts';
+import { signOut } from './offline.ts';
 
 const page = { endpoint: 'https://push.example.com/1', keys: { p256dh: 'x', auth: 'y' } };
 afterEach(() => {
@@ -9,11 +11,13 @@ afterEach(() => {
 /** A browser that has notifications on, and a push service that answers or doesn't. */
 function browser() {
   let has = true;
-  const service = { answers: false };
+  const service = { answers: false },
+    b = { stuck: false };
   const made = {
     ...page,
     toJSON: () => page,
     unsubscribe: () => {
+      if (b.stuck) return new Promise<boolean>(() => undefined);
       has = false;
       return Promise.resolve(true);
     },
@@ -41,7 +45,7 @@ function browser() {
       return Promise.resolve(Response.json(String(url).includes('subscribed') ? { on: false } : { key: 'k' }));
     }),
   );
-  return { service, sent, has: () => has };
+  return Object.assign(b, { service, sent, has: () => has });
 }
 
 it('tries again when the app next opens if the push service gave no new address', async () => {
@@ -60,4 +64,15 @@ it('leaves them off once they were turned off', async () => {
   b.service.answers = true;
   await keepPush();
   expect(b.has()).toBe(false);
+});
+it('leaves nothing of a person who signs out, whatever the browser makes of the notifications', async () => {
+  const b = browser();
+  b.stuck = true;
+  queryClient.setQueryData(['tasks.list', {}], ['a task']);
+  const gone = vi.fn();
+  vi.stubGlobal('location', { assign: gone });
+  await signOut();
+  expect(b.sent[0]).toBe('/api/sign-out');
+  expect(queryClient.getQueryData(['tasks.list', {}])).toBeUndefined();
+  expect(gone).toHaveBeenCalledWith('/');
 });

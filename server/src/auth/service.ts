@@ -159,16 +159,41 @@ async function lacksSecondFactor(memberId: string): Promise<boolean> {
   return (row.role === 'owner' || row.role === 'adult') && !row.totpConfirmedAt && !row.hasPasskey;
 }
 /**
- * Hold how this person signs in while their session opens. It may have been changed or ended while what they gave was
- * checked, and what ended it then found no session to end. `revokeAccess` holds the same row.
+ * Hold how this person signs in while that changes, or while their session opens. It may have been changed or ended while
+ * what they gave was checked, and what ended it then found no session to end. The person's own row first, as someone who
+ * has yet to join has no other. The order is the same everywhere: person, credentials, invitations, sessions.
  */
-const holdCredentials = (memberId: string) =>
-  db()
+async function holdCredentials(memberId: string) {
+  await db().selectFrom('members').select('id').where('id', '=', memberId).forNoKeyUpdate().execute();
+  return db()
     .selectFrom('credentials')
     .select(['passwordHash', 'pinHash'])
     .where('memberId', '=', memberId)
     .forUpdate()
     .executeTakeFirst();
+}
+/**
+ * For work that makes or changes a way in, first in its transaction: whoever asked must be signed in still, and is held so
+ * until it is done. Their session was read before the rest of their request came, and may have ended since. Whatever ends
+ * it waits, and then ends what this made. `whose` is the person whose way in it is. Answers who they are now, since their
+ * role may have changed too. In the 'auth' scope.
+ */
+export async function stillSignedIn(ctx: Ctx, whose = ctx.memberId): Promise<Ctx> {
+  await holdCredentials(whose);
+  const open =
+    ctx.session &&
+    (await db()
+      .selectFrom('sessions')
+      .select('id')
+      .where('id', '=', ctx.session.id)
+      .where('memberId', '=', ctx.memberId)
+      .where('revokedAt', 'is', null)
+      .forShare()
+      .executeTakeFirst());
+  const now = open && (await loadCtx(ctx.memberId));
+  if (!now) throw unauthorized();
+  return { ...ctx, ...now };
+}
 async function startSession(
   memberId: string,
   method: Method,
@@ -281,7 +306,11 @@ async function endSessions(which: (eb: ExpressionBuilder<DB, 'sessions'>) => Exp
       )
       .execute();
 }
-export const signOut = (ctx: Ctx): Promise<void> => withAuth(() => endSessions((eb) => eb('id', '=', ctx.session!.id)));
+/** End the session a cookie names, if it is one still. */
+export async function signOut(cookie: string | undefined): Promise<void> {
+  const token = cookie && tokenFromCookie(cookie);
+  if (token) await withAuth(() => endSessions((eb) => eb('tokenHash', '=', hashToken(token))));
+}
 
 // ── Password and authenticator code ──────────────────────────────────────────────────
 export function checkPassword(password: string, username: string): void {
@@ -480,6 +509,7 @@ const markReauthenticated = (ctx: Ctx): Promise<void> =>
 
 export const startTotp = (ctx: Ctx): Promise<{ secret: string; uri: string }> =>
   withAuth(async () => {
+    await stillSignedIn(ctx);
     const row = await db()
       .selectFrom('credentials')
       .select(['totpConfirmedAt', 'username'])
@@ -498,6 +528,7 @@ export const startTotp = (ctx: Ctx): Promise<{ secret: string; uri: string }> =>
   });
 export const confirmTotp = (ctx: Ctx, code: string): Promise<{ recoveryCodes: string[] }> =>
   withAuth(async () => {
+    await stillSignedIn(ctx);
     const row = await db()
       .selectFrom('credentials')
       .select(['totpConfirmedAt', 'totpSecretSealed'])
@@ -531,6 +562,7 @@ export const confirmTotp = (ctx: Ctx, code: string): Promise<{ recoveryCodes: st
   });
 export const removeTotp = (ctx: Ctx): Promise<void> =>
   withAuth(async () => {
+    await stillSignedIn(ctx);
     await db()
       .updateTable('credentials')
       .set({ totpSecretSealed: null, totpConfirmedAt: null, totpLastStep: null })
@@ -611,6 +643,7 @@ export async function changePassword(ctx: Ctx, password: string): Promise<void> 
   checkPassword(password, row.username);
   const passwordHash = await hashPassword(password);
   await withAuth(async () => {
+    await stillSignedIn(ctx);
     await db().updateTable('credentials').set({ passwordHash }).where('memberId', '=', ctx.memberId).execute();
     await revokeAccess(ctx.memberId, ctx.session!.id);
     await audit('password.changed', ctx);
@@ -680,6 +713,7 @@ export async function registerPasskey(
   if (!result?.verified) throw failed;
   const { credential } = result.registrationInfo;
   await withAuth(async () => {
+    await stillSignedIn(ctx);
     await db()
       .insertInto('passkeys')
       .values({
@@ -750,12 +784,12 @@ async function provePasskey(
     throw WRONG();
   }
   await withAuth(async () => {
+    await clearAttempts(key.memberId);
     await db()
       .updateTable('passkeys')
       .set({ counter: result.authenticationInfo.newCounter, lastUsedAt: new Date() })
       .where('id', '=', key.id)
       .execute();
-    await clearAttempts(key.memberId);
   });
   return key;
 }
@@ -780,6 +814,7 @@ export async function reauthWithPasskey(
 }
 export const removePasskey = (ctx: Ctx, id: string): Promise<void> =>
   withAuth(async () => {
+    await stillSignedIn(ctx);
     await db().deleteFrom('passkeys').where('id', '=', id).where('memberId', '=', ctx.memberId).execute();
     if (await lacksSecondFactor(ctx.memberId))
       throw conflict('Set up an authenticator app or another passkey before you remove this one.');
@@ -845,15 +880,15 @@ const hadPassword = async (memberId: string): Promise<boolean> =>
  */
 export const invite = (ctx: Ctx, memberId: string, replace = false): Promise<{ url: string; expiresAt: Date }> =>
   withAuth(async () => {
-    if (ctx.agent || ctx.access.settings !== 'all') throw forbidden();
+    // Two at once for one person wait for each other, so only the last one made is good.
+    const now = await stillSignedIn(ctx, memberId);
+    if (now.agent || now.access.settings !== 'all') throw forbidden();
     const member = await db()
       .selectFrom('members')
       .select(['id', 'role'])
       .where('id', '=', memberId)
       .where('householdId', '=', ctx.householdId)
       .where('deletedAt', 'is', null)
-      // Two at once wait for each other, so only the last one made is good.
-      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!member) throw invalid('Choose someone in the household.');
     if (member.role === 'owner' || member.role === 'kid')
@@ -933,10 +968,19 @@ export async function acceptInvite(
   checkPassword(input.password, username);
   const passwordHash = await hashPassword(input.password);
   return withAuth(async () => {
+    const tokenHash = hashToken(input.token);
+    // Whoever it is for is held before it is used: ending their access or changing their role at the same moment comes
+    // wholly before, and then this finds no invitation, or after, and then it ends the session this opens.
+    const whose = await db()
+      .selectFrom('invitations')
+      .select('memberId')
+      .where('tokenHash', '=', tokenHash)
+      .executeTakeFirst();
+    if (whose) await holdCredentials(whose.memberId);
     const row = await db()
       .updateTable('invitations')
       .set({ usedAt: new Date() })
-      .where('tokenHash', '=', hashToken(input.token))
+      .where('tokenHash', '=', tokenHash)
       .where('usedAt', 'is', null)
       .where('expiresAt', '>', new Date())
       .returning('memberId')
@@ -974,6 +1018,7 @@ export async function setKidPin(ctx: Ctx, memberId: string, pin: string): Promis
     throw invalid('Use a 6-digit PIN that is not a simple run, like 123456.', 'WEAK_PIN');
   const pinHash = await hashPassword(pin);
   await withAuth(async () => {
+    adultOnly(await stillSignedIn(ctx, memberId));
     const kid = await db()
       .selectFrom('members')
       .select('id')
@@ -993,7 +1038,7 @@ export async function setKidPin(ctx: Ctx, memberId: string, pin: string): Promis
 }
 export const approveDevice = (ctx: Ctx, label: string): Promise<string> =>
   withAuth(async () => {
-    adultOnly(ctx);
+    adultOnly(await stillSignedIn(ctx));
     const token = newToken('lpd');
     await db()
       .insertInto('approvedDevices')
@@ -1004,7 +1049,7 @@ export const approveDevice = (ctx: Ctx, label: string): Promise<string> =>
   });
 export const revokeDevice = (ctx: Ctx, id: string): Promise<void> =>
   withAuth(async () => {
-    adultOnly(ctx);
+    adultOnly(await stillSignedIn(ctx));
     await endDevices('id', id);
     await audit('device.revoked', ctx, { id });
   });

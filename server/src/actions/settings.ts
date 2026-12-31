@@ -16,7 +16,7 @@ import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, ti
 import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
-import { endAccess, endDevices, recentlyReauthenticated } from '../auth/service.ts';
+import { endAccess, endDevices, recentlyReauthenticated, stillSignedIn } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
@@ -754,8 +754,9 @@ export const settings = {
       days: z.union([z.literal(30), z.literal(90), z.literal(365)]),
     }),
     run: async (ctx, i) => {
-      if (ctx.role === 'kid' || ctx.access.agent === 'none') throw forbidden('Your role can’t have an agent.');
-      const scopes = grantable(ctx, i.scopes);
+      const now = await elevate('auth', () => stillSignedIn(ctx));
+      if (now.role === 'kid' || now.access.agent === 'none') throw forbidden('Your role can’t have an agent.');
+      const scopes = grantable(now, i.scopes);
       // Upserted as the person, so the policy that lets them name only their own agent decides.
       const agent = await db()
         .insertInto('agents')

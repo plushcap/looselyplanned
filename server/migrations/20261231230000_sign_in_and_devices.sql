@@ -30,15 +30,21 @@ CREATE POLICY push_auth ON push_subscriptions USING (current_scope() = 'auth');
 -- An insert that turns into an update is seen here as an insert first, so there what is stored is looked up, and an address left
 -- out changes nothing.
 CREATE FUNCTION guard_profile_email() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE whose uuid := CASE TG_OP WHEN 'DELETE' THEN OLD.member_id ELSE NEW.member_id END;
 BEGIN
-  IF current_scope() = 'member' AND (CASE TG_OP WHEN 'UPDATE' THEN NEW.email IS DISTINCT FROM OLD.email
+  IF current_scope() = 'member' AND (CASE TG_OP
+       WHEN 'UPDATE' THEN NEW.email IS DISTINCT FROM OLD.email OR NEW.member_id IS DISTINCT FROM OLD.member_id
+       WHEN 'DELETE' THEN OLD.email IS NOT NULL
        ELSE NEW.email IS NOT NULL
          AND NEW.email IS DISTINCT FROM (SELECT email FROM member_profiles WHERE member_id = NEW.member_id) END)
-     AND (NOT is_person() OR NOT (NEW.member_id = current_member_id()
-       OR access_to('settings') = 'all' OR EXISTS (SELECT FROM members WHERE id = NEW.member_id AND role = 'kid'))) THEN
+     AND (NOT is_person() OR (TG_OP = 'UPDATE' AND NEW.member_id IS DISTINCT FROM OLD.member_id)
+       OR NOT (whose = current_member_id() OR access_to('settings') = 'all'
+         OR (EXISTS (SELECT FROM members WHERE id = whose AND role = 'kid')
+           AND EXISTS (SELECT FROM members WHERE id = current_member_id() AND role IN ('owner', 'adult'))))) THEN
     RAISE EXCEPTION 'this email address is not theirs to change' USING ERRCODE = '42501';
   END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER guard_profile_email BEFORE INSERT OR UPDATE ON member_profiles
+CREATE TRIGGER guard_profile_email BEFORE INSERT OR UPDATE OR DELETE ON member_profiles
   FOR EACH ROW EXECUTE FUNCTION guard_profile_email();

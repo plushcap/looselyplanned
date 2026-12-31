@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFile, readdir } from 'node:fs/promises';
@@ -25,7 +25,7 @@ import { setEmailTransport, type SmtpSettings } from '../services/email.ts';
 import { inviteEmail } from '../services/email-templates.ts';
 import { dailyRound, expireApprovals } from '../services/jobs.ts';
 import { startFakeAws, type FakeAws } from './fake-aws.ts';
-import { addMember, agentFor, as, freshHousehold } from './helpers.ts';
+import { addMember, agentFor, as, freshHousehold, signedIn } from './helpers.ts';
 
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, token: string, csrf: string, server: Server, base: string;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
@@ -877,8 +877,14 @@ describe('OAuth and MCP', () => {
 
 describe('tokens for MCP clients that can’t use OAuth', () => {
   /** Someone who confirmed it is them a moment ago. */
-  const justConfirmed = (who: Ctx): Ctx =>
-    ({ ...who, session: { ...(who.session ?? { id: randomUUID() }), reauthenticatedAt: new Date() } }) as Ctx;
+  const here = new Map<string, Ctx>();
+  beforeAll(async () => {
+    for (const who of [adult, teen, kid]) here.set(who.memberId, await signedIn(who));
+  });
+  const justConfirmed = (who: Ctx): Ctx => {
+    const at = here.get(who.memberId) ?? who;
+    return { ...at, session: { id: at.session!.id, reauthenticatedAt: new Date() } };
+  };
   const mcp = async (bearer: string) => {
     const client = new Client({ name: 'token-test', version: '1' });
     await client.connect(

@@ -17,7 +17,7 @@ import {
   page,
   text,
 } from '../core/action.ts';
-import { requireWriteScope, type Ctx } from '../core/context.ts';
+import { isAdult, requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
@@ -834,8 +834,8 @@ const isNewEmail = async (memberId: string, email: string | null): Promise<boole
 async function changeEmail(ctx: Ctx, m: { id: string; role: string }, email: string | null): Promise<void> {
   if ((!ctx.agent && m.id === ctx.memberId) || !(await isNewEmail(m.id, email))) return;
   if (ctx.agent) throw forbidden(NOT_BY_AGENT);
-  if (m.role !== 'kid' && ctx.access.settings !== 'all')
-    throw forbidden('Each person changes their own email address, or the Owner does.');
+  if (ctx.access.settings !== 'all' && !(m.role === 'kid' && isAdult(ctx)))
+    throw forbidden('Each person changes their own email address, or the Owner does. An adult changes a Kid’s.');
   await audit('member.email_changed', ctx, { memberId: m.id });
   await elevate('system', () =>
     notify([m.id], {

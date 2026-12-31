@@ -119,10 +119,15 @@ export async function turnOffPush(): Promise<void> {
   await call('notifications.unsubscribe', { endpoint: here.endpoint });
   await here.unsubscribe();
 }
-/** After signing out, which already ended them on the server: the browser forgets its address, if it can. */
+/** After signing out, which already ended them on the server: the browser forgets its address, if it can and soon. */
 export async function forgetPush(): Promise<void> {
   renewing.set(false);
-  await (await subscription().catch(() => null))?.unsubscribe().catch(() => false);
+  await Promise.race([
+    subscription()
+      .then((here) => here?.unsubscribe())
+      .catch(() => false),
+    new Promise((r) => setTimeout(r, 2000)),
+  ]);
 }
 /**
  * As the app opens, make the server's record match the browser's. A browser can change a device's address, and on a

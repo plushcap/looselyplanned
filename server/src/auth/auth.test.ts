@@ -4,7 +4,7 @@ import type { Ctx } from '../core/context.ts';
 import { registry } from '../actions/registry.ts';
 import { runAction } from '../core/action.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
-import { PASSWORD, addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
+import { PASSWORD, addMember, agentFor, as, freshHousehold, signedIn } from '../test/helpers.ts';
 import {
   acceptInvite,
   approveDevice,
@@ -71,7 +71,7 @@ describe('sign-in', () => {
   });
   it('lets an invited person join once', async () => {
     const adult = await addMember(owner, 'Ash', 'adult');
-    await expect(invite(adult, adult.memberId)).rejects.toMatchObject({ status: 403 });
+    await expect(invite(await signedIn(adult), adult.memberId)).rejects.toMatchObject({ status: 403 });
     const inviteToken = (await invite(owner, adult.memberId)).url.split('#')[1]!;
     await expect(acceptInvite({ token: inviteToken, username: 'olive', password: PASSWORD })).rejects.toMatchObject({
       code: 'USERNAME_TAKEN',
@@ -264,6 +264,11 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
       await run(owner, `members.${end}`, { id: who.memberId, ...(end === 'set_role' ? { role: 'teen' } : {}) });
       expect(await ctxForSession(onTheirs)).toBeNull();
       expect(await kidsOnDevice(theirs)).toEqual([]);
+      // Even if ending it had been forgotten: whoever approved it has to be an adult here still.
+      await withAuth(() =>
+        db().updateTable('approvedDevices').set({ revokedAt: null }).where('approvedBy', '=', who.memberId).execute(),
+      );
+      expect(await kidsOnDevice(theirs)).toEqual([]);
       await expect(enter(theirs)).rejects.toMatchObject({ status: 403 });
     }
     expect(await ctxForSession(onOwners)).not.toBeNull();
@@ -275,15 +280,18 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     const { who: phone } = await joined('Zoe', 'teen');
     const on = async (name: string) => {
       const s = await signInWithPassword({ username: 'zoe', password: PASSWORD });
-      const { ctx } = (await ctxForSession(sessionCookie(s.token)))!;
+      const cookie = sessionCookie(s.token),
+        { ctx } = (await ctxForSession(cookie))!;
       await subscribe(ctx, name);
-      return ctx;
+      return { ...ctx, cookie };
     };
     await subscribe(phone, 'phone');
     const [laptop, tablet, desk] = [await on('laptop'), await on('tablet'), await on('desk')];
     expect(await subscribed(phone)).toHaveLength(4);
     await revokeSession(phone, laptop.session!.id);
-    await signOut(tablet);
+    await signOut(tablet.cookie);
+    // Again, and with nothing a session could be in: neither is a problem.
+    for (const cookie of [tablet.cookie, 'made up', undefined]) await signOut(cookie);
     expect((await subscribed(phone)).sort()).toEqual([phone.session!.id, desk.session!.id].sort());
     // Another sign-in on the same device turns them on again for itself.
     const endpoint = 'https://fcm.googleapis.com/fcm/send/desk';
@@ -339,6 +347,29 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     await expect(write(adult, other)).rejects.toMatchObject({ code: '42501' });
     await expect(write(await agentFor(other), other)).rejects.toMatchObject({ code: '42501' });
     await write(adult, kid);
+    // Nor by moving a row of their own onto someone, nor by deleting one.
+    const move = (who: Ctx, to: Ctx) =>
+      as(who, () =>
+        db()
+          .updateTable('memberProfiles')
+          .set({ memberId: to.memberId })
+          .where('memberId', '=', who.memberId)
+          .execute(),
+      );
+    await run(adult, 'family.update_profile', { id: adult.memberId, email: 'abe@example.com' });
+    await expect(move(adult, await addMember(owner, 'Dee', 'teen'))).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      as(adult, () => db().deleteFrom('memberProfiles').where('memberId', '=', other.memberId).execute()),
+    ).rejects.toMatchObject({ code: '42501' });
+    // An adult for a Kid, not whoever may change the family.
+    const { who: teen } = await joined('Eli', 'teen');
+    await run(owner, 'settings.set_access', { role: 'teen', area: 'family', level: 'all' });
+    const bare = await addMember(owner, 'Fay', 'kid');
+    await email(adult, bare, 'fay@example.com');
+    const wide = { ...teen, access: { ...teen.access, family: 'all' as const } };
+    await expect(email(wide, kid, 'eli@example.com')).rejects.toMatchObject({ status: 403 });
+    await expect(write(wide, bare)).rejects.toMatchObject({ code: '42501' });
+    await run(owner, 'settings.set_access', { role: 'teen', area: 'family', level: 'own' });
     const told = await as(other, () => db().selectFrom('notifications').select('title').execute());
     expect(told.map((n) => n.title)).toEqual([`${owner.memberName} changed your email address`]);
   });

@@ -181,12 +181,12 @@ export async function openSaved(): Promise<SignedIn | null> {
 /** Sign out, and leave nothing of this person on the device: no notices, nothing kept. Throws when it couldn't. */
 export async function signOut(): Promise<void> {
   await send('POST', '/sign-out', { body: {} });
-  await forgetPush();
   badge(0);
   // The other tabs first: one that is about to save would put this person's pages back.
   tellOtherTabs();
   await forget();
   queryClient.clear();
+  await forgetPush();
   location.assign('/');
 }
 /** What a button to sign out does: says so when it didn't work. */
