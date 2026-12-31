@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dateRange, dueText, fromCents, initials, ordinal, toCents } from './format.ts';
+import { dateRange, dueText, fromCents, initials, ordinal, toCents, timeOfDay } from './format.ts';
 
 describe('format', () => {
   it('reads money without rounding', () => {
@@ -18,6 +18,11 @@ describe('format', () => {
     expect(dueText('2026-12-25', '2026-12-19')).toBe('Fri, Dec 25');
     expect(dueText('2027-01-10', '2026-12-19')).toBe('Jan 10');
     expect(dateRange('2027-03-14', '2027-03-18', '2026-12-19')).toBe('Mar 14–18');
+  });
+  it('says a time where it was, or here where this browser doesn’t know the zone', () => {
+    const at = '2026-12-19T15:30:00Z';
+    expect(timeOfDay(at, 'Asia/Tokyo')).toMatch(/^12:30\sAM$/);
+    expect(timeOfDay(at, 'Not/AZone')).toBe(timeOfDay(at));
   });
   it('makes initials and ordinals', () => {
     expect([initials('Dr. Alan Brooks'), initials('Mike and Dana Ruiz'), initials('Josh'), initials('')]).toEqual([

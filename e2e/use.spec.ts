@@ -1391,6 +1391,34 @@ test('Body shows what a read brought in that ended before the page heard of it',
   await page.waitForTimeout(1000);
   expect(asked).toBe(2);
 });
+test('what a tracker brought in can still be deleted once it is disconnected', async ({ page }) => {
+  await page.route('**/api/withings', (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        connected: false,
+        leftBehind: true,
+        status: null,
+        visibility: 'only_me',
+        lastSyncedAt: null,
+        backfilled: false,
+        lastErrorCode: null,
+        connectedAt: null,
+        syncing: false,
+        schedule: null,
+        timeZone: 'America/New_York',
+      },
+    }),
+  );
+  await page.goto('/wellness/body');
+  await page
+    .getByRole('main')
+    .getByRole('button', { name: /Withings/ })
+    .last()
+    .click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete what Withings brought in' }).click();
+  await expect(page.getByRole('dialog').last()).not.toContainText('stays connected');
+});
 test('Body counts back from the last weigh-in when that was long ago', async ({ page }) => {
   const main = page.getByRole('main');
   await page.route('**/api/actions/health.daily', async (route) => {

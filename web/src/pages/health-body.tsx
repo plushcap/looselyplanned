@@ -349,7 +349,8 @@ function WeighIns({ memberId }: { memberId: string }) {
                       </td>
                       <td className="num strong">{weight && valueOf(weight.value, weight.unit)}</td>
                       <td className="num">
-                        {w.change !== null && (w.change ? signed(w.change, weight!.unit) : valueOf(0, weight!.unit))}
+                        {w.change !== null &&
+                          (Math.round(w.change * 10) ? signed(w.change, weight!.unit) : valueOf(0, weight!.unit))}
                       </td>
                       {columns.map(({ k, look }) => {
                         const m = measure(w, k);

@@ -18,6 +18,7 @@ import {
   rangeText,
   sameUnit,
   type ResultStatus,
+  inUnit as turned,
 } from '@lp/shared';
 import { ResponsiveLine } from '@nivo/line';
 import {
@@ -453,7 +454,19 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
   // One axis, one unit: a value printed in another unit shows only once it has been converted.
   const inUnit = (r: (typeof g.results)[number]) => sameUnit(r.unit, b.canonicalUnit);
   const points = g.results
-    .map((r) => ({ x: r.collectedOn, y: r.valueCanonical ?? (inUnit(r) ? r.value : null), r }))
+    .map((r) => ({
+      x: r.collectedOn,
+      // Fitness turns one from before the household changed the marker's unit, and leaves out what can't be turned.
+      y:
+        r.valueCanonical === null
+          ? inUnit(r)
+            ? r.value
+            : null
+          : fromLab
+            ? r.valueCanonical
+            : turned(r.valueCanonical, r.canonicalUnit, b.canonicalUnit),
+      r,
+    }))
     .filter((p): p is { x: string; y: number; r: (typeof g.results)[number] } => p.y !== null);
   const bound = (r: { comparator: string | null }) => (r.comparator ?? 'eq') !== 'eq';
   // Fitness draws no limits, such as under 5. Here they are points that say so.

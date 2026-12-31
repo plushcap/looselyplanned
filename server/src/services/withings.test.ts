@@ -556,13 +556,14 @@ describe('ending it', () => {
     const { readings } = await run(adult, 'health.delete_device_data', { source: 'withings' });
     expect(readings).toBeGreaterThan(5);
     expect(await weighIns(adult)).toEqual([]);
+    expect(await myStatus(adult)).toMatchObject({ connected: true, leftBehind: false });
   });
   it('disconnects, keeps what was read, and starts private again with another account', async () => {
     await disconnect(adult);
     await connect(adult);
     await setVisibility(adult, 'person_and_adults');
     await disconnect(adult);
-    expect(await myStatus(adult)).toMatchObject({ connected: false });
+    expect(await myStatus(adult)).toMatchObject({ connected: false, leftBehind: true });
     expect(await weighIns(adult)).toHaveLength(5);
     // Another account leaves all of the account before it.
     fake.groups = [weighIn(20, 3, 79)];

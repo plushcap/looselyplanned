@@ -169,8 +169,20 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
         'syncTimes',
       ])
       .executeTakeFirst();
+    // Once it is disconnected, what it brought in is still theirs to delete.
+    let leftBehind = false;
+    if (!c)
+      for (const t of tables)
+        leftBehind ||= !!(await db()
+          .selectFrom(t)
+          .select('id')
+          .where('memberId', '=', ctx.memberId)
+          .where('source', '=', provider as never)
+          .limit(1)
+          .executeTakeFirst());
     return {
       connected: !!c,
+      leftBehind,
       status: c?.status ?? null,
       visibility: c?.visibility ?? 'only_me',
       lastSyncedAt: c?.lastSyncedAt ?? null,

@@ -202,5 +202,10 @@ describe('blood work without the tracker', () => {
     expect((await fitness(owner, 'lean-mass')).days).toEqual([{ on: ago(3), value: 60 }]);
     await run(owner, 'health.save_biomarker', { id: mass, canonicalUnit: 'lb' });
     expect(await fitness(owner, 'lean-mass')).toMatchObject({ unit: 'lb', days: [{ on: ago(3), value: 132.3 }] });
+    // And says so where there is no way to it.
+    await run(owner, 'health.save_biomarker', { id: mass, canonicalUnit: 'furlongs' });
+    const { markers, notNumeric, otherUnit } = await run(owner, 'health.daily', { key: 'lean-mass' });
+    expect([markers, notNumeric]).toEqual([[], []]);
+    expect(otherUnit).toMatchObject([{ key: 'lean-mass', unit: 'furlongs', measuredIn: 'kg' }]);
   });
 });

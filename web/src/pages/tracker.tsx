@@ -15,6 +15,8 @@ interface TrackerStatus {
   /** False where the household has yet to set the service up. Left out by one that needs no setting up. */
   configured?: boolean;
   connected: boolean;
+  /** Whether it isn't connected any more, and what it brought in is still here. */
+  leftBehind?: boolean;
   status: 'active' | 'needs_reconnect' | null;
   visibility: string;
   lastSyncedAt: string | null;
@@ -276,6 +278,11 @@ function Connection({ t }: { t: Tracker }) {
           </div>
         </>
       )}
+      {w.leftBehind && (
+        <button type="button" className="link danger" onClick={() => setOff('readings')}>
+          Delete what {t.name} brought in
+        </button>
+      )}
       {scheduling && w.schedule && (
         <ScheduleDialog
           name={t.name}
@@ -297,9 +304,11 @@ function Connection({ t }: { t: Tracker }) {
           onClose={() => setOff(null)}
           onConfirm={async () => {
             await act('health.delete_device_data', { source: t.path });
+            await refresh();
           }}
         >
-          {t.deletes} While {t.name} stays connected, new ones keep coming in; disconnect first to stop them.
+          {t.deletes}
+          {w.connected && ` While ${t.name} stays connected, new ones keep coming in; disconnect first to stop them.`}
         </Confirm>
       )}
       {off === 'connection' && (

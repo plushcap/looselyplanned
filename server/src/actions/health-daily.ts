@@ -88,22 +88,25 @@ export async function measuredDays(
       other = resulted.get(m.id) ?? [],
       // A marker without a unit is in that of its newest reading.
       unit = m.as ?? m.unit ?? mine.at(-1)?.unit ?? null;
-    fill(
-      other.flatMap((r) => {
+    const wrote = other.flatMap((r) => {
         // Each in the unit it was kept in, which the household may have changed since.
         const [kept, from] =
             r.valueCanonical !== null
               ? [num(r.valueCanonical), r.canonicalUnit]
               : [sameUnit(r.unit, m.unit) ? num(r.valueNumeric) : null, r.unit],
-          value = kept === null ? null : inUnit(kept, from ?? m.unit, unit);
-        return value === null || (r.comparator ?? 'eq') !== 'eq' ? [] : [{ on: r.on, value }];
+          own = from ?? m.unit;
+        return kept === null || (r.comparator ?? 'eq') !== 'eq'
+          ? []
+          : [{ on: r.on, unit: own, value: inUnit(kept, own, unit) }];
       }),
-    );
+      inIt = (rows: { on: string; value: number | null }[]) =>
+        rows.flatMap(({ on, value }) => (value === null ? [] : [{ on, value }]));
+    fill(inIt(wrote));
     const weighedFrom = mine.find((r) => r.source === 'withings')?.on,
       counted = mine.filter((r) => r.source !== 'whoop' || !weighedFrom || r.on < weighedFrom);
     // One from before the household changed the marker's unit is in the old one.
     const turned = counted.map((r) => ({ on: r.on, unit: r.unit, value: inUnit(num(r.value)!, r.unit, unit) }));
-    fill(turned.flatMap(({ on, value }) => (value === null ? [] : [{ on, value }])));
+    fill(inIt(turned));
     const list = [...days].map(([on, value]) => ({ on, value })).sort((a, b) => (a.on < b.on ? -1 : 1)),
       firsts = new Map<string, string>();
     for (const r of counted) {
@@ -114,8 +117,8 @@ export async function measuredDays(
     return {
       days: list,
       unit,
-      /** The unit of readings left out because they can't be turned into the marker's. */
-      otherUnit: turned.findLast((r) => r.value === null)?.unit ?? null,
+      /** The unit of what is left out because they can't be turned into the marker's. */
+      otherUnit: [...wrote, ...turned].findLast((r) => r.value === null)?.unit ?? null,
       // Where a tracker or a scale took over from what measured it before: no two quite agree.
       takeovers: [...firsts].map(([name, on]) => ({ name, on })).filter((t) => list[0] && t.on > list[0].on),
       latestOther: other.reduce<string | null>((last, r) => (!last || r.on > last ? r.on : last), null),
@@ -192,7 +195,7 @@ export const healthDaily = {
           }),
         // Written down, but never as a number that can be drawn: health.get_biomarker has the results.
         notNumeric: found
-          .filter((f) => !f.days.length && f.latestOther)
+          .filter((f) => !f.days.length && f.latestOther && !f.otherUnit)
           .map((f) => ({ ...named(f), latestOn: f.latestOther! })),
         // Measured, but in a unit that can't be turned into the one the marker is set to: its unit has to be mended.
         otherUnit: found

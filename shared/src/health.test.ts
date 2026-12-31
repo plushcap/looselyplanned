@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { byWeek, isFitness, judge, rangeText, sameUnit } from './health.ts';
+import {
+  bodyMeasure,
+  byWeek,
+  inUnit,
+  inUnitOrOwn,
+  isFitness,
+  judge,
+  markerTab,
+  rangeText,
+  sameUnit,
+} from './health.ts';
 
 const r = (low: number | null, high: number | null) => ({ low, high });
 
@@ -66,6 +76,17 @@ describe('fitness and blood work', () => {
   });
 });
 
+describe('what a scale measures', () => {
+  it('is known by its key, else by its name', () => {
+    expect(bodyMeasure({ key: 'weight', name: 'Mass' })).toBe('weight');
+    expect(bodyMeasure({ key: 'my-weight', name: 'body weight' })).toBe('weight');
+    expect(bodyMeasure({ key: 'steps', name: 'Steps' })).toBe('steps');
+  });
+  it('has a tab of its own', () => {
+    expect(['body_composition', 'vital_sign', 'blood'].map(markerTab)).toEqual(['body', 'fitness', 'blood']);
+  });
+});
+
 describe('units', () => {
   it('are the same however they are written, and when one is missing', () => {
     expect(sameUnit('mg/dL', 'MG/dl')).toBe(true);
@@ -74,5 +95,23 @@ describe('units', () => {
     expect(sameUnit('Lbs', 'lb')).toBe(true);
     expect(sameUnit('Hours', 'h')).toBe(true);
     expect(sameUnit('mmol/L', 'mg/dL')).toBe(false);
+  });
+  it('turn into each other and back', () => {
+    for (const [from, to, value, turned] of [
+      ['kg', 'lbs', 80, 176.4],
+      ['°C', 'F', 37, 98.6],
+      ['minutes', 'h', 450, 7.5],
+      ['kcal', 'kJ', 100, 418.4],
+    ] as const) {
+      expect(inUnit(value, from, to), from).toBe(turned);
+      expect(inUnit(turned, to, from), to).toBeCloseTo(value, 1);
+    }
+    expect(inUnit(80, 'kg', null)).toBe(80);
+  });
+  it('stay as they are where there is no way', () => {
+    expect(inUnit(80, 'kg', 'mg/dL')).toBeNull();
+    expect(inUnitOrOwn(80, 'kg', 'mg/dL')).toEqual({ value: 80, unit: 'kg' });
+    expect(inUnitOrOwn(80, 'kg', 'lb')).toEqual({ value: 176.4, unit: 'lb' });
+    expect(inUnitOrOwn(3, null, null)).toEqual({ value: 3, unit: null });
   });
 });
