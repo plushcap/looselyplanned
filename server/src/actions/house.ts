@@ -5,7 +5,7 @@ import { action, byId, date, dropsAny, given, id, name, some, text } from '../co
 import type { Ctx } from '../core/context.ts';
 import { forbidden, invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { deleteRoutine, holdRoutineOf, lockRoutineCategories, sharedCategory, turnsOf } from '../services/autos.ts';
+import { deleteRoutine, holdRoutineOf, sharedCategory, turnsOf } from '../services/autos.ts';
 import { findFolder, foldersOf } from '../services/folders.ts';
 import { correctTurn, finishTurn, getHome, holdHomeOf, homes, routinesOf, upcomingOf } from '../services/house.ts';
 import { assertMembers, linkTask } from '../services/links.ts';
@@ -26,7 +26,7 @@ import {
   webLinks,
   webLinksOf,
 } from '../services/parts.ts';
-import { requireTasks } from '../services/planning.ts';
+import { lockRoutineCategories, requireTasks } from '../services/planning.ts';
 import { spending } from './milestones.ts';
 import { allTasksOf, progress } from './plans.ts';
 import { coverage } from './records.ts';
@@ -419,7 +419,10 @@ export const house = {
     effect: 'write',
     input: z.strictObject({ id, ...some(kept) }),
     consent: (ctx, i) =>
-      dropsAny(ctx, [linksKept('routineId', i.id, i.links), [i.supplies?.map(needKey), () => needKeys(i.id)]]),
+      dropsAny(ctx, [
+        linksKept('routineId', i.id, i.links),
+        ['supplies', i.supplies?.map(needKey), () => needKeys(i.id)],
+      ]),
     run: async (_ctx, i) => {
       const purchaseId = await holdHomeOf('routines', i.id, 'routine maintenance');
       if (i.steps !== undefined)
@@ -475,6 +478,7 @@ export const house = {
       requireTasks(ctx);
       return dropsAny(ctx, [
         [
+          'supplies used',
           i.supplies?.map((s) => `${s.partId} ${s.place}`),
           async () =>
             (
@@ -517,7 +521,7 @@ export const house = {
     summary: 'Change a supply, how many are on hand, or where to buy it. Stores that are sent replace the whole list',
     effect: 'write',
     input: z.strictObject({ id, ...some(supplyFields) }),
-    consent: (ctx, i) => dropsAny(ctx, [[i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
+    consent: (ctx, i) => dropsAny(ctx, [['stores', i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
     run: async (_ctx, { id: partId, ...i }) => {
       const purchaseId = await holdHomeOf('parts', partId, 'supply');
       await checkAppliance(purchaseId, i.applianceId);

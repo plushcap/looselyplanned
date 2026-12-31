@@ -4,6 +4,7 @@ import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
+import { decideApproval } from '../services/approvals.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // People arrange files in folders of their own, in the library and inside an item's folder.
@@ -381,7 +382,8 @@ describe('what an agent asks', () => {
       ];
     await run(agent, 'documents.move', { ids: [a, b], folderId: null });
     const asked = JSON.stringify(await run(adult, 'approvals.list'));
-    for (const said of ['letter one.pdf', 'letter two.pdf', 'no folder']) expect(asked).toContain(said);
+    for (const said of ['letter one.pdf', 'letter two.pdf', 'Moves 2 of these files out'])
+      expect(asked).toContain(said);
     // However many go along with it, and whatever they are called.
     const many = await Promise.all(Array.from({ length: 10 }, (_, n) => upload(adult, `a shared one ${n}.pdf`))),
       long = `${'z'.repeat(79)}\u{1f600}.pdf`;
@@ -389,7 +391,7 @@ describe('what an agent asks', () => {
     expect(await run(agent, 'documents.move', { ids: [...many, hidden], folderId: null })).toMatchObject({
       status: 'pending_approval',
     });
-    expect(JSON.stringify(await run(adult, 'approvals.list'))).toContain('z'.repeat(79) + '\u{1f600}"');
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).toContain(long);
   });
   it('names a health file to delete, and never asks for what can’t be done', async () => {
     const agent = await agentFor(adult);
@@ -403,7 +405,7 @@ describe('what an agent asks', () => {
     const both = { folderId: await folder(owner, 'Both'), for: await purchase('Both') };
     await refused(upload(await agentFor(teen), 'x.pdf', both), 400);
   });
-  it('tells the adults no names, whatever goes along with something private', async () => {
+  it('tells the adults nothing of what goes along with something private', async () => {
     const agent = await agentFor(teen),
       { id } = await run(teen, 'contacts.create', { displayName: 'Hidden', visibility: 'only_me' }),
       inside = await folder(teen, 'Secret plans', { for: { type: 'contact', id } }),
@@ -416,16 +418,59 @@ describe('what an agent asks', () => {
     });
     const visit = (await run(teen, 'documents.search', { search: 'visit.pdf' })).files[0].id;
     expect(health.id).toBeTruthy();
-    expect(await run(agent, 'documents.move', { ids: files, folderId: inside })).toMatchObject({
-      status: 'pending_approval',
-    });
+    // Nobody could be asked: an adult would read what is private, and a Teen doesn't answer for what is shared.
+    await refused(run(agent, 'documents.move', { ids: files, folderId: inside }));
     // An agent never changes a health file here, so nobody is asked about it.
     await refused(run(agent, 'documents.update', { id: visit, name: 'Whatisit' }));
     const adults = JSON.stringify(await run(adult, 'approvals.list'));
-    expect(adults).toContain('documents.move');
     expect(adults).not.toMatch(/homework|diary|secret plans|whatisit/i);
     // Its own person is told which file is to go.
     await run(await agentFor(adult), 'documents.delete', { id: await upload(adult, 'old lease.pdf') });
     expect(JSON.stringify(await run(adult, 'approvals.list'))).toContain('old lease.pdf');
+  });
+  it('says what a move would hide, asks for no more than is shown, and for nothing that is refused', async () => {
+    const agent = await agentFor(adult),
+      { id } = await run(adult, 'contacts.create', { displayName: 'Shh', visibility: 'only_me' }),
+      inside = await folder(adult, 'Kept', { for: { type: 'contact', id } }),
+      open = await folder(adult, 'Open to all'),
+      [own, theirs] = [await upload(adult, 'own page.pdf', { folderId: open }), await upload(owner, 'theirs.pdf')];
+    const said = async (action: string, input: object) => {
+      const { approvalId } = await run(agent, action, input);
+      return (await run(adult, 'approvals.list')).find((a: any) => a.id === approvalId).reason;
+    };
+    expect(await said('documents.move', { ids: [own], folderId: inside })).toMatch(/^Hides 1 of these files/);
+    expect(await said('documents.move_folder', { id: open, parentId: inside })).toMatch(/^Hides this folder/);
+    expect(await said('documents.move_folder', { id: inside, parentId: null })).toMatch(/^Moves this folder/);
+    await refused(run(agent, 'documents.move', { ids: [own, theirs], folderId: inside }));
+    await refused(run(agent, 'documents.move_folder', { id: open, parentId: open }), 400);
+    const many = Array.from({ length: 21 }, () => own);
+    await refused(run(agent, 'documents.move', { ids: many, folderId: null }), 400);
+    // What was added since would be hidden or shown too, so it is asked again.
+    const { approvalId } = await run(agent, 'documents.move_folder', { id: inside, parentId: null });
+    await upload(adult, 'since.pdf', { folderId: inside });
+    await refused(decideApproval(adult, approvalId, true), 409);
+    const again = await run(agent, 'documents.move_folder', { id: inside, parentId: null });
+    await decideApproval(adult, again.approvalId, true);
+    expect(await place(owner, inside)).toMatchObject({ parentId: null, files: 1 });
+  });
+  it('is done while others change the same things, with nothing left behind', async () => {
+    const agent = await agentFor(owner);
+    for (let n = 0; n < 6; n++) {
+      const { id } = await run(owner, 'projects.create', { name: `Approved ${n}` }),
+        of = { type: 'project', id };
+      await upload(owner, 'plan.pdf', { for: of });
+      const { approvalId } = await run(agent, 'projects.delete', { id, files: 'delete' });
+      const loose = await upload(adult, 'loose.pdf'),
+        other = await folder(adult, 'Elsewhere');
+      const done = await Promise.allSettled([
+        decideApproval(owner, approvalId, true),
+        upload(adult, 'late.pdf', { for: of }),
+        folder(adult, 'Late', { for: of }),
+        run(adult, 'documents.move', { ids: [loose], folderId: other }),
+      ]);
+      // Refused because it is gone, or because more is in it now: never because each waited for the other.
+      const codes = done.map((r) => (r.status === 'rejected' ? (r.reason as { code?: string }).code : null));
+      expect(codes).not.toContain('CHANGED_AT_ONCE');
+    }
   });
 });

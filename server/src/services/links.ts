@@ -59,6 +59,13 @@ export const homeOf = async (ref: ItemRef): Promise<Owner> => (isPart(ref) ? who
 /** The item whose own folder this is about: a part has none. */
 export const ownFolder = (ref: ItemRef): Owner | null => (isPart(ref) ? null : ref);
 
+export const isPrivateContact = async (contactId: string): Promise<boolean> =>
+  (await db().selectFrom('contacts').select('visibility').where('id', '=', contactId).executeTakeFirst())
+    ?.visibility === 'only_me';
+/** Whether a link to this shows only to one person: a private contact's does, on whatever it is put. */
+export const isPrivateLink = async (ref: { type: string; id: string }): Promise<boolean> =>
+  ref.type === 'contact' && isPrivateContact(ref.id);
+
 /** The target must be there, and theirs to see: row-level security answers for both. */
 export async function assertVisible(ref: ItemRef): Promise<void> {
   if (isPart(ref)) {

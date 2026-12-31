@@ -1115,13 +1115,17 @@ describe('the MCP blocklist', () => {
       ['family.create_renewal_task', { id: ids['ssn'] }],
     ] as const) {
       await expect(
-        run({ ...agent, approved: { memberId: owner.memberId, adult: true }, session: owner.session! }, a, i),
+        run(
+          { ...agent, approved: { memberId: owner.memberId, adult: true, reason: '' }, session: owner.session! },
+          a,
+          i,
+        ),
         a,
       ).rejects.toMatchObject({ status: 403 });
       expect((await run(owner, 'agents.activity'))[0]).toMatchObject({ action: a, outcome: 'refused' });
     }
     await expect(
-      run({ ...agent, approved: { memberId: owner.memberId, adult: true } }, 'documents.upload', {
+      run({ ...agent, approved: { memberId: owner.memberId, adult: true, reason: '' } }, 'documents.upload', {
         name: 'x',
         contentBase64: 'eA==',
         kind: 'id',

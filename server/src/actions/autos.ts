@@ -2,7 +2,21 @@ import { isDeepStrictEqual } from 'node:util';
 import { addMonths, milesByMonth, repeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, dropsAny, given, id, name, some, text } from '../core/action.ts';
+import {
+  action,
+  asksAll,
+  byId,
+  cents,
+  date,
+  drops,
+  dropsAny,
+  given,
+  id,
+  name,
+  some,
+  text,
+  type Asks,
+} from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, today } from '../db/db.ts';
@@ -13,16 +27,16 @@ import {
   deleteRoutine,
   dropRoutines,
   finishRoutines,
-  lockRoutineCategories,
   photoVersion,
   readingsOf,
   saveReading,
   sharedCategory,
+  turnsLost,
   undoRoutines,
   type Car,
 } from '../services/autos.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
-import { ensureFolder, findFolder, foldersOf, renameFolder, settleFiles } from '../services/folders.ts';
+import { dropsFiles, ensureFolder, findFolder, foldersOf, renameFolder, settleFiles } from '../services/folders.ts';
 import { ENTITY, isConnected } from '../services/home-assistant.ts';
 import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
 import {
@@ -47,7 +61,7 @@ import {
   webLinks,
   webLinksOf,
 } from '../services/parts.ts';
-import { requireTasks } from '../services/planning.ts';
+import { lockRoutineCategories, requireTasks } from '../services/planning.ts';
 import { addTurn } from '../services/repeats.ts';
 import { allTasksOf } from './plans.ts';
 import { getTask, insertTask } from './tasks.ts';
@@ -263,6 +277,9 @@ const routinesOfWork = async (serviceId: string): Promise<string[]> =>
   ).map((r) => r.routineId!);
 const routinesOfCar = async (autoId: string): Promise<string[]> =>
   (await db().selectFrom('routines').select('id').where('autoId', '=', autoId).execute()).map((r) => r.id);
+/** What an agent's person is told of the next tasks that go when work is taken back. */
+const turnsGo = (next: string[]): Asks | null =>
+  next.length ? drops('Deletes the next task of its routine maintenance, which was changed since.', next) : null;
 const differing = (a: string[], b: string[]): string[] => [
   ...a.filter((x) => !b.includes(x)),
   ...b.filter((x) => !a.includes(x)),
@@ -547,14 +564,14 @@ export const autos = {
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
     consent: async (ctx, i) => {
       mayChangeTasksOf(ctx, await routinesOfCar(i.id));
-      return null;
+      return dropsFiles('auto')(ctx, i);
     },
     run: async (ctx, i) => {
       await holdIt(i.id);
       const routines = await routinesOfCar(i.id);
       mayChangeTasksOf(ctx, routines);
       await dropRoutines(routines);
-      await settleFiles({ type: 'auto', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'auto', id: i.id }, i.files);
       await db().updateTable('autos').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
@@ -568,6 +585,10 @@ export const autos = {
       id,
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
+    consent: async (_ctx, i) => {
+      const { photoKey } = await getCar(i.id);
+      return photoKey ? drops('Deletes the photo this car has now.', [], [photoKey]) : null;
+    },
     prepare: async (ctx, i) => (i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'car') : null),
     run: async (_ctx, i, photo) => {
       const car = await getCar(i.id);
@@ -661,12 +682,13 @@ export const autos = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(routineFields) }),
-    consent: (ctx, i) => {
+    consent: async (ctx, i) => {
       if ([i.name, i.notes, i.assigneeId].some((x) => x !== undefined)) requireTasks(ctx);
       return dropsAny(ctx, [
         linksKept('routineId', i.id, i.links),
-        [i.parts?.map(needKey), () => needKeys(i.id)],
+        ['parts', i.parts?.map(needKey), () => needKeys(i.id)],
         [
+          'sizes',
           i.specs,
           async () =>
             (await db().selectFrom('autoRoutineSpecs').select('lineId').where('routineId', '=', i.id).execute()).map(
@@ -801,10 +823,13 @@ export const autos = {
     consent: async (ctx, i) => {
       // What it takes off opens again, and what it puts on is done.
       if (i.routineIds) mayChangeTasksOf(ctx, differing(i.routineIds, await routinesOfWork(i.id)));
-      return dropsAny(ctx, [
-        [i.routineIds, () => routinesOfWork(i.id)],
-        [i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
-      ]);
+      return asksAll(
+        await dropsAny(ctx, [
+          ['kinds of maintenance', i.routineIds, () => routinesOfWork(i.id)],
+          ['parts', i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
+        ]),
+        i.routineIds ? turnsGo(await turnsLost(i.id, i.routineIds)) : null,
+      );
     },
     run: async (ctx, { id: serviceId, routineIds, parts, ...i }) => {
       const { autoId } = await holdOf('autoServices', serviceId, 'work');
@@ -864,7 +889,7 @@ export const autos = {
     input: byId,
     consent: async (ctx, i) => {
       mayChangeTasksOf(ctx, await routinesOfWork(i.id));
-      return null;
+      return turnsGo(await turnsLost(i.id));
     },
     run: async (ctx, i) => {
       const { autoId } = await holdOf('autoServices', i.id, 'work');
@@ -897,7 +922,7 @@ export const autos = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(partFields) }),
-    consent: (ctx, i) => dropsAny(ctx, [[i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
+    consent: (ctx, i) => dropsAny(ctx, [['stores', i.stores?.map((s) => s.url), () => storeUrls(i.id)]]),
     run: async (_ctx, { id: partId, ...i }) => {
       const { autoId } = await holdOf('parts', partId, 'part');
       await updatePart({ autoId }, partId, i);

@@ -419,7 +419,8 @@ test('an agent’s merge waits behind the bell until its person approves it', as
   await page.getByRole('link', { name: /waiting on you/ }).click();
   await expect(page.getByRole('heading', { name: 'Waiting for you' })).toBeVisible();
   const request = page.locator('.card', { hasText: 'contacts: merge' });
-  await expect(request).toBeVisible();
+  await expect(request).toContainText('Shows everyone what is on the private duplicate');
+  await expect(request.getByRole('definition')).toHaveText(Array(2).fill('“Dr. Priya Twice” (contact)'));
   await page.screenshot({ path: 'e2e/shots/agent-request.png' });
   expect((await act(page, 'contacts.get', { id: mergeId })).status).not.toBe('merged');
   await request.getByRole('button', { name: 'Approve' }).click();

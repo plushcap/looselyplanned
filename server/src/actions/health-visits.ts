@@ -38,7 +38,7 @@ import {
   type Visibility,
 } from './health.ts';
 import { dosesOf } from './health-vaccines.ts';
-import { releaseWork } from '../services/planning.ts';
+import { mayLoseWork, releaseWork } from '../services/planning.ts';
 import { insertTask, mayHaveTask, takeTasks } from './tasks.ts';
 import { changeable } from './contacts.ts';
 import { keptFromPerson, whoSeesHidden } from '../services/readers.ts';
@@ -112,8 +112,9 @@ async function followUpTask(
 ): Promise<void> {
   if (v.followUpOn === undefined) return;
   if (!mayHaveTask(ctx)) return;
-  // An agent's deletes wait for its person, so clearing the day as one lets go of the task and leaves it be.
-  if (v.taskId && (v.followUpOn || !ctx.agent)) {
+  // An agent's deletes wait for its person, so clearing the day as one lets go of the task and leaves it be. So does
+  // someone who couldn't delete the work items that would go with it.
+  if (v.taskId && (v.followUpOn || (!ctx.agent && (await mayLoseWork(ctx, v.taskId))))) {
     const moved = await db()
       .updateTable('tasks')
       .set(

@@ -483,7 +483,10 @@ describe('routine maintenance', () => {
     expect(asked.status).toBe('pending_approval');
     // Whoever is asked sees what for.
     const waiting = await run(owner, 'approvals.list');
-    expect(waiting.find((x: any) => x.id === asked.approvalId).summary).toEqual([['repeat', 'none']]);
+    expect(waiting.find((x: any) => x.id === asked.approvalId)).toMatchObject({
+      reason: 'Ends this routine maintenance, now or later.',
+      details: expect.arrayContaining([['Repeat', 'none']]),
+    });
     // Nobody is asked for what would be refused.
     const teens = await agentFor(teen);
     await run(owner, 'tasks.update', { id: j.taskId, assigneeId: teen.memberId });
@@ -495,6 +498,13 @@ describe('routine maintenance', () => {
     await run(agent, 'house.log_routine', { id: j.id, notes: 'Tight' });
     expect((await run(owner, 'tasks.get', { id: j.taskId })).house.filledIn).toBe(true);
     expect((await run(agent, 'tasks.reopen', { id: j.taskId })).status).toBe('pending_approval');
+    // With each of its reasons, where there are two.
+    const { taskId: next } = await routineOf(id, j.id);
+    await run(owner, 'tasks.link', { id: next, to: { type: 'person', id: adult.memberId } });
+    const { approvalId } = await run(agent, 'tasks.reopen', { id: j.taskId });
+    expect((await run(owner, 'approvals.list')).find((x: { id: string }) => x.id === approvalId).reason).toMatch(
+      /^Clears what was written down .* Deletes the next task it made/,
+    );
   });
   it('refuses before anyone is asked to approve it', async () => {
     const id = await home(),

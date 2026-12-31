@@ -1564,7 +1564,8 @@ a.card:hover {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr));
 }
 .facts-grid dt,
-.kv dt {
+.kv dt,
+.asked dt {
   font-size: var(--small);
   line-height: var(--small-line);
   color: var(--muted);
@@ -1595,6 +1596,16 @@ a.card:hover {
   min-height: calc(var(--tap) + 8px);
   padding: 4px 20px;
   border-top: 1px solid var(--hairline);
+}
+/* What an agent asks to do, a line for each thing it sent. */
+.asked > div {
+  display: grid;
+  grid-template-columns: min(30%, 160px) minmax(0, 1fr);
+  gap: 2px 16px;
+  padding-block: 4px;
+}
+.asked dd {
+  overflow-wrap: anywhere;
 }
 .hr {
   border: 0;

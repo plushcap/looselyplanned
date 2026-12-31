@@ -3,7 +3,20 @@ import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/s
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { recentlyReauthenticated } from '../auth/service.ts';
-import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import {
+  action,
+  asksPerson,
+  asksToShare,
+  byId,
+  date,
+  drops,
+  given,
+  id,
+  like,
+  name,
+  page,
+  text,
+} from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
@@ -21,18 +34,30 @@ import {
   foldersIn,
   holdFolders,
   healthPersonOf,
+  getDocument,
+  isPrivateFile,
   isPrivateFolder,
   lockFolders,
   placeOf,
   renameFolder,
 } from '../services/folders.ts';
-import { OWNER_TYPES, assertVisible, homeOf, isPart, linkTask, ownFolder, type Chip } from '../services/links.ts';
+import {
+  OWNER_TYPES,
+  assertVisible,
+  homeOf,
+  isPart,
+  isPrivateLink,
+  linkTask,
+  ownFolder,
+  type Chip,
+} from '../services/links.ts';
 import { adultsWhoSee, whoSeesHidden } from '../services/readers.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import {
   addHealthDocument,
   refileHealthFile,
   isHidden,
+  isWider,
   refuseCardPhoto,
   requireHealthChange,
   softDelete,
@@ -52,16 +77,6 @@ const getFolder = async (fid: string) =>
   (() => {
     throw notFound('folder');
   })();
-const getDocument = async (did: string) =>
-  (await db()
-    .selectFrom('documents')
-    .selectAll()
-    .where('id', '=', did)
-    .where('deletedAt', 'is', null)
-    .executeTakeFirst()) ??
-  (() => {
-    throw notFound('document');
-  })();
 /** What was done with an ID, for the security log. The Owner reads that, so of one that is only its person's it says no more. */
 const auditId = (
   event: string,
@@ -69,21 +84,6 @@ const auditId = (
   d: { id: string; visibility: string },
   detail: Record<string, unknown> = {},
 ): Promise<void> => audit(event, ctx, d.visibility === 'only_me' ? {} : { identityDocumentId: d.id, ...detail });
-/** Marked as one person's alone. A health file's record says who sees it. */
-const isOnlyMe = async (d: { visibility: string; healthDocumentId: string | null }): Promise<boolean> =>
-  (d.healthDocumentId
-    ? await db()
-        .selectFrom('healthDocuments')
-        .select('visibility')
-        .where('id', '=', d.healthDocumentId)
-        .executeTakeFirst()
-    : d
-  )?.visibility === 'only_me';
-/** One person's alone: marked so, or in the folder of a private contact. */
-const isPrivate = async (did: string): Promise<boolean> => {
-  const d = await getDocument(did);
-  return (await isOnlyMe(d)) || isPrivateFolder(d.folderId);
-};
 /** The task to renew an ID, linked to its holder. It names the ID, so it is no more open than the ID is. */
 async function renewalTask(
   d: {
@@ -123,38 +123,24 @@ async function hideWhatNamesIt(ctx: Ctx, d: Parameters<typeof renewalTask>[0]): 
   });
   if (none && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId);
 }
+type Doc = Awaited<ReturnType<typeof getDocument>>;
+/** An ID scan is changed on its ID, and an agent changes a health file in Health. */
+function mayChange(ctx: Ctx, d: Doc): void {
+  if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
+  if (d.healthDocumentId && ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
+}
+/** Only whoever added a file keeps it from others. */
+function mayHide(ctx: Ctx, d: Doc, visibility: string | undefined): void {
+  if (visibility === 'only_me' && d.createdBy !== ctx.memberId)
+    throw forbidden('Only the person who added this file can make it private.');
+}
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
 const ONE_PLACE = 'Choose a folder or an item, not both.';
 /** In a private contact's folder, or added for one. */
 const isPrivatePlace = async (folderId: string | undefined, of: z.infer<typeof owner> | undefined): Promise<boolean> =>
-  (await isPrivateFolder(folderId ?? null)) ||
-  (of?.type === 'contact' &&
-    (await db().selectFrom('contacts').select('visibility').where('id', '=', of.id).executeTakeFirst())?.visibility ===
-      'only_me');
-/** What a request to move or delete is about, for the person who decides. */
-async function namesOf(files: string[], folders: string[], to?: string | null): Promise<[string, string][]> {
-  const named = async (table: 'documents' | 'folders', ids: string[]) =>
-    ids.length
-      ? (await db().selectFrom(table).select('name').where('id', 'in', ids).orderBy('name').execute()).map(
-          (x) => x.name,
-        )
-      : [];
-  const [file, folder, into] = [
-    await named('documents', files),
-    await named('folders', folders),
-    await named('folders', to ? [to] : []),
-  ];
-  return [
-    ...(to === undefined
-      ? []
-      : [['to', to ? (into[0] ?? 'a folder that isn’t there') : 'no folder'] as [string, string]]),
-    ...folder.map((n): [string, string] => ['folder', n]),
-    // Every one: a file left out could be the one that is private.
-    ...file.map((n): [string, string] => ['file', n]),
-  ];
-}
+  (await isPrivateFolder(folderId ?? null)) || (!!of && (await isPrivateLink(of)));
 /** Files as the lists show them. ID scans show only on their ID. */
 const fileLines = () =>
   db()
@@ -277,26 +263,24 @@ async function destination(folderId: string | null) {
     throw invalid('Open an item, or one of your own folders, to add a file there.');
   return { folderId, healthPerson: await healthPersonOf(folderId), isPrivate: await isPrivateFolder(folderId) };
 }
-/** Put a file in another folder, or in none. Every way of moving one comes through here. */
-async function moveDocument(
-  ctx: Ctx,
-  d: Awaited<ReturnType<typeof getDocument>>,
-  to: Awaited<ReturnType<typeof destination>>,
-): Promise<void> {
-  if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
+type Destination = Awaited<ReturnType<typeof destination>>;
+/** Whether a file may go there. Asked before a person is, too, so nobody approves what is then refused. */
+function mayMove(ctx: Ctx, d: Doc, to: Destination): void {
+  mayChange(ctx, d);
   if (d.healthDocumentId) {
-    if (ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
     if (!to.folderId) throw invalid('A health file stays in its person’s Health folder.');
-    return refileHealthFile(d.healthDocumentId, { folderId: to.folderId });
+    return;
   }
   if (to.healthPerson) throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
   if (to.isPrivate && d.createdBy !== ctx.memberId)
     throw forbidden('Only the person who added this file can move it to a private folder.');
+}
+/** Put a file in another folder, or in none. Every way of moving one comes through here. */
+async function moveDocument(ctx: Ctx, d: Doc, to: Destination): Promise<void> {
+  mayMove(ctx, d, to);
+  if (d.healthDocumentId) return refileHealthFile(d.healthDocumentId, { folderId: to.folderId! });
   await db().updateTable('documents').set({ folderId: to.folderId }).where('id', '=', d.id).execute();
 }
-/** Whether moving this file there takes it out of what is one person's alone. */
-const sharesByMoving = async (did: string, to: string | null): Promise<boolean> =>
-  !(await isOnlyMe(await getDocument(did))) && (await isPrivate(did)) && !(await isPrivateFolder(to));
 /** Folders next to each other: the ones people made in their order, then the ones the app keeps. */
 type Beside = { id: string; name: string; root: string | null; position: number | null } & Record<string, unknown>;
 const SECTIONS = ['projects', 'purchases', 'trips', 'contacts', 'autos', 'family', 'health'];
@@ -315,6 +299,39 @@ const inOrder = (a: Beside, b: Beside): number => {
   );
 };
 
+/** What moving a folder comes to, refused where it can't be. Asked before a person is, too. */
+async function folderMove(ctx: Ctx, i: { id: string; parentId: string | null; before?: string | null | undefined }) {
+  await lockFolders();
+  const folder = await getFolder(i.id),
+    parent = i.parentId ? await getFolder(i.parentId) : null;
+  if (folder.root) throw invalid('This is a section of the app, so it stays where it is.');
+  const held = await contentsOf(i.id),
+    was = await isPrivateFolder(i.id),
+    now = i.parentId === folder.parentId ? was : await isPrivateFolder(i.parentId);
+  if (i.parentId !== folder.parentId) {
+    const { rows } = await sql`select 1 where ${i.parentId}::uuid in (${foldersIn(i.id)})`.execute(db());
+    if (rows.length) throw invalid('A folder can’t go inside itself.');
+    if (parent) await assertRoomBelow(parent.id, held.levels);
+    const from = await placeOf(i.id),
+      to = parent ? await placeOf(parent.id) : { section: null, inItem: false };
+    if (held.items && (to.section !== from.section || to.inItem))
+      throw invalid('An item’s folder stays in its section, and outside other items’ folders.');
+    const person = await healthPersonOf(i.id);
+    if (person !== (await healthPersonOf(i.parentId)) || (to.section === 'health') !== (from.section === 'health'))
+      throw invalid('What is in a person’s Health folder stays there, and nothing else is moved in.');
+    await healthFolderChange(ctx, i.id);
+    if (now && !was && held.makers.some((m) => m !== ctx.memberId))
+      throw forbidden('Someone else added to this folder, so it can’t go in a private one.');
+    // Where a folder is can decide who sees what is in it, so nobody moves what they can't see into their own.
+    if (ctx.access.documents !== 'all' && held.files.length) {
+      const seen = await db().selectFrom('documents').select('id').where('id', 'in', held.files).execute();
+      if (seen.length < held.files.length)
+        throw forbidden('This folder has files you can’t see. Ask whoever has everyone’s documents to move it.');
+    }
+  }
+  // It is there already, and keeps the place it was given.
+  return { folder, held, was, now, stays: i.parentId === folder.parentId && i.before === undefined };
+}
 /** Every file comes through here: the web app's upload and documents.upload alike. */
 export async function addDocument(
   ctx: Ctx,
@@ -650,7 +667,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: owner }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: async (_ctx, i) => (await isPrivateFile(i.id)) || isPrivateLink(i.to),
     run: async (ctx, i) => {
       const d = await linkable(ctx, i.id, i.to),
         { kept } = await filesOf(i.to);
@@ -679,7 +696,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, from: owner }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     run: async (ctx, i) => {
       // Taking a file off a contact is a delete there, which waits for a person's approval.
       if (ctx.agent && i.from.type === 'contact')
@@ -726,28 +743,37 @@ export const documents = {
       expiresOn: date.nullable().optional(),
       visibility: visibility.optional(),
     }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
-    names: (_ctx, i) => namesOf([i.id], [], i.folderId),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     // Moving a file out of a private folder shares it as much as changing who sees it.
-    consent: async (ctx, i) =>
-      asksToShare(ctx) &&
-      ((i.visibility && i.visibility !== 'only_me') ||
-        (i.folderId !== undefined && (await sharesByMoving(i.id, i.folderId)))) &&
-      (await isPrivate(i.id))
-        ? 'person'
-        : null,
+    consent: async (ctx, i) => {
+      const d = await getDocument(i.id);
+      // Before anyone is asked to approve what would then be refused.
+      mayChange(ctx, d);
+      if (!i.visibility && i.folderId === undefined) return null;
+      mayHide(ctx, d, i.visibility);
+      if (i.folderId !== undefined) mayMove(ctx, d, await destination(i.folderId));
+      const was = await isPrivateFile(d.id),
+        now =
+          (i.visibility ?? d.visibility) === 'only_me' ||
+          (await isPrivateFolder(i.folderId === undefined ? d.folderId : i.folderId));
+      if (now && !was) return drops('Hides this file from everyone else.');
+      if (!was && i.visibility && isWider(d.visibility, i.visibility))
+        return drops('Hides this file from people who see it now.');
+      if (!asksToShare(ctx)) return null;
+      if (i.visibility && isWider(i.visibility, d.visibility))
+        return asksPerson('Shows this file to more people than see it now.');
+      return was && !now ? asksPerson('Moves this file out of a private folder, so others can see it.') : null;
+    },
     run: async (ctx, { id: did, folderId, ...i }) => {
       const to = folderId === undefined ? undefined : await destination(folderId);
       const d = await getDocument(did);
-      if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
+      mayChange(ctx, d);
       if (d.healthDocumentId) {
-        if (ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
         if (i.kind || i.expiresOn !== undefined || i.visibility)
           throw invalid('Change what a health file is, or who sees it, on its Healthcare page.');
         if (i.name) await refileHealthFile(d.healthDocumentId, { name: i.name });
       } else {
-        if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId)
-          throw forbidden('Only the person who added this file can make it private.');
+        mayHide(ctx, d, i.visibility);
         const set = given(i);
         if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
       }
@@ -761,13 +787,26 @@ export const documents = {
     mcp: 'open',
     input: z.strictObject({ ids: z.array(id).min(1).max(100), folderId: id.nullable() }),
     ownOnly: async (_ctx, i) => {
-      for (const did of i.ids) if (!(await isPrivate(did))) return false;
+      for (const did of i.ids) if (!(await isPrivateFile(did))) return false;
       return true;
     },
-    names: (_ctx, i) => namesOf(i.ids, [], i.folderId),
     consent: async (ctx, i) => {
-      if (asksToShare(ctx)) for (const did of i.ids) if (await sharesByMoving(did, i.folderId)) return 'person';
-      return null;
+      // Whoever is asked is shown so many of a list by name, and has to see each.
+      if (i.ids.length > 20) throw invalid('An agent moves at most 20 files at a time.');
+      const to = await destination(i.folderId),
+        hides: string[] = [],
+        shows: string[] = [];
+      for (const did of new Set(i.ids)) {
+        const d = await getDocument(did);
+        mayMove(ctx, d, to);
+        const was = await isPrivateFile(did),
+          now = d.visibility === 'only_me' || to.isPrivate;
+        if (was !== now) (now ? hides : shows).push(did);
+      }
+      if (hides.length) return drops(`Hides ${hides.length} of these files from everyone else.`, [], hides);
+      return shows.length && asksToShare(ctx)
+        ? asksPerson(`Moves ${shows.length} of these files out of a private folder, so others can see them.`, shows)
+        : null;
     },
     run: async (ctx, i) => {
       const to = await destination(i.folderId);
@@ -781,8 +820,7 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: (_ctx, i) => isPrivate(i.id),
-    names: (_ctx, i) => namesOf([i.id], []),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');
@@ -826,43 +864,20 @@ export const documents = {
     mcp: 'open',
     input: z.strictObject({ id, parentId: id.nullable(), before: id.nullable().optional() }),
     ownOnly: (_ctx, i) => isPrivateFolder(i.id),
-    names: (_ctx, i) => namesOf([], [i.id], i.parentId),
     // Out of a private contact's folder, everyone would see it.
-    consent: async (ctx, i) =>
-      asksToShare(ctx) && (await isPrivateFolder(i.id)) && !(await isPrivateFolder(i.parentId)) ? 'person' : null,
+    consent: async (ctx, i) => {
+      const { was, now, held } = await folderMove(ctx, i);
+      if (now && !was) return drops('Hides this folder, with everything in it, from everyone else.', [], held.files);
+      return was && !now && asksToShare(ctx)
+        ? asksPerson(
+            'Moves this folder, with everything in it, out of a private one, so others can see it.',
+            held.files,
+          )
+        : null;
+    },
     run: async (ctx, i) => {
-      await lockFolders();
-      const folder = await getFolder(i.id),
-        parent = i.parentId ? await getFolder(i.parentId) : null;
-      if (folder.root) throw invalid('This is a section of the app, so it stays where it is.');
-      // It is there already, and keeps the place it was given.
-      if (i.parentId === folder.parentId && i.before === undefined) return;
-      const held = await contentsOf(i.id);
-      if (i.parentId !== folder.parentId) {
-        const { rows } = await sql`select 1 where ${i.parentId}::uuid in (${foldersIn(i.id)})`.execute(db());
-        if (rows.length) throw invalid('A folder can’t go inside itself.');
-        if (parent) await assertRoomBelow(parent.id, held.levels);
-        const from = await placeOf(i.id),
-          to = parent ? await placeOf(parent.id) : { section: null, inItem: false };
-        if (held.items && (to.section !== from.section || to.inItem))
-          throw invalid('An item’s folder stays in its section, and outside other items’ folders.');
-        const person = await healthPersonOf(i.id);
-        if (person !== (await healthPersonOf(i.parentId)) || (to.section === 'health') !== (from.section === 'health'))
-          throw invalid('What is in a person’s Health folder stays there, and nothing else is moved in.');
-        await healthFolderChange(ctx, i.id);
-        if (
-          (await isPrivateFolder(i.parentId)) &&
-          !(await isPrivateFolder(i.id)) &&
-          held.makers.some((m) => m !== ctx.memberId)
-        )
-          throw forbidden('Someone else added to this folder, so it can’t go in a private one.');
-        // Where a folder is can decide who sees what is in it, so nobody moves what they can't see into their own.
-        if (ctx.access.documents !== 'all' && held.files.length) {
-          const seen = await db().selectFrom('documents').select('id').where('id', 'in', held.files).execute();
-          if (seen.length < held.files.length)
-            throw forbidden('This folder has files you can’t see. Ask whoever has everyone’s documents to move it.');
-        }
-      }
+      const { folder, stays } = await folderMove(ctx, i);
+      if (stays) return;
       const moved = await db()
         .updateTable('folders')
         .set({ parentId: i.parentId, position: null })
@@ -913,7 +928,6 @@ export const documents = {
     mcp: 'open',
     input: byId,
     ownOnly: (_ctx, i) => isPrivateFolder(i.id),
-    names: (_ctx, i) => namesOf([], [i.id]),
     run: async (ctx, i) => {
       await lockFolders();
       const folder = await getFolder(i.id);

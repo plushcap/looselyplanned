@@ -1,7 +1,6 @@
 import type { Ctx } from '../core/context.ts';
 import { isAdult, narrowAccess } from '../core/context.ts';
-import { approvalContext, friendly, runAction } from '../core/action.ts';
-import { openSealed } from '../core/crypto.ts';
+import { friendly, openGoes, openRequest, runAction } from '../core/action.ts';
 import { AppError, conflict, forbidden, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
@@ -71,15 +70,23 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
     if (!agent) throw conflict('That agent is no longer connected, so nothing was changed.');
     await runAction(
       registry,
-      { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx) } },
+      {
+        ...agent,
+        approved: {
+          memberId: ctx.memberId,
+          adult: isAdult(ctx),
+          reason: taken.reason,
+          goes: openGoes(taken.goneSealed, taken.agentActivityId),
+        },
+      },
       taken.operation,
-      JSON.parse(openSealed(taken.inputSealed, approvalContext(taken.agentActivityId)).toString('utf8')),
+      openRequest(taken.inputSealed, taken.agentActivityId),
     );
     return { status: 'approved' };
   } catch (cause) {
     const error = friendly(cause);
     // What only has to wait for a moment can be approved again.
-    const later = error instanceof AppError && ['BUSY', 'DISK_FULL'].includes(error.code);
+    const later = error instanceof AppError && ['BUSY', 'CHANGED_AT_ONCE', 'DISK_FULL'].includes(error.code);
     const record = async (): Promise<void> => {
       const { numUpdatedRows } = await db()
         .updateTable('approvals')

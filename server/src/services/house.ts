@@ -5,7 +5,7 @@ import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { holdHome, isLastTurn, turnsOf } from './autos.ts';
 import { needsOf, settleShelf } from './parts.ts';
-import { finishTask, reopenTask, startFor, type Task } from './repeats.ts';
+import { finishTask, nextTurn, reopenTask, startFor, type Task } from './repeats.ts';
 
 /**
  * Whether the purchase `p` is a house: one in a category for property, or that keeps what only a house does since it was.
@@ -282,13 +282,7 @@ export const correctTurn = (homeId: string, t: Task, i: Done): Promise<void> =>
     await writeDone(t, i, was);
     if (i.supplies) await setTaskParts(homeId, t.id, i.supplies);
     if (!i.doneOn || i.doneOn === was) return;
-    const next = await db()
-      .selectFrom('tasks')
-      .selectAll()
-      .where('previousId', '=', t.id)
-      .where('completedAt', 'is', null)
-      .where('deletedAt', 'is', null)
-      .executeTakeFirst();
+    const next = await nextTurn(t.id);
     const rule = next?.repeatRule as RepeatRule | null | undefined;
     if (!next || !rule || next.repeatAnchor !== 'done' || next.dueOn !== nextDate(rule, was)) return;
     const dueOn = nextDate(rule, i.doneOn),

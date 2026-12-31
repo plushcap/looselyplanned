@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { withScheme } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { cents, given, id, name, text } from '../core/action.ts';
+import { cents, given, id, name, text, type WholeList } from '../core/action.ts';
 import { conflict, invalid } from '../core/errors.ts';
 import { db } from '../db/db.ts';
 
@@ -358,20 +358,20 @@ export async function specsOf(ownerId: string) {
   };
 }
 type Cards = z.output<typeof specFields.cards>;
-/** What a save of these cards would have to name to keep, for `dropsAny`. */
 /** The links that are there, for whoever must say yes before an agent drops one. */
-export const linksKept = (about: About, itemId: string, links: { url: string }[] | undefined) =>
-  [links?.map((l) => l.url), async () => (await webLinksOf(about, [itemId])).map((l) => l.url)] as [
-    string[] | undefined,
-    () => Promise<string[]>,
-  ];
-export const specsKept = (ownerId: string, cards: Cards) => {
+export const linksKept = (about: About, itemId: string, links: { url: string }[] | undefined): WholeList => [
+  'links',
+  links?.map((l) => l.url),
+  async () => (await webLinksOf(about, [itemId])).map((l) => l.url),
+];
+/** What a save of these cards would have to name to keep, for `dropsAny`. */
+export const specsKept = (ownerId: string, cards: Cards): WholeList[] => {
   const there = (table: 'specLines' | 'specCards') => async () =>
     (await db().selectFrom(table).select('id').where('ownerId', '=', ownerId).execute()).map((x) => x.id);
   return [
-    [cards.flatMap((c) => c.lines.map((l) => l.id ?? '')), there('specLines')],
-    [cards.map((c) => c.id ?? ''), there('specCards')],
-  ] as [string[], () => Promise<string[]>][];
+    ['sizes', cards.flatMap((c) => c.lines.map((l) => l.id ?? '')), there('specLines')],
+    ['cards of sizes', cards.map((c) => c.id ?? ''), there('specCards')],
+  ];
 };
 /** Save every card and line, in order. Any that is left out is deleted. */
 export async function saveSpecs(o: Keeper, i: { version: string; cards: Cards }): Promise<void> {

@@ -1,7 +1,8 @@
 import { daysBetween } from '@lp/shared';
 import { sql } from 'kysely';
+import { drops, type Asks } from '../core/action.ts';
 import { requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
-import { invalid, notFound } from '../core/errors.ts';
+import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 import { notify } from './notify.ts';
 
@@ -114,6 +115,13 @@ export function requireTasks(ctx: Ctx): void {
   requireWriteScope(ctx, 'tasks');
 }
 
+/**
+ * Whoever may see a car or a house sees what is due on it, so a routine's task is never in a category that hides it. Take this
+ * before anything else that a change of either side holds, so neither slips past the other.
+ */
+export const lockRoutineCategories = async (): Promise<void> => {
+  await sql`select pg_advisory_xact_lock(hashtext('lp-routine-categories'))`.execute(db());
+};
 /** The tasks, of these, that show only to some: a private one to its maker and its assignee, others to the Owner. */
 export async function hiddenTasks(taskIds: string[]): Promise<Set<string>> {
   if (!taskIds.length) return new Set();
@@ -142,6 +150,38 @@ export async function releaseWork(taskId: string, projectId?: string): Promise<v
         where ${here} and l.task_id = w.task_id and l.project_id = w.project_id`.execute(db());
   });
 }
+
+/** The work items that go for good with a hidden task that is deleted, or taken out of this project. */
+const hiddenWork = async (taskId: string, projectId?: string): Promise<string[]> =>
+  (await hiddenTask(taskId))
+    ? elevate('system', async () => {
+        const rows = await db()
+          .selectFrom('workItems')
+          .select('id')
+          .where('taskId', '=', taskId)
+          .$if(!!projectId, (q) => q.where('projectId', '=', projectId!))
+          .execute();
+        return rows.map((w) => w.id);
+      })
+    : [];
+/** Whether this person may do that: work items are the project's, so it takes whoever may delete them there. */
+export const mayLoseWork = async (ctx: Ctx, taskId: string, projectId?: string): Promise<boolean> =>
+  ctx.access.projects === 'all' || !(await hiddenWork(taskId, projectId)).length;
+/** Which go, for someone about to do that. Refused where they may not. */
+export async function workLost(ctx: Ctx, taskId: string, projectId?: string): Promise<string[]> {
+  const work = await hiddenWork(taskId, projectId);
+  if (work.length && ctx.access.projects !== 'all')
+    throw forbidden(
+      'This hidden task has work items in a project, which would go with it. Someone who can change projects does this.',
+    );
+  return work;
+}
+
+/** What an agent's person is told of that. */
+export const workGoes = (work: string[]): Asks | null =>
+  work.length
+    ? drops(`Deletes ${work.length} work item${work.length === 1 ? '' : 's'} of this hidden task for good.`, work)
+    : null;
 
 export interface Roll {
   done: number;

@@ -543,6 +543,7 @@ it('asks an adult before a Teen’s agent adds to a project, and the Teen about 
     ).audience;
   };
   expect(await audience('tasks.make_work_item', { id: mine, projectId: p })).toBe('adults');
-  expect(await audience('work_items.create', { projectId: p, title: 'Band', taskId: secret })).toBe('person');
+  const { id } = await run(agent, 'work_items.create', { projectId: p, title: 'Band', taskId: secret });
+  expect(await audience('work_items.delete', { id })).toBe('person');
   expect(await audience('work_items.create', { projectId: p, title: 'Paint' })).toBe('adults');
 });

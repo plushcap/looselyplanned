@@ -16,6 +16,7 @@ import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assista
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
 import { adultsWhoSee } from './readers.ts';
+import { expireRequests } from './requests.ts';
 import * as hevy from './hevy.ts';
 import * as whoop from './whoop.ts';
 import * as withings from './withings.ts';
@@ -60,28 +61,8 @@ export async function resealMovedFiles(): Promise<number> {
   return done;
 }
 
-/** Approvals nobody answered in 24 hours. */
-export const expireApprovals = (householdId: string): Promise<number> =>
-  inSystem(householdId, async () => {
-    const gone = await db()
-      .updateTable('approvals')
-      .set({ status: 'expired' })
-      .where('status', '=', 'pending')
-      .where('expiresAt', '<', new Date())
-      .returning('agentActivityId')
-      .execute();
-    if (gone.length)
-      await db()
-        .updateTable('agentActivity')
-        .set({ outcome: 'expired' })
-        .where(
-          'id',
-          'in',
-          gone.map((g) => g.agentActivityId),
-        )
-        .execute();
-    return gone.length;
-  });
+/** Approvals that can't be given any more. */
+export const expireApprovals = (householdId: string): Promise<number> => inSystem(householdId, expireRequests);
 
 /** Each thing in a transaction of its own, so one that fails is logged and the rest still happen. */
 const alone = (householdId: string, what: string, fn: () => Promise<unknown>): Promise<unknown> =>
