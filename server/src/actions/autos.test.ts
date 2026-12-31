@@ -532,7 +532,7 @@ describe('routine maintenance as a task', () => {
     expect((await get(id)).readings.map((x: any) => x.miles)).toEqual([40_000, 30_000]);
     expect(await openOf(id)).toMatchObject([{ id: done.nextId, dueMiles: 47_500 }]);
     // Ticked again, nothing more is done.
-    expect(await tick(taskId)).toEqual({ nextId: null, nextDueOn: null, work: null });
+    expect(await tick(taskId)).toEqual({ nextId: null, nextDueOn: null, work: null, house: null });
     expect(await history(id)).toHaveLength(1);
     // Whoever did it says what the odometer said, and the next turn counts from there.
     await run(owner, 'autos.update_work', { id: w.id, miles: 41_000 });
@@ -696,7 +696,7 @@ describe('routine maintenance as a task', () => {
     const category = async (name: string, visibility = 'everyone') =>
       (await run(owner, 'categories.create', { name, visibility })).id;
     const [mine, ours] = [await category('Mine', 'owner'), await category('Ours')];
-    const says = (p: Promise<unknown>) => expect(p).rejects.toThrow(/Everyone who can see a car sees/);
+    const says = (p: Promise<unknown>) => expect(p).rejects.toThrow(/Everyone who can see a car or a house/);
     await says(run(owner, 'tasks.update', { id: taskId, categoryId: mine }));
     await run(owner, 'tasks.update', { id: taskId, categoryId: ours });
     await says(run(owner, 'categories.update', { id: ours, visibility: 'owner' }));

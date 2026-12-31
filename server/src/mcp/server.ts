@@ -15,7 +15,7 @@ import { registry } from '../actions/registry.ts';
 import { agentCtx } from '../services/approvals.ts';
 import { SCOPES, clientOfToken } from './oauth.ts';
 
-const INSTRUCTIONS = `Loosely Planned keeps one household's tasks, projects, trips, purchases, cars, contacts, documents and IDs.
+const INSTRUCTIONS = `Loosely Planned keeps one household's tasks, projects, trips, purchases, cars, house, contacts, documents and IDs.
 You act as one person's named agent, with no more access than that person, and everything you do is logged.
 Dates are YYYY-MM-DD in the household's time zone; home_get says what today is. Money is whole cents.
 Some changes need a person's approval: the answer then has status "pending_approval". Tell the person who has to
@@ -30,6 +30,9 @@ A car's (autos_*) routine maintenance is repeating tasks, due by miles or by dat
 some was done, use autos_log_work, which also marks its task done and takes parts off the shelf, or tasks_complete and then
 autos_update_work to fill in the mileage and the rest: one or the other, never both. Look up sizes and steps in autos_get
 before saying what they are.
+A house (house_*) is a purchase, and so is each appliance in it. Its routine maintenance is repeating tasks: when some was done,
+use house_log_routine, or tasks_complete and then house_update_done, never both. A repair or a remodel is a project linked to
+the house, its room or its appliance. Look up paint, filter sizes and steps in house_get before saying what they are.
 Contacts are people or organizations. Record a relationship once (contacts_relate), never both directions; an employer is
 an organization contact with contacts_add_job; a tag must exist in contacts_list_tags; merge duplicates with contacts_merge.
 ID numbers, ID scans, birth places and Social Security details are never available to you. Don't ask people to paste them.

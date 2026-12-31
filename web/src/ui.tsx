@@ -12,10 +12,12 @@ import {
   ChevronsUp,
   CircleAlert,
   Equal,
+  DoorOpen,
   FileText,
   Folder as FolderIcon,
   GripVertical,
   Hourglass,
+  House,
   Layers,
   Map as MapIcon,
   Receipt,
@@ -42,6 +44,7 @@ import { Link, useNavigate } from 'react-router';
 import { call, errorText, useDo, useMe } from './lib/api.ts';
 import { Choose, Picker, type PickFrom } from './picker.tsx';
 import { carPath } from './lib/autos.ts';
+import { housePath } from './lib/house.ts';
 import { useWide } from './lib/layout.ts';
 import { dueText, fromCents, initials, shortDate, toCents } from './lib/format.ts';
 
@@ -519,6 +522,8 @@ export const TYPE_ICON: Record<string, LucideIcon> = {
   auto: Car,
   routine: Wrench,
   auto_service: Wrench,
+  house: House,
+  room: DoorOpen,
   document: FileText,
   folder: FolderIcon,
 };
@@ -532,6 +537,8 @@ export const TYPE_NAME: Record<string, string> = {
   auto: 'Car',
   routine: 'Routine maintenance',
   auto_service: 'Work that was done',
+  house: 'House',
+  room: 'Room',
   document: 'Document',
   folder: 'Folder',
 };
@@ -544,27 +551,37 @@ const PATH: Record<string, string> = {
   person: '/family',
   purchase: '/purchases',
   auto: '/autos',
+  house: '/house',
   folder: '/documents',
   visit: '/wellness/visits',
 };
-/** Where an item is. What is part of a car is on the car's page. */
-const pathOf = (type: string, id: string, autoId?: string | null): string =>
-  autoId ? carPath(autoId, type === 'routine' ? 'maintenance' : 'history', id) : `${PATH[type]}/${id}`;
+/** What an item is part of, when it has no page of its own. */
+interface Within {
+  autoId?: string | null | undefined;
+  homeId?: string | null | undefined;
+}
+/** Where an item is. What is part of a car or a house is on its page. */
+const pathOf = (type: string, id: string, { autoId, homeId }: Within): string =>
+  autoId
+    ? carPath(autoId, type === 'routine' ? 'maintenance' : 'history', id)
+    : homeId
+      ? housePath(homeId, type === 'routine' ? 'maintenance' : 'rooms', id)
+      : `${PATH[type]}/${id}`;
 export function ItemLink({
   type,
   id,
   autoId,
+  homeId,
   className,
   children,
   label,
 }: {
   type: string;
   id: string;
-  autoId?: string | null | undefined;
   className?: string;
   children: ReactNode;
   label?: string;
-}) {
+} & Within) {
   const me = useMe();
   // Someone else's details are for whoever has Family: for anyone else their name goes nowhere.
   if (type === 'person' && id !== me.member.id && me.access.family !== 'all')
@@ -574,7 +591,7 @@ export function ItemLink({
       {children}
     </a>
   ) : (
-    <Link className={className} to={pathOf(type, id, autoId)} aria-label={label}>
+    <Link className={className} to={pathOf(type, id, { autoId, homeId })} aria-label={label}>
       {children}
     </Link>
   );
@@ -587,6 +604,7 @@ export const ItemRow = ({
   icon,
   tint,
   end,
+  ...within
 }: {
   type: string;
   id: string;
@@ -595,8 +613,8 @@ export const ItemRow = ({
   icon?: LucideIcon;
   tint?: Tint;
   end?: ReactNode;
-}) => (
-  <ItemLink type={type} id={id} className="item">
+} & Within) => (
+  <ItemLink type={type} id={id} {...within} className="item">
     <Tile icon={icon ?? TYPE_ICON[type]!} tint={tint ?? 'quiet'} />
     <span className="grow">
       <span className="title">{title}</span>
@@ -610,7 +628,7 @@ export function Chip({ link, onRemove }: { link: ChipData; onRemove?: () => void
   return (
     <span className={`chip ${link.type === 'person' ? 'person' : ''}`}>
       {link.type === 'person' ? <Avatar name={link.name} tint={link.tint} /> : <I aria-hidden />}
-      <ItemLink type={link.type} id={link.id} autoId={link.autoId}>
+      <ItemLink type={link.type} id={link.id} autoId={link.autoId} homeId={link.homeId}>
         <span>{link.name}</span>
       </ItemLink>
       {onRemove && (
@@ -980,12 +998,9 @@ export const PRIORITY: Record<string, { icon: LucideIcon; tint: Tint; name: stri
   medium: { icon: Equal, tint: 'amber', name: 'Medium' },
   low: { icon: ChevronDown, tint: 'quiet', name: 'Low' },
 };
-/** What ticking a car's routine maintenance wrote in its history. */
-export interface Ticked {
-  autoId: string;
-  serviceId: string;
-}
-/** Asks what was done, once a car's routine maintenance is ticked. The shell sets it. */
+/** What ticking routine maintenance wrote: in a car's history, or on the task of a house's. */
+export type Ticked = { autoId: string; serviceId: string } | { homeId: string; taskId: string };
+/** Asks what was done, once a car's or a house's routine maintenance is ticked. The shell sets it. */
 export const askToLog: { open?: (work: Ticked) => void } = {};
 interface Repeats {
   repeatRule: RepeatRule | null;
@@ -1002,7 +1017,8 @@ export function useComplete() {
       return;
     }
     const r = await go('tasks.complete', { id: t.id });
-    if (r?.work) askToLog.open?.(r.work);
+    const wrote = r?.work ?? (r?.house?.usesSupplies ? r.house : null);
+    if (wrote) askToLog.open?.(wrote);
     if (r)
       toast(r.nextDueOn ? `Done. The next one is due ${r.nextDueOn}` : 'Done', {
         undo: () => void go('tasks.reopen', { id: t.id }),

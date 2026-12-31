@@ -189,6 +189,7 @@ export const MENU = [
   'trips',
   'purchases',
   'autos',
+  'house',
   'contacts',
   'documents',
   'family',

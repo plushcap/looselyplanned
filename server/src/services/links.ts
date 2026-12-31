@@ -1,10 +1,11 @@
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { db } from '../db/db.ts';
 import { invalid } from '../core/errors.ts';
 import { id } from '../core/action.ts';
 import type { Owner } from './folders.ts';
 
-export const LINK_TYPES = ['project', 'trip', 'contact', 'person', 'purchase', 'auto'] as const;
+export const LINK_TYPES = ['project', 'trip', 'contact', 'person', 'purchase', 'auto', 'room'] as const;
 export type LinkType = (typeof LINK_TYPES)[number];
 export const linkRef = z.strictObject({ type: z.enum(LINK_TYPES), id });
 export type LinkRef = z.infer<typeof linkRef>;
@@ -15,6 +16,7 @@ export const TASK_LINKS = {
   person: { table: 'taskPeople', column: 'memberId' },
   purchase: { table: 'taskPurchases', column: 'purchaseId' },
   auto: { table: 'taskAutos', column: 'autoId' },
+  room: { table: 'taskRooms', column: 'roomId' },
 } as const;
 const TARGET = {
   project: 'projects',
@@ -24,40 +26,43 @@ const TARGET = {
   purchase: 'purchases',
   auto: 'autos',
 } as const;
-/** What is part of a car: its routine maintenance, or work done on it. A file can be on one, and is kept in the car's folder. */
-const CAR_PARTS = {
-  routine: { table: 'routines', called: 'routine maintenance' },
-  auto_service: { table: 'autoServices', called: 'work' },
+/**
+ * What is part of a car or a house: a room, routine maintenance, or work done on a car. A file can be on one, and is kept
+ * in the folder of the whole.
+ */
+const PARTS = {
+  routine: { called: 'routine maintenance', of: 'select auto_id, purchase_id from routines' },
+  auto_service: { called: 'work', of: 'select auto_id, null::uuid as purchase_id from auto_services' },
+  room: { called: 'room', of: 'select null::uuid as auto_id, home_id as purchase_id from rooms' },
 } as const;
-type CarPart = keyof typeof CAR_PARTS;
-/** What a file can be on: anything a task can, or a part of a car. */
-export const OWNER_TYPES = [...LINK_TYPES, ...(Object.keys(CAR_PARTS) as CarPart[])] as const;
-type CarPartRef = { type: CarPart; id: string };
-export type ItemRef = LinkRef | CarPartRef;
-export const isCarPart = (ref: ItemRef): ref is CarPartRef => ref.type in CAR_PARTS;
-/** The car a routine or a service is on, when this person sees it. */
-async function carOf(ref: CarPartRef): Promise<string> {
-  const { table, called } = CAR_PARTS[ref.type];
-  const row = await db()
-    .selectFrom('autos as a')
-    .select('a.id')
-    .where('a.deletedAt', 'is', null)
-    .where('a.id', '=', (eb) => eb.selectFrom(table).select('autoId').where('id', '=', ref.id))
-    .executeTakeFirst();
-  if (!row) throw invalid(`That ${called} isn't here any more.`);
-  return row.id;
+type Part = keyof typeof PARTS;
+/** What a file can be on: anything a task can, or another part of a car or a house. */
+export const OWNER_TYPES = [...LINK_TYPES, 'routine', 'auto_service'] as const;
+type PartRef = { type: Part; id: string };
+type WholeRef = { type: Exclude<LinkType, 'room'>; id: string };
+export type ItemRef = WholeRef | PartRef;
+export const isPart = (ref: ItemRef): ref is PartRef => ref.type in PARTS;
+/** The car or the house one is part of, when this person sees it. */
+async function wholeOf(ref: PartRef): Promise<WholeRef> {
+  const { called, of } = PARTS[ref.type];
+  const { rows } = await sql<WholeRef>`with x as (${sql.raw(of)} where id = ${ref.id})
+    select 'auto' as type, a.id from x join autos a on a.id = x.auto_id where a.deleted_at is null
+    union all select 'purchase', p.id from x join purchases p on p.id = x.purchase_id where p.deleted_at is null`.execute(
+    db(),
+  );
+  if (!rows[0]) throw invalid(`That ${called} isn't here any more.`);
+  return rows[0];
 }
 
-/** The item whose folder holds the files of another: a routine's, and those of work done, are in their car's. */
-export const homeOf = async (ref: ItemRef): Promise<Owner> =>
-  isCarPart(ref) ? { type: 'auto', id: await carOf(ref) } : ref;
-/** The item whose own folder this is about: a part of a car has none. */
-export const ownFolder = (ref: ItemRef): Owner | null => (isCarPart(ref) ? null : ref);
+/** The item whose folder holds the files of another: those of a part are in the folder of its car or its house. */
+export const homeOf = async (ref: ItemRef): Promise<Owner> => (isPart(ref) ? wholeOf(ref) : ref);
+/** The item whose own folder this is about: a part has none. */
+export const ownFolder = (ref: ItemRef): Owner | null => (isPart(ref) ? null : ref);
 
 /** The target must be there, and theirs to see: row-level security answers for both. */
 export async function assertVisible(ref: ItemRef): Promise<void> {
-  if (isCarPart(ref)) {
-    await carOf(ref);
+  if (isPart(ref)) {
+    await wholeOf(ref);
     return;
   }
   const row = await db()
@@ -111,6 +116,8 @@ export interface Chip {
   tint?: number;
   /** The car, of routine maintenance or work on one. */
   autoId?: string;
+  /** The house, of a room or its routine maintenance. */
+  homeId?: string;
   /** Where a task is in this project, when it is in a milestone. */
   milestone?: { id: string; name: string } | null;
 }
@@ -118,7 +125,7 @@ export interface Chip {
 export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> {
   const map = new Map<string, Chip[]>(taskIds.map((t) => [t, []]));
   if (!taskIds.length) return map;
-  const [p, t, c, m, u, a] = await Promise.all([
+  const [p, t, c, m, u, a, r] = await Promise.all([
     db()
       .selectFrom('taskProjects as l')
       .innerJoin('projects as x', 'x.id', 'l.projectId')
@@ -162,6 +169,12 @@ export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> 
       .where('x.deletedAt', 'is', null)
       .where('l.taskId', 'in', taskIds)
       .execute(),
+    db()
+      .selectFrom('taskRooms as l')
+      .innerJoin('rooms as x', 'x.id', 'l.roomId')
+      .select(['l.taskId', 'x.id', 'x.name', 'x.homeId'])
+      .where('l.taskId', 'in', taskIds)
+      .execute(),
   ]);
   const add = (type: LinkType, rows: ({ taskId: string } & Omit<Chip, 'type'>)[]) =>
     rows.forEach(({ taskId, ...r }) => map.get(taskId)?.push({ type, ...r }));
@@ -177,5 +190,6 @@ export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> 
   add('person', m);
   add('purchase', u);
   add('auto', a);
+  add('room', r);
   return map;
 }

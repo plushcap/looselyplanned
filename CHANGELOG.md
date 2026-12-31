@@ -5,6 +5,21 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- House is a new page for looking after your home. A home in Purchases is a house here, and a second one is listed beside
+  it. Rooms and paint keeps every color, inside and out: the brand, the color's name and code, the sheen, when it was
+  painted and what is left over. Each room shows its paint, appliances, projects, maintenance and photos together.
+- Routine maintenance for the house is ordinary repeating tasks, with what each needs beside it: how to do it, videos and
+  links, the supplies it takes and where each goes. Each shows in Tasks and on Home once it is nearly due. Ticking one
+  that uses supplies asks what was used and takes it off what is on hand.
+- Supplies and parts keep how many are on hand, what each is for and where to buy it, and the page says what to buy
+  before the next time. Shut-offs, breakers and filter sizes are cards and lines you lay out yourself.
+- Repairs and bigger work on the house are ordinary projects, which can now be linked to a room, keep links to videos and
+  pages, and be added as already done. An appliance is an ordinary purchase, which can now say which house and room it
+  is in, and keep its sizes, parts, links and the work done on it. Whoever can see Purchases can see House.
+- What a home or an appliance cost isn't counted as spent on a project that works on it. A project already linked to a home
+  shows less spent than before.
+- When a Teen's assistant would drop something from a list of links, parts or sizes, an adult is asked, as for anything
+  else it changes. The Teen alone was asked before.
 - Autos is a new page for your cars. Each has its routine maintenance, due by miles, by time or both, whichever comes
   first, or once at a mileage. It keeps how to do it, the sizes to have ready, the parts it takes, its documents, and
   links to videos. Parts of one kind stand in for each other, each with how many are on the shelf and links to where you

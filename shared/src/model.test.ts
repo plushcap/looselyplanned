@@ -23,13 +23,14 @@ describe('the order of the menu', () => {
     expect(menuOrder(mine)).toEqual(mine);
   });
   it('puts pages added since after the ones they follow in the usual order', () => {
-    // Saved before Trips, Purchases and Autos existed, with Projects moved to the top.
+    // Saved before Trips, Purchases, Autos and House existed, with Projects moved to the top.
     const saved = ['projects', 'home', 'calendar', 'tasks', 'contacts', 'documents', 'family', 'health', 'settings'];
     expect(menuOrder(saved)).toEqual([
       'projects',
       'trips',
       'purchases',
       'autos',
+      'house',
       'home',
       'calendar',
       'tasks',

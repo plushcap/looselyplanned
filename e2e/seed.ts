@@ -371,6 +371,136 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
   await act(page, 'projects.link', { id: repair, to: { type: 'auto', id: car } });
   return { car, truck, oilChange, oilTask, airFilter, shopWork };
 }
+/** A house, made up: rooms and their paint, filters in three places, appliances, and work that was done. */
+async function seedHouse(page: Page, home: string, dishwasher: string, on: (days: number) => string) {
+  const make = async (name: string, input: object = {}) => (await act(page, name, input)).id as string;
+  const kitchen = await make('house.create_room', { homeId: home, name: 'Kitchen' }),
+    basement = await make('house.create_room', { homeId: home, name: 'Basement' }),
+    outside = await make('house.create_room', { homeId: home, name: 'Outside', isOutside: true });
+  for (const [roomId, place, color, code, finish, swatch] of [
+    [kitchen, 'Walls', 'Example Gray', 'EX 7015', 'Satin', '#ccc9c0'],
+    [kitchen, 'Trim', 'Example White', 'EX 7005', 'Semi-gloss', '#f1f0ea'],
+    [outside, 'Siding', 'Example Navy', 'EX 6244', 'Flat', '#2f3d4c'],
+  ])
+    await make('house.create_paint', {
+      roomId,
+      place,
+      brand: 'Example Paints',
+      color,
+      code,
+      finish,
+      swatch,
+      paintedOn: on(-600),
+      leftOver: 'A quart, on the garage shelf',
+    });
+  const furnace = await make('purchases.create', {
+    item: 'Furnace',
+    model: 'EX-90',
+    store: 'Example Heating',
+    purchasedOn: on(-900),
+    homeId: home,
+    roomId: basement,
+  });
+  await act(page, 'purchases.update', {
+    id: dishwasher,
+    homeId: home,
+    roomId: kitchen,
+    links: [{ title: 'How to clean its filter', url: 'https://www.youtube.com/watch?v=example' }],
+  });
+  const large = await make('house.create_supply', {
+    homeId: home,
+    kind: 'Furnace filter 16 x 25 x 1',
+    name: 'Example MERV 11',
+    partNo: 'EX1625',
+    onHand: 2,
+    stores: [
+      { name: 'Walmart', url: 'https://www.example.com/16x25', priceCents: 1497 },
+      { name: 'Amazon', url: 'https://www.example.com/amazon/16x25', priceCents: 1599 },
+    ],
+  });
+  const small = await make('house.create_supply', {
+    homeId: home,
+    kind: 'Furnace filter 20 x 25 x 1',
+    name: 'Example MERV 11',
+    onHand: 1,
+    stores: [{ name: 'Walmart', url: 'https://www.example.com/20x25', priceCents: 1597 }],
+  });
+  await make('house.create_supply', {
+    homeId: home,
+    kind: 'Dishwasher rack wheel',
+    name: 'Example wheels, 8 pack',
+    applianceId: dishwasher,
+  });
+  const { id: filters, taskId: filterTask } = await act(page, 'house.create_routine', {
+    homeId: home,
+    name: 'Change the furnace filters',
+    repeat: { unit: 'day', every: 90 },
+    lastDoneOn: on(-190),
+    dueOn: on(-100),
+    roomIds: [basement],
+    applianceIds: [furnace],
+    steps: 'Turn the furnace off at the switch.\nSlide the old filter out.\nPoint the arrow toward the furnace.',
+    links: [{ title: 'Changing a furnace filter', url: 'https://www.youtube.com/watch?v=example' }],
+    supplies: [
+      { kind: 'Furnace filter 16 x 25 x 1', place: 'Furnace' },
+      { kind: 'Furnace filter 16 x 25 x 1', place: 'Upstairs hall' },
+      { kind: 'Furnace filter 20 x 25 x 1', place: 'Living room' },
+    ],
+  });
+  await act(page, 'house.log_routine', {
+    id: filters,
+    doneOn: on(-84),
+    notes: 'The hall one is tight: tilt it in.',
+    supplies: [
+      { partId: large, place: 'Furnace' },
+      { partId: large, place: 'Upstairs hall' },
+      { partId: small, place: 'Living room' },
+    ],
+  });
+  await act(page, 'house.create_routine', {
+    homeId: home,
+    name: 'Clean the dishwasher filter',
+    repeat: { unit: 'month', every: 1 },
+    lastDoneOn: on(-50),
+    applianceIds: [dishwasher],
+  });
+  await act(page, 'house.create_routine', {
+    homeId: home,
+    name: 'Clean the gutters',
+    repeat: { unit: 'year', every: 1 },
+    lastDoneOn: on(-60),
+    roomIds: [outside],
+  });
+  await act(page, 'purchases.save_specs', {
+    purchaseId: home,
+    version: (await act(page, 'house.get', { id: home })).specsVersion,
+    cards: [
+      {
+        name: 'Shut-offs',
+        lines: [
+          { name: 'Water', value: 'Basement, front wall' },
+          { name: 'Gas', value: 'Outside, by the meter' },
+        ],
+      },
+    ],
+  });
+  await make('projects.create', {
+    name: 'Replace the dishwasher pump',
+    status: 'done',
+    startedOn: on(-40),
+    targetDate: on(-39),
+    notes: 'Two screws are behind the kick plate.',
+    links: [
+      { type: 'purchase', id: home, about: true },
+      { type: 'purchase', id: dishwasher, about: true },
+      { type: 'room', id: kitchen },
+    ],
+    webLinks: [{ title: 'Pump replacement', url: 'https://www.youtube.com/watch?v=example' }],
+  });
+  // What was just logged leaves another task in its place.
+  const now = (await act(page, 'house.get', { id: home })) as { routines: { id: string; taskId: string }[] };
+  return { kitchen, filterTask: now.routines.find((r) => r.id === filters)?.taskId ?? filterTask };
+}
 async function seedJournal(page: Page, me: string, on: (days: number) => string) {
   await act(page, 'journal.start');
   const topics = (await act(page, 'journal.list_items')) as { items: { id: string; name: string }[] }[],
@@ -901,9 +1031,11 @@ export async function seed(page: Page, today: string) {
   await seedWeighIns(page, me, on);
   const lateCoffee = await seedJournal(page, me, on);
   const autos = await seedAutos(page, me, purchase, on);
+  const house = await seedHouse(page, home, purchase, on);
   const { lifted, tracked, walked, bench } = seedWorkouts(me, on);
   return {
     ...autos,
+    ...house,
     lateCoffee,
     lifted,
     tracked,
