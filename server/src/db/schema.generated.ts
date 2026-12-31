@@ -585,6 +585,7 @@ export interface HealthCareTeam {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   endedOn: string | null;
+  fromVisitId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   isPrimary: Generated<boolean>;
@@ -620,7 +621,10 @@ export interface HealthDeletedImportKeys {
   householdId: Generated<string>;
   id: Generated<string>;
   importKey: string;
+  kind: string;
   memberId: string;
+  testId: string | null;
+  visibility: ItemVisibility;
 }
 
 export interface HealthDeviceConnections {
@@ -687,6 +691,13 @@ export interface HealthExercises {
   source: string;
   updatedAt: Generated<Timestamp>;
   visibility: Generated<ItemVisibility>;
+}
+
+export interface HealthImportedRecords {
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  recordId: string;
 }
 
 export interface HealthInsurance {
@@ -1683,8 +1694,10 @@ export interface Tasks {
   doneNotes: Generated<string>;
   dueMiles: number | null;
   dueOn: string | null;
+  healthVisitId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
+  identityDocumentId: string | null;
   notes: Generated<string>;
   previousId: string | null;
   priority: Generated<Priority>;
@@ -1828,6 +1841,7 @@ export interface DB {
   healthDocumentLinks: HealthDocumentLinks;
   healthDocuments: HealthDocuments;
   healthExercises: HealthExercises;
+  healthImportedRecords: HealthImportedRecords;
   healthInsurance: HealthInsurance;
   healthLoinc: HealthLoinc;
   healthMedicationCourses: HealthMedicationCourses;

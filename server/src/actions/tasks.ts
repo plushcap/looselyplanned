@@ -29,6 +29,7 @@ import {
 import {
   assertInProject,
   assertNoCircle,
+  circle,
   getMilestone,
   hiddenTask,
   lockRanks,
@@ -202,6 +203,89 @@ export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}
     .executeTakeFirstOrThrow();
   return row.id;
 }
+/** Whether this person, or this client of theirs, can be given a task of their own. */
+export const mayHaveTask = (ctx: Ctx): boolean =>
+  (ctx.access.tasks === 'all' || ctx.access.tasks === 'own') &&
+  (!ctx.agent || ctx.agent.scopes.includes('tasks:write'));
+/**
+ * What these tasks were made for is now for fewer people, `sees`: each is private from now on. When someone else has one
+ * too, it is left to whoever of `sees` has it, with all that is on it; when only others have it, it goes. One that
+ * `person`, whom it is about, made stays theirs. A finished one stays with whoever had it. `lost` when an open one went
+ * or is no longer for `sees`, and `kept` is one that still is. For the system scope.
+ */
+export async function takeTasks(
+  ctx: Ctx,
+  madeFor: { healthVisitId: string } | { identityDocumentId: string },
+  person: string,
+  sees: string[],
+): Promise<{ lost: boolean; kept: string | null }> {
+  const [column, of] = Object.entries(madeFor)[0] as ['healthVisitId' | 'identityDocumentId', string];
+  const held = () =>
+    db()
+      .selectFrom('tasks')
+      .select(['id', 'completedAt', 'createdBy'])
+      .where(column, '=', of)
+      .where('deletedAt', 'is', null)
+      .orderBy('id')
+      .forNoKeyUpdate()
+      .execute();
+  let lost = false,
+    kept: string | null = null;
+  // Twice: someone finishing one while the first waits for it makes the next turn.
+  await held();
+  for (const task of await held()) {
+    const went = await takeTask(ctx, task, person, sees);
+    lost ||= went;
+    if (!went && !task.completedAt) kept = task.id;
+  }
+  return { lost, kept };
+}
+async function takeTask(
+  ctx: Ctx,
+  task: { id: string; completedAt: Date | null; createdBy: string | null },
+  person: string,
+  sees: string[],
+): Promise<boolean> {
+  const taskId = task.id;
+  // Whoever is to do it, before whoever made it. Someone who has left has nothing any more.
+  const have = (
+      await db()
+        .selectFrom('tasks as t')
+        .innerJoin('members as m', (j) =>
+          j.on((eb) => eb.or([eb('m.id', '=', eb.ref('t.assigneeId')), eb('m.id', '=', eb.ref('t.createdBy'))])),
+        )
+        .select('m.id')
+        .where('t.id', '=', taskId)
+        .where('m.deletedAt', 'is', null)
+        .orderBy(sql`m.id is not distinct from t.assignee_id`, 'desc')
+        .execute()
+    ).map((m) => m.id),
+    others = have.filter((m) => !sees.includes(m)),
+    heir = have.find((m) => sees.includes(m)),
+    own = task.createdBy === person && others.includes(person),
+    // Only others have it: they keep it where nobody else could take its place, and where an agent asks, whose deletes
+    // wait for its person. What it was for just no longer names it.
+    left = !task.completedAt && (own || (!heir && others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)))),
+    stays = !!task.completedAt || left;
+  await db()
+    .deleteFrom('notifications')
+    .where('sourceKey', 'like', `ready:${taskId}:%`)
+    .where('memberId', 'not in', stays ? [...sees, ...others] : sees)
+    .execute();
+  // Before it is private, or its work items would count as hidden and go with it. Those of one that goes do.
+  const gone = !stays && !heir;
+  if (gone || !(await hiddenTask(taskId))) await releaseWork(taskId);
+  await db()
+    .updateTable('tasks')
+    .set({
+      private: true,
+      ...(gone ? { deletedAt: new Date() } : {}),
+      ...(!stays && heir && others.length ? { createdBy: heir, assigneeId: heir } : {}),
+    })
+    .where('id', '=', taskId)
+    .execute();
+  return gone || left;
+}
 /** What is linked to a room is linked to its house as well. */
 const isLinkedTo = ({ type, id: item }: z.infer<typeof linkRef>) =>
   sql<boolean>`t.id in (select task_id from ${sql.table(TASK_LINKS[type].table)} where ${sql.ref(TASK_LINKS[type].column)} = ${item}::uuid
@@ -323,7 +407,7 @@ export async function placeTask(taskId: string, projectId: string, milestoneId: 
     .where('taskId', '=', taskId)
     .where('projectId', '=', projectId)
     .execute();
-  await assertNoCircle(taskId);
+  await assertNoCircle(taskId, 'This can’t go in that milestone. Choose another, or none.');
 }
 
 export const tasks = {
@@ -351,7 +435,9 @@ export const tasks = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      const t = await getTask(i.id);
+      const task = await getTask(i.id),
+        // What it was made for isn't always for whoever has the task.
+        { identityDocumentId: _i, healthVisitId: _v, ...t } = task;
       const rule = t.repeatRule as RepeatRule | null;
       const people = await db()
         .selectFrom('members')
@@ -379,11 +465,11 @@ export const tasks = {
               homeId: of.homeId,
               homeName: of.homeName!,
               /** Whether what was used or learned this time is written down, which opening it again clears. */
-              filledIn: !!t.completedAt && (await isFilledIn(t)),
+              filledIn: !!t.completedAt && (await isFilledIn(task)),
             }
           : null,
         /** Whether it is the one its routine is at, which goes with it. */
-        currentTurn: !!t.routineId && (await isCurrentTurn(t)),
+        currentTurn: !!t.routineId && (await isCurrentTurn(task)),
         links: (await chipsFor([t.id])).get(t.id) ?? [],
         assignee: people.find((p) => p.id === t.assigneeId) ?? null,
         waits: await db()
@@ -723,7 +809,7 @@ export const tasks = {
       await getTask(i.id);
       if (i.on.type === 'task') await getTask(i.on.id);
       else await getMilestone(i.on.id);
-      if (i.on.id === i.id) throw invalid('Then this task would be waiting for itself.');
+      if (i.on.id === i.id) throw circle();
       await lockWaits();
       await db()
         .insertInto('taskWaits')

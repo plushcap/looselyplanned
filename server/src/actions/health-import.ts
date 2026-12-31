@@ -4,13 +4,16 @@ import { action, friendly, given } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
-import { db, elevate } from '../db/db.ts';
+import { db } from '../db/db.ts';
 import { slugify } from './contacts.ts';
 import {
   biomarkerFields,
   canonicalOf,
   checkPrivate,
+  isHidden,
   narrower,
+  onlyOnce,
+  twinsOf,
   noteFields,
   noteTargets,
   num,
@@ -21,6 +24,7 @@ import {
   staleConversions,
   testFields,
   visibility,
+  type Visibility,
 } from './health.ts';
 
 // Bulk imports, for a tracker's export or an agent reading a report: markers, then days (a draw with its results), then
@@ -104,6 +108,35 @@ const notParsed = (e: z.ZodError): AppError => {
   return invalid(`${issue.path.join('.') || 'The entry'}: ${issue.message}`);
 };
 const deleted = () => new AppError(409, 'DELETED', 'It was deleted, so the import doesn’t bring it back.');
+/** Whether an import key is one of a record deleted for good, as far as the caller could have seen it. */
+const wasDeleted = async (memberId: string, kind: 'test' | 'result' | 'note', key: string): Promise<boolean> =>
+  !!(await db()
+    .selectFrom('healthDeletedImportKeys')
+    .select('id')
+    .where('memberId', '=', memberId)
+    .where('kind', '=', kind)
+    .where('importKey', '=', key)
+    .executeTakeFirst());
+/**
+ * The record an import key stands for, of those the caller sees. One that more people see than the sender asked is left
+ * as it is, and the sender told: what they meant for fewer never goes where the others would read it.
+ */
+function theOne<T extends { visibility: Visibility; deletedAt: Date | null }>(
+  rows: T[],
+  asked: Visibility | undefined,
+): T | undefined {
+  const live = rows.filter((r) => !r.deletedAt);
+  if (rows.length && !live.length) throw deleted();
+  // Of those no more people see than asked, the one for the same eyes first.
+  const open = asked ? live.filter((r) => narrower(r.visibility, asked) === r.visibility) : live,
+    fits = open.find((r) => r.visibility === asked) ?? open.find((r) => !isHidden(r.visibility)) ?? open[0];
+  if (live.length && !fits)
+    throw conflict(
+      'It is already here, seen by more people than you asked, so nothing was changed. Change who sees it first, or leave visibility out.',
+      'SEEN_BY_MORE',
+    );
+  return fits;
+}
 
 /**
  * One record's work in a savepoint of its own: whatever the database refuses rolls back only this record. A refusal a
@@ -268,13 +301,17 @@ type Day = z.output<typeof dayRow>;
  */
 async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: string; status: Status }> {
   const { visibility, ...fields } = d.test;
-  const mine = await db()
-    .selectFrom('healthTests')
-    .selectAll()
-    .where('memberId', '=', memberId)
-    .where('importKey', '=', d.importKey)
-    .executeTakeFirst();
-  if (mine?.deletedAt) throw deleted();
+  const mine = theOne(
+    await db()
+      .selectFrom('healthTests')
+      .selectAll()
+      .where('memberId', '=', memberId)
+      .where('importKey', '=', d.importKey)
+      .orderBy('createdAt')
+      .execute(),
+    visibility,
+  );
+  if (!mine && (await wasDeleted(memberId, 'test', d.importKey))) throw deleted();
   const there =
     mine ??
     (await db()
@@ -303,8 +340,10 @@ async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: str
       .orderBy('id')
       .executeTakeFirst());
   if (there) {
-    const set = changes(there, fields);
+    const set = changes(there, fields),
+      twins = await twinsOf('healthTests', there.id);
     await change('healthTests', there.id, mine ? set : { ...set, importKey: d.importKey });
+    await onlyOnce('healthTests', there.id, twins);
     return { id: there.id, status: Object.keys(set).length || !mine ? 'updated' : 'unchanged' };
   }
   checkPrivate(ctx, memberId, visibility);
@@ -313,6 +352,7 @@ async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: str
     .values({ ...given(fields), ...(visibility ? { visibility } : {}), memberId, importKey: d.importKey } as never)
     .returning('id')
     .executeTakeFirstOrThrow();
+  await onlyOnce('healthTests', made.id);
   return { id: made.id, status: 'created' };
 }
 
@@ -325,6 +365,12 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
     .select('t.deletedAt as testDeletedAt')
     .where('r.memberId', '=', memberId)
     .where('r.importKey', '=', k)
+    // On a draw for other eyes it is another record, and says nothing here.
+    .where(
+      sql<boolean>`least(privacy_rank(t.visibility), 3)
+        = (select least(privacy_rank(visibility), 3) from health_tests where id = ${testId})`,
+    )
+    .orderBy(sql`r.test_id = ${testId}`, 'desc')
     .executeTakeFirst();
   if (there?.testDeletedAt) throw deleted();
   // One in a unit of its own is converted again each time, as the marker's conversions may have been mended since.
@@ -335,16 +381,7 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
     if (there.testId !== testId) throw conflict('That import key is a result on another draw.');
     return change('healthResults', there.id, changes(there, values));
   }
-  // Results are deleted outright; the key of one a person deleted is kept, and only whether it is there is read.
-  const wasDeleted = await elevate('system', () =>
-    db()
-      .selectFrom('healthDeletedImportKeys')
-      .select('id')
-      .where('memberId', '=', memberId)
-      .where('importKey', '=', k)
-      .executeTakeFirst(),
-  );
-  if (wasDeleted) throw deleted();
+  if (await wasDeleted(memberId, 'result', k)) throw deleted();
   await db()
     .insertInto('healthResults')
     .values({ ...given(values), importKey: k, testId, memberId } as never)
@@ -356,13 +393,17 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
 
 async function importNote(ctx: Ctx, memberId: string, n: z.output<typeof noteRow>): Promise<Status> {
   const { importKey: k, visibility, ...fields } = n;
-  const there = await db()
-    .selectFrom('healthNotes')
-    .selectAll()
-    .where('memberId', '=', memberId)
-    .where('importKey', '=', k)
-    .executeTakeFirst();
-  if (there?.deletedAt) throw deleted();
+  const there = theOne(
+    await db()
+      .selectFrom('healthNotes')
+      .selectAll()
+      .where('memberId', '=', memberId)
+      .where('importKey', '=', k)
+      .orderBy('createdAt')
+      .execute(),
+    visibility,
+  );
+  if (!there && (await wasDeleted(memberId, 'note', k))) throw deleted();
   if (there) return change('healthNotes', there.id, changes(there, fields));
   checkPrivate(ctx, memberId, visibility);
   await db()

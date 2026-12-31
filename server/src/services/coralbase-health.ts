@@ -10,9 +10,17 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { registry } from '../actions/registry.ts';
-import { insertHealthFile, type FileRecord } from '../actions/health.ts';
+import {
+  hangsOn,
+  insertHealthFile,
+  isHidden,
+  narrower,
+  type FileRecord,
+  type Targets,
+  type Visibility,
+} from '../actions/health.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
-import { invalid } from '../core/errors.ts';
+import { AppError, invalid } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 import { prepareUpload, sniff } from './files.ts';
 
@@ -137,6 +145,9 @@ const TARGET = {
   health_vision_prescription: 'healthVisionPrescriptions',
   health_note: 'healthNotes',
 } as const;
+
+/** The lists everyone shares, which hold nothing of anyone's. */
+const SHARED = new Set<string>(['healthLoinc', 'healthBiomarkers', 'healthMedications', 'healthMedicationIngredients']);
 
 export interface ImportReport {
   added: Record<string, number>;
@@ -279,21 +290,41 @@ export async function importCoralbaseHealth(
   const testsById = new Map(data.health_test.map((x) => [x['id'] as string, x]));
   // A record made private since the last import is hidden from whoever runs it, so whether a row is already here
   // is asked across the household: only yes or no comes back.
+  // What an earlier import brought and someone has since deleted stays deleted, so each id is remembered.
   const already = (t: (typeof TARGET)[keyof typeof TARGET] | 'healthDocuments', rid: string) =>
-    elevate('system', async () => !!(await db().selectFrom(t).select('id').where('id', '=', rid).executeTakeFirst()));
-  // What hangs on a private record is private too, as it is when a person adds it.
-  const privateIds = new Set(
-    [...data.health_test, ...data.health_medication_course, ...data.health_vision_prescription]
-      .filter((r) => r['visibility'] === 'only_me')
-      .map((r) => r['id'] as string),
-  );
-  for (const r of data.health_result) if (privateIds.has(r['test'] as string)) privateIds.add(r['id'] as string);
-  const keepPrivate = (values: Row): Row =>
-    ['testId', 'resultId', 'medicationCourseId', 'visionPrescriptionId'].some((k) =>
-      privateIds.has(values[k] as string),
-    )
-      ? { ...values, visibility: 'only_me' }
-      : values;
+    elevate('system', async () => {
+      const there = !!(await db().selectFrom(t).select('id').where('id', '=', rid).executeTakeFirst());
+      if (SHARED.has(t)) return there;
+      if (there) {
+        await noted(rid);
+        return true;
+      }
+      const known = db().selectFrom('healthImportedRecords').select('id').where('recordId', '=', rid);
+      return !!(await known.executeTakeFirst());
+    });
+  const noted = (rid: string) =>
+    db()
+      .insertInto('healthImportedRecords')
+      .values({ recordId: rid })
+      .onConflict((oc) => oc.columns(['householdId', 'recordId']).doNothing())
+      .execute();
+  const remember = (rid: string) => elevate('system', () => noted(rid));
+  /**
+   * A record as what it hangs on allows: seen by no more people than see that now, whatever the export says. Null when
+   * that was deleted, or is now another person's alone, which leaves this out too.
+   */
+  const asItsRecord = async (values: Row): Promise<Row | null> => {
+    const on = await elevate('system', () => hangsOn(values as Targets)).catch((err: unknown) => {
+      if (err instanceof AppError && err.status === 404) return 'gone' as const;
+      throw err;
+    });
+    if (on === 'gone' || (on === 'only_me' && values['memberId'] !== ctx.memberId)) return null;
+    if (!on || !isHidden(on)) return values;
+    return { ...values, visibility: narrower((values['visibility'] as Visibility | undefined) ?? on, on) };
+  };
+  /** Not here already, and not brought in: whoever runs this is told, or they would think it was. */
+  const leftOut = (what: string, row: Row) =>
+    report.problems.push(`${what} ${row['id'] as string} belongs to a record that can't take it here: left out.`);
   for (const t of Object.keys(TARGET) as (keyof typeof TARGET)[]) {
     for (const row of data[t]) {
       const values = columns(row, RENAME[t] ?? {}, people);
@@ -305,16 +336,25 @@ export async function importCoralbaseHealth(
         if (test && test['collection_date'] !== row['collection_date'])
           report.problems.push(`Result ${row['id'] as string} is dated apart from its draw: the draw's date is kept.`);
       }
+      const hangs = t === 'health_note' || t === 'health_result';
       if (await already(TARGET[t], row['id'] as string)) {
         count(TARGET[t], false);
         continue;
       }
+      const kept = hangs ? await asItsRecord(values) : values;
+      if (!kept) {
+        leftOut(t === 'health_note' ? 'Note' : 'Result', row);
+        continue;
+      }
+      // A result has no visibility of its own: its draw's decides.
+      if (t === 'health_result') delete kept['visibility'];
       const added = await db()
         .insertInto(TARGET[t])
-        .values((t === 'health_note' ? keepPrivate(values) : values) as never)
+        .values(kept as never)
         .onConflict((oc) => oc.column('id').doNothing())
         .returning('id')
         .executeTakeFirst();
+      if (added && !SHARED.has(TARGET[t])) await remember(added.id);
       count(TARGET[t], !!added);
     }
   }
@@ -323,6 +363,11 @@ export async function importCoralbaseHealth(
   for (const row of data.health_document) {
     if (await already('healthDocuments', row['id'] as string)) {
       count('healthDocuments', false);
+      continue;
+    }
+    const kept = await asItsRecord(columns(row, RENAME.health_document!, people));
+    if (!kept) {
+      leftOut('Document', row);
       continue;
     }
     const path = files.get(row['file'] as string);
@@ -335,9 +380,7 @@ export async function importCoralbaseHealth(
       (row['source_document'] as string | null) ??
       `${(row['title'] as string | null) ?? 'Document'}${sniff(plain) === 'application/pdf' ? '.pdf' : ''}`;
     // Coralbase keeps one record on a file; here it is the file's first link.
-    const { testId, visionPrescriptionId, medicationCourseId, ...values } = keepPrivate(
-      columns(row, RENAME.health_document!, people),
-    );
+    const { testId, visionPrescriptionId, medicationCourseId, ...values } = kept;
     const records: FileRecord[] = [
       ...(testId ? [{ type: 'test' as const, id: testId as string }] : []),
       ...(visionPrescriptionId ? [{ type: 'vision' as const, id: visionPrescriptionId as string }] : []),
@@ -349,6 +392,7 @@ export async function importCoralbaseHealth(
       row['id'] as string,
       records,
     );
+    await remember(row['id'] as string);
     count('healthDocuments', true);
   }
   return report;

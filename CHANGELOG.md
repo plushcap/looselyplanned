@@ -5,6 +5,24 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- What is private shows less of itself. Adding a doctor, an optimal range or an imported record for someone no longer
+  fails because of a private one they have, and merging two doctors keeps what each person sees apart. So a doctor can be
+  in someone's care team twice, once for them alone.
+- Hiding a visit also hides the doctor it brought to the care team, and takes its follow-up tasks from anyone who can no
+  longer see it, leaving them as they are to whoever can. A follow-up its person made stays theirs. Notes and files on a
+  health record kept for the adults are for the adults too, but what its person added stays theirs to read and can't be
+  put there. What the adults keep for themselves stays theirs when its person hides the visit it came from. What was
+  hidden before this version is put right the same way.
+- An ID for adults only is hidden from Teens whatever their role may do in Family. A reminder about an ID goes only to
+  those who can see it, and so do its renewal tasks, also when the ID is made private later. A finished one is then seen
+  only by whoever had it. The security log no longer says which "only me" ID was used.
+- An import tells you when a record is already here and seen by more people than you asked, and changes nothing on it.
+  What you delete stays deleted, however long ago that was.
+- Only the person who added a file can move it to a private contact's folder. A private contact's folder stays private
+  once the contact is gone. Deleting a folder takes having made it, or everyone's documents.
+- When someone else signs in on a shared computer, other tabs still open for the last person close what they show, and
+  what was kept for offline goes. Private contacts' phone numbers, and the names of files and expiring IDs, are no longer
+  kept for offline.
 - The server keeps going when its database closes a connection, and while many large pictures come in at once: each
   person's files go up and down a few at a time, and other pages no longer wait for them. It refuses new files before
   the disk is full, while about 1 GB is left. An approval given while the server is too busy goes back to waiting, so it

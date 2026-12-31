@@ -179,6 +179,32 @@ const newIds = async (n: number): Promise<string[]> =>
 /** A yearly task comes back on its due date, so a copy on other days doesn't keep the old one. */
 const onItsDay = ({ day, ...rule }: RepeatRule): RepeatRule =>
   day === undefined || rule.unit === 'year' ? rule : { ...rule, day };
+/** The IDs and visits that a project's tasks were made for, held as they are until this is done. In elevate: only their ids. */
+const holdMadeFor = (projectId: string): Promise<string[]> =>
+  elevate('system', async () => {
+    const ids: string[] = [];
+    for (const [table, column] of [
+      ['identityDocuments', 'identityDocumentId'],
+      ['healthVisits', 'healthVisitId'],
+    ] as const) {
+      const held = await db()
+        .selectFrom(table as 'identityDocuments')
+        .select('id')
+        .where('id', 'in', (eb) =>
+          eb
+            .selectFrom('taskProjects as l')
+            .innerJoin('tasks as t', 't.id', 'l.taskId')
+            .select(`t.${column}`)
+            .where('l.projectId', '=', projectId)
+            .where('t.deletedAt', 'is', null),
+        )
+        .orderBy('id')
+        .forShare()
+        .execute();
+      ids.push(...held.map((r) => r.id));
+    }
+    return ids;
+  });
 async function copyProject(
   ctx: Ctx,
   i: {
@@ -219,6 +245,8 @@ async function copyProject(
   const stones = new Map<string, string>(),
     tasks = new Map<string, string>();
   if (i.tasks) {
+    // An ID or a visit is hidden before its task is copied, or after, when the copy is hidden with it.
+    const madeFor = await holdMadeFor(was.id);
     // What is in which milestone, and what waits for what, as they are at one moment: read apart, they could make a circle.
     await lockRanks();
     await lockWaits();
@@ -264,6 +292,11 @@ async function copyProject(
       .where('t.deletedAt', 'is', null)
       // The car or the house has that already.
       .where('t.routineId', 'is', null)
+      // One made for something only since then came too late.
+      .where(
+        sql<boolean>`(num_nonnulls(t.identity_document_id, t.health_visit_id) = 0
+          or coalesce(t.identity_document_id, t.health_visit_id) = any(${madeFor}::uuid[]))`,
+      )
       .orderBy('t.id')
       .limit(MOST * 5)
       .execute();
@@ -292,6 +325,8 @@ async function copyProject(
             categoryId: t.categoryId,
             priority: t.priority,
             private: t.private,
+            identityDocumentId: t.identityDocumentId,
+            healthVisitId: t.healthVisitId,
             startOn: moved(t.startOn),
             dueOn: moved(t.dueOn),
             assigneeId:

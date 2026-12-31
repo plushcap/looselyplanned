@@ -1,5 +1,4 @@
 import { sql } from 'kysely';
-import { conflict } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 
 // A doctor, clinic, lab or program in Health is a shared contact with a health_providers row for what only Health needs
@@ -91,11 +90,7 @@ export async function mergeProviders(fromContactId: string, to: { id: string; di
           .execute();
         continue;
       }
-      const { rows } = await sql<{
-        done: boolean;
-      }>`select merge_health_providers(${keep.id}, ${loser.id}) as done`.execute(db());
-      if (!rows[0]?.done)
-        throw conflict('Someone has both as their doctors, each seen by different people. Take one of them off first.');
+      await sql`select merge_health_providers(${keep.id}, ${loser.id})`.execute(db());
     }
   });
 }
