@@ -1,4 +1,4 @@
-import { BODY_MEASURES, inUnit, sameUnit } from '@lp/shared';
+import { BODY_MEASURES, inUnitOrOwn, sameUnit } from '@lp/shared';
 import { sql } from 'kysely';
 import { db } from '../db/db.ts';
 import { system, visibilityNow, type DeviceConnection } from './devices.ts';
@@ -112,10 +112,8 @@ export async function saveReadings<K extends string>(
 ): Promise<void> {
   const rows = readings.map((r) => {
     const m = markers.get(r.key)!,
-      own = r.unit ?? fed[r.key].unit,
-      unit = m.unit ?? fed[r.key].unit,
-      value = inUnit(r.value, own, unit);
-    return value === null ? { r, m, unit: own, value: r.value } : { r, m, unit, value };
+      own = r.unit ?? fed[r.key].unit;
+    return { r, m, ...inUnitOrOwn(r.value, own, m.unit ?? fed[r.key].unit) };
   });
   for (let i = 0; i < rows.length; i += CHUNK)
     await system(householdId, async () => {

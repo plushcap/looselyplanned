@@ -209,7 +209,7 @@ function valueOf(m: Measure): number | null {
 export function toReadings(g: Group, zone: string): DeviceReading<WithingsMarker>[] {
   const externalId = idOf(g),
     measuredAt = timeOf(g);
-  if (!externalId || !measuredAt || notTheirs(g) || typeof (g.category ?? REAL) !== 'number') return [];
+  if (!externalId || !measuredAt || g.attrib === UNSURE_WHOSE || (g.category ?? REAL) !== REAL) return [];
   const there = typeof g.timezone === 'string' ? dayIn(measuredAt, g.timezone) : null,
     timeZone = there ? g.timezone! : zone,
     measuredOn = there ?? dayIn(measuredAt, zone)!,
@@ -282,14 +282,15 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
   await saveReadings(householdId, c, 'withings', readings, WITHINGS_MARKERS, markers);
   // The days it listed in full: after a first read, all of them. A little inside the window that was asked for, as
   // Withings may draw its edges a little differently.
-  let full = c.readUpTo
+  let full: Days | null = c.readUpTo
     ? { from: new Date(now - RECHECK_MS + 43_200_000), to: new Date(now + 43_200_000) }
     : { from: new Date(0), to: new Date(8.64e15) };
   // Nothing where there was something is more likely Withings having a bad moment, unless it still lists what is older.
   if (!(c.readUpTo ? recent : changed).length) {
     const all = c.readUpTo && (await anyIn(householdId, c, full)) ? await list(token, {}) : [],
-      inside = (at: Date | null) => !at || (at >= full.from && at < full.to);
-    if (!all.length || all.some((g) => inside(timeOf(g)))) full = { from: new Date(0), to: new Date(0) };
+      { from, to } = full,
+      inside = (at: Date | null) => !at || (at >= from && at < to);
+    if (!all.length || all.some((g) => inside(timeOf(g)))) full = null;
   }
   const gone = await drop(householdId, c, { listed: [...groups.keys()], odd, full }, readings, markers);
   if (gone) logger.info({ connectionId: c.id, readings: gone }, 'Withings readings no longer there were deleted');
@@ -299,7 +300,11 @@ type Days = { from: Date; to: Date };
 /** What this account brought in. */
 const broughtIn = (c: DeviceConnection) => (eb: ExpressionBuilder<DB, 'healthReadings'>) =>
   eb.and({ memberId: c.memberId, source: 'withings', account: c.account });
-const anyIn = (householdId: string, c: DeviceConnection, { from, to }: Days): Promise<boolean> =>
+const during =
+  ({ from, to }: Days) =>
+  (eb: ExpressionBuilder<DB, 'healthReadings'>) =>
+    eb.and([eb('measuredAt', '>=', from), eb('measuredAt', '<', to)]);
+const anyIn = (householdId: string, c: DeviceConnection, days: Days): Promise<boolean> =>
   system(
     householdId,
     async () =>
@@ -307,8 +312,7 @@ const anyIn = (householdId: string, c: DeviceConnection, { from, to }: Days): Pr
         .selectFrom('healthReadings')
         .select('id')
         .where(broughtIn(c))
-        .where('measuredAt', '>=', from)
-        .where('measuredAt', '<', to)
+        .where(during(days))
         .limit(1)
         .executeTakeFirst()),
   );
@@ -319,7 +323,7 @@ const anyIn = (householdId: string, c: DeviceConnection, { from, to }: Days): Pr
 async function drop(
   householdId: string,
   c: DeviceConnection,
-  { listed, odd, full }: { listed: string[]; odd: string[]; full: Days },
+  { listed, odd, full }: { listed: string[]; odd: string[]; full: Days | null },
   readings: readonly DeviceReading<WithingsMarker>[],
   markers: MarkerIds<WithingsMarker>,
 ): Promise<number> {
@@ -329,12 +333,7 @@ async function drop(
     const { numDeletedRows } = await db()
       .deleteFrom('healthReadings')
       .where(broughtIn(c))
-      .where((eb) =>
-        eb.or([
-          sql<boolean>`external_id = any(${listed}::text[])`,
-          eb.and([eb('measuredAt', '>=', full.from), eb('measuredAt', '<', full.to)]),
-        ]),
-      )
+      .where((eb) => eb.or([sql<boolean>`external_id = any(${listed}::text[])`, ...(full ? [during(full)(eb)] : [])]))
       .where(sql<boolean>`external_id <> all(${odd}::text[])`)
       .where(sql<boolean>`external_id || ' ' || biomarker_id <> all(${has}::text[])`)
       .executeTakeFirstOrThrow();

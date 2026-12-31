@@ -1,4 +1,4 @@
-import { addDays, average, bodyMeasure, byWeek, inUnit, isFitness, sameUnit } from '@lp/shared';
+import { addDays, average, bodyMeasure, byWeek, inUnit, inUnitOrOwn, isFitness, sameUnit } from '@lp/shared';
 import { z } from 'zod';
 import { action, page } from '../core/action.ts';
 import { forbidden } from '../core/errors.ts';
@@ -250,12 +250,10 @@ export const healthDaily = {
           at: t.measuredAt!,
           timeZone: t.timeZone,
           scale: t.device,
-          measures: (by.get(t.externalId) ?? []).map((v) => {
-            const value = inUnit(num(v.value)!, v.unit, v.canonicalUnit);
-            return value === null
-              ? { key: bodyMeasure(v), value: num(v.value)!, unit: v.unit }
-              : { key: bodyMeasure(v), value, unit: v.canonicalUnit ?? v.unit };
-          }),
+          measures: (by.get(t.externalId) ?? []).map((v) => ({
+            key: bodyMeasure(v),
+            ...inUnitOrOwn(num(v.value)!, v.unit, v.canonicalUnit),
+          })),
         }));
       const weight = (n: number) => weighIns[n]?.measures.find((m) => m.key === 'weight');
       return weighIns.slice(0, i.limit).map((w, n) => {

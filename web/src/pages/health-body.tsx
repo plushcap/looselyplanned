@@ -131,12 +131,14 @@ function Trends({
     // Counted back from the last day there is anything, where that was longer ago than the range: never an empty page.
     stale = newest !== '' && newest < addDays(today, -Number(range)),
     from = addDays(stale ? newest : today, -Number(range));
-  // One by its key comes before one only known by its name.
-  const is = (m: Marker) => (markers.some((x) => x.key === bodyMeasure(m)) ? m.key : bodyMeasure(m)),
-    shown = markers
-      .map((m) => ({ ...m, is: is(m), all: m.days.filter((d) => d.on >= from) }))
-      .map((m) => ({ ...m, name: NAMES[m.is] ?? m.name }))
-      .map((m) => ({ ...m, days: weekly ? byWeek(m.all) : m.all }))
+  const shown = markers
+      .map((m) => {
+        const known = bodyMeasure(m),
+          // One by its key comes before one only known by its name.
+          is = markers.some((x) => x.key === known) ? m.key : known,
+          all = m.days.filter((d) => d.on >= from);
+        return { ...m, is, name: NAMES[is] ?? m.name, all, days: weekly ? byWeek(all) : all };
+      })
       .sort((a, b) => place(a.is) - place(b.is)),
     weight = shown.find((m) => m.is === 'weight' && m.days.length > 1),
     others = shown.filter((m) => m !== weight),

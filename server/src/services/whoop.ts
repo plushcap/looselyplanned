@@ -1,4 +1,4 @@
-import { fromUtc, inUnit } from '@lp/shared';
+import { fromUtc, inUnit, inUnitOrOwn } from '@lp/shared';
 import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { AppError } from '../core/errors.ts';
@@ -511,12 +511,9 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
     if (!visibility) return;
     // Weight has no history at Whoop, only today's: kept as a reading each day it changes.
     const m = markers.get('weight')!,
-      lb = b.weightKg === null ? null : Math.round(b.weightKg * 2.20462 * 10) / 10;
-    if (lb !== null) {
-      // In pounds where the marker's unit is one they can't be turned into, as saveReadings does.
-      const turned = inUnit(lb, 'lb', m.unit),
-        value = turned ?? lb,
-        unit = turned === null ? 'lb' : (m.unit ?? 'lb');
+      // In pounds where the marker's unit is one they can't be turned into.
+      now = b.weightKg === null ? null : inUnitOrOwn(inUnit(b.weightKg, 'kg', 'lb')!, 'lb', m.unit);
+    if (now) {
       const last = await db()
         .selectFrom('healthReadings')
         .select(['value', 'unit'])
@@ -527,9 +524,9 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
         .limit(1)
         .executeTakeFirst();
       // One from before the household changed the marker's unit is in the old one.
-      if (!last || inUnit(Number(last.value), last.unit, unit) !== value) {
+      if (!last || inUnit(Number(last.value), last.unit, now.unit) !== now.value) {
         const on = await today(),
-          now = { value: String(value), unit };
+          kept = { value: String(now.value), unit: now.unit };
         await db()
           .insertInto('healthReadings')
           .values({
@@ -537,12 +534,12 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
             biomarkerId: m.id,
             measuredOn: on,
             measuredAt: new Date(),
-            ...now,
+            ...kept,
             source: 'whoop',
             externalId: `body:${on}`,
             visibility,
           })
-          .onConflict((oc) => oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet(now))
+          .onConflict((oc) => oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet(kept))
           .execute();
       }
     }

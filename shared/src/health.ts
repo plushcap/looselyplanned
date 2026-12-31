@@ -112,6 +112,11 @@ export function inUnit(value: number, from: string | null, to: string | null): n
   if (!from || !to || sameUnit(from, to)) return value;
   return TURNS[`${plainUnit(from)} ${plainUnit(to)}`]?.(value) ?? null;
 }
+/** A value in the unit asked for, or as it was in its own where there's no way, and which of the two it is in. */
+export function inUnitOrOwn<U extends string | null>(value: number, own: U, to: string | null) {
+  const turned = inUnit(value, own, to);
+  return turned === null ? { value, unit: own } : { value: turned, unit: to ?? own };
+}
 
 /** A marker's value on a day. */
 export interface DayValue {

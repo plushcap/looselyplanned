@@ -1,4 +1,4 @@
-import { byWeek, daysBetween, fromUtc, inUnit, type DayValue } from '@lp/shared';
+import { byWeek, daysBetween, fromUtc, inUnit } from '@lp/shared';
 import { ResponsiveLine } from '@nivo/line';
 import { Activity, Plus, Watch } from 'lucide-react';
 import { useState, type PointerEvent, type ReactNode } from 'react';
@@ -516,15 +516,13 @@ function Stages({
 }) {
   const { today } = useMe(),
     // Drawn in minutes, whatever unit the household keeps it in.
-    inMinutes = (m: Marker | undefined, days = m?.days ?? []): DayValue[] =>
-      days.map((d) => ({ ...d, value: inUnit(d.value, m!.unit, 'min') ?? d.value })),
+    minutes = (m: Marker, v: number) => inUnit(v, m.unit, 'min') ?? v,
+    nightly = (m?: Marker) => m?.days.map((d) => ({ ...d, value: minutes(m, d.value) })) ?? [],
     total = of('sleep-duration'),
-    whole = inMinutes(total),
-    latest = inMinutes(total, total && [total.latest])[0],
-    split = STAGES.map(([k]) => inMinutes(of(k))),
+    split = STAGES.map(([k]) => nightly(of(k))),
     staged = new Set(split.flat().map((d) => d.on)),
     // A night whose tracker didn't tell the stages apart is one bar, of the whole.
-    raw = [...split, whole.filter((d) => !staged.has(d.on))],
+    raw = [...split, nightly(total).filter((d) => !staged.has(d.on))],
     shades = raw[3]!.length ? [...STAGES, ['', 'Asleep', 'whole'] as const] : STAGES,
     nights = raw.flat().map((d) => d.on),
     // More nights than there is room for become weeks here too.
@@ -544,7 +542,7 @@ function Stages({
       className="fit-two"
       title={byWeeks ? 'Sleep a night, by week' : 'Sleep each night'}
       {...(total && { to: link('fitness/sleep-duration') })}
-      value={latest ? `${valueOf(latest.value, 'min')}${old ? ` · ${old}` : ''}` : ''}
+      value={total ? `${valueOf(minutes(total, total.latest.value), 'min')}${old ? ` · ${old}` : ''}` : ''}
       summary={`${plural(known.length, byWeeks ? 'week' : 'night')} from ${fullDate(known[0]!)} to ${fullDate(known.at(-1)!)}, split into deep, REM and light sleep where the tracker told them apart.`}
       table={{
         head: [byWeeks ? 'Week of' : 'Night', ...shades.map(([, name]) => name)],
