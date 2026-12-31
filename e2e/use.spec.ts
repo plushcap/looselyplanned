@@ -30,6 +30,8 @@ test('a task: add it, rank it by keyboard and by dragging, finish it and take th
   const up = at > 0 ? -1 : 1;
   await handles.nth(at).press(up < 0 ? 'ArrowUp' : 'ArrowDown');
   await expect.poll(async () => (await order(page)).findIndex((t) => t.includes('Order firewood'))).toBe(at + up);
+  // The key moved a row near the end, and the page went down to it: hovering brings the first back into reach.
+  await handles.nth(0).hover();
   const now = await order(page),
     from = (await handles.nth(0).boundingBox())!,
     to = (await rows.nth(2).boundingBox())!;

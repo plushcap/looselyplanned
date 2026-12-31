@@ -31,7 +31,7 @@ const part = (id: string, onHand: number, more = {}) => ({ id, name: id, onHand,
 describe('a house in words', () => {
   it('says how long is left', () => {
     expect(leftText({ state: 'ok', daysLeft: 1 })).toBe('1 day left');
-    expect(leftText({ state: 'overdue', daysLeft: -19 })).toBe('19 days over');
+    expect(leftText({ state: 'late', daysLeft: -19 })).toBe('19 days over');
     expect(leftText({ state: 'soon', daysLeft: 0 })).toBe('Due today');
     expect(leftText({ state: 'ok', daysLeft: null })).toBe('No date');
     expect(leftText({ state: 'done', daysLeft: null })).toBe('Done');
