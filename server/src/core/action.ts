@@ -194,6 +194,8 @@ export function friendly(error: unknown): unknown {
   if (code === '42501') return forbidden();
   if (code === '23503') return invalid("Something this links to isn't there any more.");
   if (code === '23505') return new AppError(409, 'CONFLICT', 'That is already there.');
+  // Two changes each waited for the other, and the database let one go on.
+  if (code === '40P01') return new AppError(409, 'CONFLICT', 'Someone changed this at the same time. Try again.');
   if (code === '23P01') return new AppError(409, 'CONFLICT', 'That overlaps one already there.');
   if (code === '23514' || code === '22007' || code === '22008')
     return invalid("Some of those values aren't allowed together.");

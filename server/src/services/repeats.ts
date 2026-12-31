@@ -103,9 +103,10 @@ export async function addTurn(t: Task): Promise<string | null> {
 
 /**
  * Open a done task again, and take back the next one it made, if nobody finished that. What routine maintenance
- * is called and how often it comes round belong to it, not to one turn: what was changed on the next one is kept.
+ * is called and how often it comes round belong to it, not to one turn: what was changed on the next one is kept. A house's
+ * `keepsStart` too: a car's is worked out from the car.
  */
-export async function reopenTask(taskId: string): Promise<void> {
+export async function reopenTask(taskId: string, keepsStart = false): Promise<void> {
   // The next one first: routine maintenance has one open task at a time.
   const made = await db()
     .updateTable('tasks')
@@ -134,7 +135,7 @@ export async function reopenTask(taskId: string): Promise<void> {
     repeatLeft: made.repeatLeft === null ? null : made.repeatLeft + 1,
     repeatMiles: made.repeatMiles,
     dueMiles: made.dueMiles,
-    ...(was.dueOn && made.dueOn && made.startOn ? { startOn: startFor(made, was.dueOn) } : {}),
+    ...(keepsStart && was.dueOn && made.dueOn && made.startOn ? { startOn: startFor(made, was.dueOn) } : {}),
     // A day someone chose was chosen under the rule there was.
     ...(was.repeatMiles === made.repeatMiles && isDeepStrictEqual(was.repeatRule, made.repeatRule)
       ? {}

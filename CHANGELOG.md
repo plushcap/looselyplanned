@@ -10,7 +10,7 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   painted and what is left over. Each room shows its paint, appliances, projects, maintenance and photos together.
 - Routine maintenance for the house is ordinary repeating tasks, with what each needs beside it: how to do it, videos and
   links, the supplies it takes and where each goes. Each shows in Tasks and on Home once it is nearly due. Ticking one
-  asks when it was done and takes what was used off what is on hand.
+  that uses supplies asks what was used and takes it off what is on hand.
 - Supplies and parts keep how many are on hand, what each is for and where to buy it, and the page says what to buy
   before the next time. Shut-offs, breakers and filter sizes are cards and lines you lay out yourself.
 - Repairs and bigger work on the house are ordinary projects, which can now be linked to a room, keep links to videos and

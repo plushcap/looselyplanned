@@ -293,17 +293,20 @@ export const correctTurn = (homeId: string, t: Task, i: Done): Promise<void> =>
     if (!next || !rule || next.repeatAnchor !== 'done' || next.dueOn !== nextDate(rule, was)) return;
     const dueOn = nextDate(rule, i.doneOn),
       startOn = startFor(next, dueOn);
+    // It ends before that: the next one stays the last.
+    if (next.repeatUntil && dueOn > next.repeatUntil) return;
     await db().updateTable('tasks').set({ dueOn, startOn }).where('id', '=', next.id).execute();
   });
+export const DONE_SINCE = 'This was done again since. The next one is on your list.';
 /** A done turn is opened again: what it used goes back on the count, and the turn it made goes. Hold the house first. */
 export const reopenTurn = (homeId: string, t: Task): Promise<void> =>
   elevate('system', async () => {
-    if (!(await isLastTurn(t))) throw invalid('This was done again since. The next one is on your list.');
+    if (!(await isLastTurn(t))) throw invalid(DONE_SINCE);
     await setTaskParts(homeId, t.id, []);
     // The next time it is done starts empty: one since deleted, and the notes, go too.
     await db().deleteFrom('taskParts').where('taskId', '=', t.id).execute();
     await db().updateTable('tasks').set({ doneNotes: '' }).where('id', '=', t.id).execute();
-    await reopenTask(t.id);
+    await reopenTask(t.id, true);
   });
 
 /** Hold the house a purchase is going in. Before the purchase itself, as whoever deletes the house does. */

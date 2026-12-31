@@ -496,6 +496,23 @@ describe('routine maintenance', () => {
     expect((await run(owner, 'tasks.get', { id: j.taskId })).house.filledIn).toBe(true);
     expect((await run(agent, 'tasks.reopen', { id: j.taskId })).status).toBe('pending_approval');
   });
+  it('refuses before anyone is asked to approve it', async () => {
+    const id = await home(),
+      j = await routine(id, { assigneeId: teen.memberId }),
+      agent = await agentFor(owner);
+    await refused(run(await agentFor(teen), 'tasks.delete', { id: j.taskId }), 403);
+    await run(owner, 'house.log_routine', { id: j.id, doneOn: on(-1), notes: 'Tight' });
+    await run(owner, 'house.log_routine', { id: j.id });
+    await refused(run(agent, 'tasks.reopen', { id: j.taskId }), 400);
+  });
+  it('corrected keeps its last time within its end', async () => {
+    const id = await home(),
+      { id: j, taskId } = await routine(id, { repeat: every(30) });
+    await run(owner, 'tasks.update', { id: taskId, repeatUntil: on(28) });
+    await run(owner, 'house.log_routine', { id: j, doneOn: on(-5) });
+    await run(owner, 'house.update_done', { taskId, doneOn: now });
+    expect((await routineOf(id, j)).dueOn).toBe(on(25));
+  });
   it('is one open task, though two log it at once', async () => {
     const id = await home(),
       j = await routine(id);
@@ -610,6 +627,13 @@ describe('projects for a house', () => {
     expect(await spent()).toBe(0);
     expect((await get(id)).projects).toMatchObject([{ id: p, spentCents: 0 }]);
     expect((await run(owner, 'purchases.get', { id })).projects).toMatchObject([{ id: p, isAbout: true }]);
+  });
+  it('put in each other at once is refused, never an error', async () => {
+    const [a, b] = [await home(), await home()];
+    const move = (id: string, homeId: string) => run(owner, 'purchases.update', { id, homeId });
+    for (let n = 0; n < 8; n++)
+      for (const x of await Promise.allSettled([move(a, b), move(b, a)]))
+        expect(x).toMatchObject({ status: 'rejected', reason: { status: expect.toSatisfy((s) => s < 500) } });
   });
   it('and other tasks on a room are the house’s too', async () => {
     const id = await home(),

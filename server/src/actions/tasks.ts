@@ -11,6 +11,7 @@ import {
   deleteRoutine,
   holdRoutineOf,
   isCurrentTurn,
+  isLastTurn,
   lockRoutineCategories,
   logTick,
   moveDue,
@@ -36,7 +37,7 @@ import {
   tasksOnHold,
   waitsOf,
 } from '../services/planning.ts';
-import { reopenTurn } from '../services/house.ts';
+import { DONE_SINCE, reopenTurn } from '../services/house.ts';
 import { usesParts } from '../services/parts.ts';
 import { finishTask, reopenTask, type Task } from '../services/repeats.ts';
 
@@ -538,6 +539,12 @@ export const tasks = {
     effect: 'delete',
     mcp: 'open',
     ...own,
+    consent: async (ctx, i) => {
+      const t = await getTask(i.id);
+      // Before anyone is asked to approve what would then be refused.
+      if ((await isOfHouse(t)) && (!t.completedAt || (await isCurrentTurn(t)))) requireHouse(ctx, 'deletes it');
+      return own.consent(ctx, i);
+    },
     input: byId,
     run: async (ctx, i) => {
       const { of, t } = await holdTask(i.id);
@@ -594,8 +601,12 @@ export const tasks = {
     effect: 'write',
     mcp: 'open',
     ...own,
-    consent: async (ctx, i) =>
-      (await own.consent(ctx, i)) ?? ((await isFilledIn(await getTask(i.id))) ? 'drops' : null),
+    consent: async (ctx, i) => {
+      const t = await getTask(i.id),
+        loses = await isFilledIn(t);
+      if (loses && !(await elevate('system', () => isLastTurn(t)))) throw invalid(DONE_SINCE);
+      return (await own.consent(ctx, i)) ?? (loses ? 'drops' : null);
+    },
     input: byId,
     run: async (_ctx, i) => {
       const { of, t } = await holdTask(i.id, true);
