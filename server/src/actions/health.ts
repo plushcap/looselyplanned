@@ -2533,11 +2533,13 @@ export const health = {
       if ((v.visibility || v.documentType || records) && (await isCardPhoto(did)))
         throw invalid('This is the photo of an insurance card. Who sees it, and what it is, follow the card.');
       const chosen = records && (await checkFileRecords(memberId, records));
-      if (fileName || folderId) await refileHealthFile(did, { name: fileName, folderId });
+      if (folderId) await holdFolders();
       const set = given(v);
       const visibility = await privateWithAll(chosen ?? (await storedFileRecords(did)), v.visibility, stored);
       if (visibility) set.visibility = visibility;
+      // The record before its file, as deleting it does.
       await saveRecord(ctx, 'healthDocuments', { id: did, visibility }, set);
+      if (fileName || folderId) await refileHealthFile(did, { name: fileName, folderId });
       if (chosen) {
         // The list given is the whole list: what it leaves out lets go.
         const keep = await storedFileRecords(did);

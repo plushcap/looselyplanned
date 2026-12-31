@@ -337,6 +337,16 @@ describe('two changes at the same time', () => {
         upload(owner, 'theirs.pdf', { for: contact }),
         run(owner, 'contacts.delete', { id: contact.id, files: 'delete' }),
       );
+      const same = await Promise.all(Array.from({ length: 6 }, (_, k) => upload(owner, `same ${k}.pdf`))),
+        into = await folder(owner, 'Into'),
+        project = (await run(owner, 'projects.create', { name: `Race ${n}` })).id;
+      await upload(owner, 'plan.pdf', { for: { type: 'project', id: project } });
+      await together(
+        run(owner, 'documents.move', { ids: same, folderId: into }),
+        run(adult, 'documents.move', { ids: same.toReversed(), folderId: into }),
+        run(owner, 'projects.update', { id: project, name: 'Renamed' }),
+        run(adult, 'projects.delete', { id: project, files: 'delete' }),
+      );
     }
     const lost = await withScope({ kind: 'system', householdId: owner.householdId }, () =>
       sql`select f.name from folders f join folders p on p.id = f.parent_id where f.deleted_at is null and p.deleted_at is not null
@@ -392,5 +402,30 @@ describe('what an agent asks', () => {
     expect(JSON.stringify(await run(adult, 'approvals.list'))).toContain('thyroid panel.pdf');
     const both = { folderId: await folder(owner, 'Both'), for: await purchase('Both') };
     await refused(upload(await agentFor(teen), 'x.pdf', both), 400);
+  });
+  it('tells the adults no names, whatever goes along with something private', async () => {
+    const agent = await agentFor(teen),
+      { id } = await run(teen, 'contacts.create', { displayName: 'Hidden', visibility: 'only_me' }),
+      inside = await folder(teen, 'Secret plans', { for: { type: 'contact', id } }),
+      files = [await upload(teen, 'homework.pdf'), await upload(teen, 'diary.pdf', { for: { type: 'contact', id } })];
+    const health = await run(teen, 'health.upload_document', {
+      name: 'visit.pdf',
+      documentType: 'other',
+      visibility: 'only_me',
+      contentBase64: PDF,
+    });
+    const visit = (await run(teen, 'documents.search', { search: 'visit.pdf' })).files[0].id;
+    expect(health.id).toBeTruthy();
+    expect(await run(agent, 'documents.move', { ids: files, folderId: inside })).toMatchObject({
+      status: 'pending_approval',
+    });
+    // An agent never changes a health file here, so nobody is asked about it.
+    await refused(run(agent, 'documents.update', { id: visit, name: 'Whatisit' }));
+    const adults = JSON.stringify(await run(adult, 'approvals.list'));
+    expect(adults).toContain('documents.move');
+    expect(adults).not.toMatch(/homework|diary|secret plans|whatisit/i);
+    // Its own person is told which file is to go.
+    await run(await agentFor(adult), 'documents.delete', { id: await upload(adult, 'old lease.pdf') });
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).toContain('old lease.pdf');
   });
 });

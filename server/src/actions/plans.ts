@@ -51,12 +51,13 @@ const getProject = async (pid: string, hold = false) =>
   (() => {
     throw notFound('project');
   })();
-const getTrip = async (tid: string) =>
+const getTrip = async (tid: string, hold = false) =>
   (await db()
     .selectFrom('trips')
     .selectAll()
     .where('id', '=', tid)
     .where('deletedAt', 'is', null)
+    .$if(hold, (q) => q.forNoKeyUpdate())
     .executeTakeFirst()) ??
   (() => {
     throw notFound('trip');
@@ -638,7 +639,7 @@ export const projects = {
     mcp: 'open',
     input: z.strictObject({ id, files }),
     run: async (_ctx, i) => {
-      await getProject(i.id);
+      await getProject(i.id, true);
       await settleFiles({ type: 'project', id: i.id }, i.files);
       // Nothing waits for a milestone that is gone, whoever's task it was.
       await elevate('system', () =>
@@ -898,7 +899,7 @@ export const trips = {
     input: z.strictObject({ id, files }),
     run: async (ctx, i) => {
       if (ctx.role === 'kid') throw forbidden('Kids can change trips but not delete them.');
-      await getTrip(i.id);
+      await getTrip(i.id, true);
       await settleFiles({ type: 'trip', id: i.id }, i.files);
       for (const t of ['taskTrips', 'tripContacts', 'projectTrips'] as const)
         await db().deleteFrom(t).where('tripId', '=', i.id).execute();

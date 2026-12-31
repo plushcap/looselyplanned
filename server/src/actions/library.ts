@@ -69,10 +69,20 @@ const auditId = (
   d: { id: string; visibility: string },
   detail: Record<string, unknown> = {},
 ): Promise<void> => audit(event, ctx, d.visibility === 'only_me' ? {} : { identityDocumentId: d.id, ...detail });
+/** Marked as one person's alone. A health file's record says who sees it. */
+const isOnlyMe = async (d: { visibility: string; healthDocumentId: string | null }): Promise<boolean> =>
+  (d.healthDocumentId
+    ? await db()
+        .selectFrom('healthDocuments')
+        .select('visibility')
+        .where('id', '=', d.healthDocumentId)
+        .executeTakeFirst()
+    : d
+  )?.visibility === 'only_me';
 /** One person's alone: marked so, or in the folder of a private contact. */
 const isPrivate = async (did: string): Promise<boolean> => {
   const d = await getDocument(did);
-  return d.visibility === 'only_me' || isPrivateFolder(d.folderId);
+  return (await isOnlyMe(d)) || isPrivateFolder(d.folderId);
 };
 /** The task to renew an ID, linked to its holder. It names the ID, so it is no more open than the ID is. */
 async function renewalTask(
@@ -286,7 +296,7 @@ async function moveDocument(
 }
 /** Whether moving this file there takes it out of what is one person's alone. */
 const sharesByMoving = async (did: string, to: string | null): Promise<boolean> =>
-  (await getDocument(did)).visibility !== 'only_me' && (await isPrivate(did)) && !(await isPrivateFolder(to));
+  !(await isOnlyMe(await getDocument(did))) && (await isPrivate(did)) && !(await isPrivateFolder(to));
 /** Folders next to each other: the ones people made in their order, then the ones the app keeps. */
 type Beside = { id: string; name: string; root: string | null; position: number | null } & Record<string, unknown>;
 const SECTIONS = ['projects', 'purchases', 'trips', 'contacts', 'autos', 'family', 'health'];
@@ -761,7 +771,8 @@ export const documents = {
     },
     run: async (ctx, i) => {
       const to = await destination(i.folderId);
-      for (const did of new Set(i.ids)) await moveDocument(ctx, await getDocument(did), to);
+      // In one order, so two people moving the same files don't wait for each other.
+      for (const did of [...new Set(i.ids)].sort()) await moveDocument(ctx, await getDocument(did), to);
     },
   }),
   'documents.delete': action({
