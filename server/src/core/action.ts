@@ -218,6 +218,8 @@ export function friendly(error: unknown): unknown {
 
 /** What an approval's input is sealed to: its own request. */
 export const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
+/** The start of a value, never half of a character such as an emoji, which the database refuses. */
+const start = (v: string): string => [...v].slice(0, 80).join('');
 /** What whoever decides is shown: short plain values, never ids, files or anything agents may not see. */
 export function summarize(input: Record<string, unknown>): [string, string][] {
   return (
@@ -231,7 +233,7 @@ export function summarize(input: Record<string, unknown>): [string, string][] {
       )
       .slice(0, 12)
       // What is being cleared says so: to stop a task repeating is `repeat: none`.
-      .map(([k, v]) => [k, v === null ? 'none' : String(v).slice(0, 80)])
+      .map(([k, v]) => [k, v === null ? 'none' : start(String(v))])
   );
 }
 async function requestApproval(
@@ -252,9 +254,7 @@ async function requestApproval(
       inputSealed: seal(JSON.stringify(input), approvalContext(activityId)),
       summary: JSON.stringify([
         ...summarize(input),
-        ...(audience === 'person'
-          ? ((await a.names?.(ctx, input as never)) ?? []).map(([k, v]) => [k, v.slice(0, 80)])
-          : []),
+        ...(audience === 'person' ? ((await a.names?.(ctx, input as never)) ?? []).map(([k, v]) => [k, start(v)]) : []),
       ]),
       expiresAt: new Date(Date.now() + 86_400_000),
     })

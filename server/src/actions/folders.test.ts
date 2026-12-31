@@ -372,5 +372,25 @@ describe('what an agent asks', () => {
     await run(agent, 'documents.move', { ids: [a, b], folderId: null });
     const asked = JSON.stringify(await run(adult, 'approvals.list'));
     for (const said of ['letter one.pdf', 'letter two.pdf', 'no folder']) expect(asked).toContain(said);
+    // However many go along with it, and whatever they are called.
+    const many = await Promise.all(Array.from({ length: 10 }, (_, n) => upload(adult, `a shared one ${n}.pdf`))),
+      long = `${'z'.repeat(79)}\u{1f600}.pdf`;
+    const hidden = await upload(adult, long, { for: { type: 'contact', id } });
+    expect(await run(agent, 'documents.move', { ids: [...many, hidden], folderId: null })).toMatchObject({
+      status: 'pending_approval',
+    });
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).toContain('z'.repeat(79) + '\u{1f600}"');
+  });
+  it('names a health file to delete, and never asks for what can’t be done', async () => {
+    const agent = await agentFor(adult);
+    const { id } = await run(adult, 'health.upload_document', {
+      name: 'thyroid panel.pdf',
+      documentType: 'lab_report',
+      contentBase64: PDF,
+    });
+    expect(await run(agent, 'health.delete_document', { id })).toMatchObject({ status: 'pending_approval' });
+    expect(JSON.stringify(await run(adult, 'approvals.list'))).toContain('thyroid panel.pdf');
+    const both = { folderId: await folder(owner, 'Both'), for: await purchase('Both') };
+    await refused(upload(await agentFor(teen), 'x.pdf', both), 400);
   });
 });

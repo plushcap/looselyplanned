@@ -116,6 +116,7 @@ async function hideWhatNamesIt(ctx: Ctx, d: Parameters<typeof renewalTask>[0]): 
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
+const ONE_PLACE = 'Choose a folder or an item, not both.';
 /** In a private contact's folder, or added for one. */
 const isPrivatePlace = async (folderId: string | undefined, of: z.infer<typeof owner> | undefined): Promise<boolean> =>
   (await isPrivateFolder(folderId ?? null)) ||
@@ -124,9 +125,12 @@ const isPrivatePlace = async (folderId: string | undefined, of: z.infer<typeof o
       'only_me');
 /** What a request to move or delete is about, for the person who decides. */
 async function namesOf(files: string[], folders: string[], to?: string | null): Promise<[string, string][]> {
-  const FEW = 8;
   const named = async (table: 'documents' | 'folders', ids: string[]) =>
-    ids.length ? (await db().selectFrom(table).select('name').where('id', 'in', ids).execute()).map((x) => x.name) : [];
+    ids.length
+      ? (await db().selectFrom(table).select('name').where('id', 'in', ids).orderBy('name').execute()).map(
+          (x) => x.name,
+        )
+      : [];
   const [file, folder, into] = [
     await named('documents', files),
     await named('folders', folders),
@@ -137,8 +141,8 @@ async function namesOf(files: string[], folders: string[], to?: string | null): 
       ? []
       : [['to', to ? (into[0] ?? 'a folder that isn’t there') : 'no folder'] as [string, string]]),
     ...folder.map((n): [string, string] => ['folder', n]),
-    ...file.slice(0, FEW).map((n): [string, string] => ['file', n]),
-    ...(file.length > FEW ? [['more files', String(file.length - FEW)] as [string, string]] : []),
+    // Every one: a file left out could be the one that is private.
+    ...file.map((n): [string, string] => ['file', n]),
   ];
 }
 /** Files as the lists show them. ID scans show only on their ID. */
@@ -316,8 +320,8 @@ export async function addDocument(
   file: Upload,
 ): Promise<{ id: string }> {
   if ((i.kind === 'id') !== !!i.identityDocumentId) throw invalid('An ID scan is added to the ID it belongs to.');
-  if (i.identityDocumentId && i.for) throw invalid('An ID scan stays with its ID.');
-  if (i.folderId && i.for) throw invalid('Choose a folder or an item, not both.');
+  if (i.identityDocumentId && (i.for || i.folderId)) throw invalid('An ID scan stays with its ID.');
+  if (i.folderId && i.for) throw invalid(ONE_PLACE);
   if (i.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     await getId(i.identityDocumentId!);
@@ -501,15 +505,17 @@ export const documents = {
     area: 'documents',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({
-      name: name(200),
-      contentBase64: z.base64().max(14_000_000),
-      kind: z.enum(FILE_KINDS).default('other'),
-      for: owner.optional(),
-      folderId: id.optional(),
-      expiresOn: date.optional(),
-      visibility: visibility.optional(),
-    }),
+    input: z
+      .strictObject({
+        name: name(200),
+        contentBase64: z.base64().max(14_000_000),
+        kind: z.enum(FILE_KINDS).default('other'),
+        for: owner.optional(),
+        folderId: id.optional(),
+        expiresOn: date.optional(),
+        visibility: visibility.optional(),
+      })
+      .refine((i) => !i.folderId || !i.for, { message: ONE_PLACE }),
     ownOnly: async (_ctx, i) => i.visibility === 'only_me' || (await isPrivatePlace(i.folderId, i.for)),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: addDocument,
@@ -784,10 +790,11 @@ export const documents = {
     area: 'documents',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ name: name(200), parentId: id.optional(), for: owner.optional() }),
+    input: z
+      .strictObject({ name: name(200), parentId: id.optional(), for: owner.optional() })
+      .refine((i) => !i.parentId || !i.for, { message: ONE_PLACE }),
     ownOnly: (_ctx, i) => isPrivatePlace(i.parentId, i.for),
     run: async (ctx, i) => {
-      if (i.parentId && i.for) throw invalid('Choose a folder or an item, not both.');
       await lockFolders();
       if (i.for) await addsTo(ctx, i.for);
       const parentId = i.for ? await ensureFolder(await homeOf(i.for)) : (i.parentId ?? null);

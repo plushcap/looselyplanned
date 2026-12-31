@@ -2560,6 +2560,11 @@ export const health = {
     mcp: 'open',
     input: byId,
     ownOnly: ownRecord('healthDocuments'),
+    names: async (_ctx, i) =>
+      (await db().selectFrom('documents').select('name').where('healthDocumentId', '=', i.id).execute()).map((f) => [
+        'file',
+        f.name,
+      ]),
     run: async (ctx, i) => {
       await refuseCardPhoto(ctx, i.id);
       await softDelete('healthDocuments', i.id);
