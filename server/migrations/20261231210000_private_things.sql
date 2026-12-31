@@ -104,6 +104,20 @@ UPDATE health_care_team t SET from_visit_id = v.id FROM health_visits v
   WHERE v.household_id = t.household_id AND v.member_id = t.member_id AND v.provider_id = t.provider_id
     AND t.created_at IN (v.created_at, v.updated_at);
 
+-- What a task was made for, so hiding that reaches each of them: the one it has now, those before, and every turn of one
+-- that repeats.
+ALTER TABLE tasks ADD COLUMN identity_document_id uuid, ADD COLUMN health_visit_id uuid,
+  ADD FOREIGN KEY (household_id, identity_document_id) REFERENCES identity_documents (household_id, id)
+    ON DELETE SET NULL (identity_document_id),
+  ADD FOREIGN KEY (household_id, health_visit_id) REFERENCES health_visits (household_id, id)
+    ON DELETE SET NULL (health_visit_id);
+CREATE INDEX tasks_identity_document ON tasks (identity_document_id) WHERE identity_document_id IS NOT NULL;
+CREATE INDEX tasks_health_visit ON tasks (health_visit_id) WHERE health_visit_id IS NOT NULL;
+UPDATE tasks k SET identity_document_id = i.id FROM identity_documents i JOIN tasks r ON r.id = i.renewal_task_id
+  WHERE k.id IN (r.id, r.series_id) OR k.series_id = coalesce(r.series_id, r.id);
+UPDATE tasks k SET health_visit_id = v.id FROM health_visits v JOIN tasks r ON r.id = v.task_id
+  WHERE k.id IN (r.id, r.series_id) OR k.series_id = coalesce(r.series_id, r.id);
+
 -- Two entries for one doctor become one, with what was written on both. No visit decides who sees it where one of them
 -- was added by hand, and no more people see it than saw either.
 CREATE FUNCTION merge_care_entries(keep uuid, loser uuid) RETURNS void LANGUAGE plpgsql AS $$
@@ -218,66 +232,85 @@ DECLARE
 BEGIN
   FOREACH t IN ARRAY ARRAY['health_tests', 'health_medication_courses', 'health_vision_prescriptions'] LOOP
     EXECUTE format('UPDATE %I x SET visit_id = NULL FROM health_visits v WHERE v.id = x.visit_id AND v.deleted_at IS NULL
-      AND v.visibility = ''adults'' AND x.created_by = x.member_id AND pg_temp.kept_from(x.member_id)', t);
+      AND x.deleted_at IS NULL AND v.visibility = ''adults'' AND x.created_by = x.member_id AND pg_temp.kept_from(x.member_id)', t);
     EXECUTE format('UPDATE %I x SET visibility = ''adults'' FROM health_visits v WHERE v.id = x.visit_id
-      AND v.deleted_at IS NULL AND v.visibility = ''adults'' AND privacy_rank(x.visibility) > 2', t);
+      AND x.deleted_at IS NULL AND v.deleted_at IS NULL AND v.visibility = ''adults'' AND privacy_rank(x.visibility) > 2', t);
   END LOOP;
   FOR t, c IN VALUES ('health_visits', 'visit_id'), ('health_tests', 'test_id'),
       ('health_medication_courses', 'medication_course_id'), ('health_vision_prescriptions', 'vision_prescription_id') LOOP
     EXECUTE format('DELETE FROM health_document_links l USING %I r, health_documents d WHERE r.id = l.%I
-      AND d.id = l.health_document_id AND r.deleted_at IS NULL AND r.visibility = ''adults''
+      AND d.id = l.health_document_id AND d.deleted_at IS NULL AND r.deleted_at IS NULL AND r.visibility = ''adults''
       AND d.created_by = d.member_id AND pg_temp.kept_from(d.member_id)', t, c);
     EXECUTE format('UPDATE health_documents d SET visibility = ''adults'' FROM %I r, health_document_links l
-      WHERE r.id = l.%I AND d.id = l.health_document_id AND r.deleted_at IS NULL AND r.visibility = ''adults''
+      WHERE r.id = l.%I AND d.id = l.health_document_id AND d.deleted_at IS NULL AND r.deleted_at IS NULL AND r.visibility = ''adults''
       AND privacy_rank(d.visibility) > 2', t, c);
     EXECUTE format('UPDATE health_notes n SET %2$I = NULL FROM %1$I r WHERE r.id = n.%2$I AND r.deleted_at IS NULL
-      AND r.visibility = ''adults'' AND n.created_by = n.member_id AND pg_temp.kept_from(n.member_id)', t, c);
+      AND n.deleted_at IS NULL AND r.visibility = ''adults'' AND n.created_by = n.member_id AND pg_temp.kept_from(n.member_id)', t, c);
     EXECUTE format('UPDATE health_notes n SET visibility = ''adults'' FROM %1$I r WHERE r.id = n.%2$I
-      AND r.deleted_at IS NULL AND r.visibility = ''adults'' AND privacy_rank(n.visibility) > 2', t, c);
+      AND n.deleted_at IS NULL AND r.deleted_at IS NULL AND r.visibility = ''adults'' AND privacy_rank(n.visibility) > 2', t, c);
   END LOOP;
 END $$;
 UPDATE health_notes n SET result_id = NULL FROM health_results r JOIN health_tests t ON t.id = r.test_id
   WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND n.created_by = n.member_id
+    AND n.deleted_at IS NULL
     AND pg_temp.kept_from(n.member_id);
 UPDATE health_notes n SET visibility = 'adults' FROM health_results r JOIN health_tests t ON t.id = r.test_id
-  WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND privacy_rank(n.visibility) > 2;
+  WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND privacy_rank(n.visibility) > 2
+    AND n.deleted_at IS NULL;
 -- A doctor is seen as the visit that brought them is, or as another visit to them that is as open as the entry. One the
--- person added stays theirs to see.
+-- person added stays theirs to see, and one kept for the adults stays the adults'.
 UPDATE health_care_team t SET from_visit_id = NULL FROM health_visits v
-  WHERE v.id = t.from_visit_id AND v.visibility = 'adults' AND t.created_by = t.member_id AND pg_temp.kept_from(t.member_id);
+  WHERE v.id = t.from_visit_id AND pg_temp.kept_from(t.member_id) AND ((v.visibility = 'adults' AND t.created_by = t.member_id)
+    OR (v.visibility = 'only_me' AND t.visibility = 'adults'));
 UPDATE health_care_team t SET from_visit_id = o.id FROM health_visits v, health_visits o
   WHERE v.id = t.from_visit_id AND privacy_rank(v.visibility) < privacy_rank(t.visibility) AND o.member_id = t.member_id
     AND o.provider_id = t.provider_id AND o.deleted_at IS NULL AND privacy_rank(o.visibility) >= privacy_rank(t.visibility);
 UPDATE health_care_team t SET visibility = v.visibility FROM health_visits v
   WHERE v.id = t.from_visit_id AND privacy_rank(v.visibility) < privacy_rank(t.visibility);
--- The task of a hidden visit or ID is for those who see that. An open one that someone else has as well is left to
--- whoever of them sees it. One only others have passes to the person of an "Only me" record, without what was written
--- on it, and otherwise goes. What was to be done for it stays in its project, for everyone there.
+-- The tasks of a hidden visit or ID are for those who see that. An open one that someone else has as well is left to
+-- whoever of them sees it. One only others have passes to the person of an "Only me" record, or to the adult who added
+-- what is for adults (the Owner, when that was nobody who sees it), without what was written on it. One its own person
+-- made stays theirs, and the record lets go of it. What was to be done for it stays in its project, for everyone there.
+CREATE FUNCTION pg_temp.may_have_task(who uuid) RETURNS boolean LANGUAGE sql STABLE
+  RETURN EXISTS (SELECT 1 FROM public.members m JOIN public.role_access a ON a.household_id = m.household_id
+    AND a.role = m.role AND a.area = 'tasks' WHERE m.id = who AND m.deleted_at IS NULL AND a.level IN ('all', 'own'));
 DO $$
 DECLARE
   r record;
   heir uuid;
   theirs boolean;
 BEGIN
-  FOR r IN SELECT k.id, k.completed_at, k.private, x.visibility, x.member_id, x.area, k.created_by, k.assignee_id
+  FOR r IN SELECT k.id, k.household_id, k.completed_at, k.private, x.visibility, x.member_id, x.area, x.added_by, k.created_by,
+      k.assignee_id
       FROM tasks k JOIN (
-        SELECT task_id, visibility, member_id, 'health' AS area FROM health_visits WHERE deleted_at IS NULL
-        UNION ALL SELECT renewal_task_id, visibility, member_id, 'family' FROM identity_documents WHERE deleted_at IS NULL) x
-      ON x.task_id = k.id WHERE x.visibility IN ('only_me', 'adults') AND k.deleted_at IS NULL LOOP
+        SELECT id, visibility, member_id, created_by AS added_by, 'health' AS area FROM health_visits WHERE deleted_at IS NULL
+        UNION ALL SELECT id, visibility, member_id, created_by, 'family' FROM identity_documents WHERE deleted_at IS NULL) x
+      ON x.id IN (k.health_visit_id, k.identity_document_id)
+      WHERE x.visibility IN ('only_me', 'adults') AND k.deleted_at IS NULL LOOP
     UPDATE work_items w SET milestone_id = l.milestone_id, task_id = NULL FROM task_projects l
       WHERE NOT r.private AND w.task_id = r.id AND l.task_id = w.task_id AND l.project_id = w.project_id;
     UPDATE tasks SET private = true WHERE id = r.id AND NOT private;
     CONTINUE WHEN r.completed_at IS NOT NULL;
+    IF r.created_by = r.member_id AND NOT pg_temp.sees(r.member_id, r.member_id, r.visibility, r.area) THEN
+      UPDATE health_visits SET task_id = NULL WHERE task_id = r.id;
+      UPDATE identity_documents SET renewal_task_id = NULL WHERE renewal_task_id = r.id;
+      CONTINUE;
+    END IF;
     -- Who has it now, and sees what it is for: whoever is to do it, before whoever made it.
     heir := (SELECT m.id FROM members m WHERE m.id IN (r.created_by, r.assignee_id) AND m.deleted_at IS NULL
       AND pg_temp.sees(m.id, r.member_id, r.visibility, r.area)
       ORDER BY m.id IS NOT DISTINCT FROM r.assignee_id DESC LIMIT 1);
     theirs := heir IS NOT NULL;
-    IF heir IS NULL AND r.visibility = 'only_me' THEN
-      heir := (SELECT m.id FROM members m WHERE m.id = r.member_id AND m.deleted_at IS NULL AND m.role <> 'kid');
+    IF heir IS NULL THEN
+      heir := (SELECT m.id FROM members m WHERE m.household_id = r.household_id AND m.deleted_at IS NULL
+        AND (m.id IN (r.member_id, r.added_by) OR m.role = 'owner') AND m.role <> 'kid'
+        AND pg_temp.sees(m.id, r.member_id, r.visibility, r.area) AND pg_temp.may_have_task(m.id)
+        ORDER BY m.id IS NOT DISTINCT FROM r.added_by DESC, m.created_at LIMIT 1);
     END IF;
     IF heir IS NULL THEN
       UPDATE tasks SET deleted_at = now() WHERE id = r.id;
+      UPDATE health_visits SET task_id = NULL WHERE task_id = r.id;
+      UPDATE identity_documents SET renewal_task_id = NULL WHERE renewal_task_id = r.id;
     ELSIF NOT theirs OR EXISTS (SELECT 1 FROM members m WHERE m.id IN (r.created_by, r.assignee_id) AND m.deleted_at IS NULL
         AND NOT pg_temp.sees(m.id, r.member_id, r.visibility, r.area)) THEN
       UPDATE tasks SET created_by = heir, assignee_id = heir, notes = CASE WHEN theirs THEN notes ELSE '' END WHERE id = r.id;
@@ -288,11 +321,12 @@ BEGIN
 END $$;
 -- A follow-up that was called for its own person and is someone else's now says whose visit it is for.
 UPDATE tasks k SET title = k.title || ' for ' || m.name FROM health_visits v JOIN members m ON m.id = v.member_id
-  WHERE v.task_id = k.id AND v.deleted_at IS NULL AND k.title = 'Book a follow-up visit' AND k.assignee_id <> v.member_id
-    AND k.deleted_at IS NULL AND k.completed_at IS NULL;
+  WHERE k.health_visit_id = v.id AND v.deleted_at IS NULL AND k.title = 'Book a follow-up visit'
+    AND k.assignee_id <> v.member_id AND k.deleted_at IS NULL AND k.completed_at IS NULL;
 -- And so do the notices that an ID expires.
 DELETE FROM notifications n USING identity_documents i WHERE n.source_key LIKE 'id:' || i.id || ':%'
   AND i.visibility IN ('only_me', 'adults') AND NOT pg_temp.sees(n.member_id, i.member_id, i.visibility, 'family');
+DROP FUNCTION pg_temp.may_have_task(uuid);
 DROP FUNCTION pg_temp.kept_from(uuid);
 DROP FUNCTION pg_temp.sees(uuid, uuid, public.item_visibility, text);
 DROP FUNCTION pg_temp.sees_adults_only(uuid, text);

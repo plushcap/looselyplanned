@@ -700,7 +700,8 @@ async function privateWithAll(
   stored?: Stored,
 ): Promise<Visibility | undefined> {
   let on: Visibility | null = null;
-  for (const r of records) {
+  // A visit first, as hiding one goes on to what was made at it: two never wait for each other.
+  for (const r of records.toSorted((a, b) => Number(b.type === 'visit') - Number(a.type === 'visit'))) {
     const v = await hangsOn(fileTarget(r));
     on = v && on ? narrower(v, on) : (v ?? on);
   }
@@ -1168,15 +1169,28 @@ export const narrower = (a: Visibility, b: Visibility): Visibility => (NARROW.in
 export const isHidden = (v: string | undefined): v is 'only_me' | 'adults' => v === 'only_me' || v === 'adults';
 
 export type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
+/** A record that something is being put on, held until that is saved: hiding it waits, and then finds that too. */
+async function heldRecord(t: Record_, rid: string): Promise<Stored> {
+  await recordOf(t, rid);
+  await elevate('system', () =>
+    db()
+      .selectFrom(t as 'healthTests')
+      .select('id')
+      .where('id', '=', rid)
+      .forShare()
+      .execute(),
+  );
+  return recordOf(t, rid);
+}
 /** The visibility of the person's record a note or a file hangs on, if it hangs on one. */
 export async function hangsOn(t: Targets): Promise<Visibility | null> {
   if (t.resultId) {
     const r = await db().selectFrom('healthResults').select('testId').where('id', '=', t.resultId).executeTakeFirst();
     if (!r) throw notFound('result');
-    return (await recordOf('healthTests', r.testId)).visibility;
+    return (await heldRecord('healthTests', r.testId)).visibility;
   }
   const column = HANGS_ON_COLUMNS.find((k) => t[k]);
-  return column ? (await recordOf(HANGS_ON[column], t[column]!)).visibility : null;
+  return column ? (await heldRecord(HANGS_ON[column], t[column]!)).visibility : null;
 }
 /**
  * What hangs on an "Only me" record is "Only me" too, and on one for adults it is for adults at most: a report or a note

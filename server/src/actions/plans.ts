@@ -292,6 +292,8 @@ async function copyProject(
             categoryId: t.categoryId,
             priority: t.priority,
             private: t.private,
+            identityDocumentId: t.identityDocumentId,
+            healthVisitId: t.healthVisitId,
             startOn: moved(t.startOn),
             dueOn: moved(t.dueOn),
             assigneeId:

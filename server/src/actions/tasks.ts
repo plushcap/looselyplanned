@@ -208,18 +208,45 @@ export const mayHaveTask = (ctx: Ctx): boolean =>
   (ctx.access.tasks === 'all' || ctx.access.tasks === 'own') &&
   (!ctx.agent || ctx.agent.scopes.includes('tasks:write'));
 /**
- * What a task was made for is now for fewer people, `sees`: the task is private from now on. When someone else has it
- * too, it is left to whoever of `sees` has it, with all that is on it; when only others have it, it goes. True when what
- * it was for has to let go of it. A finished one stays with whoever had it. For the system scope.
+ * What these tasks were made for is now for fewer people, `sees`: each is private from now on. When someone else has one
+ * too, it is left to whoever of `sees` has it, with all that is on it; when only others have it, it goes. One that
+ * `person`, whom it is about, made stays theirs. A finished one stays with whoever had it. `lost` when an open one went
+ * or is no longer for `sees`, and `kept` is one that still is. For the system scope.
  */
-export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promise<boolean> {
-  const task = await db()
-    .selectFrom('tasks')
-    .select('completedAt')
-    .where('id', '=', taskId)
-    .where('deletedAt', 'is', null)
-    .executeTakeFirst();
-  if (!task) return false;
+export async function takeTasks(
+  ctx: Ctx,
+  madeFor: { healthVisitId: string } | { identityDocumentId: string },
+  person: string,
+  sees: string[],
+): Promise<{ lost: boolean; kept: string | null }> {
+  const [column, of] = Object.entries(madeFor)[0] as ['healthVisitId' | 'identityDocumentId', string];
+  const held = () =>
+    db()
+      .selectFrom('tasks')
+      .select(['id', 'completedAt', 'createdBy'])
+      .where(column, '=', of)
+      .where('deletedAt', 'is', null)
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+  let lost = false,
+    kept: string | null = null;
+  // Twice: someone finishing one while the first waits for it makes the next turn.
+  await held();
+  for (const task of await held()) {
+    const went = await takeTask(ctx, task, person, sees);
+    lost ||= went;
+    if (!went && !task.completedAt) kept = task.id;
+  }
+  return { lost, kept };
+}
+async function takeTask(
+  ctx: Ctx,
+  task: { id: string; completedAt: Date | null; createdBy: string | null },
+  person: string,
+  sees: string[],
+): Promise<boolean> {
+  const taskId = task.id;
   // Whoever is to do it, before whoever made it. Someone who has left has nothing any more.
   const have = (
       await db()
@@ -235,9 +262,10 @@ export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promis
     ).map((m) => m.id),
     others = have.filter((m) => !sees.includes(m)),
     heir = have.find((m) => sees.includes(m)),
+    own = task.createdBy === person && others.includes(person),
     // Only others have it: they keep it where nobody else could take its place, and where an agent asks, whose deletes
     // wait for its person. What it was for just no longer names it.
-    left = !task.completedAt && !heir && others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)),
+    left = !task.completedAt && (own || (!heir && others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)))),
     stays = !!task.completedAt || left;
   await db()
     .deleteFrom('notifications')
@@ -407,7 +435,9 @@ export const tasks = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      const t = await getTask(i.id);
+      const task = await getTask(i.id),
+        // What it was made for isn't always for whoever has the task.
+        { identityDocumentId: _i, healthVisitId: _v, ...t } = task;
       const rule = t.repeatRule as RepeatRule | null;
       const people = await db()
         .selectFrom('members')
@@ -435,11 +465,11 @@ export const tasks = {
               homeId: of.homeId,
               homeName: of.homeName!,
               /** Whether what was used or learned this time is written down, which opening it again clears. */
-              filledIn: !!t.completedAt && (await isFilledIn(t)),
+              filledIn: !!t.completedAt && (await isFilledIn(task)),
             }
           : null,
         /** Whether it is the one its routine is at, which goes with it. */
-        currentTurn: !!t.routineId && (await isCurrentTurn(t)),
+        currentTurn: !!t.routineId && (await isCurrentTurn(task)),
         links: (await chipsFor([t.id])).get(t.id) ?? [],
         assignee: people.find((p) => p.id === t.assigneeId) ?? null,
         waits: await db()
