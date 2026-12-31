@@ -14,7 +14,7 @@ import {
   deleteRoutine,
   dropRoutines,
   finishRoutines,
-  nameForAll,
+  lockRoutineCategories,
   photoVersion,
   readingsOf,
   saveReading,
@@ -296,26 +296,18 @@ async function whoDid(i: Who, was?: Who): Promise<Who> {
 async function setWorkRoutines(autoId: string, serviceId: string, routineIds: string[]): Promise<void> {
   const ids = [...new Set(routineIds)];
   const had = await routinesOfWork(serviceId),
-    added = ids.filter((x) => !had.includes(x)),
-    seen = (await carsWithRoutines([autoId]))[0]!.routines;
-  // Those that stay are left as they are: each knows the task it finished. One that is gone stays by its name, and one
-  // this person can't see isn't theirs to take off.
+    added = ids.filter((x) => !had.includes(x));
+  // Those that stay are left as they are: each knows the task it finished. One that is gone stays by its name.
   await db()
     .deleteFrom('autoServiceRoutines')
     .where('serviceId', '=', serviceId)
-    .where('routineId', 'in', [
-      ...seen.map((r) => r.id).filter((x) => had.includes(x) && !ids.includes(x)),
-      sql<string>`null`,
-    ])
+    .where('routineId', 'in', [...had.filter((x) => !ids.includes(x)), sql<string>`null`])
     .execute();
   if (!added.length) return;
-  const routines = seen.filter((r) => added.includes(r.id));
+  const routines = (await carsWithRoutines([autoId]))[0]!.routines.filter((r) => added.includes(r.id));
   if (routines.length < added.length) throw invalid("Some of that routine maintenance isn't here any more.");
   for (const r of routines)
-    await db()
-      .insertInto('autoServiceRoutines')
-      .values({ autoId, serviceId, routineId: r.id, name: await nameForAll(r.categoryId, r.name) })
-      .execute();
+    await db().insertInto('autoServiceRoutines').values({ autoId, serviceId, routineId: r.id, name: r.name }).execute();
 }
 /** The parts work used, and the shelf with them: only what differs is taken off it or put back. */
 async function setWorkParts(
@@ -375,6 +367,9 @@ const routinesOfWork = async (serviceId: string): Promise<string[]> =>
       .where('routineId', 'is not', null)
       .execute()
   ).map((r) => r.routineId!);
+const routinesOfCar = async (autoId: string): Promise<string[]> =>
+  (await db().selectFrom('routines').select('id').where('autoId', '=', autoId).execute()).map((r) => r.id);
+const sameSet = (a: string[], b: string[]): boolean => a.every((x) => b.includes(x)) && b.every((x) => a.includes(x));
 const partsOfWork = async (serviceId: string): Promise<string[]> =>
   (
     await db()
@@ -390,10 +385,9 @@ const notAhead = async (on: string): Promise<void> => {
 /** After work is logged: the tasks for its routines are done, and when each is next due. */
 async function afterWork(ctx: Ctx, autoId: string, serviceId: string, routineIds: string[]) {
   const tasksDone = await finishRoutines(ctx, autoId, serviceId, routineIds);
-  await dateRoutines(autoId);
   return {
     tasksDone,
-    next: (await carsWithRoutines([autoId]))[0]!.routines
+    next: (await dateRoutines(autoId))
       .filter((r) => routineIds.includes(r.id))
       .map((r) => ({ id: r.id, name: r.name, dueMiles: r.dueMiles, dueOn: r.dueOn })),
   };
@@ -621,10 +615,7 @@ export const autos = {
         })),
         history: work.map((s) => ({
           ...s,
-          routines: workRoutines
-            .filter((w) => w.serviceId === s.id)
-            // By its name alone where it is gone, or its task is kept from this person.
-            .map((w) => ({ id: car.routines.some((r) => r.id === w.routineId) ? w.routineId : null, name: w.name })),
+          routines: workRoutines.filter((w) => w.serviceId === s.id).map((w) => ({ id: w.routineId, name: w.name })),
           parts: workParts
             .filter((w) => w.serviceId === s.id)
             .map((w) => ({ id: w.partId, name: w.name, quantity: w.quantity })),
@@ -709,17 +700,20 @@ export const autos = {
     },
   }),
   'autos.delete': action({
-    summary: 'Delete a car, with its routine maintenance, parts, specs and history',
+    summary:
+      'Delete a car, with its routine maintenance, parts, specs and history. An agent needs to be allowed to change tasks too, if it has routine maintenance',
     area: 'autos',
     need: 'all',
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
-    run: async (ctx, i) => {
+    consent: async (ctx, i) => {
+      if ((await routinesOfCar(i.id)).length) requireWriteScope(ctx, 'tasks');
+      return null;
+    },
+    run: async (_ctx, i) => {
       await holdIt(i.id);
-      const routines = await db().selectFrom('routines').select('id').where('autoId', '=', i.id).execute();
-      if (routines.length) requireWriteScope(ctx, 'tasks');
-      await dropRoutines(routines.map((r) => r.id));
+      await dropRoutines(await routinesOfCar(i.id));
       await settleFiles({ type: 'auto', id: i.id }, i.files);
       await db().updateTable('autos').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
@@ -788,6 +782,7 @@ export const autos = {
       if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
         throw forbidden('You can add tasks for yourself only.');
       if (i.sinceOn) await notAhead(i.sinceOn);
+      await lockRoutineCategories();
       await holdIt(autoId);
       const repeat = asRepeat({
         everyMiles: i.everyMiles ?? null,
@@ -804,7 +799,6 @@ export const autos = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      // Where everyone sees it: maintenance in a category of someone's own would be missing from the car for the others.
       const shared = await db()
         .selectFrom('taskCategories')
         .select('id')
@@ -813,8 +807,9 @@ export const autos = {
         .orderBy('rank')
         .limit(1)
         .executeTakeFirst();
+      if (!shared) throw invalid('Routine maintenance needs a task category that everyone sees. Add one first.');
       const taskId = await insertTask(
-        { title: i.name, notes: i.notes, assigneeId, categoryId: shared?.id },
+        { title: i.name, notes: i.notes, assigneeId, categoryId: shared.id },
         { ...repeat, routineId: row.id },
       );
       await linkTask(taskId, { type: 'auto', id: autoId });
@@ -914,18 +909,18 @@ export const autos = {
   }),
   'autos.delete_routine': action({
     summary:
-      'Delete routine maintenance, and its open task. What was done stays in the history, and its files in the car’s folder',
+      'Delete routine maintenance, and its open task. What was done stays in the history, and its files in the car’s folder. An agent needs to be allowed to change tasks too',
     area: 'autos',
     need: 'all',
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    run: async (ctx, i) => {
+    consent: (ctx) => {
       requireWriteScope(ctx, 'tasks');
-      const { autoId } = await holdOf('routines', i.id, 'routine maintenance');
-      // Kept in a category of someone's own, it isn't anyone else's to delete.
-      if (!(await carsWithRoutines([autoId]))[0]!.routines.some((r) => r.id === i.id))
-        throw notFound('routine maintenance');
+      return null;
+    },
+    run: async (_ctx, i) => {
+      await holdOf('routines', i.id, 'routine maintenance');
       await deleteRoutine(i.id);
     },
   }),
@@ -933,7 +928,7 @@ export const autos = {
   // ── Work that was done ──
   'autos.log_work': action({
     summary:
-      'Log maintenance that was done, by someone here or by a shop. Its routine maintenance starts over, its parts come off the shelf, and the tasks for it are marked done',
+      'Log maintenance that was done, by someone here or by a shop. Its routine maintenance starts over, its parts come off the shelf, and the tasks for it are marked done, so an agent that names some needs to be allowed to change tasks too',
     area: 'autos',
     need: 'all',
     effect: 'write',
@@ -974,17 +969,20 @@ export const autos = {
   }),
   'autos.update_work': action({
     summary:
-      'Correct or fill in maintenance that was logged, or that a ticked task wrote down. A list that is sent replaces the whole of the one there',
+      'Correct or fill in maintenance that was logged, or that a ticked task wrote down. A list that is sent replaces the whole of the one there. An agent that changes routineIds needs to be allowed to change tasks too',
     area: 'autos',
     need: 'all',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(workFields) }),
-    consent: (ctx, i) =>
-      dropsAny(ctx, [
+    consent: async (ctx, i) => {
+      // What it takes off opens again, and what it puts on is done.
+      if (i.routineIds && !sameSet(i.routineIds, await routinesOfWork(i.id))) requireWriteScope(ctx, 'tasks');
+      return dropsAny(ctx, [
         [i.routineIds, () => routinesOfWork(i.id)],
         [i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
-      ]),
+      ]);
+    },
     run: async (ctx, { id: serviceId, routineIds, parts, ...i }) => {
       const { autoId } = await holdOf('autoServices', serviceId, 'work');
       const was = await db()
@@ -1012,8 +1010,7 @@ export const autos = {
         await checkMiles(autoId, now.doneOn, now.miles, serviceId);
       await db().updateTable('autoServices').set(set).where('id', '=', serviceId).execute();
       if (routineIds) {
-        requireWriteScope(ctx, 'tasks');
-        await undoRoutines(autoId, serviceId, routineIds);
+        await undoRoutines(serviceId, routineIds);
         await setWorkRoutines(autoId, serviceId, routineIds);
         await finishRoutines(
           ctx,
@@ -1035,17 +1032,20 @@ export const autos = {
   }),
   'autos.delete_work': action({
     summary:
-      'Delete maintenance that was logged. Its routine maintenance is due as it was before, and its parts go back on the shelf',
+      'Delete maintenance that was logged. Its routine maintenance is due as it was before, and its parts go back on the shelf. An agent needs to be allowed to change tasks too, if it was routine maintenance',
     area: 'autos',
     need: 'all',
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    run: async (ctx, i) => {
-      const { autoId } = await holdOf('autoServices', i.id, 'work');
+    consent: async (ctx, i) => {
       if ((await routinesOfWork(i.id)).length) requireWriteScope(ctx, 'tasks');
+      return null;
+    },
+    run: async (_ctx, i) => {
+      const { autoId } = await holdOf('autoServices', i.id, 'work');
       await setWorkParts(autoId, i.id, []);
-      await undoRoutines(autoId, i.id);
+      await undoRoutines(i.id);
       await db().deleteFrom('autoServices').where('id', '=', i.id).execute();
       await dateRoutines(autoId);
     },

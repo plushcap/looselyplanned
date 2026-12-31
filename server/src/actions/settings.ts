@@ -20,6 +20,7 @@ import { endAccess, recentlyReauthenticated } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
+import { assertNoRoutines, lockRoutineCategories } from '../services/autos.ts';
 import { hashEndpoint } from '../services/push.ts';
 import { ensureFolder } from '../services/folders.ts';
 import { audit } from '../services/audit.ts';
@@ -180,6 +181,10 @@ export const settings = {
         if (maker || ctx.role !== 'owner')
           throw forbidden('Only the person who added this category can change who sees its tasks.');
       }
+      if (i.visibility === 'owner' && c.visibility !== 'owner') {
+        await lockRoutineCategories();
+        await assertNoRoutines(cid);
+      }
       if (Object.keys(set).length) await db().updateTable('taskCategories').set(set).where('id', '=', cid).execute();
     },
   }),
@@ -214,16 +219,15 @@ export const settings = {
     input: z.strictObject({ id, moveTo: id }),
     run: async (ctx, i) => {
       mayEditCategories(ctx);
-      if (
-        i.id === i.moveTo ||
-        !(await db()
-          .selectFrom('taskCategories')
-          .select('id')
-          .where('id', '=', i.moveTo)
-          .where('deletedAt', 'is', null)
-          .executeTakeFirst())
-      )
-        throw invalid('Choose another category for its tasks.');
+      await lockRoutineCategories();
+      const to = await db()
+        .selectFrom('taskCategories')
+        .select('visibility')
+        .where('id', '=', i.moveTo)
+        .where('deletedAt', 'is', null)
+        .executeTakeFirst();
+      if (i.id === i.moveTo || !to) throw invalid('Choose another category for its tasks.');
+      if (to.visibility === 'owner') await assertNoRoutines(i.id);
       const { visibility } =
         (await db().selectFrom('taskCategories').select('visibility').where('id', '=', i.id).executeTakeFirst()) ??
         (() => {

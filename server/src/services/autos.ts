@@ -13,7 +13,7 @@ import {
 } from '@lp/shared';
 import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
-import { invalid } from '../core/errors.ts';
+import { conflict, invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { releaseWork } from './planning.ts';
 import { finishTask, reopenTask, type Task } from './repeats.ts';
@@ -61,15 +61,15 @@ export const readingsOf = (autoIds: string[]) => sql<
   union all select id, auto_id, done_on, miles, 'work' from auto_services
     where auto_id = any(${autoIds}::uuid[]) and not miles_guessed`;
 
-/** Of a routine's tasks `t`, the one it is at comes first: the open one, or the last that was done. */
-export const currentTurn = sql`t.completed_at desc nulls first, t.id desc`;
+/** Whether a task `t` is the one its routine is at: the open one, or the last that was done. */
+export const atItsTurn = sql<boolean>`(t.routine_id is not null and t.id = (select x.id from tasks x
+  where x.routine_id = t.routine_id and x.deleted_at is null order by x.completed_at desc nulls first, x.id desc limit 1))`;
 /** The task each routine is at. Every one of them, whoever may see it. */
 const turnsOf = (routineIds: string[]): Promise<string[]> =>
   elevate('system', async () =>
     (
-      await sql<{ id: string }>`select distinct on (t.routine_id) t.id from tasks t
-        where t.routine_id = any(${routineIds}::uuid[]) and t.deleted_at is null
-        order by t.routine_id, ${currentTurn}`.execute(db())
+      await sql<{ id: string }>`select t.id from tasks t
+        where t.routine_id = any(${routineIds}::uuid[]) and t.deleted_at is null and ${atItsTurn}`.execute(db())
     ).rows.map((t) => t.id),
   );
 /**
@@ -241,25 +241,54 @@ export async function saveReading(
 /** The routine a task is a turn of, with its car held: the car always before the task. Null for any other task. */
 export const holdRoutineOf = (taskId: string): Promise<{ routineId: string; autoId: string } | null> =>
   elevate('system', async () => {
-    const row = await db()
-      .selectFrom('tasks as t')
-      .innerJoin('routines as r', 'r.id', 't.routineId')
-      .innerJoin('autos as a', 'a.id', 'r.autoId')
-      .select(['r.id as routineId', 'r.autoId'])
-      .where('t.id', '=', taskId)
-      .where('a.deletedAt', 'is', null)
-      .executeTakeFirst();
-    if (row) await holdCar(row.autoId);
-    return row ?? null;
+    const find = () =>
+      db()
+        .selectFrom('tasks as t')
+        .innerJoin('routines as r', 'r.id', 't.routineId')
+        .innerJoin('autos as a', 'a.id', 'r.autoId')
+        .select(['r.id as routineId', 'r.autoId'])
+        .where('t.id', '=', taskId)
+        .where('a.deletedAt', 'is', null)
+        .executeTakeFirst();
+    const row = await find();
+    if (!row) return null;
+    await holdCar(row.autoId);
+    // The routine may have been deleted while this waited.
+    return (await find()) ?? null;
+  });
+/**
+ * Whoever may see the cars sees what is due on them, so a routine's task is never in a category that hides it. Take this
+ * before anything else that a change of either side holds, so neither slips past the other.
+ */
+export const lockRoutineCategories = async (): Promise<void> => {
+  await sql`select pg_advisory_xact_lock(hashtext('lp-routine-categories'))`.execute(db());
+};
+const SHARED =
+  'Everyone who can see a car sees its routine maintenance, so it can’t go in a category that hides its tasks.';
+export async function assertShowsRoutines(categoryId: string): Promise<void> {
+  const c = await db()
+    .selectFrom('taskCategories')
+    .select('visibility')
+    .where('id', '=', categoryId)
+    .executeTakeFirst();
+  if (c?.visibility === 'owner') throw invalid(`${SHARED} Choose another.`);
+}
+/** Refuse to hide a category that a routine is in now, or to move its tasks to a hidden one. */
+export const assertNoRoutines = (categoryId: string): Promise<void> =>
+  elevate('system', async () => {
+    const { rows } = await sql`select 1 from tasks t where t.category_id = ${categoryId} and t.deleted_at is null
+      and ${atItsTurn} limit 1`.execute(db());
+    if (rows.length) throw conflict(`${SHARED} Move that maintenance to another category first.`);
   });
 /**
  * Set where and when each open task of a car's routine maintenance is due, and from when it shows, from what the car has
- * gone. Hold the car first, and call this once, after all that it is worked out from has changed.
+ * gone. Hold the car first, and call this once, after all that it is worked out from has changed. The answer is the
+ * car's routines as they are then, all of them, whoever may see them.
  */
-export const dateRoutines = (autoId: string): Promise<void> =>
+export const dateRoutines = (autoId: string): Promise<CarRoutine[]> =>
   elevate('system', async () => {
     const [car] = await carsWithRoutines([autoId]);
-    if (!car) return;
+    if (!car) return [];
     const now = await today(),
       were = await db()
         .selectFrom('tasks')
@@ -282,6 +311,7 @@ export const dateRoutines = (autoId: string): Promise<void> =>
           .where('id', '=', r.taskId)
           .execute();
     }
+    return car.routines;
   });
 /** A person moves the day this turn of a routine is due, until it counts from another day. Hold its car first. */
 export const moveDue = (autoId: string, routineId: string, dueOn: string): Promise<void> =>
@@ -296,19 +326,6 @@ export const moveDue = (autoId: string, routineId: string, dueOn: string): Promi
     await dateRoutines(autoId);
   });
 const least = (miles: number | null): number | null => miles && Math.min(miles, 2_000_000);
-/**
- * What the car's history calls maintenance, for good and for everyone who sees the car. Its task may be in a category
- * that only its maker sees, and then it isn't named.
- */
-export const nameForAll = (categoryId: string, title: string): Promise<string> =>
-  elevate('system', async () => {
-    const c = await db()
-      .selectFrom('taskCategories')
-      .select('visibility')
-      .where('id', '=', categoryId)
-      .executeTakeFirst();
-    return c?.visibility === 'everyone' ? title : 'Routine maintenance';
-  });
 /**
  * A routine's task was ticked in Tasks: write it in the car's history, whoever ticked it, with the mileage worked out
  * until someone says. The answer is that work.
@@ -336,7 +353,7 @@ export const logTick = (ctx: Ctx, t: Task, autoId: string, on: string): Promise<
         autoId,
         serviceId,
         routineId: t.routineId,
-        name: await nameForAll(t.categoryId, t.title),
+        name: t.title,
         taskId: t.id,
       })
       .execute();
@@ -396,9 +413,7 @@ const isLastTurn = async (t: Pick<Task, 'id' | 'routineId' | 'completedAt'>): Pr
  * Work was taken back from these routines, or all of its routines, before its rows go: a task it finished opens again,
  * unless it was done again since. Call dateRoutines after it.
  */
-export async function undoRoutines(autoId: string, serviceId: string, but: string[] = []): Promise<void> {
-  // One whose task this person can't see goes on as it was: they can't undo what they aren't shown.
-  const seen = (await carsWithRoutines([autoId]))[0]!.routines.map((r) => r.id);
+export async function undoRoutines(serviceId: string, but: string[] = []): Promise<void> {
   await elevate('system', async () => {
     const lines = await db()
       .selectFrom('autoServiceRoutines as w')
@@ -410,13 +425,7 @@ export async function undoRoutines(autoId: string, serviceId: string, but: strin
       .where('w.routineId', 'is not', null)
       .execute();
     for (const { routineId, id, of, completedAt } of lines)
-      if (
-        id &&
-        of === routineId &&
-        seen.includes(of!) &&
-        !but.includes(of!) &&
-        (await isLastTurn({ id, routineId, completedAt }))
-      )
+      if (id && of === routineId && !but.includes(of!) && (await isLastTurn({ id, routineId, completedAt })))
         await reopenTask(id);
   });
 }

@@ -12,7 +12,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - A car's routine maintenance is ordinary repeating tasks, which can now repeat by mileage. Each shows in Tasks and on
   Home once it is nearly due, with its steps, sizes and parts, and a button under the list shows the rest. Ticking one
   writes it in the car's history and asks what was done. Log work you did or a shop did, with its cost, parts and
-  receipts, and its task is done too. Files go in the car's own folder in Documents.
+  receipts, and its task is done too. Files go in the car's own folder in Documents. A category that hides its tasks
+  can't hold routine maintenance: everyone who can see a car sees what is due on it.
 - A project can be linked to a car, for big repairs. The car's Maintenance tab lists its projects and can start one.
 - A car's mileage is typed in, with a guess in between, or read from Home Assistant. The Owner connects it in
   Settings › Home Assistant, and the gear on a car's Maintenance tab chooses its odometer. It is only ever read.

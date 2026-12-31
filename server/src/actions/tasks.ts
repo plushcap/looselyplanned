@@ -6,7 +6,16 @@ import { action, asksToShare, byId, date, given, id, like, name, page, text } fr
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { deleteRoutine, holdRoutineOf, isCurrentTurn, logTick, moveDue, untick } from '../services/autos.ts';
+import {
+  assertShowsRoutines,
+  deleteRoutine,
+  holdRoutineOf,
+  isCurrentTurn,
+  lockRoutineCategories,
+  logTick,
+  moveDue,
+  untick,
+} from '../services/autos.ts';
 import {
   assertMembers,
   assertVisible,
@@ -332,6 +341,8 @@ export const tasks = {
               .where('a.deletedAt', 'is', null)
               .executeTakeFirst()) ?? null)
           : null,
+        /** Whether it is the one its routine is at, which goes with it. */
+        currentTurn: !!t.routineId && (await isCurrentTurn(t)),
         links: (await chipsFor([t.id])).get(t.id) ?? [],
         assignee: people.find((p) => p.id === t.assigneeId) ?? null,
         waits: await db()
@@ -435,8 +446,10 @@ export const tasks = {
         ? 'person'
         : own.consent(ctx, i),
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
+      if (i.categoryId) await lockRoutineCategories();
       const { routine, t: was } = await holdTask(taskId);
       if (routine) {
+        if (i.categoryId) await assertShowsRoutines(i.categoryId);
         if ([repeat, repeatTimes, i.repeatAnchor, i.repeatUntil, i.startOn].some((x) => x !== undefined))
           throw invalid('How often this comes round is set on the car’s page.');
         if (i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
@@ -482,7 +495,7 @@ export const tasks = {
           throw forbidden('This is a car’s routine maintenance. Someone who keeps the cars deletes it.');
         requireWriteScope(ctx, 'autos');
         await deleteRoutine(routine.routineId);
-        return;
+        if (!t.completedAt) return;
       }
       await releaseWork(i.id);
       await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();

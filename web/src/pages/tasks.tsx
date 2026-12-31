@@ -571,7 +571,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                 Added by {t.createdByName ?? 'someone who has left'}
                 {repeats && ` · ${repeats}`}
               </p>
-              {!readOnly && (!ofCar || !!t.completedAt || me.access.autos === 'all') && (
+              {!readOnly && (!t.currentTurn || me.access.autos === 'all') && (
                 <button type="button" className="link danger" onClick={() => setOpen('delete')}>
                   <Trash2 aria-hidden />
                   Delete task
@@ -599,8 +599,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
           }}
         >
           “{t.title}” leaves every list it is on.
-          {ofCar &&
-            (!t.completedAt || !(t.repeatMiles || t.repeatRule)) &&
+          {t.currentTurn &&
             ' It won’t come round again, and its steps and links go. What was done stays in the car’s history.'}
         </Confirm>
       )}

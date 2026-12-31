@@ -205,15 +205,17 @@ async function keep(
   const now = await today();
   if (miles !== null) {
     const { rows } =
-        await sql<Reading>`select * from (${readingsOf([autoId])}) r order by miles desc, read_on desc`.execute(db()),
-      last = rows[0],
-      // Read many times a day, it may still go only so far in one.
-      before = rows.find((r) => r.readOn < now) ?? last;
+        await sql<Reading>`select * from (${readingsOf([autoId])}) r order by miles desc, read_on desc limit 1`.execute(
+          db(),
+        ),
+      last = rows[0];
     if (last && miles < last.miles)
       problem = `Home Assistant says ${mi(miles)}, less than the ${mi(last.miles)} of ${last.readOn}. It was left out.`;
     // A car that has just been connected can say this until it is first driven, and the real one would be too far from it.
     else if (!last && miles === 0) problem = 'Home Assistant says 0 mi. If that is right, type it in once.';
-    else if (miles > 2_000_000 || (before && miles - before.miles > MOST_A_DAY * (daysBetween(before.readOn, now) + 1)))
+    // From the last one, whoever gave it, so one typed in once settles it. This is for a sensor of something else, or in
+    // another unit, which is far off at once.
+    else if (miles > 2_000_000 || (last && miles - last.miles > MOST_A_DAY * (daysBetween(last.readOn, now) + 1)))
       problem = `Home Assistant says ${mi(miles)}, too far from the last mileage to be right. If it is, type it in once.`;
     else {
       await saveReading(autoId, now, miles, 'home_assistant');

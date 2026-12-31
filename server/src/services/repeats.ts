@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { addDays, daysBetween, keepDay, nextDate, type RepeatRule } from '@lp/shared';
 import { sql, type Selectable } from 'kysely';
 import type { Ctx } from '../core/context.ts';
@@ -95,7 +96,14 @@ export async function reopenTask(taskId: string): Promise<void> {
     .where('completedAt', 'is', null)
     .returningAll()
     .executeTakeFirst();
-  const kept = made?.routineId && {
+  const was =
+    made?.routineId &&
+    (await db()
+      .selectFrom('tasks')
+      .select(['repeatRule', 'repeatMiles'])
+      .where('id', '=', taskId)
+      .executeTakeFirstOrThrow());
+  const kept = was && {
     title: made.title,
     notes: made.notes,
     assigneeId: made.assigneeId,
@@ -104,6 +112,10 @@ export async function reopenTask(taskId: string): Promise<void> {
     repeatRule: made.repeatRule && JSON.stringify(made.repeatRule),
     repeatMiles: made.repeatMiles,
     dueMiles: made.dueMiles,
+    // A day someone chose was chosen under the rule there was.
+    ...(was.repeatMiles === made.repeatMiles && isDeepStrictEqual(was.repeatRule, made.repeatRule)
+      ? {}
+      : { chosenOn: null, chosenFrom: null }),
   };
   await db()
     .updateTable('tasks')

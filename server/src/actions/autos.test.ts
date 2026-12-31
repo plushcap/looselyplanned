@@ -689,20 +689,45 @@ describe('routine maintenance as a task', () => {
     await run(owner, 'autos.update_routine', { id: r, everyMiles: 5000 });
     expect(await routineOf(id, r)).toMatchObject({ dueMiles: 65_000, state: 'ok' });
   });
-  it('is put where everyone sees it, and one kept private isn’t named in the history', async () => {
+  it('is never in a category that hides it, whichever of the two is changed', async () => {
     const id = await car(),
-      mine = (await run(owner, 'categories.create', { name: 'Just me', visibility: 'owner' })).id;
-    const r = await routine(id, { name: 'A surprise' }),
+      r = await routine(id),
       { taskId } = await routineOf(id, r);
-    await run(owner, 'tasks.update', { id: taskId, categoryId: mine });
-    const { nextId } = await tick(taskId);
-    await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] });
-    expect((await get(id, adult)).routines).toEqual([]);
-    expect((await get(id, adult)).history.flatMap((h: any) => h.routines.map((x: any) => x.name))).toEqual([
-      'Routine maintenance',
-      'Routine maintenance',
-    ]);
-    expect(nextId).toBeTruthy();
+    const category = async (name: string, visibility = 'everyone') =>
+      (await run(owner, 'categories.create', { name, visibility })).id;
+    const [mine, ours] = [await category('Mine', 'owner'), await category('Ours')];
+    const says = (p: Promise<unknown>) => expect(p).rejects.toThrow(/Everyone who can see a car sees/);
+    await says(run(owner, 'tasks.update', { id: taskId, categoryId: mine }));
+    await run(owner, 'tasks.update', { id: taskId, categoryId: ours });
+    await says(run(owner, 'categories.update', { id: ours, visibility: 'owner' }));
+    await says(run(owner, 'categories.delete', { id: ours, moveTo: mine }));
+    // One due once is at the task that was done. One that came round again has left this one behind.
+    await run(owner, 'autos.update_routine', { id: r, everyMiles: null, onceMiles: 56_000 });
+    await tick(taskId);
+    await says(run(owner, 'categories.update', { id: ours, visibility: 'owner' }));
+    await run(owner, 'autos.update_routine', { id: r, onceMiles: 57_000 });
+    const next = (await routineOf(id, r)).taskId;
+    expect(next).not.toBe(taskId);
+    await run(owner, 'tasks.update', { id: next, categoryId: await category('Cars') });
+    await run(owner, 'categories.update', { id: ours, visibility: 'owner' });
+    expect((await get(id, adult)).routines).toMatchObject([{ id: r }]);
+    // An ordinary task goes where its person likes.
+    const { id: other } = await run(owner, 'tasks.create', { title: 'A surprise' });
+    await run(owner, 'tasks.update', { id: other, categoryId: mine });
+  });
+  it('is refused a hidden category that is being hidden at that moment', async () => {
+    const id = await car(),
+      r = await routine(id),
+      { taskId } = await routineOf(id, r);
+    for (let n = 0; n < 8; n++) {
+      const to = (await run(owner, 'categories.create', { name: `Race ${n}`, visibility: 'everyone' })).id;
+      const both = await Promise.allSettled([
+        run(owner, 'tasks.update', { id: taskId, categoryId: to }),
+        run(owner, 'categories.update', { id: to, visibility: 'owner' }),
+      ]);
+      expect(both.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    }
+    expect((await get(id, adult)).routines).toMatchObject([{ id: r }]);
   });
   it('keeps the day someone chose when what it counts from is mistaken for a while', async () => {
     const id = await car(),
@@ -722,9 +747,13 @@ describe('routine maintenance as a task', () => {
       { nextId } = await tick(first);
     await run(owner, 'autos.update_routine', { id: r, everyMiles: null, onceMiles: 56_000 });
     await tick(nextId);
+    expect(await run(owner, 'tasks.get', { id: first })).toMatchObject({ currentTurn: false });
+    expect(await run(owner, 'tasks.get', { id: nextId })).toMatchObject({ currentTurn: true });
     await run(owner, 'tasks.delete', { id: nextId });
     expect((await get(id)).routines).toEqual([]);
     expect(await openOf(id)).toEqual([]);
+    await refused(run(owner, 'tasks.get', { id: nextId }), 404);
+    expect(await run(owner, 'tasks.get', { id: first })).toMatchObject({ currentTurn: false, routineId: null });
   });
   it('stays as it was last set when a turn is opened again', async () => {
     const id = await car(),
@@ -740,23 +769,40 @@ describe('routine maintenance as a task', () => {
     await run(teen, 'tasks.reopen', { id: taskId });
     expect(await routineOf(id, r)).toMatchObject({ everyMiles: null, repeat: year, taskId });
   });
-  it('kept private isn’t anyone else’s to undo, delete or find', async () => {
+  it('is found by its steps, done or not', async () => {
     const id = await car(),
-      mine = (await run(owner, 'categories.create', { name: 'Mine alone', visibility: 'owner' })).id,
-      r = await routine(id, { name: 'A surprise', steps: 'Fetch the zebra paint' }),
+      r = await routine(id, { everyMiles: undefined, onceMiles: 50_000, steps: 'Fetch the zebra paint' });
+    const found = async () => (await run(adult, 'search.all', { search: 'zebra' })).map((x: any) => x.id);
+    expect(await found()).toEqual([id]);
+    await tick((await routineOf(id, r)).taskId);
+    expect(await found()).toEqual([id]);
+  });
+  it('forgets a day chosen under a rule that has changed since', async () => {
+    const id = await car(),
+      r = await routine(id, { everyMiles: undefined, repeat: { every: 30, unit: 'day' } }),
       { taskId } = await routineOf(id, r);
-    const found = async (who: Ctx) => (await run(who, 'search.all', { search: 'zebra' })).map((x: any) => x.id);
-    expect(await found(adult)).toEqual([id]);
-    await run(owner, 'tasks.update', { id: taskId, categoryId: mine });
-    const { work, nextId } = await tick(taskId);
-    expect(await found(adult)).toEqual([]);
-    expect(await found(owner)).toEqual([id]);
-    expect((await get(id, adult)).history).toMatchObject([{ routines: [{ id: null }] }]);
-    await refused(run(adult, 'autos.delete_routine', { id: r }), 404);
-    await run(adult, 'autos.update_work', { id: work.serviceId, routineIds: [], other: 'Washed it' });
-    expect((await history(id))[0].routines).toMatchObject([{ id: r }]);
-    await run(adult, 'autos.delete_work', { id: work.serviceId });
-    expect(await openOf(id)).toMatchObject([{ id: nextId }]);
+    await run(owner, 'tasks.update', { id: taskId, dueOn: on(45) });
+    await tick(taskId);
+    await run(owner, 'autos.update_routine', { id: r, repeat: { every: 100, unit: 'day' } });
+    await run(owner, 'tasks.reopen', { id: taskId });
+    expect(await openOf(id)).toMatchObject([{ id: taskId, dueOn: on(100) }]);
+  });
+  it('deleted while its last turn is opened again leaves what was done in the history', async () => {
+    for (let n = 0; n < 8; n++) {
+      const id = await car(),
+        r = await routine(id),
+        { taskId } = await routineOf(id, r);
+      await tick(taskId);
+      const [gone] = await Promise.allSettled([
+        run(owner, 'autos.delete_routine', { id: r }),
+        run(owner, 'tasks.reopen', { id: taskId }),
+      ]);
+      expect(gone.status).toBe('fulfilled');
+      const t = await run(owner, 'tasks.get', { id: taskId }).catch(() => null);
+      // Opened first, it was taken back and then deleted. Deleted first, it is an ordinary task with its history.
+      if (t) expect(await history(id)).toHaveLength(1);
+      else expect(await history(id)).toHaveLength(0);
+    }
   });
   it('isn’t finished by an agent that may not change tasks', async () => {
     const id = await car(),
@@ -764,8 +810,16 @@ describe('routine maintenance as a task', () => {
       agent = await agentFor(owner, ['autos:write', 'tasks:read']);
     await refused(run(agent, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] }), 403);
     await run(agent, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Washed it' });
-    const asked = await run(agent, 'autos.delete_routine', { id: r });
-    await refused(decideApproval(owner, asked.approvalId, true), 403);
+    // Told at once, not once its person has approved it.
+    await refused(run(agent, 'autos.delete_routine', { id: r }), 403);
+    await refused(run(agent, 'autos.delete', { id }), 403);
+    const { id: work } = await run(agent, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Vacuumed' });
+    await run(agent, 'autos.update_work', { id: work, routineIds: [], notes: 'Twice' });
+    await refused(run(agent, 'autos.update_work', { id: work, routineIds: [r] }), 403);
+    const { id: done } = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] });
+    await run(agent, 'autos.update_work', { id: done, routineIds: [r], notes: 'As it was' });
+    await refused(run(agent, 'autos.update_work', { id: done, routineIds: [], other: 'X' }), 403);
+    await refused(run(agent, 'autos.delete_work', { id: done }), 403);
     expect(await openOf(id)).toHaveLength(1);
   });
   it('that is passed keeps the day it was first late, whatever the nightly round does', async () => {
@@ -1072,13 +1126,15 @@ describe('Home Assistant', () => {
     states = [odometer('64600', 'km')];
     await readNow(owner, id);
     expect((await get(id)).mileage.miles).toBe(40_140);
-    // It may go only so far in a day, however often it is read, and 0 is what it says when it doesn't know.
-    await run(owner, 'autos.set_mileage', { id, miles: 40_100, on: on(-1) });
-    for (const miles of ['42000', '43900', '45800', '47700']) {
-      states = [odometer(miles)];
-      await readNow(owner, id);
+    // Too far to be right, until someone says it is. Then it is read on from there, that same day.
+    states = [odometer('60000')];
+    expect((await readNow(owner, id)).problem).toMatch(/type it in once/);
+    await run(owner, 'autos.set_mileage', { id, miles: 60_000 });
+    for (const miles of [60_000, 60_010, 60_020]) {
+      states = [odometer(String(miles))];
+      expect(await readNow(owner, id)).toEqual({ problem: null });
+      expect((await get(id)).mileage.miles).toBe(miles);
     }
-    expect((await get(id)).mileage.miles).toBe(43_900);
     states = [odometer('0')];
     const fresh = await car({ miles: undefined });
     await run(owner, 'autos.update', { id: fresh, haEntity: 'sensor.wagon_odometer' });
