@@ -1405,13 +1405,13 @@ a.card:hover {
   border: 1px solid var(--folder-edge);
   border-radius: 14px;
 }
-@media (width < 1760px) {
+@media (width < 1920px) {
   .folder-tabs svg {
     display: none;
   }
   .folder-tabs a,
   .folder-tabs button {
-    padding: 0 16px;
+    padding: 0 14px;
   }
 }
 @media print {
