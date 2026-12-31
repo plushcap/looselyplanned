@@ -20,7 +20,7 @@ import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, today } from '../db/db.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
-import { findFolder, isPrivateFile, renameFolder, settleFiles } from '../services/folders.ts';
+import { findFolder, getDocument, isPrivateFile, renameFolder, settleFiles } from '../services/folders.ts';
 import {
   holdContacts,
   mergeProviders,
@@ -287,7 +287,11 @@ const anyContacts = (ctx: Ctx) => {
 };
 /** The household's lists (tags, households, relationship kinds) are kept by whoever may change shared contacts. */
 const keepsLists = (ctx: Ctx) => mayChange(ctx, { visibility: 'everyone' });
-const isPrivate = async (cid: string) => (await visible.contact(cid)).visibility === 'only_me';
+/** Whether any of these is private, of those there are. */
+const isPrivate = async (...cids: (string | null | undefined)[]): Promise<boolean> => {
+  for (const cid of cids) if (cid && (await visible.contact(cid)).visibility === 'only_me') return true;
+  return false;
+};
 export const changeable = async (ctx: Ctx, cid: string) => {
   const c = await visible.contact(cid);
   mayChange(ctx, c);
@@ -460,7 +464,6 @@ const parentOf = async (table: ChildTable, rowId: string, what: string) => {
 };
 // What joins two things is as private as the more private of them: others see it only where they see both. So a Teen's
 // agent never puts it to the adults.
-const isPrivateTo = async (cid: string | undefined): Promise<boolean> => !!cid && isPrivate(cid);
 const isPrivateJob = async (jid: string): Promise<boolean> => {
   const j = await db()
     .selectFrom('contactEmployment')
@@ -468,18 +471,21 @@ const isPrivateJob = async (jid: string): Promise<boolean> => {
     .where('id', '=', jid)
     .executeTakeFirst();
   if (!j) throw notFound('job');
-  return (await isPrivate(j.contactId)) || isPrivate(j.organizationId);
+  return isPrivate(j.contactId, j.organizationId);
 };
-const isPrivateRelationship = async (rid: string): Promise<boolean> => {
+const relationship = async (rid: string) => {
   const r = await db()
     .selectFrom('contactRelationships')
     .select(['fromContactId', 'toContactId'])
     .where('id', '=', rid)
     .executeTakeFirst();
   if (!r) throw notFound('relationship');
-  return (await isPrivate(r.fromContactId)) || isPrivate(r.toContactId);
+  return r;
 };
-const isPrivateIfFile = async (did: string | null | undefined): Promise<boolean> => !!did && isPrivateFile(did);
+const isPrivateRelationship = async (rid: string): Promise<boolean> => {
+  const r = await relationship(rid);
+  return isPrivate(r.fromContactId, r.toContactId);
+};
 const attachment = async (aid: string) => {
   const a = await db()
     .selectFrom('contactDocuments')
@@ -489,9 +495,11 @@ const attachment = async (aid: string) => {
   if (!a) throw notFound('document');
   return a;
 };
+const isPrivatePair = async (cid: string, did: string | null | undefined): Promise<boolean> =>
+  (await isPrivate(cid)) || (!!did && (await isPrivateFile(did)));
 const isPrivateAttachment = async (aid: string): Promise<boolean> => {
   const a = await attachment(aid);
-  return (await isPrivate(a.contactId)) || isPrivateIfFile(a.documentId);
+  return isPrivatePair(a.contactId, a.documentId);
 };
 
 export const contacts = {
@@ -1077,7 +1085,7 @@ export const contacts = {
       .refine((i) => !!i.contactId !== !!i.contactHouseholdId, {
         message: 'Give a contact or a household, not both.',
       }),
-    ownOnly: async (_ctx, i) => !!i.contactId && (await isPrivate(i.contactId)),
+    ownOnly: async (_ctx, i) => isPrivate(i.contactId),
     run: async (ctx, { contactId, contactHouseholdId, ...i }) => {
       if (contactId) await changeable(ctx, contactId);
       else {
@@ -1142,7 +1150,7 @@ export const contacts = {
       contactId: id,
       ...z.strictObject(jobFields).partial().required({ organizationId: true }).shape,
     }),
-    ownOnly: async (_ctx, i) => (await isPrivate(i.contactId)) || isPrivate(i.organizationId),
+    ownOnly: async (_ctx, i) => isPrivate(i.contactId, i.organizationId),
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       await assertEmployer(contactId, i.organizationId);
@@ -1161,10 +1169,10 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(jobFields).partial().shape }),
-    ownOnly: async (_ctx, i) => (await isPrivateJob(i.id)) || isPrivateTo(i.organizationId),
+    ownOnly: async (_ctx, i) => (await isPrivateJob(i.id)) || isPrivate(i.organizationId),
     // The household sees a job only where it sees both.
     consent: async (_ctx, i) =>
-      (await isPrivateTo(i.organizationId)) && !(await isPrivateJob(i.id))
+      (await isPrivate(i.organizationId)) && !(await isPrivateJob(i.id))
         ? drops('Hides this job from everyone else: the organization it moves to is private.')
         : null,
     run: async (ctx, { id: jid, ...i }) => {
@@ -1248,7 +1256,7 @@ export const contacts = {
         ...z.strictObject(documentFields).partial().required({ kind: true }).shape,
       })
       .refine((i) => !!i.documentId || !!i.sourceUrl, { message: 'Give a document or a source URL.' }),
-    ownOnly: async (_ctx, i) => (await isPrivate(i.contactId)) || isPrivateIfFile(i.documentId),
+    ownOnly: async (_ctx, i) => isPrivatePair(i.contactId, i.documentId),
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       await assertDocument(i.documentId);
@@ -1265,7 +1273,8 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(documentFields).partial().shape }),
-    ownOnly: async (_ctx, i) => (await isPrivateAttachment(i.id)) || isPrivateIfFile(i.documentId),
+    ownOnly: async (_ctx, i) =>
+      (await isPrivateAttachment(i.id)) || (!!i.documentId && (await isPrivateFile(i.documentId))),
     // As taking it off is a delete.
     consent: async (_ctx, i) => {
       const { documentId } = await attachment(i.id);
@@ -1305,7 +1314,7 @@ export const contacts = {
       toContactId: id,
       ...z.strictObject(relationshipFields).partial().required({ typeId: true }).shape,
     }),
-    ownOnly: async (_ctx, i) => (await isPrivate(i.fromContactId)) || isPrivate(i.toContactId),
+    ownOnly: async (_ctx, i) => isPrivate(i.fromContactId, i.toContactId),
     run: async (ctx, { fromContactId, toContactId, ...i }) => {
       if (fromContactId === toContactId) throw invalid('A contact can’t be related to themselves.');
       await changeable(ctx, fromContactId);
@@ -1827,8 +1836,7 @@ const addressRow = async (aid: string) =>
     throw notFound('address');
   })();
 async function ownAddress(aid: string) {
-  const a = await addressRow(aid);
-  return !!a.contactId && (await isPrivate(a.contactId));
+  return isPrivate((await addressRow(aid)).contactId);
 }
 async function changeableAddress(ctx: Ctx, aid: string) {
   const a = await addressRow(aid);
@@ -1843,25 +1851,10 @@ async function assertEmployer(contactId: string, organizationId: string) {
   if (org.kind !== 'organization') throw invalid('An employer must be a contact whose kind is organization.');
 }
 async function assertDocument(documentId: string | null | undefined) {
-  if (
-    documentId &&
-    !(await db()
-      .selectFrom('documents')
-      .select('id')
-      .where('id', '=', documentId)
-      .where('deletedAt', 'is', null)
-      .executeTakeFirst())
-  )
-    throw notFound('document');
+  if (documentId) await getDocument(documentId);
 }
 async function relationshipParent(rid: string) {
-  const r = await db()
-    .selectFrom('contactRelationships')
-    .select('fromContactId')
-    .where('id', '=', rid)
-    .executeTakeFirst();
-  if (!r) throw notFound('relationship');
-  return visible.contact(r.fromContactId);
+  return visible.contact((await relationship(rid)).fromContactId);
 }
 
 /**

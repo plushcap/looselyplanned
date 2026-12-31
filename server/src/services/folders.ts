@@ -233,14 +233,18 @@ export async function assertRoomBelow(folderId: string): Promise<void> {
   );
   if (rows[0]!.depth >= DEEPEST) throw invalid('Folders can only go so deep. Add this one higher up.');
 }
-/** Whether a file is one person's alone: marked so, or in the folder of a private contact. */
-export async function isPrivateFile(did: string): Promise<boolean> {
-  const d = await db()
+export const getDocument = async (did: string) =>
+  (await db()
     .selectFrom('documents')
-    .select(['visibility', 'folderId'])
+    .selectAll()
     .where('id', '=', did)
     .where('deletedAt', 'is', null)
-    .executeTakeFirst();
-  if (!d) throw notFound('document');
+    .executeTakeFirst()) ??
+  (() => {
+    throw notFound('document');
+  })();
+/** Whether a file is one person's alone: marked so, or in the folder of a private contact. */
+export async function isPrivateFile(did: string): Promise<boolean> {
+  const d = await getDocument(did);
   return d.visibility === 'only_me' || isPrivateFolder(d.folderId);
 }

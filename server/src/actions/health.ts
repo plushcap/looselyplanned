@@ -162,7 +162,7 @@ export const shares =
     if (!asksToShare(ctx) || !i.id || !i.visibility || i.visibility === 'only_me') return null;
     const was = await recordOf(t, i.id);
     // Any wider than it is, whoever's it is: what the adults keep from someone is theirs to show, not an agent's.
-    return narrower(i.visibility, was.visibility) !== i.visibility
+    return isWider(i.visibility, was.visibility)
       ? asksPerson('Shows this record to more people than see it now.')
       : null;
   };
@@ -1180,6 +1180,8 @@ export async function twinsOf(t: Record_, rid: string): Promise<string[]> {
 /** The visibility of the two that fewer people see. */
 const NARROW: Visibility[] = ['only_me', 'adults', 'person_and_adults', 'everyone'];
 export const narrower = (a: Visibility, b: Visibility): Visibility => (NARROW.indexOf(a) <= NARROW.indexOf(b) ? a : b);
+/** Whether one lets more people see something than the other. */
+export const isWider = (to: Visibility, from: Visibility): boolean => narrower(to, from) !== to;
 /** Kept from someone: for its person alone, or for the adults. */
 export const isHidden = (v: string | undefined): v is 'only_me' | 'adults' => v === 'only_me' || v === 'adults';
 

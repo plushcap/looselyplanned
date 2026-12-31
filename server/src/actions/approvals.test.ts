@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import sharp from 'sharp';
 import { registry } from './registry.ts';
 import { addDocument } from './library.ts';
-import { runAction } from '../core/action.ts';
+import { openRequest, runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
 import { decideApproval } from '../services/approvals.ts';
@@ -148,8 +148,7 @@ describe('an agent', () => {
     await Promise.allSettled(ids.slice(1).map((id) => run(agent, 'tasks.delete', { id })));
     expect(await run(who, 'approvals.list')).toHaveLength(20);
     await refused(run(agent, 'tasks.delete', { id: crypto.randomUUID() }), 404);
-    const left = ids.find((id) => id === ids[20])!;
-    await expect(run(agent, 'trips.delete', { id: left })).rejects.toMatchObject({
+    await expect(run(agent, 'trips.delete', { id: ids[20] })).rejects.toMatchObject({
       status: 429,
       code: 'TOO_MANY_REQUESTS',
     });
@@ -166,7 +165,15 @@ describe('an agent', () => {
     expect(await run(owner, 'approvals.list')).toEqual([]);
     const other = await agentFor(owner);
     await asks(other, 'tasks.delete', { id });
-    await system(() => db().updateTable('agents').set({ enabled: false }).where('id', '=', other.agent!.id).execute());
+    expect((await run(owner, 'notifications.list')).waiting).toBe(1);
+    expect(await run(other, 'notifications.list')).not.toHaveProperty('waiting');
+    await run(owner, 'agents.save', { memberId: owner.memberId, name: 'Off', enabled: false });
+    expect(await run(owner, 'approvals.list')).toEqual([]);
+    expect((await run(owner, 'notifications.list')).waiting).toBe(0);
+    const again = await agentFor(owner);
+    await asks(again, 'tasks.delete', { id });
+    // However else a connection ended, the clock finds it.
+    await system(() => db().updateTable('agents').set({ enabled: false }).where('id', '=', again.agent!.id).execute());
     expect(await expireApprovals(owner.householdId)).toBe(1);
     await agentFor(owner);
   });
@@ -266,6 +273,19 @@ describe('what would be lost', () => {
     const waits = await task();
     await run(owner, 'tasks.wait_for', { id: waits.nextId, on: { type: 'task', id: linked.nextId } });
     await asks(agent, 'tasks.reopen', { id: waits.id });
+    // A Teen's hidden one is asked of the Teen, and still says what it would do.
+    const { id } = await run(teen, 'tasks.create', {
+      title: 'Bins',
+      dueOn: '2027-01-04',
+      repeat: { unit: 'week', every: 1 },
+    });
+    await system(() =>
+      db().updateTable('tasks').set({ private: true, assigneeId: adult.memberId }).where('id', '=', id).execute(),
+    );
+    const { nextId } = await run(teen, 'tasks.complete', { id });
+    await run(teen, 'tasks.update', { id: nextId, notes: 'Both bins' });
+    const { reason } = await asks(await agentFor(teen), 'tasks.reopen', { id }, teen);
+    expect(reason).toMatch(/next task it made.*only you are asked/);
     await clear();
   });
   it('of a photo that is there is asked, for a contact and a car', async () => {
@@ -282,6 +302,21 @@ describe('what would be lost', () => {
       expect((await asks(agent, name, { id: on, imageBase64: null })).details).toContainEqual(['Image', 'none']);
       expect((await asks(agent, name, { id: on, imageBase64 })).details).toContainEqual(['Image', 'a picture of 1 KB']);
     }
+    // A list opens an outline, with no file in it. What is done when it is approved is the whole of what was sent.
+    const files = await system(() =>
+      db()
+        .selectFrom('approvals')
+        .selectAll()
+        .where('status', '=', 'pending')
+        .where('outlineSealed', 'is not', null)
+        .execute(),
+    );
+    expect(files).toHaveLength(2);
+    for (const p of files) {
+      expect(openRequest(p.outlineSealed!, p.agentActivityId)['imageBase64']).toBe(imageBase64.length);
+      expect(openRequest(p.inputSealed, p.agentActivityId)['imageBase64']).toBe(imageBase64);
+    }
+    expect(await decideApproval(owner, files[0]!.id, true)).toEqual({ status: 'approved' });
     await clear();
   });
   it('of a file on a contact is asked when another takes its place, or none', async () => {

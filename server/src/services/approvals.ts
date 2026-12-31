@@ -1,7 +1,6 @@
 import type { Ctx } from '../core/context.ts';
 import { isAdult, narrowAccess } from '../core/context.ts';
-import { approvalContext, friendly, runAction } from '../core/action.ts';
-import { openSealed } from '../core/crypto.ts';
+import { friendly, openRequest, runAction } from '../core/action.ts';
 import { AppError, conflict, forbidden, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
@@ -73,7 +72,7 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
       registry,
       { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx) } },
       taken.operation,
-      JSON.parse(openSealed(taken.inputSealed, approvalContext(taken.agentActivityId)).toString('utf8')),
+      openRequest(taken.inputSealed, taken.agentActivityId),
     );
     return { status: 'approved' };
   } catch (cause) {

@@ -144,7 +144,7 @@ export async function releaseWork(taskId: string, projectId?: string): Promise<v
 }
 
 /** How many work items go for good with a hidden task that is deleted, or taken out of this project. */
-export const hiddenWork = async (taskId: string, projectId?: string): Promise<number> =>
+const hiddenWork = async (taskId: string, projectId?: string): Promise<number> =>
   (await hiddenTask(taskId))
     ? elevate('system', async () => {
         const { n } = await db()
@@ -156,12 +156,13 @@ export const hiddenWork = async (taskId: string, projectId?: string): Promise<nu
         return Number(n);
       })
     : 0;
-export const mayChangeWork = (ctx: Ctx): boolean =>
-  ctx.access.projects === 'all' && (!ctx.agent || ctx.agent.scopes.includes('projects:write'));
-/** The same, for someone about to do that: work items are the project's, so it takes whoever may delete them there. */
+/** Whether this person may do that: work items are the project's, so it takes whoever may delete them there. */
+export const mayLoseWork = async (ctx: Ctx, taskId: string, projectId?: string): Promise<boolean> =>
+  ctx.access.projects === 'all' || !(await hiddenWork(taskId, projectId));
+/** How many go, for someone about to do that. Refused where they may not. */
 export async function workLost(ctx: Ctx, taskId: string, projectId?: string): Promise<number> {
   const n = await hiddenWork(taskId, projectId);
-  if (n && !mayChangeWork(ctx))
+  if (n && ctx.access.projects !== 'all')
     throw forbidden(
       'This hidden task has work items in a project, which would go with it. Someone who can change projects does this.',
     );

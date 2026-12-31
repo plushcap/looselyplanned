@@ -6,7 +6,7 @@ import { recentlyReauthenticated } from '../auth/service.ts';
 import { notify } from '../services/notify.ts';
 import { audit } from '../services/audit.ts';
 import { requireAccess, type Ctx, type Need } from './context.ts';
-import { openSealed, seal } from './crypto.ts';
+import { hashToken, openSealed, seal } from './crypto.ts';
 import { logger } from './logger.ts';
 import { AppError, conflict, forbidden, invalid, reauthRequired } from './errors.ts';
 
@@ -67,6 +67,7 @@ export const MCP_BLOCKED_KEYS = new Set([
   'tokenHash',
   'subscriptionSealed',
   'inputSealed',
+  'outlineSealed',
   'accessTokenSealed',
   'refreshTokenSealed',
 ]);
@@ -232,7 +233,10 @@ export function friendly(error: unknown): unknown {
 }
 
 /** What an approval's input is sealed to: its own request. */
-export const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
+const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
+/** What an agent asked for, opened. */
+export const openRequest = (sealed: string, activityId: string): Record<string, unknown> =>
+  JSON.parse(openSealed(sealed, approvalContext(activityId)).toString('utf8')) as Record<string, unknown>;
 /** How many of an agent's requests can wait at once, and how many it makes in an hour: more would bury the one that matters. */
 const MOST_WAITING = 20,
   MOST_AN_HOUR = 60;
@@ -251,38 +255,24 @@ async function requestApproval(
   // One at a time, so that calls sent together are counted together. A person has one agent, on however many clients.
   await sql`select pg_advisory_xact_lock(hashtext('lp-approvals'), hashtext(${ctx.memberId}))`.execute(db());
   const sent = JSON.stringify(input),
-    asked = await db()
-      .selectFrom('approvals as p')
-      .innerJoin('agentActivity as x', 'x.id', 'p.agentActivityId')
-      .select(['p.id', 'p.agentActivityId', 'p.operation', 'p.audience', 'x.clientId', 'p.createdAt'])
-      .select(sql<boolean>`p.status = 'pending' and p.expires_at > now()`.as('pending'))
-      .where('p.forMemberId', '=', ctx.memberId)
-      .where((eb) => eb.or([eb('p.status', '=', 'pending'), eb('p.createdAt', '>', new Date(Date.now() - 3_600_000))]))
-      .execute(),
-    pending = asked.filter((p) => p.pending);
-  for (const p of pending) {
-    if (p.operation !== name || p.audience !== audience || p.clientId !== ctx.agent!.clientId) continue;
-    const { inputSealed } = await db()
+    outline = JSON.stringify(input, (k, v: unknown) => (k.endsWith('Base64') && typeof v === 'string' ? v.length : v)),
+    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, audience, sent])),
+    anHourAgo = new Date(Date.now() - 3_600_000);
+  const asked = await db()
       .selectFrom('approvals')
-      .select('inputSealed')
-      .where('id', '=', p.id)
-      .executeTakeFirstOrThrow();
-    // Sealed, the same input is the same length: a file that isn't is never opened to compare it.
-    if (
-      inputSealed.length === seal(sent, '').length &&
-      openSealed(inputSealed, approvalContext(p.agentActivityId)).toString('utf8') === sent
-    )
-      return waiting(p.id);
-  }
-  const lately = asked.filter((p) => p.createdAt.getTime() > Date.now() - 3_600_000).length;
-  if (pending.length >= MOST_WAITING || lately >= MOST_AN_HOUR)
-    throw new AppError(
-      429,
-      'TOO_MANY_REQUESTS',
-      pending.length >= MOST_WAITING
-        ? `${pending.length} requests are waiting for an answer already. Nothing has changed. Wait until they are answered.`
-        : 'This agent has asked for too much in the last hour. Nothing has changed. Try again later.',
-    );
+      .select(['id', 'sameAs', 'createdAt'])
+      .select(sql<boolean>`status = 'pending' and expires_at > now()`.as('pending'))
+      .where('forMemberId', '=', ctx.memberId)
+      .where((eb) => eb.or([eb('status', '=', 'pending'), eb('createdAt', '>', anHourAgo)]))
+      .execute(),
+    pending = asked.filter((p) => p.pending),
+    same = pending.find((p) => p.sameAs === sameAs);
+  if (same) return waiting(same.id);
+  const tooMany = (why: string) =>
+    new AppError(429, 'TOO_MANY_REQUESTS', `${why} Nothing has changed. Try again later.`);
+  if (pending.length >= MOST_WAITING) throw tooMany(`${pending.length} requests are waiting for an answer already.`);
+  if (asked.filter((p) => p.createdAt > anHourAgo).length >= MOST_AN_HOUR)
+    throw tooMany('This agent has asked for too much in the last hour.');
   const activityId = await logActivity(ctx, name, a, input, 'pending');
   const { id } = await db()
     .insertInto('approvals')
@@ -292,6 +282,9 @@ async function requestApproval(
       audience,
       operation: name,
       inputSealed: seal(sent, approvalContext(activityId)),
+      outlineSealed: outline === sent ? null : seal(outline, approvalContext(activityId)),
+      sameAs,
+      does: a.summary,
       reason: why,
       expiresAt: new Date(Date.now() + 86_400_000),
     })

@@ -1564,7 +1564,8 @@ a.card:hover {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr));
 }
 .facts-grid dt,
-.kv dt {
+.kv dt,
+.asked dt {
   font-size: var(--small);
   line-height: var(--small-line);
   color: var(--muted);
@@ -1602,11 +1603,6 @@ a.card:hover {
   grid-template-columns: min(30%, 160px) minmax(0, 1fr);
   gap: 2px 16px;
   padding-block: 4px;
-}
-.asked dt {
-  font-size: var(--small);
-  line-height: var(--small-line);
-  color: var(--muted);
 }
 .asked dd {
   overflow-wrap: anywhere;

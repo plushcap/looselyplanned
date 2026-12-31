@@ -102,6 +102,17 @@ const endHealthAccess = (memberId: string) =>
       .execute(),
   );
 
+/** The requests this person can answer: their own agent's, and for an adult those put to the adults. */
+const waitingFor = (ctx: Ctx) =>
+  db()
+    .selectFrom('approvals as p')
+    .where('p.status', '=', 'pending')
+    .where('p.expiresAt', '>', new Date())
+    .where((eb) =>
+      isAdult(ctx)
+        ? eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)])
+        : eb('p.audience', '=', 'person'),
+    );
 export const settings = {
   'categories.list': action({
     summary: 'List task categories in order',
@@ -245,7 +256,19 @@ export const settings = {
     effect: 'read',
     mcp: 'open',
     input: z.strictObject(page),
-    run: async (_ctx, i) => ({
+    run: async (ctx, i) => ({
+      /** How many requests of agents wait for this person. What they ask is in approvals.list, which opens each one. */
+      ...(ctx.agent
+        ? {}
+        : {
+            waiting: Number(
+              (
+                await waitingFor(ctx)
+                  .select((eb) => eb.fn.countAll<number>().as('n'))
+                  .executeTakeFirstOrThrow()
+              ).n,
+            ),
+          }),
       unread: Number(
         (
           await db()
@@ -607,6 +630,7 @@ export const settings = {
         .values(i)
         .onConflict((oc) => oc.column('memberId').doUpdateSet({ name: i.name, enabled: i.enabled }))
         .execute();
+      if (!i.enabled) await elevate('system', expireRequests);
       await audit('agent.saved', ctx, { memberId: i.memberId, enabled: i.enabled });
     },
   }),
@@ -778,52 +802,25 @@ export const settings = {
     mcp: 'app_only',
     input: z.strictObject({}),
     run: async (ctx) => {
-      const asked = await db()
-        .selectFrom('approvals as p')
+      const asked = await waitingFor(ctx)
         .innerJoin('members as m', 'm.id', 'p.forMemberId')
         .leftJoin('agents as a', 'a.memberId', 'm.id')
         .select([
           'p.id',
           'p.operation',
+          'p.does',
           'p.reason',
           'p.agentActivityId',
-          'p.inputSealed',
           'p.createdAt',
           'p.expiresAt',
           'm.name as memberName',
           'a.name as agentName',
         ])
-        .where('p.status', '=', 'pending')
-        .where('p.expiresAt', '>', new Date())
-        .$if(!isAdult(ctx), (q) => q.where('p.audience', '=', 'person'))
-        .$if(isAdult(ctx), (q) =>
-          q.where((eb) => eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)])),
-        )
+        .select((eb) => eb.fn.coalesce('p.outlineSealed', 'p.inputSealed').as('sealed'))
         .orderBy('p.createdAt')
         .execute();
-      if (!asked.length) return [];
-      // What each action does, in our words. Activity is its own person's to read, and an adult answers for a Teen's agent.
-      const does = new Map(
-        (
-          await elevate('system', () =>
-            db()
-              .selectFrom('agentActivity')
-              .select(['id', 'summary'])
-              .where(
-                'id',
-                'in',
-                asked.map((p) => p.agentActivityId),
-              )
-              .execute(),
-          )
-        ).map((x) => [x.id, x.summary]),
-      );
       const details = await describeRequests(asked);
-      return asked.map(({ inputSealed: _i, agentActivityId, ...p }, n) => ({
-        ...p,
-        does: does.get(agentActivityId) ?? '',
-        details: details[n]!,
-      }));
+      return asked.map(({ sealed: _s, agentActivityId: _a, ...p }, n) => ({ ...p, details: details[n]! }));
     },
   }),
   'audit.list': action({

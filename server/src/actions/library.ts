@@ -18,6 +18,7 @@ import {
   findFolder,
   assertRoomBelow,
   healthPersonOf,
+  getDocument,
   isPrivateFile,
   isPrivateFolder,
   renameFolder,
@@ -29,6 +30,7 @@ import {
   addHealthDocument,
   refileHealthFile,
   isHidden,
+  isWider,
   refuseCardPhoto,
   requireHealthChange,
   softDelete,
@@ -37,8 +39,6 @@ import { allTasksOf } from './plans.ts';
 import { insertTask, mayHaveTask, takeTasks } from './tasks.ts';
 
 const owner = z.strictObject({ type: z.enum(OWNER_TYPES), id });
-/** Who sees a file, from its person alone to everyone. */
-const WIDER = ['only_me', 'adults', 'everyone'] as const;
 const visibility = z.enum(['everyone', 'adults', 'only_me']);
 const getFolder = async (fid: string) =>
   (await db()
@@ -49,16 +49,6 @@ const getFolder = async (fid: string) =>
     .executeTakeFirst()) ??
   (() => {
     throw notFound('folder');
-  })();
-const getDocument = async (did: string) =>
-  (await db()
-    .selectFrom('documents')
-    .selectAll()
-    .where('id', '=', did)
-    .where('deletedAt', 'is', null)
-    .executeTakeFirst()) ??
-  (() => {
-    throw notFound('document');
   })();
 /** What was done with an ID, for the security log. The Owner reads that, so of one that is only its person's it says no more. */
 const auditId = (
@@ -533,9 +523,8 @@ export const documents = {
     // Moving a file out of a private folder shares it as much as changing who sees it.
     consent: async (ctx, i) => {
       if (!asksToShare(ctx) || (!i.visibility && i.folderId === undefined)) return null;
-      const d = await getDocument(i.id),
-        wide = (v: string) => WIDER.indexOf(v as (typeof WIDER)[number]);
-      if (i.visibility && wide(i.visibility) > wide(d.visibility))
+      const d = await getDocument(i.id);
+      if (i.visibility && isWider(i.visibility, d.visibility))
         return asksPerson('Shows this file to more people than see it now.');
       return i.folderId !== undefined &&
         (i.visibility ?? d.visibility) !== 'only_me' &&
