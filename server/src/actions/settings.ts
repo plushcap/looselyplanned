@@ -175,7 +175,8 @@ export const settings = {
     // Opening a hidden category shows everyone what is in it.
     consent: async (ctx, i) => {
       if (!i.visibility || (await getCategory(i.id)).visibility === i.visibility) return null;
-      if (i.visibility === 'owner') return drops('Hides this category, and the tasks in it, from everyone else.');
+      if (i.visibility === 'owner')
+        return drops('Hides this category, with the tasks in it and their work items, from everyone else.');
       return asksToShare(ctx)
         ? asksPerson('Shows everyone this category and the tasks in it. They are hidden now.')
         : null;

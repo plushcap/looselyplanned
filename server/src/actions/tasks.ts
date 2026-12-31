@@ -598,7 +598,9 @@ export const tasks = {
         sharing && i.assigneeId && ![t.createdBy, t.assigneeId, ctx.memberId].includes(i.assigneeId)
           ? asksPerson('Shows this hidden task to the person it is given to.')
           : null,
-        toHidden && !hidden ? drops('Hides this task from everyone else: the category it goes to is hidden.') : null,
+        toHidden && !hidden
+          ? drops('Hides this task, with any work items in it, from everyone else: the category it goes to is hidden.')
+          : null,
         house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null,
       );
     },
