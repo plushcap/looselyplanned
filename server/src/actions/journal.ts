@@ -236,7 +236,12 @@ async function measures(memberId: string, only: readonly JournalMeasure[], betwe
     .where('key', 'in', only)
     .where('deletedAt', 'is', null)
     .execute();
-  const found = await measuredDays(memberId, markers, between);
+  // The journal says how long a night was in hours and minutes, whatever unit the household keeps it in.
+  const found = await measuredDays(
+    memberId,
+    markers.map((m) => (m.key === 'sleep-duration' ? { ...m, as: 'min' } : m)),
+    between,
+  );
   return new Map(
     markers.map((m, n) => [m.key as JournalMeasure, new Map(found[n]!.days.map((d) => [d.on, d.value]))] as const),
   );

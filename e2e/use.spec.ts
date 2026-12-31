@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { addDays } from '@lp/shared';
+import { addDays, type DayValue } from '@lp/shared';
 import { act, pick } from './seed.ts';
 const { TOTP } = createRequire(new URL('../server/package.json', import.meta.url))(
   'otpauth',
@@ -1272,6 +1272,232 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   await expect(workout).not.toHaveClass(/offered/);
 });
 
+test('Body shows what a scale measures, and its settings are behind the gear', async ({ page }) => {
+  const main = page.getByRole('main');
+  // Not connected yet, though the Owner has saved an app: the readings are there, and the gear offers to connect.
+  let connected = false;
+  await page.route('**/api/withings', (route) =>
+    route.fulfill({
+      json: connected
+        ? {
+            configured: true,
+            connected,
+            status: 'active',
+            visibility: 'only_me',
+            lastSyncedAt: new Date().toISOString(),
+            backfilled: true,
+            lastErrorCode: null,
+            connectedAt: '2026-12-01T12:00:00.000Z',
+            syncing: false,
+            schedule: { everyMinutes: 60, times: [] },
+            timeZone: 'America/New_York',
+          }
+        : { configured: true, connected },
+    }),
+  );
+  await page.goto('/wellness/body?withings=failed');
+  await expect(page).toHaveURL(/\/wellness\/body$/);
+  await expect(page.getByText(/^Withings could not be connected/)).toBeVisible();
+  const weight = main.getByRole('figure', { name: 'Weight', exact: true });
+  await expect(weight).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'What it is made of' })).toBeVisible();
+  await expect(weight.getByText('Body Comp from here')).toHaveCount(0);
+  await tipMatchesTable(weight);
+  await main.getByRole('button', { name: 'A year', exact: true }).click();
+  await expect(weight.getByText('Body Comp from here')).toBeVisible();
+  // One measure opens on its own, and comes back here.
+  await main.getByRole('figure', { name: 'Muscle mass' }).getByRole('link', { name: 'Muscle mass' }).click();
+  await expect(main.getByRole('heading', { name: 'Muscle Mass', level: 2 })).toBeVisible();
+  await main.getByRole('link', { name: 'Body', exact: true }).last().click();
+  // Each time on the scale, with a page more when asked for.
+  await main.getByRole('button', { name: 'Weigh-ins' }).click();
+  await expect(page).toHaveURL(/\/wellness\/body\/weigh-ins/);
+  const rows = main.locator('tbody tr');
+  await expect(rows.nth(0)).toContainText(/lb.*[+−\d].*lb.*%/);
+  await expect(rows.nth(1)).toContainText('Weight only');
+  const before = await rows.count();
+  await main.getByRole('button', { name: 'Show more' }).click();
+  await expect.poll(() => rows.count()).toBeGreaterThan(before);
+  // Weight has left Fitness, and its old address leads here.
+  await page.goto('/wellness/fitness');
+  await expect(main.getByRole('figure', { name: 'Steps' })).toBeVisible();
+  await expect(main.getByRole('figure', { name: 'Weight' })).toHaveCount(0);
+  await page.goto('/wellness/fitness/weight');
+  await expect(page).toHaveURL(/\/wellness\/body\/weight/);
+  // Connected, its settings are behind the gear, which says that no assistant sees any of it.
+  connected = true;
+  await page.goto('/wellness/body');
+  await expect(main.getByRole('button', { name: 'Sync now' })).toBeVisible();
+  await main.getByRole('button', { name: 'Withings settings' }).click();
+  await expect(page.getByText('Assistants never see it, whatever you choose here.')).toBeVisible();
+});
+for (const [tab, path, action] of [
+  ['body', 'withings', 'health.daily'],
+  ['fitness', 'whoop', 'health.daily'],
+  ['workouts', 'hevy', 'health.list_workouts'],
+] as const)
+  test(`${tab} shows what a read brought in that ended while the page was still loading`, async ({ page }) => {
+    let asked = 0,
+      statuses = 0;
+    await page.route(`**/api/${path}`, (route) =>
+      route.fulfill({
+        json: {
+          configured: true,
+          connected: true,
+          status: 'active',
+          visibility: 'only_me',
+          lastSyncedAt: statuses++ ? '2026-12-02T12:00:00.000Z' : '2026-12-01T12:00:00.000Z',
+          backfilled: true,
+          lastErrorCode: null,
+          connectedAt: '2026-12-01T12:00:00.000Z',
+          syncing: statuses === 1,
+          schedule: { everyMinutes: 60, times: [] },
+          timeZone: 'America/New_York',
+        },
+      }),
+    );
+    await page.route(`**/api/actions/${action}`, async (route) => {
+      // The first answer is from before the read ended, and arrives after it.
+      if (!asked++) await new Promise((done) => setTimeout(done, 3000));
+      await route.continue().catch(() => undefined);
+    });
+    await page.goto(`/wellness/${tab}`);
+    await expect.poll(() => asked, { timeout: 10_000 }).toBeGreaterThan(1);
+    await expect(page.getByRole('main').getByRole('figure').or(page.locator('.wk-side')).first()).toBeVisible();
+  });
+test('Body shows what a read brought in that ended before the page heard of it', async ({ page }) => {
+  let asked = 0;
+  await page.route('**/api/withings', async (route) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await route.fulfill({
+      json: {
+        configured: true,
+        connected: true,
+        status: 'active',
+        visibility: 'only_me',
+        // It is said to be from when the read began, and a first one can take minutes.
+        lastSyncedAt: new Date(Date.now() - 600_000).toISOString(),
+        changedAt: new Date().toISOString(),
+        backfilled: true,
+        lastErrorCode: null,
+        connectedAt: '2026-12-01T12:00:00.000Z',
+        syncing: false,
+        schedule: { everyMinutes: 60, times: [] },
+        timeZone: 'America/New_York',
+      },
+    });
+  });
+  await page.route('**/api/actions/health.daily', (route) => (asked++, route.continue()));
+  await page.goto('/wellness/body');
+  await expect.poll(() => asked, { timeout: 10_000 }).toBe(2);
+  await page.waitForTimeout(1000);
+  expect(asked).toBe(2);
+});
+test('a marker keeps its values right when its unit is cleared in the form, changed, and put back', async ({
+  page,
+}) => {
+  await page.goto('/wellness/fitness');
+  // One of its own: the other pages are open at the same time.
+  const key = 'pack-weight',
+    { id: biomarkerId } = await act(page, 'health.save_biomarker', {
+      key,
+      name: 'Pack weight',
+      domain: 'fitness',
+      category: 'other',
+      canonicalUnit: 'lb',
+    }),
+    { id: testId } = await act(page, 'health.save_test', { collectedOn: '2026-11-01', sourceType: 'self_reported' });
+  await act(page, 'health.save_result', { testId, biomarkerId, value: 44, unit: 'lb' });
+  await page.goto(`/wellness/fitness/${key}`);
+  const unit = async (to: string) => {
+      await page.getByRole('button', { name: 'Edit marker' }).click();
+      await page.getByRole('dialog').getByLabel('Unit').fill(to);
+      await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+      await expect(page.getByRole('dialog')).toBeHidden();
+    },
+    main = page.getByRole('main'),
+    chart = (latest: string) => expect(main.locator('figure')).toContainText(`Latest ${latest} on`);
+  await chart('44.0 lb');
+  await unit('');
+  await chart('44.0 lb');
+  await unit('kg');
+  await chart('20.0 kg');
+  await unit('stone');
+  await expect(main.getByRole('listitem').filter({ hasText: '44 lb' })).toBeVisible();
+  await act(page, 'health.delete_test', { id: testId });
+});
+test('sleep is drawn in hours whatever unit it is kept in, and on its own where it can’t be', async ({ page }) => {
+  // Only as this page is told: the others are open at the same time.
+  let kept = { unit: 'min', minutes: 1 };
+  await page.route('**/api/actions/health.daily', async (route) => {
+    const response = await route.fetch(),
+      json = await response.json(),
+      of = (v: number) => v / kept.minutes;
+    for (const m of json.markers as { key: string; unit: string; latest: DayValue; days: DayValue[] }[])
+      if (m.key === 'sleep-duration') {
+        m.unit = kept.unit;
+        m.latest.value = of(m.latest.value);
+        for (const d of m.days) d.value = of(d.value);
+      }
+    await route.fulfill({ response, json });
+  });
+  const total = page.locator('.fit-two', { has: page.getByText('Sleep each night') }),
+    own = page.getByRole('main').getByText('Sleep Duration');
+  await page.goto('/wellness/fitness');
+  const before = await total.innerText();
+  // The tile above.
+  await expect(own).toHaveCount(1);
+  kept = { unit: 'sec', minutes: 1 / 60 };
+  await page.reload();
+  expect(await total.innerText()).toBe(before);
+  kept = { unit: 'naps', minutes: 20 };
+  await page.reload();
+  await expect(own).toHaveCount(2);
+  await expect(total).toBeVisible();
+});
+test('what a tracker brought in can still be deleted once it is disconnected', async ({ page }) => {
+  await page.route('**/api/withings', (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        connected: false,
+        leftBehind: true,
+        status: null,
+        visibility: 'only_me',
+        lastSyncedAt: null,
+        backfilled: false,
+        lastErrorCode: null,
+        connectedAt: null,
+        syncing: false,
+        schedule: null,
+        timeZone: 'America/New_York',
+      },
+    }),
+  );
+  await page.goto('/wellness/body');
+  await page
+    .getByRole('main')
+    .getByRole('button', { name: /Withings/ })
+    .last()
+    .click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete what Withings brought in' }).click();
+  await expect(page.getByRole('dialog').last()).not.toContainText('stays connected');
+});
+test('Body counts back from the last weigh-in when that was long ago', async ({ page }) => {
+  const main = page.getByRole('main');
+  await page.route('**/api/actions/health.daily', async (route) => {
+    const response = await route.fetch(),
+      body = (await response.json()) as { markers: { days: { on: string }[]; latest: { on: string } }[] };
+    for (const m of body.markers) {
+      m.days = m.days.filter((d) => d.on < '2026-06-01');
+      if (m.days.length) m.latest = { ...m.latest, ...m.days.at(-1) };
+    }
+    await route.fulfill({ response, json: { ...body, markers: body.markers.filter((m) => m.days.length) } });
+  });
+  await page.goto('/wellness/body');
+  await expect(main.getByText(/^Up to \w+ \d+, \d{4}, the last time anything was measured\.$/)).toBeVisible();
+  await expect(main.getByRole('figure', { name: 'Weight', exact: true })).toBeVisible();
+});
 test('when Whoop is read: how often, and at set times', async ({ page }) => {
   // A stand-in for a connected Whoop: connecting one needs Whoop itself.
   let schedule: unknown = { everyMinutes: 60, times: [] },

@@ -83,7 +83,7 @@ describe('fitness data from two trackers', () => {
       { on: ago(40), value: 50 },
       { on: ago(39), value: 51 },
     ]);
-    expect(m.whoopFrom).toBe(ago(40));
+    expect(m.takeovers).toEqual([{ name: 'Whoop', on: ago(40) }]);
     expect(m.latest).toEqual({ on: ago(39), value: 51 });
     expect(m.usual).toBe(57.33);
   });
@@ -96,11 +96,15 @@ describe('fitness data from two trackers', () => {
     await tracked(ago(3), [[steps, { value: 500 }]]);
     expect((await fitness(owner, 'steps-walked')).days).toEqual([{ on: ago(3), value: 1500 }]);
   });
-  it('takes a value only in the marker’s unit, and never a bound', async () => {
+  it('takes a value in the marker’s unit, or turned into it, and never a bound', async () => {
     await draw(ago(9), [[weight, { value: 80, unit: 'kg' }]]);
+    await draw(ago(10), [[weight, { value: 12, unit: 'st' }]]);
     await draw(ago(8), [[weight, { value: 400, unit: 'lb', comparator: 'gt' }]]);
     await draw(ago(7), [[weight, { value: 70, unit: 'kg', valueCanonical: 154.3 }]]);
-    expect((await fitness(owner, 'body-weight')).days).toEqual([{ on: ago(7), value: 154.3 }]);
+    expect((await fitness(owner, 'body-weight')).days).toEqual([
+      { on: ago(9), value: 176.4 },
+      { on: ago(7), value: 154.3 },
+    ]);
   });
   it('names what was only ever written as text', async () => {
     const cuff = await marker('Cuff', 'vital_sign');
@@ -149,8 +153,8 @@ describe('blood work without the tracker', () => {
       lab = await run(owner, 'health.list_tests', { bloodWork: true });
     expect(all.length).toBeGreaterThan(lab.length);
     expect(lab.map((t: { id: string }) => t.id)).toEqual(expect.arrayContaining([mixed, empty]));
-    // Three of weight, one each of height, blood and text, the one with both, and the empty one.
-    expect(lab).toHaveLength(8);
+    // Four of weight, one each of height, blood and text, the one with both, and the empty one.
+    expect(lab).toHaveLength(9);
     const s = await run(owner, 'health.summary');
     expect(s.recentTests.map((t: { id: string }) => t.id)).toEqual(lab.slice(0, 5).map((t: { id: string }) => t.id));
   });
@@ -195,5 +199,115 @@ describe('blood work without the tracker', () => {
     const after = await run(owner, 'health.summary');
     expect(after.outOfRange.map((r: { biomarkerKey: string }) => r.biomarkerKey)).toEqual(['sugar']);
     expect(after.markers).toBe(4);
+  });
+  it('gives a result in the unit its marker has now, whichever it was kept in', async () => {
+    const mass = await marker('Lean mass', 'body_composition', { canonicalUnit: 'kg' });
+    await draw(ago(3), [[mass, { value: 132.3, unit: 'lb', valueCanonical: 60, canonicalUnit: 'kg' }]]);
+    expect((await fitness(owner, 'lean-mass')).days).toEqual([{ on: ago(3), value: 60 }]);
+    await run(owner, 'health.save_biomarker', { id: mass, canonicalUnit: 'lb' });
+    expect(await fitness(owner, 'lean-mass')).toMatchObject({ unit: 'lb', days: [{ on: ago(3), value: 132.3 }] });
+    // And says so where there is no way to it.
+    await run(owner, 'health.save_biomarker', { id: mass, canonicalUnit: 'furlongs' });
+    const { markers, notNumeric, otherUnit } = await run(owner, 'health.daily', { key: 'lean-mass' });
+    expect([markers, notNumeric]).toEqual([[], []]);
+    expect(otherUnit).toMatchObject([{ key: 'lean-mass', unit: 'furlongs', measuredIn: 'kg' }]);
+  });
+  it('turns one typed with its unit, or with none, when the household changes the marker’s', async () => {
+    const arm = await marker('Arm mass', 'body_composition', { canonicalUnit: 'kg', conventionalHigh: 5 }),
+      set = (canonicalUnit: string | null) => run(owner, 'health.save_biomarker', { id: arm, canonicalUnit }),
+      values = async () => {
+        const m = await fitness(owner, 'arm-mass');
+        return [m.unit, ...m.days.map((d: { value: number }) => d.value)];
+      },
+      statuses = async () =>
+        (await run(owner, 'health.get_biomarker', { id: arm })).results.map((r: { status: string }) => r.status);
+    await draw(ago(4), [[arm, { value: 4, unit: 'kg' }]]);
+    await draw(ago(3), [[arm, { value: 4.5 }]]);
+    expect(await values()).toEqual(['kg', 4, 4.5]);
+    expect(await statuses()).toEqual(['in_range', 'in_range']);
+    await set('lb');
+    expect(await values()).toEqual(['lb', 8.8, 9.9]);
+    // The range is in pounds now.
+    expect(await statuses()).toEqual(['out_of_range', 'out_of_range']);
+    // Cleared in the form, which sends a blank: all of it is in the newest result's.
+    await set('');
+    expect((await run(owner, 'health.get_biomarker', { id: arm })).biomarker.canonicalUnit).toBeNull();
+    await draw(ago(2), [[arm, { value: 11, unit: 'lb' }]]);
+    expect(await values()).toEqual(['lb', 8.8, 9.9, 11]);
+    await set('furlongs');
+    expect(await statuses()).toEqual(['unknown', 'unknown', 'unknown']);
+  });
+  it('converts a result again only when what it says changes', async () => {
+    const leg = await marker('Leg mass', 'body_composition', { canonicalUnit: 'kg', unitConversions: { st: 6.35 } }),
+      test = await draw(ago(4), [[leg, { value: 9 }]]),
+      one = async () => (await run(owner, 'health.get_biomarker', { id: leg })).results[0],
+      save = async (v: object) => run(owner, 'health.save_result', { id: (await one()).id, ...v }),
+      kept = async () => {
+        const r = await one();
+        return [r.value, r.unit, r.valueCanonical, r.canonicalUnit];
+      };
+    expect(await kept()).toEqual([9, null, 9, 'kg']);
+    await run(owner, 'health.save_biomarker', { id: leg, canonicalUnit: 'lb' });
+    // As the form sends it, with nothing but the notes changed.
+    await save({ value: 9, unit: '', biomarkerId: leg, notes: 'After lunch' });
+    expect((await kept()).slice(2)).toEqual([9, 'kg']);
+    // Corrected, it is in the unit it was typed in.
+    await save({ value: 20 });
+    expect((await kept()).slice(2)).toEqual([20, 'kg']);
+    await save({ unit: 'kg' });
+    expect(await kept()).toEqual([20, 'kg', null, null]);
+    // The marker's own conversions were to kilograms, and went with them.
+    await save({ unit: 'st', value: 2 });
+    expect(await kept()).toEqual([2, 'st', null, null]);
+    await run(owner, 'health.save_biomarker', { id: leg, unitConversions: { st: 14 } });
+    await save({ value: 3 });
+    expect(await kept()).toEqual([3, 'st', 42, 'lb']);
+    // The unit alone relabels nothing.
+    await save({ canonicalUnit: 'kg' });
+    expect(await kept()).toEqual([3, 'st', 42, 'lb']);
+    await save({ valueCanonical: 28 });
+    expect((await kept()).slice(2)).toEqual([28, 'lb']);
+    await save({ valueCanonical: null });
+    expect((await kept()).slice(2)).toEqual([null, null]);
+    await run(owner, 'health.delete_test', { id: test });
+  });
+  it('keeps a result with no unit in the one its marker is given first, whoever it is of', async () => {
+    const waist = await marker('Waist mass', 'body_composition', {}),
+      of = async (ctx: Ctx) =>
+        (await run(ctx, 'health.daily', { key: 'waist-mass', memberId: ctx.memberId })).markers[0].latest.value,
+      { id: testId } = await run(adult, 'health.save_test', { collectedOn: ago(3), visibility: 'only_me' });
+    await run(adult, 'health.save_result', { testId, biomarkerId: waist, value: 70 });
+    await draw(ago(4), [[waist, { value: 90, valueCanonical: 90 }]]);
+    await draw(ago(3), [[waist, { value: 80 }]]);
+    await run(owner, 'health.save_biomarker', { id: waist, canonicalUnit: 'kg' });
+    await run(owner, 'health.save_biomarker', { id: waist, canonicalUnit: 'lb' });
+    expect([await of(owner), await of(adult)]).toEqual([176.4, 154.3]);
+    expect((await fitness(owner, 'waist-mass')).days[0].value).toBe(198.4);
+  });
+  it('takes a converted value as in the marker’s unit, however that is written', async () => {
+    const iron = await marker('Iron', 'blood', { canonicalUnit: 'U/L', conventionalHigh: 99 });
+    await draw(ago(4), [[iron, { value: 80, unit: 'IU/L', valueCanonical: 80, canonicalUnit: 'IU/L' }]]);
+    const row = async () => (await run(owner, 'health.list_biomarkers', { bloodWork: true, search: 'iron' }))[0];
+    expect((await row()).history).toMatchObject([{ value: 80, status: 'in_range' }]);
+    // In a spelling nobody knows, sent as converted; and a unit sent with nothing converted, which says nothing.
+    await draw(ago(3), [[iron, { value: 70, valueCanonical: 70, canonicalUnit: 'units/L' }]]);
+    await draw(ago(2), [[iron, { value: 60, canonicalUnit: 'units/L' }]]);
+    expect((await row()).history.map((h: { value: number }) => h.value)).toEqual([80, 70, 60]);
+  });
+  it('shows a lab marker without a unit in its newest result’s, never two units as one', async () => {
+    const lead = await marker('Lead', 'blood', {});
+    await draw(ago(5), [[lead, { value: 5, unit: 'umol/L' }]]);
+    await draw(ago(4), [[lead, { value: 90, unit: 'mcg/dL' }]]);
+    await draw(ago(3), [[lead, { valueText: 'Negative' }]]);
+    const [m] = await run(owner, 'health.list_biomarkers', { bloodWork: true, search: 'lead' });
+    expect(m.history.map((h: { value: number | null }) => h.value)).toEqual([null, 90, null]);
+  });
+  it('leaves a lab value off the chart rather than show it as if in the marker’s new unit', async () => {
+    const zinc = await marker('Zinc', 'blood', { canonicalUnit: 'ug/dL', conventionalHigh: 120 });
+    await draw(ago(3), [[zinc, { value: 90, unit: 'ug/dL', valueCanonical: 90, canonicalUnit: 'ug/dL' }]]);
+    const row = async () => (await run(owner, 'health.list_biomarkers', { bloodWork: true, search: 'zinc' }))[0];
+    expect((await row()).history).toMatchObject([{ value: 90, status: 'in_range' }]);
+    await run(owner, 'health.save_biomarker', { id: zinc, canonicalUnit: 'umol/L' });
+    expect((await row()).history).toMatchObject([{ value: null, status: 'unknown' }]);
   });
 });

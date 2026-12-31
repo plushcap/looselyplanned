@@ -118,6 +118,51 @@ async function seedFitness(page: Page, me: string, on: (days: number) => string)
     SELECT m.household_id, m.id, v.b::uuid, v.d::date, v.n, v.u, 'whoop', v.x
     FROM members m, (VALUES ${rows.join(',')}) AS v (b, d, n, u, x) WHERE m.id = '${me}';`);
 }
+/**
+ * A year and a half on two scales, made up: the first tells weight and body fat, the second muscle, bone and the rest
+ * too, and every third time the person steps off before it has measured more than the weight.
+ */
+async function seedWeighIns(page: Page, me: string, on: (days: number) => string) {
+  const measures: [key: string, name: string, unit: string | null, of: (lb: number) => number][] = [
+    ['weight', 'Weight', 'lb', (lb) => lb],
+    ['body-fat-percent', 'Body Fat Percentage', '%', (lb) => 12 + (lb - 150) / 2],
+    ['fat-mass', 'Fat Mass', 'lb', (lb) => (lb * (12 + (lb - 150) / 2)) / 100],
+    ['muscle-mass', 'Muscle Mass', 'lb', (lb) => lb * (0.83 - (lb - 150) / 200)],
+    ['bone-mass', 'Bone Mass', 'lb', (lb) => lb * 0.05],
+    ['body-water', 'Body Water', 'lb', (lb) => lb * 0.55],
+    ['visceral-fat-index', 'Visceral Fat Index', null, (lb) => (lb - 150) / 5],
+    ['basal-metabolic-rate', 'Basal Metabolic Rate', 'kcal', (lb) => lb * 10.4],
+    ['metabolic-age', 'Metabolic Age', 'years', (lb) => 30 + Math.round((lb - 150) / 3)],
+  ];
+  const ids = new Map<string, string>();
+  for (const [key, name, canonicalUnit] of measures.slice(1))
+    ids.set(
+      key,
+      (
+        await act(page, 'health.save_biomarker', {
+          key,
+          name,
+          domain: 'body_composition',
+          category: 'body_composition',
+          canonicalUnit,
+        })
+      ).id,
+    );
+  const rows = Array.from({ length: 170 }, (_, i) => -3 * i).flatMap((day, i) => {
+    const lb = 165 - day / 70 + Math.sin(day / 25) * 1.5 + Math.sin(day * 12.9898),
+      cardio = day < -300;
+    return measures
+      .slice(0, i % 3 === 1 ? 1 : cardio ? 2 : undefined)
+      .map(
+        ([key, , unit, of]) =>
+          `('${key}', '${on(day)}', ${of(lb).toFixed(1)}, ${unit ? `'${unit}'` : 'NULL'}, '${1000 + i}', '${cardio ? 'Body Cardio' : 'Body Comp'}')`,
+      );
+  });
+  inDatabase(`INSERT INTO health_readings (household_id, member_id, biomarker_id, measured_on, measured_at, value, unit, source, external_id, device)
+    SELECT m.household_id, m.id, b.id, v.d::date, v.d::date + interval '11 hours 40 minutes', v.n, v.u, 'withings', v.x, v.s
+    FROM members m JOIN health_biomarkers b USING (household_id)
+    JOIN (VALUES ${rows.join(',')}) AS v (k, d, n, u, x, s) ON v.k = b.key WHERE m.id = '${me}';`);
+}
 /** Twelve weeks of lifting in a log, each session recorded by the tracker too, with a walk each week only it has. */
 function seedWorkouts(me: string, on: (days: number) => string) {
   const uuid = (kind: number, n: number) => `01900000-0000-7000-800${kind}-${String(n).padStart(12, '0')}`,
@@ -707,6 +752,7 @@ export async function seed(page: Page, today: string) {
     printedOn: on(-300),
   });
   await seedFitness(page, me, on);
+  await seedWeighIns(page, me, on);
   const lateCoffee = await seedJournal(page, me, on);
   const { lifted, tracked, walked, bench } = seedWorkouts(me, on);
   return {

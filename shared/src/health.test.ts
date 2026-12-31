@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { byWeek, isFitness, judge, rangeText, sameUnit } from './health.ts';
+import {
+  bodyMeasure,
+  byWeek,
+  inUnit,
+  inUnitOrOwn,
+  resultIn,
+  isFitness,
+  judge,
+  markerTab,
+  rangeText,
+  sameUnit,
+} from './health.ts';
 
 const r = (low: number | null, high: number | null) => ({ low, high });
 
@@ -66,11 +77,70 @@ describe('fitness and blood work', () => {
   });
 });
 
+describe('what a scale measures', () => {
+  it('is known by its key, else by its name', () => {
+    expect(bodyMeasure({ key: 'weight', name: 'Mass' })).toBe('weight');
+    expect(bodyMeasure({ key: 'my-weight', name: 'body weight' })).toBe('weight');
+    expect(bodyMeasure({ key: 'steps', name: 'Steps' })).toBe('steps');
+  });
+  it('has a tab of its own', () => {
+    expect(['body_composition', 'vital_sign', 'blood'].map(markerTab)).toEqual(['body', 'fitness', 'blood']);
+  });
+});
+
 describe('units', () => {
   it('are the same however they are written, and when one is missing', () => {
     expect(sameUnit('mg/dL', 'MG/dl')).toBe(true);
     expect(sameUnit('µg/L', 'μg / l')).toBe(true);
     expect(sameUnit(null, 'mg/dL')).toBe(true);
+    expect(sameUnit('Lbs', 'lb')).toBe(true);
+    expect(sameUnit('Hours', 'h')).toBe(true);
+    expect(sameUnit('mcg/dL', 'µg/dL')).toBe(true);
+    expect(sameUnit('10*3/uL', 'K/µL')).toBe(true);
+    expect(sameUnit('x10^3/uL', '10³/uL')).toBe(true);
+    expect(sameUnit('x10E3/uL', 'K/mcL')).toBe(true);
+    expect(sameUnit('IU/L', 'U/L')).toBe(true);
+    expect(sameUnit('IU/mL', 'U/mL')).toBe(false);
+    expect(sameUnit('10^6/uL', 'K/uL')).toBe(false);
+    expect(sameUnit('mL/min/1.73m²', 'mL/min/1.73 m2')).toBe(true);
     expect(sameUnit('mmol/L', 'mg/dL')).toBe(false);
+  });
+  it('turn into each other and back', () => {
+    for (const [from, to, value, turned] of [
+      ['kg', 'lbs', 80, 176.4],
+      ['°C', 'F', 37, 98.6],
+      ['minutes', 'h', 450, 7.5],
+      ['kcal', 'kJ', 100, 418.4],
+      ['sec', 'min', 27_000, 450],
+      ['seconds', 'hours', 27_000, 7.5],
+    ] as const) {
+      expect(inUnit(value, from, to), from).toBe(turned);
+      expect(inUnit(turned, to, from), to).toBeCloseTo(value, 1);
+    }
+    expect(inUnit(80, 'kg', null)).toBe(80);
+  });
+  it('stay as they are where there is no way', () => {
+    expect(inUnit(80, 'kg', 'mg/dL')).toBeNull();
+    expect(inUnitOrOwn(80, 'kg', 'mg/dL')).toEqual({ value: 80, unit: 'kg' });
+    expect(inUnitOrOwn(80, 'kg', 'lb')).toEqual({ value: 176.4, unit: 'lb' });
+    expect(inUnitOrOwn(3, null, null)).toEqual({ value: 3, unit: null });
+  });
+  it('are a blank one no more than none', () => {
+    expect(inUnitOrOwn(80, 'kg', '')).toEqual({ value: 80, unit: 'kg' });
+    expect(inUnit(80, '', 'lb')).toBe(80);
+  });
+  it('give a result in the unit asked for, by what it was converted to, else as printed', () => {
+    const r = { value: 176.4, unit: 'lb', valueCanonical: 80, canonicalUnit: 'kg' },
+      printed = { ...r, valueCanonical: null, canonicalUnit: null };
+    expect(resultIn(r, 'kg')).toBe(80);
+    expect(resultIn(r, 'lb')).toBe(176.4);
+    expect(resultIn({ ...r, value: 176.38 }, 'lbs')).toBe(176.38);
+    expect(resultIn(r, 'st')).toBeNull();
+    expect(resultIn({ ...r, value: 90, unit: 'mg/dL', canonicalUnit: 'mmol/L' }, 'mg/dL')).toBe(90);
+    expect(resultIn(printed, 'kg')).toBeCloseTo(80, 1);
+    expect(resultIn({ ...printed, unit: null }, 'kg')).toBe(176.4);
+    // One with no unit is in what it was converted to, never in what the marker has since.
+    expect(resultIn({ ...r, value: 80, unit: '' }, 'st')).toBeNull();
+    expect(resultIn({ ...printed, value: null }, 'kg')).toBeNull();
   });
 });

@@ -1,10 +1,10 @@
-import { byWeek, daysBetween, fromUtc } from '@lp/shared';
+import { byWeek, daysBetween, fromUtc, inUnit } from '@lp/shared';
 import { ResponsiveLine } from '@nivo/line';
 import { Activity, Plus, Watch } from 'lucide-react';
 import { useState, type PointerEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ChartCard, ChartFigure, useChartColors } from '../charts.tsx';
-import { useAction, useMe } from '../lib/api.ts';
+import { useAction, useMe, type ActionOutput } from '../lib/api.ts';
 import { fullDate, plural } from '../lib/format.ts';
 import {
   axisFromZero,
@@ -18,16 +18,17 @@ import {
 } from '../lib/health.ts';
 import { Empty, Loading, Problem, SectionHead, Segmented, Tile } from '../ui.tsx';
 import { WhoopCard, WhoopGear, WhoopNotice } from './health-whoop.tsx';
+import { useConnects, useTrackerNews } from './tracker.tsx';
 import { MarkerForm } from './health.tsx';
 
-type Marker = NonNullable<ReturnType<typeof useAction<'health.daily'>>['data']>['markers'][number];
+export type Marker = NonNullable<ReturnType<typeof useAction<'health.daily'>>['data']>['markers'][number];
 const RANGES = [
   ['30', '30 days'],
   ['90', '90 days'],
   ['365', 'A year'],
   ['36500', 'All'],
 ] as const;
-type Range = (typeof RANGES)[number][0];
+export type Range = (typeof RANGES)[number][0];
 /** The values at the top, in this order. */
 const FIRST = [
   'recovery-score',
@@ -42,7 +43,7 @@ const GROUPS: [string, string[]][] = [
   ['Recovery', ['recovery-score', 'heart-rate-variability', 'resting-heart-rate', 'stress-level', 'body-battery']],
   ['Sleep', ['stages', 'sleep-performance', 'sleep-score', 'sleep-efficiency']],
   ['Activity', ['steps', 'day-strain', 'total-calories', 'vo2max']],
-  ['Body', ['weight', 'bmi', 'skin-temperature', 'spo2', 'respiratory-rate']],
+  ['Vitals', ['skin-temperature', 'spo2', 'respiratory-rate']],
 ];
 /** Sleep's stages are drawn together, a night a bar. */
 const STAGES = [
@@ -63,9 +64,14 @@ const stale = (m: Marker, today: string) => (daysBetween(m.latest.on, today) > 2
 
 function useDaily(memberId: string, range: Range, key?: string) {
   const all = range === '36500';
-  return useAction('health.daily', { memberId, days: Number(range), by: all ? 'week' : 'day', ...(key && { key }) });
+  return useAction('health.daily', {
+    memberId,
+    days: Number(range),
+    by: all ? 'week' : 'day',
+    ...(key ? { key } : { tab: 'fitness' }),
+  });
 }
-const RangeChoice = ({ range, setRange }: { range: Range; setRange: (r: Range) => void }) => (
+export const RangeChoice = ({ range, setRange }: { range: Range; setRange: (r: Range) => void }) => (
   <Segmented label="How far back" value={range} options={RANGES} onChange={setRange} />
 );
 
@@ -73,11 +79,12 @@ const RangeChoice = ({ range, setRange }: { range: Range; setRange: (r: Range) =
 export function Fitness({ memberId, link }: { memberId: string; link: (t: string) => string }) {
   const me = useMe(),
     own = memberId === me.member.id,
-    connects = own && (me.access.health === 'all' || me.access.health === 'own'),
+    connects = useConnects(memberId),
     [range, setRange] = useState<Range>('90'),
     { data, error } = useDaily(memberId, range);
+  useTrackerNews({ path: 'whoop' }, connects);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
-  if (!data.markers.length && !data.notNumeric.length)
+  if (!data.markers.length && !data.notNumeric.length && !data.otherUnit.length)
     return (
       <div className="stack lg">
         {connects && <WhoopCard />}
@@ -86,17 +93,22 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
             ? 'Connect Whoop above, and each day’s recovery, sleep and strain show here. So does what another watch or tracker measured, once it is imported.'
             : 'Nothing shared here.'}
         </Empty>
-        <NotMeasured list={data.notMeasured} link={link} />
+        <NotMeasured list={data.notMeasured} tab="fitness" link={link} />
       </div>
     );
   const of = (k: string) => data.markers.find((m) => m.key === k),
+    // Sleep is drawn in minutes: a marker kept in what can't be turned into them has a card of its own.
+    slept = (k: string) => {
+      const m = of(k);
+      return m && inUnit(0, m.unit, 'min') !== null ? m : undefined;
+    },
     weekly = data.by === 'week',
-    stages = STAGES.some(([k]) => of(k)?.days.length),
-    drawn = new Set<string>(stages ? ['sleep-duration', ...STAGES.map(([k]) => k)] : []);
+    stages = STAGES.some(([k]) => slept(k)?.days.length),
+    drawn = new Set<string>(stages ? ['sleep-duration', ...STAGES.map(([k]) => k)].filter(slept) : []);
   const groups = GROUPS.map(([name, keys]): [string, ReactNode[]] => [
     name,
     keys.flatMap((k) => {
-      if (k === 'stages' && stages) return [<Stages key={k} of={of} weekly={weekly} link={link} />];
+      if (k === 'stages' && stages) return [<Stages key={k} of={slept} weekly={weekly} link={link} />];
       const m = of(k === 'stages' ? 'sleep-duration' : k);
       // One value is no trend: it is listed below, with its date.
       if (!m || m.days.length < 2) return [];
@@ -128,13 +140,10 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
         </section>
       )}
       <div className="row between wrap">
-        <p className="meta">
-          {weekly
-            ? 'Each point is a week’s average'
-            : 'Faint line: each day. Strong line: the average of the last 7 days.'}
-        </p>
+        <p className="meta">{lineSays(weekly)}</p>
         <RangeChoice range={range} setRange={setRange} />
       </div>
+      <OtherUnit list={data.otherUnit} to={(k) => link(`fitness/${k}`)} />
       {groups.every(([, charts]) => !charts.length) && <p className="muted">Nothing was measured in this time.</p>}
       {groups.map(
         ([name, charts]) =>
@@ -145,43 +154,92 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
             </section>
           ),
       )}
-      {rest.length + data.notNumeric.length > 0 && (
-        <section className="stack">
-          <SectionHead title="Also recorded" sub="The latest of each. Open one for its chart." />
-          <div className="card list many">
-            {rest.map((m) => (
-              <Link key={m.id} className="item" to={link(`fitness/${m.key}`)}>
-                <Tile icon={Activity} />
-                <span className="grow">
-                  <span className="title">{short(m)}</span>
-                  <span className="meta">{fullDate(m.latest.on)}</span>
-                </span>
-                <span className="strong">{say(m, m.latest.value)}</span>
-              </Link>
-            ))}
-            {data.notNumeric.map((m) => (
-              <Link key={m.id} className="item" to={link(`fitness/${m.key}`)}>
-                <Tile icon={Activity} />
-                <span className="grow">
-                  <span className="title">{m.name}</span>
-                  <span className="meta">{fullDate(m.latestOn)}</span>
-                </span>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
-      <NotMeasured list={data.notMeasured} link={link} />
+      <AlsoRecorded
+        link={link}
+        list={[
+          ...rest.map((m) => ({
+            to: `fitness/${m.key}`,
+            name: short(m),
+            on: m.latest.on,
+            value: say(m, m.latest.value),
+          })),
+          ...data.notNumeric.map((m) => ({ to: `fitness/${m.key}`, name: m.name, on: m.latestOn })),
+        ]}
+      />
+      <NotMeasured list={data.notMeasured} tab="fitness" link={link} />
     </div>
   );
 }
 
-/** The fitness markers with nothing recorded yet, to open and set up, and where to add another. */
-function NotMeasured({
+/** What the two lines of a chart are. */
+export const lineSays = (weekly: boolean) =>
+  weekly ? 'Each point is a week’s average' : 'Faint line: each day. Strong line: the average of the last 7 days.';
+/** The markers of a tab that no chart of it shows, with the latest value of each. */
+export function AlsoRecorded({ list, link }: { list: Recorded[]; link: (t: string) => string }) {
+  return (
+    list.length > 0 && (
+      <section className="stack">
+        <SectionHead title="Also recorded" sub="The latest of each. Open one for its chart." />
+        <div className="card list many">
+          {list.map((m) => (
+            <Link key={m.to} className="item" to={link(m.to)}>
+              <Tile icon={Activity} />
+              <span className="grow">
+                <span className="title">{m.name}</span>
+                <span className="meta">{fullDate(m.on)}</span>
+              </span>
+              {m.value && <span className="strong">{m.value}</span>}
+            </Link>
+          ))}
+        </div>
+      </section>
+    )
+  );
+}
+/** Markers whose unit was changed to one that what was measured can't be turned into, which would hide it without a word. */
+export function OtherUnit({
   list,
+  to,
+}: {
+  list: ActionOutput<'health.daily'>['otherUnit'];
+  /** Where a marker opens. Left out on its own page. */
+  to?: (key: string) => string;
+}) {
+  return (
+    list.length > 0 && (
+      <div className="note stack sm" role="status">
+        {list.map((m) => (
+          <p key={m.id}>
+            {to ? (
+              <Link className="link" to={to(m.key)}>
+                {m.name}
+              </Link>
+            ) : (
+              m.name
+            )}{' '}
+            {m.isSet ? 'is set to' : 'has no unit set, and is shown in'} {m.unit}. What was measured in {m.measuredIn}{' '}
+            can’t be shown in that. Edit the marker’s unit to see it.
+          </p>
+        ))}
+      </div>
+    )
+  );
+}
+interface Recorded {
+  to: string;
+  name: string;
+  on: string;
+  /** Left out where it was only ever written in words. */
+  value?: string;
+}
+/** The markers of a tab with nothing recorded yet, to open and set up, and where to add another. */
+export function NotMeasured({
+  list,
+  tab,
   link,
 }: {
   list: { id: string; key: string; name: string }[];
+  tab: 'fitness' | 'body';
   link: (t: string) => string;
 }) {
   const me = useMe(),
@@ -201,13 +259,18 @@ function NotMeasured({
       {list.length > 0 && (
         <div className="row wrap">
           {list.map((m) => (
-            <Link key={m.id} className="btn" to={link(`fitness/${m.key}`)}>
+            <Link key={m.id} className="btn" to={link(`${tab}/${m.key}`)}>
               {m.name}
             </Link>
           ))}
         </div>
       )}
-      {adding && <MarkerForm initial={{ domain: 'fitness' }} onClose={() => setAdding(false)} />}
+      {adding && (
+        <MarkerForm
+          initial={{ domain: tab === 'body' ? 'body_composition' : 'fitness' }}
+          onClose={() => setAdding(false)}
+        />
+      )}
     </section>
   );
 }
@@ -229,10 +292,18 @@ export function FitnessHistory({
     { data, error } = useDaily(memberId, range, id),
     m = data?.markers[0];
   if (!data) return error ? <Problem error={error} /> : <Loading />;
-  if (!m) return undrawn || <p className="muted">No results for this marker yet.</p>;
+  const other = data.otherUnit.length > 0 && <OtherUnit list={data.otherUnit} />;
+  if (!m)
+    return (
+      <>
+        {other}
+        {undrawn || (!other && <p className="muted">No results for this marker yet.</p>)}
+      </>
+    );
   const weekly = data.by === 'week';
   return (
     <>
+      {other}
       <section className="card pad stack">
         <div className="row between wrap">
           <p className="meta">{weekly ? 'Each point is a week’s average' : 'Each day'}</p>
@@ -254,8 +325,8 @@ export function FitnessHistory({
 const summaryOf = (m: Marker) =>
   `${m.days.length ? `${fullDate(m.days[0]!.on)} to ${fullDate(m.days.at(-1)!.on)}. ` : ''}Latest ${say(m, m.latest.value)} on ${fullDate(m.latest.on)}${
     m.usual !== null ? `, usually ${say(m, m.usual)}` : ''
-  }.${m.whoopFrom ? ` From Whoop since ${fullDate(m.whoopFrom)}, and from another tracker or by hand before.` : ''}`;
-const tableOf = (m: Marker, weekly: boolean) => ({
+  }.${m.takeovers.map((t) => ` From ${t.name} since ${fullDate(t.on)}.`).join('')}`;
+export const tableOf = (m: Marker, weekly: boolean) => ({
   head: [weekly ? 'Week of' : 'Day', weekly ? 'Average' : 'Value'],
   rows: m.days.toReversed().map((d) => [fullDate(d.on), say(m, d.value)]),
 });
@@ -297,7 +368,7 @@ export interface Mark {
   color: string;
 }
 /** A marker's line: each day faint and the week's average strong, or a week a point over a long time. */
-function Line({ m, weekly, marks, small }: { m: Marker; weekly: boolean; marks: Mark[]; small?: boolean }) {
+export function Line({ m, weekly, marks, small }: { m: Marker; weekly: boolean; marks: Mark[]; small?: boolean }) {
   const colors = useChartColors(),
     days = m.days,
     // A few values far apart are points joined by a line: an average or a break would hide them.
@@ -308,9 +379,10 @@ function Line({ m, weekly, marks, small }: { m: Marker; weekly: boolean; marks: 
     pad = (hi - lo || Math.abs(hi) || 1) * 0.12,
     first = days[0]!.on,
     span = daysBetween(first, days.at(-1)!.on),
-    // Drawn by the week, Whoop starts at the week of its first day.
-    from = m.whoopFrom && weekly ? byWeek([{ on: m.whoopFrom, value: 0 }])[0]!.on : m.whoopFrom,
-    swap = from && from > first && from <= days.at(-1)!.on ? from : null,
+    // Where another tracker or scale took over. Drawn by the week, each starts at the week of its first day.
+    swaps = m.takeovers
+      .map((s) => ({ ...s, on: weekly ? byWeek([{ on: s.on, value: 0 }])[0]!.on : s.on }))
+      .filter((s) => s.on > first && s.on <= days.at(-1)!.on),
     points = (list: { on: string; value: number | null }[]) => list.map((d) => ({ x: d.on, y: d.value })),
     line = sparse ? days : withBreaks(days);
   return (
@@ -331,6 +403,17 @@ function Line({ m, weekly, marks, small }: { m: Marker; weekly: boolean; marks: 
       layers={[
         'grid',
         'markers',
+        ({ xScale, innerWidth, innerHeight }) => (
+          <Swaps
+            list={swaps.map((s) => ({
+              ...s,
+              x: (xScale as unknown as (d: Date) => number)(new Date(s.on)),
+            }))}
+            width={innerWidth}
+            height={innerHeight}
+            color={colors.text}
+          />
+        ),
         'axes',
         ({ series, lineGenerator }) =>
           series.map((s) => (
@@ -347,7 +430,7 @@ function Line({ m, weekly, marks, small }: { m: Marker; weekly: boolean; marks: 
         ...(sparse ? (['points'] as const) : []),
         'mesh',
       ]}
-      margin={{ top: swap ? 22 : 8, right: 12, bottom: 24, left: 52 }}
+      margin={{ top: swaps.length ? 22 : 8, right: 12, bottom: 24, left: 52 }}
       xScale={{ type: 'time', format: '%Y-%m-%d', useUTC: true }}
       yScale={{ type: 'linear', min: lo - pad, max: hi + pad }}
       axisBottom={{
@@ -364,28 +447,14 @@ function Line({ m, weekly, marks, small }: { m: Marker; weekly: boolean; marks: 
       pointBorderWidth={2}
       pointBorderColor={colors.panel}
       useMesh
-      markers={[
-        ...marks.map((x) => ({
-          axis: 'y' as const,
-          value: x.v,
-          legend: x.label,
-          legendPosition: 'top-left' as const,
-          lineStyle: { stroke: x.color, strokeWidth: 1, strokeDasharray: '4 4' },
-          textStyle: { fill: colors.text, fontSize: 11 },
-        })),
-        ...(swap
-          ? [
-              {
-                axis: 'x' as const,
-                value: new Date(swap),
-                legend: 'Whoop from here',
-                legendPosition: 'top' as const,
-                lineStyle: { stroke: colors.text, strokeWidth: 1.5, strokeDasharray: '6 4' },
-                textStyle: { fill: colors.text, fontSize: 11 },
-              },
-            ]
-          : []),
-      ]}
+      markers={marks.map((x) => ({
+        axis: 'y' as const,
+        value: x.v,
+        legend: x.label,
+        legendPosition: 'top-left' as const,
+        lineStyle: { stroke: x.color, strokeWidth: 1, strokeDasharray: '4 4' },
+        textStyle: { fill: colors.text, fontSize: 11 },
+      }))}
       tooltip={({ point }) => {
         const on = fromUtc(new Date(point.data.x)),
           value = days.find((d) => d.on === on)?.value,
@@ -402,6 +471,45 @@ function Line({ m, weekly, marks, small }: { m: Marker; weekly: boolean; marks: 
   );
 }
 
+/** Where another tracker or scale took over: a line each, named where there is room, the newest first. */
+function Swaps({
+  list,
+  width,
+  height,
+  color,
+}: {
+  list: { name: string; on: string; x: number }[];
+  width: number;
+  height: number;
+  color: string;
+}) {
+  // The right edge of what is still free.
+  let free = width;
+  return list
+    .toSorted((a, b) => b.x - a.x)
+    .map(({ name, on, x }) => {
+      const text = `${name} from here`,
+        // At least as wide as it is drawn at this size.
+        wide = text.length * 6.2,
+        // Beside its own line: after it, else before it.
+        after = x + wide <= free,
+        fits = after || (x <= free && x >= wide);
+      if (fits) free = (after ? x : x - wide) - 8;
+      return (
+        <g key={`${name} ${on}`}>
+          <line x1={x} x2={x} y1={0} y2={height} stroke={color} strokeWidth={1.5} strokeDasharray="6 4">
+            {!fits && <title>{text}</title>}
+          </line>
+          {fits && (
+            <text x={x} y={-8} textAnchor={after ? 'start' : 'end'} fill={color} fontSize={11}>
+              {text}
+            </text>
+          )}
+        </g>
+      );
+    });
+}
+
 function Stages({
   of,
   weekly,
@@ -412,11 +520,14 @@ function Stages({
   link: (t: string) => string;
 }) {
   const { today } = useMe(),
+    // Drawn in minutes, whatever unit the household keeps it in: it is given only what can be.
+    minutes = (m: Marker, v: number) => inUnit(v, m.unit, 'min')!,
+    nightly = (m?: Marker) => m?.days.map((d) => ({ ...d, value: minutes(m, d.value) })) ?? [],
     total = of('sleep-duration'),
-    split = STAGES.map(([k]) => of(k)?.days ?? []),
+    split = STAGES.map(([k]) => nightly(of(k))),
     staged = new Set(split.flat().map((d) => d.on)),
     // A night whose tracker didn't tell the stages apart is one bar, of the whole.
-    raw = [...split, (total?.days ?? []).filter((d) => !staged.has(d.on))],
+    raw = [...split, nightly(total).filter((d) => !staged.has(d.on))],
     shades = raw[3]!.length ? [...STAGES, ['', 'Asleep', 'whole'] as const] : STAGES,
     nights = raw.flat().map((d) => d.on),
     // More nights than there is room for become weeks here too.
@@ -436,7 +547,7 @@ function Stages({
       className="fit-two"
       title={byWeeks ? 'Sleep a night, by week' : 'Sleep each night'}
       {...(total && { to: link('fitness/sleep-duration') })}
-      value={total ? `${valueOf(total.latest.value, 'min')}${old ? ` · ${old}` : ''}` : ''}
+      value={total ? `${valueOf(minutes(total, total.latest.value), 'min')}${old ? ` · ${old}` : ''}` : ''}
       summary={`${plural(known.length, byWeeks ? 'week' : 'night')} from ${fullDate(known[0]!)} to ${fullDate(known.at(-1)!)}, split into deep, REM and light sleep where the tracker told them apart.`}
       table={{
         head: [byWeeks ? 'Week of' : 'Night', ...shades.map(([, name]) => name)],

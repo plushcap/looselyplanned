@@ -399,6 +399,62 @@ describe('the hourly read', () => {
     );
     expect(recovery.days.find((d: { on: string }) => d.on === '2026-12-10')).toBeDefined();
   });
+  it('keeps the unit with the weight when the household changes it the same day', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker,
+      latest = async () => (await run(adult, 'health.daily', { key: 'weight' })).markers[0].latest.value;
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'kg' });
+    fake.weightKg = 81;
+    await syncNow(adult);
+    await settled();
+    expect(await latest()).toBeCloseTo(81, 1);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'lb' });
+    fake.weightKg = 80;
+    await syncNow(adult);
+    await settled();
+    expect(await latest()).toBe(176.4);
+  });
+  it('keeps a weight in pounds where the marker is in a unit it can’t be turned into, and says so', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'weight' })).biomarker,
+      daily = () => run(adult, 'health.daily', { key: 'weight' });
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'st' });
+    fake.weightKg = 70;
+    await syncNow(adult);
+    await settled();
+    expect((await daily()).otherUnit).toEqual([expect.objectContaining({ unit: 'st', measuredIn: 'lb' })]);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'lb' });
+    expect((await daily()).markers[0].latest.value).toBe(154.3);
+    // The same weight a day later, in pounds still: nothing new to keep.
+    const rows = () =>
+        system(() =>
+          db()
+            .selectFrom('healthReadings')
+            .select(['id', 'measuredOn', 'externalId'])
+            .where('biomarkerId', '=', id)
+            .execute(),
+        ),
+      move = (x: { id: string; measuredOn: string; externalId: string | null }) =>
+        system(() => db().updateTable('healthReadings').set(x).where('id', '=', x.id).execute()),
+      [last] = await rows();
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'st' });
+    await move({ ...last!, measuredOn: '2026-12-01', externalId: 'body:2026-12-01' });
+    await syncNow(adult);
+    await settled();
+    expect(await rows()).toHaveLength(1);
+    await move(last!);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'lb' });
+    fake.weightKg = 80;
+    await syncNow(adult);
+    await settled();
+  });
+  it('says how long a night was in the journal in minutes, whatever unit the household keeps it in', async () => {
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'sleep-duration' })).biomarker,
+      slept = async () => (await run(adult, 'journal.get_day', { date: '2026-12-10' })).lastNight.sleepMinutes,
+      before = await slept();
+    expect(before).toBeGreaterThan(60);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'hours' });
+    expect(Math.abs((await slept()) - before)).toBeLessThan(1);
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'min' });
+  });
   it('keeps one weight a day it changes', async () => {
     const weights = () =>
       system(() =>
@@ -613,7 +669,7 @@ describe('when Whoop misbehaves', () => {
   it('leaves out a marker kept in a unit Whoop’s can’t be turned into, rather than mislabel it', async () => {
     await due();
     await system(() =>
-      db().updateTable('healthBiomarkers').set({ canonicalUnit: 'sec' }).where('key', '=', 'awake-time').execute(),
+      db().updateTable('healthBiomarkers').set({ canonicalUnit: 'naps' }).where('key', '=', 'awake-time').execute(),
     );
     try {
       await syncNow(adult);

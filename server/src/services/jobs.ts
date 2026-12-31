@@ -15,6 +15,7 @@ import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
 import * as hevy from './hevy.ts';
 import * as whoop from './whoop.ts';
+import * as withings from './withings.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'system', householdId }, fn);
@@ -398,7 +399,7 @@ export interface JobKinds {
   backups: boolean;
 }
 /** Reads of a tracker take minutes the first time: they run beside the clock, never in its way, one round of each at a time. */
-const trackers = { whoop, hevy },
+const trackers = { whoop, hevy, withings },
   rounds = new Map<string, Promise<void>>();
 function readTrackers(householdId: string): void {
   for (const [job, t] of Object.entries(trackers))

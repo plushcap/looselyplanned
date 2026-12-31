@@ -32,11 +32,13 @@ export function contactLine(line: string): { name: string; value: string; href: 
 /** A number to one decimal, and a large one whole. */
 export const number = (v: number): string =>
   Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : String(Math.round(v * 10) / 10);
-/** A tracker's value with its unit. Minutes read as hours and minutes: 412 is "6 h 52 min". */
+/** A tracker's value with its unit. Minutes read as hours and minutes: 412 is "6 h 52 min". A weight keeps its tenth, as a scale shows it. */
 export function valueOf(v: number, unit: string | null): string {
   if (unit === 'min' && Math.round(v) >= 60) return `${Math.floor(Math.round(v) / 60)} h ${Math.round(v) % 60} min`;
   if (!unit || unit === 'score') return number(v);
   if (unit === '%') return `${number(v)}%`;
+  if (unit === 'lb' || unit === 'kg') return `${v.toFixed(1)} ${unit}`;
+  if (unit === 'years') return `${number(v)} ${number(v) === '1' ? 'year' : unit}`;
   return `${number(v)} ${{ C: '°C', F: '°F' }[unit] ?? unit}`;
 }
 /** Each day with the average of the week that ends on it, so a trend shows through the day-to-day noise. */
@@ -50,6 +52,18 @@ export const trailingWeek = (days: readonly DayValue[]): DayValue[] =>
         .map((x) => x.value),
     ),
   }));
+/**
+ * How much something changed over the days given: the average of the last week measured against the first's, as two
+ * single weigh-ins would compare two days' water. Null where there aren't two days a week apart.
+ */
+export function change(days: readonly DayValue[]): { to: number; by: number } | null {
+  const first = days[0]?.on,
+    last = days.at(-1)?.on;
+  if (!first || !last || daysBetween(first, last) < 7) return null;
+  const mean = (list: readonly DayValue[]) => average(list.map((d) => d.value)),
+    to = mean(days.filter((d) => d.on > addDays(last, -7)));
+  return { to, by: to - mean(days.filter((d) => d.on < addDays(first, 7))) };
+}
 /** Whether a marker is measured now and then, such as a weight typed in by hand, and not by something worn each day. */
 export function isSparse(days: readonly DayValue[]): boolean {
   const gaps = days

@@ -4005,3 +4005,121 @@ td .link {
     gap: 12px;
   }
 }
+
+/* Body: what a scale measures. Each part of a weight keeps its color. */
+:root {
+  --muscle: light-dark(#7448b8, #a383dc);
+  --fat: light-dark(#d9722e, #d97a3a);
+  --bone: light-dark(#009680, #00a48c);
+}
+.tone-muscle {
+  background: var(--muscle);
+}
+.tone-fat {
+  background: var(--fat);
+}
+.tone-bone {
+  background: var(--bone);
+}
+.body-top {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (width >= 1024px) {
+  .body-top {
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 26%, 420px);
+  }
+  .body-top .chart {
+    height: 420px;
+  }
+}
+.body-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 36px;
+}
+.body-hero {
+  font: 600 38px/44px var(--display);
+  letter-spacing: -0.02em;
+}
+.body-second {
+  font: 600 20px/28px var(--display);
+}
+.body-changed {
+  display: grid;
+  gap: 16px;
+}
+.body-changed > div {
+  display: grid;
+  gap: 6px;
+}
+.body-bar {
+  position: relative;
+  height: 14px;
+  border-radius: 4px;
+  background: linear-gradient(var(--control), var(--control)) 50% / 1px 100% no-repeat var(--sunken);
+}
+.body-bar i {
+  position: absolute;
+  inset-block: 0;
+  border-radius: 4px;
+}
+.body-delta {
+  margin-top: -8px;
+}
+.body-table {
+  overflow: hidden;
+}
+.body-table td .meta {
+  margin-inline-start: 6px;
+}
+.body-table h2 {
+  padding: 12px 16px;
+  font-size: var(--title);
+}
+.body-table td,
+.body-table th {
+  padding-block: 8px;
+}
+@media (width < 760px) {
+  .body-more {
+    display: none;
+  }
+  .body-table td,
+  .body-table th {
+    padding-inline: 10px;
+    white-space: nowrap;
+  }
+  .body-table td .meta {
+    display: block;
+    margin: 0;
+  }
+}
+.body-split {
+  display: flex;
+  gap: 2px;
+  height: 22px;
+}
+.body-split i:first-child {
+  border-radius: 4px 0 0 4px;
+}
+.body-split i:last-child {
+  border-radius: 0 4px 4px 0;
+}
+.body-parts {
+  display: grid;
+  gap: 6px;
+}
+.body-parts li {
+  display: grid;
+  grid-template-columns: 1fr auto 40px;
+  align-items: baseline;
+}
+.body-parts .fit-legend {
+  margin: 0;
+}
+.body-parts .meta {
+  text-align: end;
+}

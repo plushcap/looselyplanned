@@ -5,6 +5,18 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health has a Body tab for what a scale measures: weight, body fat, muscle, water and bone, and visceral fat, basal
+  metabolic rate and metabolic age where the scale gives them. Trends shows what a weight is made of and what changed,
+  with a line where a new scale took over, and Weigh-ins lists every time you stood on it. Weight and BMI moved here
+  from Fitness, whose old links still work.
+- It is filled from Withings. The Owner adds a Withings app in Settings › Withings, then each person connects their own
+  account on the Body tab. Sync now is on the page, and the gear beside it sets when Withings is read, who sees it, and
+  disconnecting. From your first weigh-in there, the weight typed into Whoop no longer counts.
+- What Withings brings in is private to the person until they choose otherwise, and no assistant can see it, whatever it
+  was given access to.
+- When the household changes a marker's unit, what was kept in the old one is turned into the new one, typed results too,
+  wherever there is a way, such as from kilograms to pounds. What can't be turned is listed below the chart, no longer
+  drawn as if it were in the new unit. Changing a result's value also changes what it was converted to.
 - Health has a Workouts tab: each workout with its exercises, sets, reps and weight, each exercise over time with its best
   set and estimated one-rep max, and the weeks added up, with sets by muscle and personal bests. It is filled from Hevy:
   each person with Hevy Pro connects their own account with the key Hevy gives them, on the Workouts tab. Sync now is on
@@ -48,9 +60,9 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   day, or both. It stays every hour until changed.
 - Your Whoop connection no longer takes up space on the page. A gear at the top right of Health › Fitness opens it: read
   now, when it is read, who sees it, and disconnecting. A notice shows above the readings only when Whoop needs you.
-- Health has a Fitness tab in place of Daily. It shows what a watch, a tracker or a scale measures, whichever one did:
+- Health has a Fitness tab in place of Daily. It shows what a watch or a tracker measures, whichever one did:
   results imported from an earlier tracker and Whoop's readings are on the same charts, with a line where Whoop starts.
-  It has recovery, heart rate, sleep by stage, steps, strain and weight over 30 days, 90 days, a year or everything,
+  It has recovery, heart rate, sleep by stage, steps and strain over 30 days, 90 days, a year or everything,
   and each chart can be read as a table.
 - Health has a Blood work tab in place of Results, with only lab results. Markers out of range come first with every
   result so far, then each group of markers with its latest result drawn against the lab's range and your own, how it

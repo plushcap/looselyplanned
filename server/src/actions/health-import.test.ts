@@ -140,6 +140,50 @@ describe('importing days', () => {
     expect(again.results).toMatchObject({ created: 0, updated: 1, unchanged: 1 });
     expect(await testsOf(owner)).toHaveLength(before);
   });
+  it('converts one again by mended conversions, and leaves one with no unit in the unit it came in', async () => {
+    const key = 'import-mass',
+      save = (v: object) => run(owner, 'health.import_biomarkers', { markers: [{ ...mass, ...v }] }),
+      mass = { importKey: 'm:mass', key, name: 'Import mass', domain: 'fitness', category: 'other' },
+      send = () =>
+        days(owner, [
+          garminDay('2024-08-01', [
+            { importKey: 'mass:1', biomarkerKey: key, value: 80 },
+            { importKey: 'mass:2', biomarkerKey: key, value: 2, unit: 'st' },
+          ]),
+        ]),
+      kept = async () =>
+        (await run(owner, 'health.get_biomarker', { key })).results
+          .map((r: any) => [r.importKey, r.valueCanonical, r.canonicalUnit])
+          .sort();
+    await save({ canonicalUnit: 'kg', unitConversions: { st: 6 } });
+    await send();
+    await save({ canonicalUnit: 'kg', unitConversions: { st: 6.35 } });
+    expect((await send()).results).toMatchObject({ updated: 1, unchanged: 1 });
+    expect(await kept()).toEqual([
+      ['mass:1', 80, 'kg'],
+      ['mass:2', 12.7, 'kg'],
+    ]);
+    await save({ canonicalUnit: 'lb' });
+    expect((await send()).results).toMatchObject({ updated: 0, unchanged: 2 });
+    await save({ canonicalUnit: '' });
+    expect((await run(owner, 'health.get_biomarker', { key })).biomarker.canonicalUnit).toBeNull();
+  });
+  it('leaves one that comes again the same in its unit, after the household changes the marker’s', async () => {
+    await run(owner, 'health.save_biomarker', {
+      key: 'import-sugar',
+      name: 'Import sugar',
+      domain: 'blood',
+      category: 'metabolic',
+      canonicalUnit: 'mg/dL',
+    });
+    const { id } = (await run(owner, 'health.get_biomarker', { key: 'import-sugar' })).biomarker,
+      row = { value: 90, unit: 'mg/dL', valueCanonical: 90, canonicalUnit: 'mg/dL' },
+      send = () => days(owner, [garminDay('2024-08-02', [{ importKey: 'sugar:1', biomarkerId: id, ...row }])]);
+    await send();
+    await run(owner, 'health.save_biomarker', { id, canonicalUnit: 'mmol/L' });
+    expect((await send()).results).toMatchObject({ updated: 0, unchanged: 1 });
+    expect((await run(owner, 'health.get_biomarker', { id })).results).toMatchObject([row]);
+  });
   it('never changes who sees a draw already there', async () => {
     const out = await days(owner, [garminDay('2025-06-14', [], { visibility: 'everyone', notes: 'Edited' })]);
     expect(out.tests.unchanged).toBe(1);
