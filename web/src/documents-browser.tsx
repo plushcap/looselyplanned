@@ -566,7 +566,7 @@ export function DocumentBrowser({
                     {...dropOn(n.f.id)}
                     {...dragFolder(n.f)}
                   >
-                    <td />
+                    <td aria-label="Not a file" />
                     <td className="lead">
                       <button type="button" className="doc-name" onClick={() => go(n.f.id)}>
                         <span className="tile sm t-amber">{iconOf(n.f)}</span>
@@ -574,10 +574,10 @@ export function DocumentBrowser({
                       </button>
                     </td>
                     <td className="k muted">Folder</td>
-                    <td className="w" />
+                    <td className="w" aria-label="None" />
                     <td className="d muted">{plural(n.total, 'file')}</td>
-                    <td className="s" />
-                    <td>{folderMenu(n.f)}</td>
+                    <td className="s" aria-label="None" />
+                    <td aria-label="Change">{folderMenu(n.f)}</td>
                   </tr>
                 ))}
                 {shown.map((f) => {
