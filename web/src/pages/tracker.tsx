@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
 import type { SyncSchedule } from '@lp/shared';
 import { RefreshCw, type LucideIcon } from 'lucide-react';
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { errorText, send, useAct, useMe } from '../lib/api.ts';
 import { VISIBILITY } from '../lib/health.ts';
 import { Confirm, GearButton, Loading, Modal, Problem, Tile, toast } from '../ui.tsx';
@@ -15,9 +15,13 @@ interface TrackerStatus {
   /** False where the household has yet to set the service up. Left out by one that needs no setting up. */
   configured?: boolean;
   connected: boolean;
+  /** Whether it isn't connected any more, and what it brought in is still here. */
+  leftBehind?: boolean;
   status: 'active' | 'needs_reconnect' | null;
   visibility: string;
   lastSyncedAt: string | null;
+  /** When anything about the connection last changed, such as a read that ended. */
+  changedAt: string | null;
   backfilled: boolean;
   lastErrorCode: string | null;
   connectedAt: string | null;
@@ -27,7 +31,7 @@ interface TrackerStatus {
   timeZone: string;
 }
 export interface Tracker {
-  path: 'whoop' | 'hevy';
+  path: 'whoop' | 'hevy' | 'withings';
   name: string;
   icon: LucideIcon;
   /** What it brings in, to follow "Reads". */
@@ -38,12 +42,21 @@ export interface Tracker {
   errors: Record<string, string>;
   /** Helps to choose when it is read. */
   hint?: string;
+  /** Said under who sees it. */
+  seenBy?: string;
+  /** What disconnecting here leaves to do there. */
+  leaves?: string;
   /** The button that connects it, or connects it again. */
   Connect: ComponentType<{ text: string }>;
   /** Shown in place of the connection where the household has yet to set the service up. */
   unready?: ReactNode;
 }
 
+/** Whether the page is the person's own, and they may connect a tracker to it. */
+export function useConnects(memberId: string): boolean {
+  const me = useMe();
+  return memberId === me.member.id && (me.access.health === 'all' || me.access.health === 'own');
+}
 export const useTracker = (t: Pick<Tracker, 'path'>, enabled = true) =>
   useQuery({
     enabled,
@@ -53,16 +66,35 @@ export const useTracker = (t: Pick<Tracker, 'path'>, enabled = true) =>
     refetchInterval: (q) => (q.state.data?.syncing ? (q.state.data.backfilled ? 1500 : 5000) : false),
   });
 /** Shows what a read brought in. */
-const seeNew = (client: QueryClient) =>
-  client.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('health.') });
-/** Keeps a page that shows a tracker's data up to date with each read that ends. */
-export function useTrackerNews(t: Tracker) {
+async function seeNew(client: QueryClient) {
+  const health = (q: Query) => String(q.queryKey[0]).startsWith('health.');
+  // One still waiting for its first answer isn't asked again by itself, and that answer may be from before the read.
+  await client.cancelQueries({ predicate: (q) => health(q) && q.isActive() && q.state.data === undefined });
+  await client.invalidateQueries({ predicate: health });
+}
+/**
+ * The person's connection, for a page that shows what it brings in, which is kept up to date with each read that ends.
+ * Called as the page opens, before it waits for its data: what ends after that is new.
+ */
+export function useTrackerNews(t: Pick<Tracker, 'path'>, enabled: boolean) {
   const client = useQueryClient(),
-    { data: w } = useTracker(t),
-    read = w && !w.syncing ? w.lastSyncedAt : null;
+    { data: w } = useTracker(t, enabled),
+    read = w && !w.syncing ? w.lastSyncedAt : undefined,
+    seen = useRef<string | null>(undefined),
+    [opened] = useState(() => Date.now());
   useEffect(() => {
-    if (read) void seeNew(client);
-  }, [read, client]);
+    if (!w) return;
+    if (seen.current === undefined) {
+      seen.current = w.syncing ? null : w.lastSyncedAt;
+      // The data was asked for as the page opened, and a read may have ended before this first answer. A minute, for a
+      // clock that isn't quite the server's.
+      if (read && w.changedAt && Date.parse(w.changedAt) > opened - 60_000) void seeNew(client);
+    } else if (read && read !== seen.current) {
+      seen.current = read;
+      void seeNew(client);
+    }
+  }, [w, read, client, opened]);
+  return w;
 }
 /** Runs one change at a time, says how it went, and reads the connection again. */
 export function useRun(path: string) {
@@ -109,7 +141,6 @@ export function SyncNow({ t }: { t: Tracker }) {
 /** Above the data, and only when there is something to do or wait for: the rest is behind the gear. */
 export function TrackerNotice({ t }: { t: Tracker }) {
   const { data: w } = useTracker(t);
-  useTrackerNews(t);
   if (!w?.connected) return null;
   const reconnect = w.status === 'needs_reconnect',
     // A failed read is tried again by itself: worth a word only once that has gone on.
@@ -145,7 +176,6 @@ export function TrackerGear({ t }: { t: Tracker }) {
 }
 /** On a page with nothing to show yet, connecting is what there is to do: the connection has the page. */
 export function TrackerCard({ t }: { t: Tracker }) {
-  useTrackerNews(t);
   return (
     <section className="card pad">
       <Connection t={t} />
@@ -237,6 +267,7 @@ function Connection({ t }: { t: Tracker }) {
                 ),
               )}
             </select>
+            {t.seenBy && <span className="meta">{t.seenBy}</span>}
           </label>
           <hr className="hr" />
           <div className="row between wrap">
@@ -248,6 +279,11 @@ function Connection({ t }: { t: Tracker }) {
             </button>
           </div>
         </>
+      )}
+      {w.leftBehind && (
+        <button type="button" className="link danger" onClick={() => setOff('readings')}>
+          Delete what {t.name} brought in
+        </button>
       )}
       {scheduling && w.schedule && (
         <ScheduleDialog
@@ -270,9 +306,11 @@ function Connection({ t }: { t: Tracker }) {
           onClose={() => setOff(null)}
           onConfirm={async () => {
             await act('health.delete_device_data', { source: t.path });
+            await refresh();
           }}
         >
-          {t.deletes} While {t.name} stays connected, new ones keep coming in; disconnect first to stop them.
+          {t.deletes}
+          {w.connected && ` While ${t.name} stays connected, new ones keep coming in; disconnect first to stop them.`}
         </Confirm>
       )}
       {off === 'connection' && (
@@ -285,7 +323,7 @@ function Connection({ t }: { t: Tracker }) {
             await refresh();
           }}
         >
-          Nothing new comes in. What was already read stays here until you delete it.
+          Nothing new comes in. What was already read stays here until you delete it. {t.leaves}
         </Confirm>
       )}
     </div>

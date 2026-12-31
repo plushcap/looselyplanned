@@ -43,6 +43,9 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['health', '/wellness'],
   ['health-fitness', '/wellness/fitness'],
   ['health-fitness-marker', '/wellness/fitness/resting-heart-rate'],
+  ['health-body', '/wellness/body'],
+  ['health-body-marker', '/wellness/body/weight'],
+  ['health-weigh-ins', '/wellness/body/weigh-ins'],
   ['health-workouts', '/wellness/workouts'],
   ['health-workout', `/wellness/workouts/${ids['lifted']}`],
   ['health-workout-tracked', `/wellness/workouts/${ids['walked']}`],
@@ -81,6 +84,7 @@ const list = (ids: Record<string, string>): [string, string][] => [
   ['s3-guide', '/settings/s3-guide'],
   ['whoop', '/settings/whoop'],
   ['home-assistant', '/settings/home-assistant'],
+  ['withings', '/settings/withings'],
   ['security', '/settings/security'],
   ['search', '/search?q=lake'],
 ];

@@ -6,14 +6,22 @@ import { Link, useNavigate } from 'react-router';
 import { ChartCard, ChartFigure, useChartColors } from '../charts.tsx';
 import type { ActionOutput } from '@lp/server/api';
 import { useAction, useActionPages, useMe } from '../lib/api.ts';
-import { fullDate, longDay, monthName, plural, shortDate } from '../lib/format.ts';
+import { dayAndDate, fullDate, longDay, monthName, plural, shortDate, timeOfDay } from '../lib/format.ts';
 import { dayTicks, tickLabel } from '../lib/health.ts';
 import { useWide } from '../lib/layout.ts';
 import { distanceText, figuresOf, muscleName, setText, totalText, whole, type Figure } from '../lib/workouts.ts';
 import { Back, Badge, Empty, Loading, Problem, SearchBox, SectionHead, Segmented, ShowMore, Tile } from '../ui.tsx';
 import { Bars } from './health-fitness.tsx';
 import { HEVY } from './health-hevy.tsx';
-import { SyncNow, TrackerCard, TrackerGear, TrackerNotice, useTracker } from './tracker.tsx';
+import {
+  SyncNow,
+  TrackerCard,
+  TrackerGear,
+  TrackerNotice,
+  useConnects,
+  useTracker,
+  useTrackerNews,
+} from './tracker.tsx';
 
 type LinkTo = (t: string) => string;
 type Unit = ActionOutput<'health.list_workouts'>['unit'];
@@ -26,8 +34,6 @@ interface View {
   /** The page is the person's own, and they may connect a source to it. */
   connects: boolean;
 }
-const day = (on: string, today: string) => `${longDay(on).slice(0, 3)}, ${shortDate(on, today)}`;
-const time = (iso: string) => new Intl.DateTimeFormat('en-US', { timeStyle: 'short' }).format(new Date(iso));
 const minutes = (n: number) => (n < 60 ? `${n} min` : `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ''}`);
 
 /**
@@ -36,12 +42,12 @@ const minutes = (n: number) => (n < 60 ? `${n} min` : `${Math.floor(n / 60)} h${
  */
 export function WorkoutsTab({ memberId, id, link }: { memberId: string; id: string | undefined; link: LinkTo }) {
   const navigate = useNavigate(),
-    me = useMe(),
-    connects = memberId === me.member.id && (me.access.health === 'all' || me.access.health === 'own'),
+    connects = useConnects(memberId),
     view = id === 'trends' ? 'trends' : id === 'exercises' || id?.startsWith('x-') ? 'exercises' : 'sessions',
     open = id === 'exercises' || id === 'trends' ? undefined : id,
     wide = useWide(),
     shown = { memberId, id: open?.replace(/^x-/, ''), link, connects };
+  useTrackerNews(HEVY, connects);
   return (
     <div className="stack lg workouts">
       {connects && <TrackerNotice t={HEVY} />}
@@ -156,7 +162,7 @@ function Sessions({ memberId, id, link, connects }: View) {
                     <span className="grow">
                       <span className="title">{s.name}</span>
                       <span className="meta">
-                        {[day(s.on, today), minutes(s.minutes), s.setCount > 0 && plural(s.setCount, 'set')]
+                        {[dayAndDate(s.on, today), minutes(s.minutes), s.setCount > 0 && plural(s.setCount, 'set')]
                           .filter(Boolean)
                           .join(' · ')}
                       </span>
@@ -241,7 +247,7 @@ function OneSession({ memberId, id, link }: { memberId: string; id: string; link
     <>
       {back}
       <section className="card pad stack">
-        <SectionHead title={s.name} sub={`${longDay(s.on)}, ${time(s.startedAt)} to ${time(s.endedAt)}`}>
+        <SectionHead title={s.name} sub={`${longDay(s.on)}, ${timeOfDay(s.startedAt)} to ${timeOfDay(s.endedAt)}`}>
           {s.bests > 0 && (
             <Badge tint="amber" icon={Trophy}>
               {plural(s.bests, 'personal best', 'personal bests')}
@@ -457,7 +463,7 @@ function OneExercise({ memberId, id, link }: { memberId: string; id: string; lin
           <div key={i} className="wk-row">
             <span>
               <Link className="title" to={link(`workouts/${t.workoutId}`)}>
-                {day(t.on, today)}
+                {dayAndDate(t.on, today)}
               </Link>
               <span className="meta">{t.workout}</span>
             </span>

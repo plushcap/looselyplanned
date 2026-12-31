@@ -944,8 +944,10 @@ export interface HealthProviders {
 }
 
 export interface HealthReadings {
+  account: string | null;
   biomarkerId: string;
   createdAt: Generated<Timestamp>;
+  device: string | null;
   externalId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
@@ -953,6 +955,7 @@ export interface HealthReadings {
   measuredOn: string;
   memberId: string;
   source: string;
+  timeZone: string | null;
   unit: string | null;
   updatedAt: Generated<Timestamp>;
   value: Numeric;

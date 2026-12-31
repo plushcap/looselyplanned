@@ -21,6 +21,7 @@ import {
   User,
   Users,
   Watch,
+  Weight,
   type LucideIcon,
 } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
@@ -57,6 +58,7 @@ import EmailSettings, { useEmailStatus } from './email.tsx';
 import PurchaseCategories from './purchase-categories.tsx';
 import HomeAssistantSettings from './home-assistant.tsx';
 import WhoopSettings from './whoop-settings.tsx';
+import WithingsSettings from './withings-settings.tsx';
 import { ClientAccess, ClientSetup, daysLeft, ENDING_DAYS, NewToken } from './mcp-tokens.tsx';
 import { ROLE_NAME } from './family.tsx';
 import { Factors, useSecurity } from './sign-in.tsx';
@@ -1295,6 +1297,7 @@ const TABS: { id: string; name: string; icon: LucideIcon; owner?: boolean }[] = 
   { id: 'backups', name: 'Backups', icon: DatabaseBackup, owner: true },
   { id: 'whoop', name: 'Whoop', icon: Watch, owner: true },
   { id: 'home-assistant', name: 'Home Assistant', icon: HousePlug, owner: true },
+  { id: 'withings', name: 'Withings', icon: Weight, owner: true },
   { id: 'security', name: 'Security log', icon: ScrollText, owner: true },
 ];
 export default function SettingsPage({ notices }: { notices?: boolean }) {
@@ -1316,6 +1319,7 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
   else if (at === 'purchase-categories') page = <PurchaseCategories />;
   else if (at === 'whoop') page = <WhoopSettings />;
   else if (at === 'home-assistant') page = <HomeAssistantSettings />;
+  else if (at === 'withings') page = <WithingsSettings />;
   else if (at === 'security') page = <SecurityLog />;
   else if (!s) page = error ? <Problem error={error} /> : <Loading />;
   else page = at === 'mcp' ? <Mcp s={s} /> : at === 'categories' ? <Categories s={s} /> : <Roles s={s} />;

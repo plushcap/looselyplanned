@@ -9,10 +9,10 @@ import { notify } from './notify.ts';
 /**
  * What every tracker a person can connect has in common: one connection a person, read by the job on the schedule they
  * choose or by Sync now, one read at a time, and who sees what it brings in. What each one is asked, and how its
- * answers are written, is its own (whoop.ts, hevy.ts).
+ * answers are written, is its own (whoop.ts, hevy.ts, withings.ts).
  */
 export type DeviceVisibility = 'only_me' | 'person_and_adults' | 'adults' | 'everyone';
-export type Provider = 'whoop' | 'hevy';
+export type Provider = 'whoop' | 'hevy' | 'withings';
 
 /** How long a read that failed waits at most to be tried again, however rare the schedule. */
 const RETRY_MS = 60 * 60_000;
@@ -21,6 +21,20 @@ export const system = <T>(householdId: string, fn: () => Promise<T>): Promise<T>
   withScope({ kind: 'system', householdId }, fn);
 export const householdZone = async (): Promise<string> =>
   (await db().selectFrom('households').select('timeZone').executeTakeFirstOrThrow()).timeZone;
+/** A moment something can have been measured at, from its text or its milliseconds since 1970, or null. */
+export function momentOf(v: unknown): Date | null {
+  const at = new Date(typeof v === 'string' || typeof v === 'number' ? v : NaN),
+    year = at.getUTCFullYear();
+  return year >= 1970 && year < 2100 ? at : null;
+}
+/** The calendar day a moment fell on in a time zone, or null for a zone there isn't. */
+export function dayIn(at: Date, timeZone: string): string | null {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short' }).format(at);
+  } catch {
+    return null;
+  }
+}
 
 /** The tracker stopped taking the saved access: only the person can mend it. */
 export class NeedsReconnect extends Error {}
@@ -110,6 +124,8 @@ export async function visibilityNow(id: string): Promise<DeviceVisibility | null
 export interface DeviceConnection {
   id: string;
   memberId: string;
+  /** Whose account it is, by the provider's own id. */
+  account: string;
   /** Null until the whole history has been read once. */
   readUpTo: Date | null;
 }
@@ -149,15 +165,30 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
         'backfilledAt',
         'lastErrorCode',
         'createdAt',
+        'updatedAt',
         'syncEveryMinutes',
         'syncTimes',
       ])
       .executeTakeFirst();
+    // Once it is disconnected, what it brought in is still theirs to delete.
+    let leftBehind = false;
+    if (!c)
+      for (const t of tables)
+        leftBehind ||= !!(await db()
+          .selectFrom(t)
+          .select('id')
+          .where('memberId', '=', ctx.memberId)
+          .where('source', '=', provider as never)
+          .limit(1)
+          .executeTakeFirst());
     return {
       connected: !!c,
+      leftBehind,
       status: c?.status ?? null,
       visibility: c?.visibility ?? 'only_me',
       lastSyncedAt: c?.lastSyncedAt ?? null,
+      // Later than when it was last read, which is when that read began.
+      changedAt: c?.updatedAt ?? null,
       backfilled: !!c?.backfilledAt,
       lastErrorCode: c?.lastErrorCode ?? null,
       connectedAt: c?.createdAt ?? null,
@@ -243,7 +274,7 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
     const c = await system(householdId, () =>
       db()
         .selectFrom('healthDeviceConnections')
-        .select(['id', 'memberId', 'lastSyncedAt', 'backfilledAt', 'status'])
+        .select(['id', 'memberId', 'externalUserId', 'lastSyncedAt', 'backfilledAt', 'status'])
         .where('id', '=', id)
         .executeTakeFirst(),
     );
@@ -253,6 +284,7 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
       const counts = await read(householdId, {
         id,
         memberId: c.memberId,
+        account: c.externalUserId,
         readUpTo: c.backfilledAt && c.lastSyncedAt,
       });
       await system(householdId, () =>

@@ -36,21 +36,118 @@ export const BIOMARKER_DOMAINS = {
   genetic: 'Genetic',
   other: 'Other',
 } as const;
-/** What a tracker, a scale or a cuff measures: Health's Fitness tab. Every other domain is blood work's. */
+/** What a tracker, a scale or a cuff measures: Health's Fitness and Body tabs. Every other domain is blood work's. */
 export const FITNESS_DOMAINS = ['fitness', 'vital_sign', 'body_composition'] as const;
 export const isFitness = (domain: string): boolean => (FITNESS_DOMAINS as readonly string[]).includes(domain);
+/** The tab of Health a marker is on. */
+export const markerTab = (domain: string): 'body' | 'fitness' | 'blood' =>
+  domain === 'body_composition' ? 'body' : isFitness(domain) ? 'fitness' : 'blood';
+
+/** What a scale measures, by the key the catalogue gives it, with the name it has there. */
+export const BODY_MEASURES = {
+  weight: 'Body Weight',
+  'body-fat-percent': 'Body Fat Percentage',
+  'fat-mass': 'Fat Mass',
+  'muscle-mass': 'Muscle Mass',
+  'bone-mass': 'Bone Mass',
+  'body-water': 'Body Water',
+  'visceral-fat-index': 'Visceral Fat Index',
+  'basal-metabolic-rate': 'Basal Metabolic Rate',
+  'metabolic-age': 'Metabolic Age',
+} as const;
+/** Which of those a marker is, or its own key: one a household added by hand is known by its name, as a tracker knows it. */
+export function bodyMeasure(m: { key: string; name: string }): string {
+  if (Object.hasOwn(BODY_MEASURES, m.key)) return m.key;
+  const name = m.name.toLowerCase();
+  return Object.entries(BODY_MEASURES).find(([, n]) => n.toLowerCase() === name)?.[0] ?? m.key;
+}
 
 /**
  * Whether two units are the same but for how they are written: "mg/dl" is "mg/dL", and a micro sign is a mu. A value
  * with no unit is taken to be in its marker's.
  */
 export function sameUnit(a: string | null | undefined, b: string | null | undefined): boolean {
-  const plain = (u: string) =>
-    u
-      .toLowerCase()
-      .replace(/\s/g, '')
-      .replace(/[\u00b5\u03bc]/g, 'u');
-  return !a || !b || plain(a) === plain(b);
+  return !a || !b || a === b || plainUnit(a) === plainUnit(b);
+}
+const SPELLINGS: Record<string, string> = {
+  lbs: 'lb',
+  pound: 'lb',
+  pounds: 'lb',
+  kgs: 'kg',
+  kilogram: 'kg',
+  kilograms: 'kg',
+  '\u00b0c': 'c',
+  '\u00b0f': 'f',
+  hours: 'h',
+  hour: 'h',
+  hrs: 'h',
+  hr: 'h',
+  minutes: 'min',
+  minute: 'min',
+  mins: 'min',
+  percent: '%',
+  sec: 's',
+  secs: 's',
+  second: 's',
+  seconds: 's',
+};
+/** A unit as it is compared: "LBS" and "lb" are one. */
+export function plainUnit(unit: string): string {
+  const u = unit
+    .toLowerCase()
+    .replace(/\s/g, '')
+    .replace(/[\u00b5\u03bc]/g, 'u')
+    .replace(/^mcg/, 'ug')
+    .replace(/\/mcl$/, '/ul')
+    // Of an enzyme. Per mL they can be a test's own units, which are no international ones.
+    .replace(/^iu\/l$/, 'u/l')
+    .replace(/\u00b2/g, '2')
+    // Thousands, as a blood count is written: K/uL, 10^3/uL, 10*3/uL, x10E3/uL.
+    .replace(/^(x?10[*^e]?3|\u00d710[*^]?3|x?10\u00b3)\//, 'k/');
+  return SPELLINGS[u] ?? u;
+}
+const rounded = (v: number, places = 100) => Math.round(v * places) / places;
+/** How a value goes from one unit to another. Each has its way back, for a household that changes its mind. */
+const TURNS: Record<string, (v: number) => number> = {
+  'c f': (v) => rounded((v * 9) / 5 + 32),
+  'f c': (v) => rounded(((v - 32) * 5) / 9),
+  'lb kg': (v) => rounded(v / 2.20462),
+  // As a scale shows it.
+  'kg lb': (v) => rounded(v * 2.20462, 10),
+  'min h': (v) => rounded(v / 60),
+  'h min': (v) => rounded(v * 60),
+  's min': (v) => rounded(v / 60),
+  'min s': (v) => rounded(v * 60),
+  's h': (v) => rounded(v / 3600),
+  'h s': (v) => rounded(v * 3600),
+  'kcal kj': (v) => rounded(v * 4.184),
+  'kj kcal': (v) => rounded(v / 4.184),
+};
+/** A value in another unit, such as the one the household keeps a marker in; null when there's no way. */
+export function inUnit(value: number, from: string | null, to: string | null): number | null {
+  if (!from || !to || sameUnit(from, to)) return value;
+  return TURNS[`${plainUnit(from)} ${plainUnit(to)}`]?.(value) ?? null;
+}
+/** A value in the unit asked for, or as it was in its own where there's no way, and which of the two it is in. */
+export function inUnitOrOwn<U extends string | null>(value: number, own: U, to: string | null) {
+  const turned = inUnit(value, own, to);
+  return turned === null ? { value, unit: own } : { value: turned, unit: to || own };
+}
+/**
+ * A result's value in the unit its marker has now, which the household may have changed since; null when there's no way.
+ * One converted before goes by the unit it was converted to, else by the one it was printed in.
+ */
+export function resultIn(
+  r: { value: number | null; unit: string | null; valueCanonical: number | null; canonicalUnit: string | null },
+  to: string | null,
+): number | null {
+  // As printed, where that is what is asked for: what it was converted to is rounded.
+  if (r.value !== null && r.unit && to && sameUnit(r.unit, to)) return r.value;
+  const converted = r.valueCanonical === null ? null : inUnit(r.valueCanonical, r.canonicalUnit, to);
+  return (
+    converted ??
+    (r.value === null ? null : inUnit(r.value, r.unit || (r.valueCanonical === null ? null : r.canonicalUnit), to))
+  );
 }
 
 /** A marker's value on a day. */

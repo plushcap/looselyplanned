@@ -17,6 +17,7 @@ import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
 import * as hevy from './hevy.ts';
 import * as whoop from './whoop.ts';
+import * as withings from './withings.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'system', householdId }, fn);
@@ -429,6 +430,7 @@ const beside = (job: string, fn: () => Promise<void>): void => {
       .finally(() => rounds.delete(job)),
   );
 };
+const trackers = { whoop, hevy, withings };
 async function tick(kinds: JobKinds): Promise<void> {
   const h = await withAuth(() => db().selectFrom('households').select(['id', 'timeZone']).executeTakeFirst());
   if (!h) return;
@@ -437,8 +439,7 @@ async function tick(kinds: JobKinds): Promise<void> {
   if (kinds.household) {
     await run('approvals', () => expireApprovals(h.id));
     await run('push', () => sendPushes(h.id));
-    beside('whoop', () => whoop.syncDue(h.id));
-    beside('hevy', () => hevy.syncDue(h.id));
+    for (const [job, t] of Object.entries(trackers)) beside(job, () => t.syncDue(h.id));
     beside('mileage', () => mileageDue(h.id));
   }
   const [day, hour] = new Intl.DateTimeFormat('sv-SE', { timeZone: h.timeZone, dateStyle: 'short', timeStyle: 'short' })
@@ -491,7 +492,7 @@ export function startJobs(kinds: JobKinds = { household: true, backups: true }):
     clearInterval(timer);
     await running;
     await haltS3();
-    await Promise.all([whoop.halt(), hevy.halt()]);
+    await Promise.all(Object.values(trackers).map((t) => t.halt()));
     haltHomeAssistant();
     await Promise.all(rounds.values());
   };

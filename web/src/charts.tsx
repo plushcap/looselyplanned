@@ -132,7 +132,7 @@ export function ChartFigure({
   table,
   children,
 }: {
-  title: string;
+  title: ReactNode;
   summary: string;
   table: ChartData;
   children: ReactNode;
