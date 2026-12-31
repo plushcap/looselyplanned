@@ -287,12 +287,15 @@ export const settings = {
     mcp: 'app_only',
     input: z.strictObject({
       subscription: z.strictObject({
-        endpoint: z.url({ protocol: /^https$/, hostname: PUSH_HOSTS }).max(2000),
+        endpoint: z
+          .url({ protocol: /^https$/, hostname: PUSH_HOSTS })
+          .max(2000)
+          .refine((u) => !new URL(u).port),
         expirationTime: z.number().nullable().optional(),
         keys: z.strictObject({ p256dh: z.string().max(200), auth: z.string().max(100) }),
       }),
     }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       const endpointHash = hashEndpoint(i.subscription.endpoint),
         sid = randomUUID();
       // One person per device: whoever turned it on last. The earlier row may be someone else's.
@@ -306,6 +309,18 @@ export const settings = {
           endpointHash,
           subscriptionSealed: seal(JSON.stringify(i.subscription), `push_subscriptions:${sid}`),
         })
+        .execute();
+      // Far more than anyone has, so only a runaway page meets it: the oldest go.
+      await db()
+        .deleteFrom('pushSubscriptions')
+        .where('id', 'in', (eb) =>
+          eb
+            .selectFrom('pushSubscriptions')
+            .select('id')
+            .where('memberId', '=', ctx.memberId)
+            .orderBy('createdAt', 'desc')
+            .offset(20),
+        )
         .execute();
     },
   }),

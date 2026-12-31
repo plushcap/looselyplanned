@@ -129,16 +129,22 @@ export async function sendPushes(householdId: string): Promise<void> {
       ).map((r) => [r.memberId, Number(r.n)]),
     ),
   }));
-  for (const n of waiting)
-    for (const d of devices.filter((x) => x.memberId === n.memberId))
-      // An agent is waiting on an answer: don't let a sleeping phone hold it back.
-      await deliver(
-        householdId,
-        keys,
-        d,
-        { ...n, unread: unread.get(n.memberId) ?? 0 },
-        n.kind === 'approval' ? 'high' : 'normal',
-      );
+  // Each device gets its own in order, and none waits for another's.
+  await Promise.all(
+    devices.map(async (d) => {
+      for (const n of waiting.filter((x) => x.memberId === d.memberId)) {
+        const how = await deliver(
+          householdId,
+          keys,
+          d,
+          { ...n, unread: unread.get(n.memberId) ?? 0 },
+          // An agent is waiting on an answer: don't let a sleeping phone hold it back.
+          n.kind === 'approval' ? 'high' : 'normal',
+        );
+        if (how === 'gone') return;
+      }
+    }),
+  );
 }
 
 /** A notification to the device that asks for one, so its person can see that they arrive. */

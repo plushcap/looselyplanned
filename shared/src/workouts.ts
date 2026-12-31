@@ -29,14 +29,21 @@ export function sessionsOf<T extends Recorded>(records: readonly T[]): T[][] {
   const all = records.toSorted((a, b) => a.startedAt.getTime() - b.startedAt.getTime()),
     group = new Map(all.map((r) => [r, [r]]));
   const pairs: { a: T; b: T; same: number }[] = [];
-  let open: T[] = [];
+  // Those still going when the next starts, kept by source: however many overlap in one, they are never compared with each other.
+  const open = new Map<WorkoutSource, T[]>();
   for (const b of all) {
-    open = open.filter((a) => a.endedAt > b.startedAt);
-    for (const a of open) {
-      const same = a.source === b.source ? 0 : sameTime(a, b);
-      if (same) pairs.push({ a, b, same });
+    for (const [source, before] of open) {
+      if (source === b.source) continue;
+      const still = before.filter((a) => a.endedAt > b.startedAt);
+      open.set(source, still);
+      for (const a of still) {
+        const same = sameTime(a, b);
+        if (same) pairs.push({ a, b, same });
+      }
     }
-    open.push(b);
+    const own = open.get(b.source);
+    if (own) own.push(b);
+    else open.set(b.source, [b]);
   }
   for (const { a, b } of pairs.sort((x, y) => y.same - x.same)) {
     const one = group.get(a)!,

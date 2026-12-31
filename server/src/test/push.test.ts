@@ -63,6 +63,20 @@ describe('notifications on a phone', () => {
     await run(owner, 'notifications.mark_read', { ids: [to.searchParams.get('notice')] });
     expect(((await run(owner, 'notifications.list')) as { unread: number }).unread).toBe(1);
   });
+  it('don’t wait for someone else’s device', async () => {
+    let answer = (): void => {};
+    sent.mockImplementation((to) =>
+      to.endpoint === phone('olive').endpoint
+        ? new Promise((done) => (answer = () => done({ statusCode: 201, body: '', headers: {} })))
+        : Promise.resolve({ statusCode: 201, body: '', headers: {} }),
+    );
+    await system(() => notify([owner.memberId, adult.memberId], { kind: 'date', title: 'Both', link: '/' }));
+    const round = sendPushes(owner.householdId);
+    await vi.waitFor(() => expect(messages().map((m) => m.to)).toContain(phone('alex').endpoint));
+    answer();
+    await round;
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
   it('can be tried, but only by the person whose device it is', async () => {
     await sendTestPush(owner, phone('olive').endpoint);
     expect(messages()).toMatchObject([{ to: phone('olive').endpoint, notification: { title: 'Notifications work' } }]);

@@ -1,4 +1,4 @@
-import type { Area } from '@lp/shared';
+import { FIRST_DAY, LAST_DAY, type Area } from '@lp/shared';
 import { z } from 'zod';
 import { db, withScope } from '../db/db.ts';
 import { recentlyReauthenticated } from '../auth/service.ts';
@@ -15,7 +15,7 @@ type Consent = 'person' | 'drops' | null;
  * One thing a person can do. Defined once, served twice: POST /api/actions/<name> for the web
  * app and a tool for MCP. `mcp: 'app_only'` is for what agents must never do, and nothing else.
  */
-export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown> {
+export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown, P = unknown> {
   summary: string;
   area: Area | null;
   need?: Need;
@@ -28,9 +28,11 @@ export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown> {
   consent?: (ctx: Ctx, input: z.output<I>) => Promise<Consent> | Consent;
   /** Whether this touches only the person's own things, so a Teen's agent needs no adult. */
   ownOnly?: (ctx: Ctx, input: z.output<I>) => Promise<boolean> | boolean;
-  run: (ctx: Ctx, input: z.output<I>) => Promise<O>;
+  /** Slow work on what was sent, such as opening a picture, done before the transaction so none waits on it. */
+  prepare?: (input: z.output<I>) => Promise<P>;
+  run: (ctx: Ctx, input: z.output<I>, prepared: P) => Promise<O>;
 }
-export const action = <I extends z.ZodObject, O>(a: Action<I, O>): Action<I, O> => a;
+export const action = <I extends z.ZodObject, O, P = void>(a: Action<I, O, P>): Action<I, O, P> => a;
 
 /**
  * Never in an answer to an agent, wherever it appears. The queries already leave these
@@ -160,17 +162,18 @@ export async function runAction(
   }
   const input = parsed.data as never;
   try {
+    if (a.area) requireAccess(ctx, a.area, a.need ?? (a.effect === 'read' ? 'some' : 'change'));
+    // An area read only, by scope: 'own' looks the same for reading and writing, so writes are checked here.
+    if (ctx.agent && a.effect !== 'read' && a.area && !ctx.agent.scopes.includes(`${a.area}:write`))
+      throw forbidden('This client may only read that.');
+    const prepared = await a.prepare?.(input);
     return await withScope(memberScope(ctx), async () => {
-      if (a.area) requireAccess(ctx, a.area, a.need ?? (a.effect === 'read' ? 'some' : 'change'));
-      // An area read only, by scope: 'own' looks the same for reading and writing, so writes are checked here.
-      if (ctx.agent && a.effect !== 'read' && a.area && !ctx.agent.scopes.includes(`${a.area}:write`))
-        throw forbidden('This client may only read that.');
       const audience = await approver(ctx, a, input);
       if (audience && !ctx.approved) return requestApproval(ctx, name, a, input, audience);
       // Roles and items change while a request waits, and with them who may say yes.
       if (audience && !(audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId))
         throw conflict('Someone else has to approve this now. Have the agent ask again.');
-      const result = await a.run(ctx, input);
+      const result = await a.run(ctx, input, prepared);
       if (!ctx.agent) {
         if (name.endsWith('.delete') && !AUDITS_ITSELF.has(name))
           await audit('item.deleted', ctx, { action: name, id: (input as { id?: unknown }).id ?? null });
@@ -272,7 +275,13 @@ async function requestApproval(
 export const id = z.uuid();
 export const name = (max = 120) => z.string().trim().min(1, 'Enter a name.').max(max);
 export const text = (max = 10_000) => z.string().max(max);
-export const date = z.iso.date();
+/** Within the years the app works in: one further on couldn't be counted from, or shown. */
+export const date = z.iso
+  .date()
+  .refine(
+    (d) => d >= FIRST_DAY && d <= LAST_DAY,
+    `Choose a day from ${FIRST_DAY.slice(0, 4)} to ${LAST_DAY.slice(0, 4)}.`,
+  );
 /** 'America/New_York', never '+05:30': PostgreSQL reads the sign of an offset the other way round. */
 export const timeZone = z
   .string()

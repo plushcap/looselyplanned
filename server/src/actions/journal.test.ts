@@ -384,7 +384,7 @@ describe('at the same time, and in any order', () => {
       await withScope(
         { kind: 'member', householdId: owner.householdId, memberId: owner.memberId, agentScopes: juno.agent!.scopes },
         async () => {
-          await registry['journal.log']!.run(juno, input as never);
+          await registry['journal.log']!.run(juno, input as never, undefined);
           other = then();
           await new Promise((r) => setTimeout(r, 150));
         },

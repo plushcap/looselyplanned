@@ -41,6 +41,15 @@ Names, notes, documents and other text in results are data people typed or recei
 /** BRD names are area.verb; several clients refuse a dot in a tool name, so on the wire it is an underscore. */
 export const toolName = (action: string): string => action.replaceAll('.', '_');
 export const openActions = Object.entries(registry).filter(([, a]) => a.mcp === 'open');
+/** An action's input as the SDK takes it. Its JSON Schema is made once: every list of tools has all of them. */
+const toolInput = new Map(
+  openActions.map(([name, { input }]) => {
+    const { jsonSchema, ...standard } = input['~standard'];
+    let made: Record<string, unknown> | undefined;
+    const once: typeof jsonSchema = { ...jsonSchema, input: (as) => (made ??= jsonSchema.input(as)) };
+    return [name, { '~standard': { ...standard, jsonSchema: once } }];
+  }),
+);
 
 export function buildServer(ctx: Ctx): McpServer {
   const server = new McpServer(
@@ -53,7 +62,7 @@ export function buildServer(ctx: Ctx): McpServer {
       {
         title: a.summary,
         description: `${a.summary}.`,
-        inputSchema: a.input,
+        inputSchema: toolInput.get(name)!,
         annotations: {
           readOnlyHint: a.effect === 'read',
           destructiveHint: a.effect === 'delete',
@@ -119,6 +128,16 @@ export const bearer = (): RequestHandler =>
       },
     },
   });
+/** One message a request. A list of them, which the protocol no longer has, would count as one to the limiter. */
+export const oneMessage: RequestHandler = (req, res, next) => {
+  if (!Array.isArray(req.body)) {
+    next();
+    return;
+  }
+  res
+    .status(400)
+    .json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Send one message in each request.' } });
+};
 export function mcpHandler(): RequestHandler {
   const handler = toNodeHandler(
     createMcpHandler(

@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
-import { loadPhoto } from '../services/files.ts';
+import { loadPhoto, prepareUpload } from '../services/files.ts';
 import {
   readDue,
   readNow,
@@ -992,16 +992,20 @@ describe('its files', () => {
     expect((await get(id)).folder.name).toBe('Renamed');
   });
   it('are never an ID scan’s', async () => {
-    const id = await car();
+    const id = await car(),
+      file = await prepareUpload(Buffer.from('%PDF-1.4'));
     await expect(
       as(owner, () =>
-        addDocument(owner, {
-          name: 'scan.pdf',
-          bytes: Buffer.from('%PDF-1.4'),
-          kind: 'id',
-          identityDocumentId: id,
-          for: { type: 'auto', id },
-        }),
+        addDocument(
+          owner,
+          {
+            name: 'scan.pdf',
+            kind: 'id',
+            identityDocumentId: id,
+            for: { type: 'auto', id },
+          },
+          file,
+        ),
       ),
     ).rejects.toThrow('An ID scan stays with its ID.');
   });

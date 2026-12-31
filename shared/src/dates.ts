@@ -1,5 +1,8 @@
 /** Calendar dates are 'YYYY-MM-DD' text, worked on in UTC so no time zone can move them. */
 const DAY = 86_400_000;
+/** The days the app takes. */
+export const FIRST_DAY = '1800-01-01';
+export const LAST_DAY = '2200-12-31';
 export const toUtc = (d: string): Date => new Date(`${d}T00:00:00Z`);
 export const fromUtc = (d: Date): string => d.toISOString().slice(0, 10);
 export const addDays = (d: string, n: number): string => fromUtc(new Date(toUtc(d).getTime() + n * DAY));
