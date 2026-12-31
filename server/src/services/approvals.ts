@@ -77,7 +77,7 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
   } catch (error) {
     // What only has to wait for a moment can be approved again.
     const later = error instanceof AppError && ['BUSY', 'DISK_FULL'].includes(error.code);
-    await withScope(system, async () => {
+    const record = async (): Promise<void> => {
       await db()
         .updateTable('approvals')
         .set(later ? { status: 'pending', decidedBy: null, decidedAt: null } : { status: 'failed' })
@@ -89,7 +89,9 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
           .set({ outcome: 'pending' })
           .where('id', '=', taken.agentActivityId)
           .execute();
-    });
+    };
+    // Tried twice: when the server is busy this waits for a connection too, and an approval left as it is stays stuck.
+    await withScope(system, record).catch(() => withScope(system, record));
     throw error instanceof AppError
       ? error
       : new AppError(500, 'APPROVAL_FAILED', 'The change could not be made. Nothing was changed.');

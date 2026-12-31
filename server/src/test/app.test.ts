@@ -449,6 +449,23 @@ describe('the web API', () => {
     await Promise.allSettled(gone);
     const down = await Promise.all(ids.map(async (i) => (await call(`/api/files/${i}`)).text()));
     expect(down).toEqual(ids.map((_, i) => `%PDF-1.7 ${i}`));
+    // Nor do more than there are turns, whenever they leave: before who they are is known, or after.
+    for (const wait of [0, 1, 2, 5, 10]) {
+      const leaving = new AbortController();
+      const all = Array.from({ length: 12 }, (_, i) =>
+        i % 2
+          ? call(`/api/files/${ids[0]}`, { signal: leaving.signal })
+          : call('/api/files?name=left.pdf', { method: 'POST', body: '%PDF-1.7', headers, signal: leaving.signal }),
+      );
+      await new Promise((r) => setTimeout(r, wait));
+      leaving.abort();
+      await Promise.allSettled(all);
+    }
+    const signal = AbortSignal.timeout(5_000);
+    expect((await call(`/api/files/${ids[0]}`, { signal })).status).toBe(200);
+    expect(
+      (await call('/api/files?name=after.pdf', { method: 'POST', body: '%PDF-1.7', headers, signal })).status,
+    ).toBe(200);
   });
   it('are taken as they are sent, never unpacked', async () => {
     const res = await call('/api/files?name=zipped.pdf', {

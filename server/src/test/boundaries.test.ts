@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import sharp from 'sharp';
 import { sql } from 'kysely';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { actions, registry } from '../actions/registry.ts';
 import { acceptInvite, invite, loadCtx, setup, setupCode, signInWithPassword } from '../auth/service.ts';
 import { addRecipient, createBackup, backupPath, restoreBackup } from '../backup/service.ts';
@@ -783,6 +783,24 @@ describe('uploads and devices', () => {
       line = Array.from({ length: 22 }, () => prepareUpload(teen, large));
     await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ code: 'BUSY' });
     await Promise.all(line);
+    expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
+  });
+  it('can be approved again when the database had no connection free', async () => {
+    const { id } = await run(owner, 'contacts.create', { displayName: 'Busy' }),
+      asked = await run(await agentFor(teen), 'contacts.update', { id, displayName: 'Busier' });
+    const connect = pool.connect.bind(pool);
+    let calls = 0;
+    // The first is taking the approval. The next two are its work, and writing down how that went.
+    const spy = vi.spyOn(pool, 'connect').mockImplementation(((...a: Parameters<typeof connect>) => {
+      calls++;
+      if (calls === 2 || calls === 3) return Promise.reject(new Error('timeout exceeded when trying to connect'));
+      return connect(...a);
+    }) as typeof pool.connect);
+    try {
+      await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ status: 503, code: 'BUSY' });
+    } finally {
+      spy.mockRestore();
+    }
     expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
   });
   it('send a shared device’s notices to whoever turned them on last', async () => {
