@@ -211,22 +211,40 @@ describe('a doctor someone has', () => {
       visibility: 'only_me',
     });
     await run(teen, 'contacts.merge', { keepId: keep, mergeId: dup });
-    const [mine, ...more] = (await run(adult, 'health.list_care_team')).filter((t: any) => t.contactId === keep);
-    expect(more).toEqual([]);
-    expect(mine).toMatchObject({
+    // The one only they see stays beside the one others see: joined, it would say something to someone.
+    const both = (await run(adult, 'health.list_care_team')).filter((t: any) => t.contactId === keep);
+    expect(both.map((t: any) => t.visibility).sort()).toEqual(['only_me', 'person_and_adults']);
+    const seen = (await run(owner, 'health.list_care_team', { memberId: adult.memberId })).filter(
+      (t: any) => t.contactId === keep,
+    );
+    expect(seen).toMatchObject([{ role: 'other', notes: '', isPrimary: false }]);
+    expect(both.find((t: any) => t.visibility === 'only_me')).toMatchObject({
       role: 'dentist',
       isPrimary: true,
       startedOn: '2020-02-02',
-      endedOn: null,
+      endedOn: '2099-12-31',
       notes: 'Allergic to latex',
       visibility: 'only_me',
     });
     expect((await providerOf(keep)).active).toBe(true);
-    // One hidden from the Teen and one only the Teen sees have no one place that keeps both hidden.
+    // One hidden from the Teen and one only the Teen sees each stay as they are, and the merge says nothing of either.
     const [a, b] = [await doctorNamed('Ola', 'Berg'), await doctorNamed('O', 'Berg')];
     await run(owner, 'health.save_care_team', { memberId: teen.memberId, contactId: a, visibility: 'adults' });
     await run(teen, 'health.save_care_team', { contactId: b, visibility: 'only_me' });
-    await refused(run(owner, 'contacts.merge', { keepId: a, mergeId: b }), 409);
+    await run(owner, 'contacts.merge', { keepId: a, mergeId: b });
+    const team = async (who: Ctx) =>
+      (await run(who, 'health.list_care_team', { memberId: teen.memberId }))
+        .filter((t: any) => t.contactId === a)
+        .map((t: any) => t.visibility);
+    expect([await team(owner), await team(teen)]).toEqual([['adults'], ['only_me']]);
+    // Two that the same people see become one.
+    const [c, d] = [await doctorNamed('Una', 'Falk'), await doctorNamed('U', 'Falk')];
+    await run(adult, 'health.save_care_team', { contactId: c });
+    await run(adult, 'health.save_care_team', { contactId: d, role: 'dentist', notes: 'Second floor' });
+    await run(teen, 'contacts.merge', { keepId: c, mergeId: d });
+    expect((await run(adult, 'health.list_care_team')).filter((t: any) => t.contactId === c)).toMatchObject([
+      { role: 'dentist', notes: 'Second floor' },
+    ]);
   });
   it('is never left without its contact by a delete at the same moment', async () => {
     for (let n = 0; n < 8; n++) {

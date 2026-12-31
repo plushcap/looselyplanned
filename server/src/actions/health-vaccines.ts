@@ -161,7 +161,7 @@ export const healthVaccines = {
       const given = !!givenOn && givenOn <= (await today());
       if (givenOn && !given && givenOn !== same?.givenOn)
         throw invalid('Record a vaccine once it has been given. For one to come, plan a visit.');
-      const vis = (await privateWith({ visitId: v.visitId }, v.visibility)) ?? same?.visibility,
+      const vis = (await privateWith({ visitId: v.visitId }, v.visibility, same?.visibility)) ?? same?.visibility,
         hidden = vis === 'only_me' || vis === 'adults';
       if (organization && sameButCase(organization, same?.organization))
         throw invalid('Change how a place’s name is written on its contact.');

@@ -49,6 +49,13 @@ const getDocument = async (did: string) =>
   (() => {
     throw notFound('document');
   })();
+/** What was done with an ID, for the security log. The Owner reads that, so of one that is only its person's it says no more. */
+const auditId = (
+  event: string,
+  ctx: Ctx,
+  d: { id: string; visibility: string },
+  detail: Record<string, unknown> = {},
+): Promise<void> => audit(event, ctx, d.visibility === 'only_me' ? {} : { identityDocumentId: d.id, ...detail });
 /** One person's alone: marked so, or in the folder of a private contact. */
 const isPrivate = async (did: string): Promise<boolean> => {
   const d = await getDocument(did);
@@ -145,6 +152,8 @@ export async function addDocument(
   if (ctx.agent && i.for?.type === 'person')
     throw forbidden('Agents can never add or open a person’s own family files.');
   if (i.for) await assertVisible(i.for);
+  // Another person's family papers are for whoever has everyone's.
+  if (i.for?.type === 'person' && ctx.access.documents !== 'all' && i.for.id !== ctx.memberId) throw forbidden();
   const folderId = i.identityDocumentId
     ? null
     : i.for
@@ -205,7 +214,7 @@ export async function readDocument(
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     // A scan shows the whole number, so it asks again who you are, as showing the number does.
     if (!recentlyReauthenticated(ctx)) throw reauthRequired();
-    await audit('id.scan_opened', ctx, { documentId });
+    await auditId('id.scan_opened', ctx, await getId(d.identityDocumentId!), { documentId });
   }
   if (d.healthDocumentId) await refuseCardPhoto(ctx, d.healthDocumentId);
   return {
@@ -499,6 +508,8 @@ export const documents = {
         throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
       if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId)
         throw forbidden('Only the person who added this file can make it private.');
+      if (i.folderId && d.createdBy !== ctx.memberId && (await isPrivateFolder(i.folderId)))
+        throw forbidden('Only the person who added this file can move it to a private folder.');
       if (i.folderId && (await getFolder(i.folderId)).root)
         throw invalid('Open an item, or one of your own folders, to add a file there.');
       const set = given(i);
@@ -563,7 +574,9 @@ export const documents = {
     mcp: 'open',
     input: byId,
     run: async (ctx, i) => {
-      if (isAutomatic(await getFolder(i.id))) throw invalid('This folder belongs to an item.');
+      const folder = await getFolder(i.id);
+      if (isAutomatic(folder)) throw invalid('This folder belongs to an item.');
+      if (ctx.access.documents !== 'all' && folder.createdBy !== ctx.memberId) throw forbidden();
       await healthFolderChange(ctx, i.id);
       // Seen as the whole household, so a file hidden from this person still counts.
       const { rows } = await elevate('system', () =>
@@ -847,12 +860,22 @@ export const family = {
           .executeTakeFirst())
       )
         throw conflict('There is already a task to renew this.');
-      const holder = await getMember(d.memberId);
-      const taskId = await insertTask({
-        title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`,
-        assigneeId: i.assigneeId ?? ctx.memberId,
-        dueOn: d.expiresOn ? addMonths(d.expiresOn as unknown as string, -(d.remindMonthsBefore ?? 2)) : null,
-      });
+      const holder = await getMember(d.memberId),
+        assigneeId = i.assigneeId ?? ctx.memberId,
+        hidden = d.visibility === 'only_me' || d.visibility === 'adults';
+      // The task names the ID, so it is no more open than the ID is.
+      if (d.visibility === 'only_me' && assigneeId !== ctx.memberId)
+        throw invalid('This ID is only yours to see, so its task is yours too.');
+      if (d.visibility === 'adults' && !['owner', 'adult'].includes((await getMember(assigneeId)).role))
+        throw invalid('This ID is for adults, so its task is too.');
+      const taskId = await insertTask(
+        {
+          title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`,
+          assigneeId,
+          dueOn: d.expiresOn ? addMonths(d.expiresOn as unknown as string, -(d.remindMonthsBefore ?? 2)) : null,
+        },
+        { private: hidden },
+      );
       await linkTask(taskId, { type: 'person', id: holder.id });
       await db().updateTable('identityDocuments').set({ renewalTaskId: taskId }).where('id', '=', d.id).execute();
       return { id: taskId };
@@ -917,7 +940,7 @@ export const family = {
           visibility: i.visibility ?? 'person_and_adults',
         })
         .execute();
-      await audit('id.added', ctx, { identityDocumentId: iid, type: i.type });
+      await auditId('id.added', ctx, { id: iid, visibility: i.visibility ?? 'person_and_adults' }, { type: i.type });
       return { id: iid };
     },
   }),
@@ -937,7 +960,8 @@ export const family = {
         ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }),
       };
       if (Object.keys(set).length) await db().updateTable('identityDocuments').set(set).where('id', '=', iid).execute();
-      await audit('id.changed', ctx, { identityDocumentId: iid });
+      const hidden = d.visibility === 'only_me' || i.visibility === 'only_me';
+      await auditId('id.changed', ctx, { id: iid, visibility: hidden ? 'only_me' : d.visibility });
     },
   }),
   'ids.delete': action({
@@ -947,14 +971,14 @@ export const family = {
     mcp: 'app_only',
     input: byId,
     run: async (ctx, i) => {
-      await getId(i.id);
+      const d = await getId(i.id);
       await db()
         .updateTable('documents')
         .set({ deletedAt: new Date() })
         .where('identityDocumentId', '=', i.id)
         .execute();
       await db().updateTable('identityDocuments').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
-      await audit('id.deleted', ctx, { identityDocumentId: i.id });
+      await auditId('id.deleted', ctx, d);
     },
   }),
   'ids.reveal': action({
@@ -967,7 +991,7 @@ export const family = {
     run: async (ctx, i) => {
       const d = await getId(i.id);
       if (!d.numberSealed) throw notFound('number');
-      await audit('id.revealed', ctx, { identityDocumentId: d.id, type: d.type });
+      await auditId('id.revealed', ctx, d, { type: d.type });
       return { value: openSealed(d.numberSealed, ctxOf.number(d.id)).toString() };
     },
   }),
