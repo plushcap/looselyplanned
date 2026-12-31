@@ -587,32 +587,35 @@ const fitnessMarkers = (eb: ExpressionBuilder<DB, never>) =>
   eb.selectFrom('healthBiomarkers').select('id').where('domain', 'in', FITNESS_DOMAINS);
 const bodyMarkers = (eb: ExpressionBuilder<DB, never>) =>
   eb.selectFrom('healthBiomarkers').select('id').where('domain', '=', 'body_composition');
+type OnTests = ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>;
+/** Not from a tracker's import, which marks each day it saves. */
+const notImported = (eb: OnTests) => eb.or([eb('t.sourceType', '!=', 'device'), eb('t.importKey', 'is', null)]);
 /**
  * Leaves out the days a tracker's import saved as draws: imported, from a device, with nothing on them but fitness
  * markers. One somebody added by hand, such as a cuff's reading, stays.
  */
-const notTrackerDay = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) => {
+const notTrackerDay = (memberId: string) => (eb: OnTests) => {
   const onResults = eb.selectFrom('healthResults as d').select('d.testId').where('d.memberId', '=', memberId);
   return eb.or([
-    eb('t.sourceType', '!=', 'device'),
-    eb('t.importKey', 'is', null),
+    notImported(eb),
     eb('t.id', 'not in', onResults),
     eb('t.id', 'in', onResults.where('d.biomarkerId', 'not in', fitnessMarkers)),
   ]);
 };
-
-/** Holds a weigh-in someone typed in: a draw with results, and nothing among them but what a scale measures. */
-const isWeighIn = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) => {
-  const onResults = eb.selectFrom('healthResults as d').select('d.testId').where('d.memberId', '=', memberId);
+/**
+ * A weigh-in someone typed in: nothing on it but what a scale measures. Its results are looked up a draw at a time,
+ * since few are left once the days a tracker saved are out: all of a person's results at once is far slower.
+ */
+const isWeighIn = (eb: OnTests) => {
+  const onIt = eb.selectFrom('healthResults as d').select('d.id').whereRef('d.testId', '=', 't.id');
   return eb.and([
-    eb('t.id', 'in', onResults),
-    eb('t.id', 'not in', onResults.where('d.biomarkerId', 'not in', bodyMarkers)),
-    notTrackerDay(memberId)(eb),
+    notImported(eb),
+    eb.exists(onIt),
+    eb.not(eb.exists(onIt.where('d.biomarkerId', 'not in', bodyMarkers))),
   ]);
 };
-/** What is a draw: neither a tracker's day nor a weigh-in, which are on Fitness. */
-const isDraw = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) =>
-  eb.and([notTrackerDay(memberId)(eb), eb.not(isWeighIn(memberId)(eb))]);
+/** What a lab or a doctor found: neither a tracker's day nor a weigh-in, which are on Fitness. */
+const isDraw = (memberId: string) => (eb: OnTests) => eb.and([notTrackerDay(memberId)(eb), eb.not(isWeighIn(eb))]);
 
 // ── What a note or a file hangs on ───────────────────────────────────────────────────
 
@@ -1329,7 +1332,7 @@ export const health = {
         .where('t.memberId', '=', memberId)
         .where('t.deletedAt', 'is', null)
         .$if(!!i.bloodWork, (q) => q.where(isDraw(memberId)))
-        .$if(!!i.weighIns, (q) => q.where(isWeighIn(memberId)))
+        .$if(!!i.weighIns, (q) => q.where(isWeighIn))
         .orderBy('t.collectedOn', 'desc')
         .orderBy('t.id', 'desc')
         .limit(i.limit)
@@ -1352,6 +1355,7 @@ export const health = {
           providerName('t.performingLabId').as('performingLab'),
           providerName('t.orderingProviderId').as('orderingProvider'),
         ])
+        .select((eb) => isWeighIn(eb).as('weighIn'))
         .where('t.id', '=', i.id)
         .where('t.deletedAt', 'is', null)
         .executeTakeFirst();
@@ -1372,7 +1376,12 @@ export const health = {
           .where('deletedAt', 'is', null)
           .execute(),
       ]);
-      return { ...t, results: results.map((r) => shapeResult(r, targets)), documents, noteList: notesOf };
+      return {
+        ...t,
+        results: results.map((r) => shapeResult(r, targets)),
+        documents,
+        noteList: notesOf,
+      };
     },
   }),
   'health.save_test': action({

@@ -22,8 +22,6 @@ import { WITHINGS } from './health-withings.tsx';
 import { SignInGear, useOutcome } from './tracker-oauth.tsx';
 import { SyncNow, TrackerCard, TrackerNotice, useConnects, useTrackerNews } from './tracker.tsx';
 
-/** Before the id of a weigh-in that was typed in, in the address of its page. */
-export const TYPED = 'typed-';
 /** The measures a scale makes, in the order they are shown, with their short names. Any other marker comes after. */
 const NAMES: Record<string, string> = {
   weight: 'Weight',
@@ -391,7 +389,7 @@ function TypedIn({ memberId, link }: View) {
       <SectionHead title="Typed in" sub="Open one to correct or delete it" />
       <div className="card list">
         {list.map((t) => (
-          <Link key={t.id} className="item" to={link(`body/${TYPED}${t.id}`)}>
+          <Link key={t.id} className="item" to={link(`weigh-in/${t.id}`)}>
             <Tile icon={Weight} />
             <span className="grow">
               <span className="title">{t.name ?? 'Weigh-in'}</span>

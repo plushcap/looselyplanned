@@ -1353,6 +1353,9 @@ test('Body shows what a scale measures, and its settings are behind the gear', a
     .first()
     .click();
   await expect(main.getByRole('heading', { name: 'Home scale', level: 2 })).toBeVisible();
+  // So does a link to it as a draw, such as a visit's.
+  await page.goto(new URL(page.url()).pathname.replace('/fitness/weigh-in/', '/healthcare/draws/'));
+  await expect(page).toHaveURL(/\/fitness\/weigh-in\//);
   await expect(main.getByRole('button', { name: 'Edit', exact: true }).first()).toBeVisible();
   await main.getByRole('link', { name: 'Weigh-ins' }).click();
   await expect(page).toHaveURL(/\/fitness\/body\/weigh-ins/);

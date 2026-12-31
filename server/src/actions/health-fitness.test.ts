@@ -184,6 +184,7 @@ describe('blood work without the tracker', () => {
       scan = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { sourceType: 'device' }),
       day = await tracked(ago(3), [[weight, { value: 141, unit: 'lb' }]]);
     expect(await ids({ weighIns: true })).toContain(scan);
+    expect((await run(owner, 'health.get_test', { id: scan })).weighIn).toBe(true);
     // An import's own days are in neither list: there may be years of them.
     expect(await ids({ weighIns: true })).not.toContain(day);
     expect(await ids({ bloodWork: true })).not.toContain(scan);
@@ -191,6 +192,7 @@ describe('blood work without the tracker', () => {
     await run(owner, 'health.save_result', { testId: scan, biomarkerId: sugar, value: 90, unit: 'mg/dL' });
     expect(await ids({ weighIns: true })).not.toContain(scan);
     expect(await ids({ bloodWork: true })).toContain(scan);
+    expect((await run(owner, 'health.get_test', { id: scan })).weighIn).toBe(false);
     for (const id of [scan, day]) await run(owner, 'health.delete_test', { id });
   });
   it('never holds a value in another unit against the usual range', async () => {

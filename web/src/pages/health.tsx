@@ -38,7 +38,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { ChartFigure, useChartColors } from '../charts.tsx';
-import { BodyTab, TYPED } from './health-body.tsx';
+import { BodyTab } from './health-body.tsx';
 import { BloodWork } from './health-blood.tsx';
 import { Fitness, FitnessHistory } from './health-fitness.tsx';
 import { WorkoutsTab } from './health-workouts.tsx';
@@ -73,7 +73,10 @@ import {
 export { VISIBILITY, label, opts };
 type Result = ActionOutput<'health.get_test'>['results'][number];
 type HealthPage = 'fitness' | 'healthcare';
-const pageOf = (tab: string): HealthPage => (FITNESS_TABS.some(([t]) => t === tab) ? 'fitness' : 'healthcare');
+/** The tab that one draw or weigh-in, which has an address of its own, is under. */
+const UNDER: Record<string, string> = { draws: 'blood', 'weigh-in': 'body' };
+const tabOf = (tab: string) => (Object.hasOwn(UNDER, tab) ? UNDER[tab]! : tab);
+const pageOf = (tab: string): HealthPage => (FITNESS_TABS.some(([t]) => t === tabOf(tab)) ? 'fitness' : 'healthcare');
 /** Where a tab of either page is: `workouts/<id>` is on Fitness, `visits/<id>` on Healthcare. */
 const pagePath = (to: string) => {
   const page = pageOf(to.split('/')[0]!);
@@ -179,7 +182,7 @@ export default function Health({ page }: { page?: HealthPage }) {
       (me.access.health === 'own' && (memberId === me.member.id || people.some((p) => p.id === memberId)));
   const now = Object.hasOwn(MOVED, tab) ? MOVED[tab]! : tab;
   if (now !== tab || page !== pageOf(tab))
-    return <Navigate replace to={`${pagePath(`${now}${id ? `/${encodeURIComponent(id)}` : ''}`)}${search}`} />;
+    return <Navigate replace to={pagePath(id ? `${now}/${encodeURIComponent(id)}` : now) + search} />;
   const fitness = page === 'fitness';
   const person = people.find((p) => p.id === memberId),
     other = person && memberId !== me.member.id,
@@ -204,7 +207,7 @@ export default function Health({ page }: { page?: HealthPage }) {
       <Folder
         label={title}
         className="stack lg"
-        value={tab === 'draws' ? 'blood' : tab}
+        value={tabOf(tab)}
         tabs={tabs.map(([t, name]) => ({ id: t, name, to: link(t) }))}
       >
         {tab === '' && <Overview memberId={memberId} link={link} can={can} />}
@@ -216,9 +219,7 @@ export default function Health({ page }: { page?: HealthPage }) {
             <Fitness memberId={memberId} link={link} />
           ))}
         {tab === 'body' &&
-          (id?.startsWith(TYPED) ? (
-            <Draw id={id.slice(TYPED.length)} can={can} weighIn />
-          ) : id && id !== 'weigh-ins' ? (
+          (id && id !== 'weigh-ins' ? (
             <Marker memberId={memberId} id={id} can={can} tab={tab} />
           ) : (
             <BodyTab key={memberId} memberId={memberId} id={id} link={link} />
@@ -230,7 +231,7 @@ export default function Health({ page }: { page?: HealthPage }) {
           ) : (
             <BloodWork memberId={memberId} can={can} link={link} />
           ))}
-        {tab === 'draws' && id && <Draw id={id} can={can} />}
+        {tabOf(tab) !== tab && id && <Draw id={id} can={can} tab={tab} />}
         {tab === 'medications' && <Medications memberId={memberId} can={can} />}
         {tab === 'vaccines' && <Vaccines memberId={memberId} can={can} link={link} />}
         {tab === 'eyes' && <Eyes memberId={memberId} can={can} />}
@@ -718,13 +719,16 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
 // ── One draw ──────────────────────────────────────────────────────────────────────────
 
 /** A lab draw, or a weigh-in someone typed in, which is kept the same way and opens from Body. */
-function Draw({ id, can, weighIn = false }: { id: string; can: boolean; weighIn?: boolean }) {
+function Draw({ id, can, tab }: { id: string; can: boolean; tab: string }) {
   const { data: t, error } = useAction('health.get_test', { id }),
     act = useAct(),
     nav = useNavigate(),
     [open, setOpen] = useState<'edit' | 'result' | 'delete' | 'upload' | 'note' | Result | null>(null);
   if (!t) return error ? <Problem error={error} /> : <Loading />;
-  const [name, list, listName] = weighIn
+  // What is on it says which it is, wherever the link to it was.
+  const home = t.weighIn ? 'weigh-in' : 'draws';
+  if (tab !== home) return <Navigate replace to={healthPath(`${home}/${id}`, t.memberId)} />;
+  const [name, list, listName] = t.weighIn
       ? ['weigh-in', 'body/weigh-ins', 'Weigh-ins']
       : ['draw', 'blood', 'Blood work'],
     panels = Map.groupBy(t.results, (r) => r.panel ?? 'Results');
@@ -733,7 +737,7 @@ function Draw({ id, can, weighIn = false }: { id: string; can: boolean; weighIn?
       <div className="page-head">
         <div>
           <Back to={healthPath(list, t.memberId)}>{listName}</Back>
-          <h2>{t.name ?? (weighIn ? 'Weigh-in' : 'Lab draw')}</h2>
+          <h2>{t.name ?? (t.weighIn ? 'Weigh-in' : 'Lab draw')}</h2>
           <p className="meta">
             {[
               fullDate(t.collectedOn),
