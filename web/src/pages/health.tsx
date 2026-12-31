@@ -65,6 +65,7 @@ import {
   Segmented,
   Tile,
   toast,
+  usePeople,
   type FieldSpec,
   type Tint,
   type Values,
@@ -175,6 +176,7 @@ export default function Health({ page }: { page?: HealthPage }) {
     { search } = useLocation(),
     me = useMe(),
     [memberId, setMember, people] = usePerson(),
+    everyone = usePeople(),
     [params] = useSearchParams(),
     // With only their own health, the people listed are themselves and whoever gave them access.
     can =
@@ -186,7 +188,8 @@ export default function Health({ page }: { page?: HealthPage }) {
   if (now !== tab || page !== pageOf(tab))
     return <Navigate replace to={pagePath(id ? `${now}/${encodeURIComponent(id)}` : now) + search} />;
   const fitness = page === 'fitness';
-  const person = people.find((p) => p.id === memberId),
+  // Named even when only what they show everyone is seen here, which doesn't put them among the people listed.
+  const person = everyone.find((p) => p.id === memberId),
     other = person && memberId !== me.member.id,
     title = fitness ? 'Fitness' : 'Healthcare',
     tabs: readonly (readonly [string, string])[] = fitness ? FITNESS_TABS : HEALTHCARE_TABS;

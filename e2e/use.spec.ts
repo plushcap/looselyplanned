@@ -876,8 +876,20 @@ test('Blood work has only lab results, and takes a new draw', async ({ page }) =
     .click();
   await expect(page).toHaveURL(/\/fitness\/body\/weigh-ins/);
 });
-test('an insurance card is added in Family with its photos, and shows in Health', async ({ page }) => {
+test('an insurance card is kept in Healthcare with its photos, and Family links to it', async ({ page }) => {
   await page.goto('/family');
+  await expect(page.getByRole('heading', { name: 'IDs' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add insurance card' })).toHaveCount(0);
+  const main = page.getByRole('main'),
+    link = main.getByRole('link', { name: 'Cards in Healthcare' });
+  await main.getByRole('link', { name: 'Noah' }).click();
+  await expect(main.getByRole('heading', { name: 'Noah' })).toBeVisible();
+  await link.click();
+  await expect(main.getByText('Noah’s records')).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'Insurance' })).toBeVisible();
+  await page.goto('/family');
+  await link.click();
+  await expect(main.getByText('Your records')).toBeVisible();
   const photo = { name: 'IMG_0001.png', mimeType: 'image/png', buffer: await page.screenshot() };
   await page.getByRole('button', { name: 'Add insurance card' }).click();
   const form = page.getByRole('dialog');
