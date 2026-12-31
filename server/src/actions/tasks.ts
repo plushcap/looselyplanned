@@ -6,7 +6,7 @@ import { action, asksToShare, byId, date, given, id, like, name, page, text } fr
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { dateRoutines, dropRoutines, holdRoutineOf, logTick, untick } from '../services/autos.ts';
+import { deleteRoutine, holdRoutineOf, isOnlyTurn, logTick, moveDue, untick } from '../services/autos.ts';
 import {
   assertMembers,
   assertVisible,
@@ -56,6 +56,16 @@ export async function getTask(taskId: string, hold = false) {
     .executeTakeFirst();
   if (!t) throw notFound('task');
   return t;
+}
+/**
+ * A task to change, with what holds it when it is routine maintenance. Its car is held before the task, always, and the
+ * task is read again after any wait. Not FOR UPDATE: a wait on this task holds its key while it holds the lock that
+ * telling who waits takes.
+ */
+async function holdTask(taskId: string, hold = false) {
+  const first = await getTask(taskId),
+    routine = first.routineId ? await holdRoutineOf(taskId) : null;
+  return { routine, t: routine || hold ? await getTask(taskId, hold) : first };
 }
 export const isOwn = async (ctx: Ctx, taskId: string): Promise<boolean> => {
   const t = await db()
@@ -171,6 +181,7 @@ export async function listTasks(
     sort: 'rank' | 'priority' | 'due';
     linkedTo?: z.infer<typeof linkRef> | undefined;
     later?: boolean | undefined;
+    but?: 'routines' | undefined;
     limit: number;
     offset: number;
   },
@@ -209,21 +220,16 @@ export async function listTasks(
   if (i.search)
     q = q.where((eb) => eb.or([eb('t.title', 'ilike', like(i.search!)), eb('t.notes', 'ilike', like(i.search!))]));
   if (i.linkedTo) q = q.where(isLinkedTo(i.linkedTo));
+  if (i.but === 'routines') q = q.where('t.routineId', 'is', null);
   // Routine maintenance is a task from the start, but one that isn't due for months isn't on anyone's mind.
-  const notYet = sql<boolean>`(t.auto_routine_id is not null and t.completed_at is null and coalesce(t.start_on > ${await today()}::date, true))`;
-  const sayLater = i.view !== 'done' && !i.linkedTo && !i.search;
-  const later = sayLater
-    ? Number(
-        (
-          await q
-            .where(notYet)
-            .select((eb) => eb.fn.countAll<number>().as('n'))
-            .executeTakeFirstOrThrow()
-        ).n,
-      )
-    : 0;
-  if (sayLater && !i.later) q = q.where((eb) => eb.not(notYet));
-  const { n } = await q.select((eb) => eb.fn.countAll<number>().as('n')).executeTakeFirstOrThrow();
+  const notYet =
+    i.view === 'done' || i.linkedTo || i.search
+      ? sql<boolean>`false`
+      : sql<boolean>`(t.routine_id is not null and t.completed_at is null and coalesce(t.start_on > ${await today()}::date, true))`;
+  const { n, later } = await q
+    .select((eb) => [eb.fn.countAll<number>().as('n'), eb.fn.countAll<number>().filterWhere(notYet).as('later')])
+    .executeTakeFirstOrThrow();
+  if (!i.later) q = q.where((eb) => eb.not(notYet));
   let rows = q.select([
     't.id',
     't.title',
@@ -238,7 +244,7 @@ export async function listTasks(
     't.repeatRule',
     't.repeatMiles',
     't.dueMiles',
-    't.autoRoutineId',
+    't.routineId',
     't.completedAt',
   ]);
   if (i.view === 'done' && i.sort === 'rank') rows = rows.orderBy('t.completedAt', 'desc');
@@ -255,9 +261,9 @@ export async function listTasks(
   const chips = await chipsFor(tasks.map((t) => t.id)),
     waits = await waitsOf(tasks.map((t) => t.id));
   return {
-    total: Number(n),
+    total: Number(n) - (i.later ? 0 : Number(later)),
     /** Routine maintenance that isn't due for a while: left out, unless it was asked for. */
-    later,
+    later: Number(later),
     tasks: tasks.map((t) => ({
       ...t,
       repeatRule: t.repeatRule as RepeatRule | null,
@@ -317,12 +323,12 @@ export const tasks = {
         ...t,
         repeatRule: rule,
         /** The car, when this is its routine maintenance, for whoever may see it. */
-        routine: t.autoRoutineId
+        routine: t.routineId
           ? ((await db()
-              .selectFrom('autoRoutines as r')
+              .selectFrom('routines as r')
               .innerJoin('autos as a', 'a.id', 'r.autoId')
               .select(['r.id', 'r.autoId', 'a.name as autoName'])
-              .where('r.id', '=', t.autoRoutineId)
+              .where('r.id', '=', t.routineId)
               .where('a.deletedAt', 'is', null)
               .executeTakeFirst()) ?? null)
           : null,
@@ -429,9 +435,7 @@ export const tasks = {
         ? 'person'
         : own.consent(ctx, i),
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
-      await getTask(taskId);
-      const routine = await holdRoutineOf(taskId),
-        was = await getTask(taskId);
+      const { routine, t: was } = await holdTask(taskId);
       if (routine) {
         if ([repeat, repeatTimes, i.repeatAnchor, i.repeatUntil, i.startOn].some((x) => x !== undefined))
           throw invalid('How often this comes round is set on the car’s page.');
@@ -450,19 +454,15 @@ export const tasks = {
         const { day: _day, ...rest } = rule;
         repeat = rest;
       }
+      const moves = routine && i.dueOn && i.dueOn !== was.dueOn ? i.dueOn : null;
       const set = given({
         ...i,
+        ...(routine ? { dueOn: undefined } : {}),
         repeatRule: repeat === undefined ? undefined : repeat && JSON.stringify(repeat),
         repeatLeft: repeatTimes,
       });
-      if (Object.keys(set).length)
-        await db()
-          .updateTable('tasks')
-          // Its start follows from when it is due.
-          .set(routine && i.dueOn ? { ...set, startOn: null } : set)
-          .where('id', '=', taskId)
-          .execute();
-      if (routine && i.dueOn) await dateRoutines(routine.autoId);
+      if (Object.keys(set).length) await db().updateTable('tasks').set(set).where('id', '=', taskId).execute();
+      if (routine && moves) await moveDue(routine.autoId, routine.routineId, moves);
     },
   }),
   'tasks.delete': action({
@@ -473,16 +473,13 @@ export const tasks = {
     ...own,
     input: byId,
     run: async (ctx, i) => {
-      await getTask(i.id);
-      const routine = await holdRoutineOf(i.id),
-        t = await getTask(i.id);
-      if (routine && !t.completedAt) {
+      const { routine, t } = await holdTask(i.id);
+      if (routine && (!t.completedAt || (await isOnlyTurn(t)))) {
         // It would only come back, or leave the car with maintenance nobody is told of.
         if (ctx.access.autos !== 'all')
           throw forbidden('This is a car’s routine maintenance. Someone who keeps the cars deletes it.');
         requireWriteScope(ctx, 'autos');
-        await dropRoutines([routine.routineId]);
-        await db().deleteFrom('autoRoutines').where('id', '=', routine.routineId).execute();
+        await deleteRoutine(routine.routineId);
         return;
       }
       await releaseWork(i.id);
@@ -498,10 +495,7 @@ export const tasks = {
     ...own,
     input: byId,
     run: async (ctx, i) => {
-      await getTask(i.id);
-      const routine = await holdRoutineOf(i.id),
-        // Not FOR UPDATE: a wait on this task holds its key while it holds the lock that telling who waits takes.
-        t = await getTask(i.id, true);
+      const { routine, t } = await holdTask(i.id, true);
       if (t.completedAt) return { nextId: null, nextDueOn: null, work: null };
       const now = await today(),
         next = await finishTask(ctx, t, now);
@@ -524,9 +518,7 @@ export const tasks = {
     ...own,
     input: byId,
     run: async (_ctx, i) => {
-      await getTask(i.id);
-      const routine = await holdRoutineOf(i.id),
-        t = await getTask(i.id, true);
+      const { routine, t } = await holdTask(i.id, true);
       if (!t.completedAt) return;
       if (routine) await untick(t, routine.autoId);
       else await reopenTask(t.id);

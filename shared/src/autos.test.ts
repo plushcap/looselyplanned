@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { byUrgency, everyText, mi, mileageOn, milesByMonth, routineDue, type RoutineRule } from './autos.ts';
 
 const every = (n: number, unit: 'day' | 'month' = 'month') => ({ every: n, unit }),
-  open = { dueOn: null, done: false };
+  open = { dueOn: null, chosenFrom: null, done: false };
 const routine = (r: Partial<RoutineRule>): RoutineRule => ({
   everyMiles: null,
   repeat: null,
@@ -95,7 +95,7 @@ describe('when routine maintenance is due', () => {
     expect(routineDue(once, open, null, car(49_600))).toMatchObject({ state: 'soon', dueMiles: 50_000, dueOn: null });
     // Work of long ago, written down now, isn't it: its task says.
     expect(routineDue(once, open, { miles: 20_000, doneOn: '2024-05-01' }, car(49_600)).state).toBe('soon');
-    expect(routineDue(once, { dueOn: null, done: true }, null, car(90_000)).state).toBe('done');
+    expect(routineDue(once, { dueOn: null, chosenFrom: null, done: true }, null, car(90_000)).state).toBe('done');
   });
   it('is due soon from the day the car’s notice says', () => {
     expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(43_000)).soonOn).toBe('2026-07-21');
@@ -104,12 +104,15 @@ describe('when routine maintenance is due', () => {
     expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(44_800)).soonOn).toBe('2026-06-01');
     expect(routineDue(routine({ everyMiles: 5000 }), open, null, car(41_000, '2026-06-01', null)).soonOn).toBeNull();
   });
-  it('goes by its task’s date when only a date says, and by the miles too when both do', () => {
-    const moved = { dueOn: '2026-07-20', done: false };
+  it('goes by the day someone chose while it counts from the same day, and only when a date alone says', () => {
+    const moved = { dueOn: '2026-07-20', chosenFrom: '2026-01-01', done: false };
     expect(routineDue(routine({ repeat: every(6) }), moved, null, car(41_000)).dueOn).toBe('2026-07-20');
     expect(routineDue(routine({ repeat: every(6), everyMiles: 9000 }), moved, null, car(41_000)).dueOn).toBe(
       '2026-07-01',
     );
+    // Done again, or the date it counts from corrected: the choice was for another turn.
+    const later = { miles: 41_000, doneOn: '2026-05-01' };
+    expect(routineDue(routine({ repeat: every(6) }), moved, later, car(41_000)).dueOn).toBe('2026-11-01');
   });
   it('says how often it comes round', () => {
     expect(everyText({ everyMiles: 5000, repeat: null })).toBe('Every 5,000 mi');
@@ -132,7 +135,7 @@ describe('when routine maintenance is due', () => {
     const late = routineDue(routine({ everyMiles: 1000 }), open, null, car(44_000)),
       soon = routineDue(routine({ everyMiles: 4200 }), open, null, car(44_000)),
       ok = routineDue(routine({ everyMiles: 9000 }), open, null, car(44_000)),
-      done = routineDue(routine({ onceMiles: 1 }), { dueOn: null, done: true }, null, car(44_000));
+      done = routineDue(routine({ onceMiles: 1 }), { dueOn: null, chosenFrom: null, done: true }, null, car(44_000));
     expect([done, ok, late, soon].toSorted(byUrgency)).toEqual([late, soon, ok, done]);
   });
 });

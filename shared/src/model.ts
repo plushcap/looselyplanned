@@ -207,3 +207,9 @@ export function menuOrder(saved: readonly string[], usual: readonly MenuPage[] =
   });
   return order;
 }
+
+/** A web address as someone types one, with or without its https. "a.test:8443" starts with a host, not a scheme. */
+export const withScheme = (typed: string): string => {
+  const t = typed.trim();
+  return !t || /^(\/|[a-z][a-z0-9+.-]*:(?!\d))/i.test(t) ? t : `https://${t}`;
+};

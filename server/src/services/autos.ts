@@ -61,13 +61,15 @@ export const readingsOf = (autoIds: string[]) => sql<
   union all select id, auto_id, done_on, miles, 'work' from auto_services
     where auto_id = any(${autoIds}::uuid[]) and not miles_guessed`;
 
-/** The task each routine is at: the open one, or the last that was done. Every one of them, whoever may see it. */
+/** Of a routine's tasks `t`, the one it is at comes first: the open one, or the last that was done. */
+export const currentTurn = sql`t.completed_at desc nulls first, t.id desc`;
+/** The task each routine is at. Every one of them, whoever may see it. */
 const turnsOf = (routineIds: string[]): Promise<string[]> =>
   elevate('system', async () =>
     (
-      await sql<{ id: string }>`select distinct on (t.auto_routine_id) t.id from tasks t
-        where t.auto_routine_id = any(${routineIds}::uuid[]) and t.deleted_at is null
-        order by t.auto_routine_id, t.completed_at desc nulls first, t.id desc`.execute(db())
+      await sql<{ id: string }>`select distinct on (t.routine_id) t.id from tasks t
+        where t.routine_id = any(${routineIds}::uuid[]) and t.deleted_at is null
+        order by t.routine_id, ${currentTurn}`.execute(db())
     ).rows.map((t) => t.id),
   );
 /**
@@ -90,7 +92,7 @@ export async function carsWithRoutines(ids?: string[]) {
     select r.auto_id, r.read_on, r.miles from r join newest n on n.auto_id = r.auto_id
       where r.read_on >= n.read_on - ${LOOK_BACK}::int`.execute(db());
   const routines = await db()
-    .selectFrom('autoRoutines')
+    .selectFrom('routines')
     .select(['id', 'autoId', 'sinceMiles', 'sinceOn', 'steps'])
     .where('autoId', 'in', those)
     .orderBy('id')
@@ -102,10 +104,11 @@ export async function carsWithRoutines(ids?: string[]) {
           .leftJoin('members as m', 'm.id', 't.assigneeId')
           .select([
             't.id',
-            't.autoRoutineId',
+            't.routineId',
             't.title',
             't.notes',
             't.dueOn',
+            't.chosenFrom',
             't.dueMiles',
             't.repeatRule',
             't.repeatMiles',
@@ -132,7 +135,7 @@ export async function carsWithRoutines(ids?: string[]) {
       'l.quantity',
       eb
         .selectFrom('autoParts as p')
-        .select((e) => e.fn.coalesce(e.fn.sum<number>('p.onHand'), sql<number>`0`).as('n'))
+        .select((e) => e.fn.sum('p.onHand').as('n'))
         .whereRef('p.kindId', '=', 'k.id')
         .as('onHand'),
     ])
@@ -142,7 +145,7 @@ export async function carsWithRoutines(ids?: string[]) {
   return cars.map((c) => {
     const mileage: Mileage | null = mileageOn(
       readings.filter((r) => r.autoId === c.id),
-      c.mileageSource === 'hand',
+      !c.haEntity,
       now,
     );
     const car = { mileage, today: now, remindMiles: c.remindMiles, remindDays: c.remindDays };
@@ -152,7 +155,7 @@ export async function carsWithRoutines(ids?: string[]) {
       routines: routines
         .filter((r) => r.autoId === c.id)
         .flatMap((r): CarRoutine[] => {
-          const t = tasks.find((x) => x.autoRoutineId === r.id);
+          const t = tasks.find((x) => x.routineId === r.id);
           if (!t) return [];
           const l = last.find((x) => x.routineId === r.id),
             before = l
@@ -176,7 +179,7 @@ export async function carsWithRoutines(ids?: string[]) {
               assigneeId: t.assigneeId,
               assigneeName: t.assigneeName,
               categoryId: t.categoryId,
-              ...routineDue(rule, { dueOn: t.dueOn, done: !!t.completedAt }, before, car),
+              ...routineDue(rule, { dueOn: t.dueOn, chosenFrom: t.chosenFrom, done: !!t.completedAt }, before, car),
               last: before,
               needs: needs
                 .filter((n) => n.routineId === r.id)
@@ -234,7 +237,7 @@ export const holdRoutineOf = (taskId: string): Promise<{ routineId: string; auto
   elevate('system', async () => {
     const row = await db()
       .selectFrom('tasks as t')
-      .innerJoin('autoRoutines as r', 'r.id', 't.autoRoutineId')
+      .innerJoin('routines as r', 'r.id', 't.routineId')
       .innerJoin('autos as a', 'a.id', 'r.autoId')
       .select(['r.id as routineId', 'r.autoId'])
       .where('t.id', '=', taskId)
@@ -245,14 +248,10 @@ export const holdRoutineOf = (taskId: string): Promise<{ routineId: string; auto
   });
 /**
  * Set where and when each open task of a car's routine maintenance is due, and from when it shows, from what the car has
- * gone. Hold the car first, and call this after anything it is worked out from changes. Those to `restart` count from
- * another time now, so a day someone chose for the old one goes.
+ * gone. Hold the car first, and call this once, after all that it is worked out from has changed.
  */
-export const dateRoutines = (autoId: string, restart: string[] = []): Promise<void> =>
+export const dateRoutines = (autoId: string): Promise<void> =>
   elevate('system', async () => {
-    const open = () => db().updateTable('tasks').where('completedAt', 'is', null).where('deletedAt', 'is', null);
-    if (restart.length)
-      await open().set({ dueOn: null, startOn: null }).where('autoRoutineId', 'in', restart).execute();
     const [car] = await carsWithRoutines([autoId]);
     if (!car) return;
     const now = await today(),
@@ -271,8 +270,24 @@ export const dateRoutines = (autoId: string, restart: string[] = []): Promise<vo
         soon = r.state === 'ok' ? r.soonOn : since(was.startOn),
         startOn = soon && dueOn && dueOn < soon ? dueOn : soon;
       if (dueOn !== was.dueOn || startOn !== was.startOn || r.dueMiles !== was.dueMiles)
-        await open().set({ dueOn, startOn, dueMiles: r.dueMiles }).where('id', '=', r.taskId).execute();
+        await db()
+          .updateTable('tasks')
+          .set({ dueOn, startOn, dueMiles: r.dueMiles })
+          .where('id', '=', r.taskId)
+          .execute();
     }
+  });
+/** A person moves the day this turn of a routine is due, until it counts from another day. Hold its car first. */
+export const moveDue = (autoId: string, routineId: string, dueOn: string): Promise<void> =>
+  elevate('system', async () => {
+    const r = (await carsWithRoutines([autoId]))[0]!.routines.find((x) => x.id === routineId)!;
+    await db()
+      .updateTable('tasks')
+      // Its start follows from when it is due.
+      .set({ dueOn, startOn: null, chosenFrom: r.last?.doneOn ?? r.sinceOn })
+      .where('id', '=', r.taskId)
+      .execute();
+    await dateRoutines(autoId);
   });
 /**
  * A routine's task was ticked in Tasks: write it in the car's history, whoever ticked it, with the mileage worked out
@@ -289,24 +304,26 @@ export const logTick = (ctx: Ctx, t: Task, autoId: string, on: string): Promise<
         doneOn: on,
         miles: Math.min(m?.miles ?? t.dueMiles ?? 0, 2_000_000),
         milesGuessed: !known,
+        byTick: true,
         memberId: ctx.memberId,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
     await db()
       .insertInto('autoServiceRoutines')
-      .values({ autoId, serviceId, routineId: t.autoRoutineId, name: t.title, taskId: t.id })
+      .values({ autoId, serviceId, routineId: t.routineId, name: t.title, taskId: t.id })
       .execute();
-    await dateRoutines(autoId, [t.autoRoutineId!]);
+    await dateRoutines(autoId);
     return serviceId;
   });
 /**
  * Work was logged for these routines: their tasks are done with it, and each starts over. Work from long ago, written
  * down to fill in the history, only moves what one counts from. The answer is how many tasks it finished. The person may
- * change the car, whoever's tasks they are.
+ * change the car, whoever's tasks they are. Call dateRoutines after it.
  */
 export const finishRoutines = (ctx: Ctx, autoId: string, serviceId: string, ids: string[]): Promise<number> =>
   elevate('system', async () => {
+    if (!ids.length) return 0;
     const recent = addDays(await today(), -30),
       routines = (await carsWithRoutines([autoId]))[0]!.routines.filter(
         (r) =>
@@ -330,15 +347,14 @@ export const finishRoutines = (ctx: Ctx, autoId: string, serviceId: string, ids:
         .where('routineId', '=', r.id)
         .execute();
     }
-    await dateRoutines(autoId, ids);
     return routines.length;
   });
 /** Whether a done task is the last turn of its routine: nothing was done after it. */
-const isLastTurn = async (t: Pick<Task, 'id' | 'autoRoutineId' | 'completedAt'>): Promise<boolean> =>
+const isLastTurn = async (t: Pick<Task, 'id' | 'routineId' | 'completedAt'>): Promise<boolean> =>
   !(await db()
     .selectFrom('tasks')
     .select('id')
-    .where('autoRoutineId', '=', t.autoRoutineId)
+    .where('routineId', '=', t.routineId)
     .where('id', '!=', t.id)
     .where('deletedAt', 'is', null)
     .where((eb) =>
@@ -351,26 +367,22 @@ const isLastTurn = async (t: Pick<Task, 'id' | 'autoRoutineId' | 'completedAt'>)
     .executeTakeFirst());
 /**
  * Work was taken back from these routines, or all of its routines, before its rows go: a task it finished opens again,
- * unless it was done again since.
+ * unless it was done again since. Call dateRoutines after it.
  */
-export const undoRoutines = (serviceId: string, but: string[] = []): Promise<string[]> =>
+export const undoRoutines = (serviceId: string, but: string[] = []): Promise<void> =>
   elevate('system', async () => {
     const lines = await db()
-        .selectFrom('autoServiceRoutines as w')
-        .leftJoin('tasks as t', (j) =>
-          j.onRef('t.id', '=', 'w.taskId').on('t.deletedAt', 'is', null).on('t.completedAt', 'is not', null),
-        )
-        .select(['w.routineId', 't.id', 't.autoRoutineId', 't.completedAt'])
-        .where('w.serviceId', '=', serviceId)
-        .where('w.routineId', 'is not', null)
-        .execute(),
-      others: string[] = [];
-    for (const { routineId, id, ...t } of lines) {
-      if (but.includes(routineId!)) continue;
-      if (id && t.autoRoutineId === routineId && (await isLastTurn({ id, ...t }))) await reopenTask(id);
-      else others.push(routineId!);
-    }
-    return others;
+      .selectFrom('autoServiceRoutines as w')
+      .leftJoin('tasks as t', (j) =>
+        j.onRef('t.id', '=', 'w.taskId').on('t.deletedAt', 'is', null).on('t.completedAt', 'is not', null),
+      )
+      .select(['w.routineId', 't.id', 't.routineId as of', 't.completedAt'])
+      .where('w.serviceId', '=', serviceId)
+      .where('w.routineId', 'is not', null)
+      .execute();
+    for (const { routineId, id, of, completedAt } of lines)
+      if (id && of === routineId && !but.includes(of!) && (await isLastTurn({ id, routineId, completedAt })))
+        await reopenTask(id);
   });
 /**
  * A routine's done task is opened again in Tasks. What ticking it wrote in the history goes with it, but never what
@@ -385,14 +397,9 @@ export const untick = (t: Task, autoId: string): Promise<void> =>
       .where('taskId', '=', t.id)
       .executeTakeFirst();
     if (line) {
-      const { rows } = await sql`select 1 from auto_services s where s.id = ${line.serviceId} and (s.at_shop
-        or s.cost_cents is not null or s.notes <> '' or s.other <> ''
-        or exists (select 1 from auto_service_parts p where p.service_id = s.id)
-        or exists (select 1 from auto_service_routines w where w.service_id = s.id and w.task_id is distinct from ${t.id})
+      const { rows } = await sql`select 1 from auto_services s where s.id = ${line.serviceId} and (not s.by_tick
         or exists (select 1 from document_links l join documents d on d.id = l.document_id
-          where l.auto_service_id = s.id and d.deleted_at is null)
-        or not (s.miles_guessed or exists (select 1 from auto_readings r
-          where r.auto_id = s.auto_id and r.read_on = s.done_on and r.miles = s.miles)))`.execute(db());
+          where l.auto_service_id = s.id and d.deleted_at is null))`.execute(db());
       if (rows.length)
         throw invalid('What was done is written down in the car’s History. Delete it there, and this opens again.');
       await db().deleteFrom('autoServices').where('id', '=', line.serviceId).execute();
@@ -407,7 +414,7 @@ export const dropRoutines = (ids: string[]): Promise<void> =>
     const open = await db()
       .selectFrom('tasks')
       .select('id')
-      .where('autoRoutineId', 'in', ids)
+      .where('routineId', 'in', ids)
       .where('completedAt', 'is', null)
       .where('deletedAt', 'is', null)
       .execute();
@@ -415,5 +422,24 @@ export const dropRoutines = (ids: string[]): Promise<void> =>
       await releaseWork(t.id);
       await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', t.id).execute();
     }
-    await db().updateTable('tasks').set({ autoRoutineId: null }).where('autoRoutineId', 'in', ids).execute();
+    await db().updateTable('tasks').set({ routineId: null }).where('routineId', 'in', ids).execute();
   });
+/** Delete a routine and its open task. Its files stay in the car's folder. */
+export async function deleteRoutine(routineId: string): Promise<void> {
+  await dropRoutines([routineId]);
+  await db().deleteFrom('routines').where('id', '=', routineId).execute();
+}
+/** Whether a routine has no task but this one, so that it can't go and leave the routine where nobody finds it. */
+export const isOnlyTurn = (t: Pick<Task, 'id' | 'routineId'>): Promise<boolean> =>
+  elevate(
+    'system',
+    async () =>
+      !(await db()
+        .selectFrom('tasks')
+        .select('id')
+        .where('routineId', '=', t.routineId)
+        .where('id', '!=', t.id)
+        .where('deletedAt', 'is', null)
+        .limit(1)
+        .executeTakeFirst()),
+  );

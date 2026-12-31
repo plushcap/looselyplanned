@@ -25,6 +25,8 @@ export interface CalendarItem {
   memberId: string | null;
 }
 /** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
+/** A task `t` by its name, and the car it is for when it is routine maintenance: two cars each want their oil changed. */
+const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join autos a on a.id = r.auto_id where r.id = t.routine_id), '')`;
 export async function calendarItems(
   from: string,
   to: string,
@@ -35,7 +37,7 @@ export async function calendarItems(
   const { rows } = await sql<CalendarItem>`
     with range as (select ${from}::date as a, ${to}::date as b)
     select * from (
-      select t.due_on as "on", 'task' as kind, t.title || coalesce(' · ' || a.name, '') as title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until, t.assignee_id as member_id from tasks t left join auto_routines r on r.id = t.auto_routine_id left join autos a on a.id = r.auto_id, range where t.deleted_at is null and t.due_on between a and b and t.id <> all(${held}::uuid[])
+      select t.due_on as "on", 'task' as kind, ${taskName} as title, t.completed_at is not null as done, 'task' as type, t.id, null::time as time, null::date as until, t.assignee_id as member_id from tasks t, range where t.deleted_at is null and t.due_on between a and b and t.id <> all(${held}::uuid[])
       union all select greatest(t.start_date, a), 'trip', t.name, false, 'trip', t.id, null, coalesce(t.end_date, t.start_date), null from trips t, range where t.deleted_at is null and t.start_date <= b and coalesce(t.end_date, t.start_date) >= a
       union all select i.day, 'trip', i.title, false, 'trip', i.trip_id, i.starts_at, null, null from itinerary_items i join trips t on t.id = i.trip_id, range where t.deleted_at is null and i.day between a and b
       union all select d.on_day, 'date', d.title, false, 'contact', d.contact_id, null, null, null from (
@@ -251,11 +253,11 @@ export const overview = {
         title: string;
         detail: string;
       }>`
-        (select 'task' as type, id, title, case when completed_at is null then '' else 'Done' end as detail from tasks where deleted_at is null and (title ilike ${q} or notes ilike ${q}) order by completed_at nulls first, rank limit 10) union all
+        (select 'task' as type, t.id, ${taskName} as title, case when t.completed_at is null then '' else 'Done' end as detail from tasks t where t.deleted_at is null and (t.title ilike ${q} or t.notes ilike ${q}) order by t.completed_at nulls first, t.rank limit 10) union all
         (select 'project', id, name, '' from projects where deleted_at is null and (name ilike ${q} or notes ilike ${q}) limit 10) union all
         (select 'trip', id, name, destination from trips where deleted_at is null and (name ilike ${q} or destination ilike ${q}) limit 10) union all
         (select 'purchase', id, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
-        (select 'auto', a.id, a.name, a.description from autos a where a.deleted_at is null and (a.name ilike ${q} or a.description ilike ${q} or exists (select 1 from auto_routines r where r.auto_id = a.id and r.steps ilike ${q})
+        (select 'auto', a.id, a.name, a.description from autos a where a.deleted_at is null and (a.name ilike ${q} or a.description ilike ${q} or exists (select 1 from routines r where r.auto_id = a.id and r.steps ilike ${q})
           or exists (select 1 from auto_parts p where p.auto_id = a.id and (p.name ilike ${q} or p.part_no ilike ${q})) or exists (select 1 from auto_spec_lines l where l.auto_id = a.id and (l.name ilike ${q} or l.value ilike ${q}))) limit 10) union all
         (select 'contact', c.id, c.display_name, coalesce(c.nickname, '') from contacts c where c.deleted_at is null and c.status <> 'merged' and (c.display_name ilike ${q} or c.nickname ilike ${q} or c.notes ilike ${q} or exists (select 1 from contact_methods m where m.contact_id = c.id and m.value ilike ${q})) limit 10) union all
         (select 'document', id, name, kind from documents where deleted_at is null and identity_document_id is null and name ilike ${q} limit 10) union all

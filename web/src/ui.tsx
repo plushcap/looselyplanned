@@ -41,6 +41,7 @@ import {
 import { Link, useNavigate } from 'react-router';
 import { call, errorText, useDo, useMe } from './lib/api.ts';
 import { Choose, Picker, type PickFrom } from './picker.tsx';
+import { carPath } from './lib/autos.ts';
 import { useWide } from './lib/layout.ts';
 import { dueText, fromCents, initials, shortDate, toCents } from './lib/format.ts';
 
@@ -516,7 +517,7 @@ export const TYPE_ICON: Record<string, LucideIcon> = {
   person: User,
   purchase: Receipt,
   auto: Car,
-  auto_routine: Wrench,
+  routine: Wrench,
   auto_service: Wrench,
   document: FileText,
   folder: FolderIcon,
@@ -529,7 +530,7 @@ export const TYPE_NAME: Record<string, string> = {
   person: 'Family',
   purchase: 'Purchase',
   auto: 'Car',
-  auto_routine: 'Routine maintenance',
+  routine: 'Routine maintenance',
   auto_service: 'Work that was done',
   document: 'Document',
   folder: 'Folder',
@@ -548,7 +549,7 @@ const PATH: Record<string, string> = {
 };
 /** Where an item is. What is part of a car is on the car's page. */
 const pathOf = (type: string, id: string, autoId?: string | null): string =>
-  autoId ? `/autos/${autoId}/${type === 'auto_routine' ? 'maintenance' : 'history'}/${id}` : `${PATH[type]}/${id}`;
+  autoId ? carPath(autoId, type === 'routine' ? 'maintenance' : 'history', id) : `${PATH[type]}/${id}`;
 export function ItemLink({
   type,
   id,
@@ -1127,7 +1128,7 @@ export function TaskOnLine({
   const { today, access } = useMe(),
     complete = useComplete(),
     // Two cars can each want their oil changed.
-    car = t.autoRoutineId && t.links.find((l) => l.type === 'auto'),
+    car = t.routineId && t.links.find((l) => l.type === 'auto'),
     late = !t.completedAt && t.dueOn && t.dueOn < today;
   return (
     <div className={`line task-line ${on ? 'on' : ''} ${t.completedAt ? 'done' : ''} ${className}`} data-rank={t.id}>
@@ -1158,6 +1159,14 @@ export function TaskOnLine({
       {t.assigneeName && <Avatar name={t.assigneeName} tint={t.assigneeTint} />}
     </div>
   );
+}
+/** A list with one put next to another. */
+export function moved<T>(list: T[], at: (t: T) => string, id: string, to: { after: string } | { before: string }): T[] {
+  const one = list.find((x) => at(x) === id),
+    rest = list.filter((x) => at(x) !== id),
+    by = 'after' in to ? to.after : to.before,
+    n = rest.findIndex((x) => at(x) === by);
+  return one && n >= 0 ? rest.toSpliced('after' in to ? n + 1 : n, 0, one) : list;
 }
 /** Drag by the handle, or use the arrow keys on it. `move` gets the neighbour to go after or before. */
 export function Ranked<T extends { id: string }>({

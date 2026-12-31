@@ -1,6 +1,6 @@
 import type { RoutineDue } from '@lp/shared';
 import { describe, expect, it } from 'vitest';
-import { about, carPath, isVideo, leftText, milesOf, rhythm, siteOf, toUrl } from './autos.ts';
+import { about, carPath, isVideo, leftText, milesOf, rhythm, siteOf } from './autos.ts';
 import { changed } from './changed.ts';
 
 const due = (d: Partial<RoutineDue>): RoutineDue => ({
@@ -43,16 +43,12 @@ describe('a car’s routine maintenance in words', () => {
   });
 });
 describe('links', () => {
-  it('are named by their site, and take their https when it is left out', () => {
+  it('are named by their site', () => {
     expect(siteOf('https://www.walmart.com/ip/1')).toBe('walmart.com');
     expect(siteOf('nonsense')).toBe('nonsense');
     expect(isVideo('https://www.youtube.com/watch?v=x')).toBe(true);
     expect(isVideo('https://youtu.be/x')).toBe(true);
     expect(isVideo('https://notyoutube.com/x')).toBe(false);
-    expect(toUrl(' amazon.com/dp/1 ')).toBe('https://amazon.com/dp/1');
-    expect(toUrl('http://a.test')).toBe('http://a.test');
-    expect(toUrl('javascript:alert(1)')).toBe('javascript:alert(1)');
-    expect(toUrl('')).toBe('');
   });
   it('to a car name its tab and what is open in it', () => {
     expect(carPath('a')).toBe('/autos/a');

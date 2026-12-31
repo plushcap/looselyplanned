@@ -96,11 +96,24 @@ const budget = (key: 'projectId' | 'tripId', itemId: string) =>
     .where(key, '=', itemId)
     .orderBy('createdAt')
     .execute();
-export const allTasksOf = async (ctx: Parameters<typeof listTasks>[0], type: LinkType, itemId: string, limit = 200) =>
+export const allTasksOf = async (
+  ctx: Parameters<typeof listTasks>[0],
+  type: LinkType,
+  itemId: string,
+  more: { limit?: number; but?: 'routines' } = {},
+) =>
   ctx.access.tasks === 'none'
     ? []
-    : (await listTasks(ctx, { view: 'everyone', sort: 'rank', linkedTo: { type, id: itemId }, limit, offset: 0 }))
-        .tasks;
+    : (
+        await listTasks(ctx, {
+          view: 'everyone',
+          sort: 'rank',
+          linkedTo: { type, id: itemId },
+          limit: 200,
+          offset: 0,
+          ...more,
+        })
+      ).tasks;
 /** More tasks than any household's project has. */
 const MOST = 1000;
 const STATUSES = ['planned', 'active', 'on_hold', 'done'] as const;
@@ -233,6 +246,8 @@ async function copyProject(
       .select('l.milestoneId')
       .where('l.projectId', '=', was.id)
       .where('t.deletedAt', 'is', null)
+      // The car has that already.
+      .where('t.routineId', 'is', null)
       .orderBy('t.id')
       .limit(MOST * 5)
       .execute();
@@ -457,7 +472,7 @@ export const projects = {
         trips,
         purchases,
         autos: (await projectCars([p.id])).map(({ projectId: _p, ...x }) => x),
-        tasks: await allTasksOf(ctx, 'project', p.id, MOST),
+        tasks: await allTasksOf(ctx, 'project', p.id, { limit: MOST }),
         folder: (await findFolder({ type: 'project', id: p.id })) ?? null,
       };
     },

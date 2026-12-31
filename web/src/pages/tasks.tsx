@@ -40,7 +40,7 @@ import {
   type FieldSpec,
   type TaskLine,
 } from '../ui.tsx';
-import { AssigneeSelect, DayInput, MilestoneRows, TaskPlan } from './task-plan.tsx';
+import { AssigneeSelect, MilestoneRows, TaskDates, TaskPlan } from './task-plan.tsx';
 import { TaskSide, TasksOverview } from './tasks-overview.tsx';
 
 const TaskRoutine = lazy(() => import('./auto-routines.tsx').then((m) => ({ default: m.TaskRoutine })));
@@ -406,7 +406,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
     readOnly = me.access.tasks === 'view',
     repeats = repeatsText(t),
     // A car's routine maintenance: when it is due is worked out from the car.
-    ofCar = !!t.autoRoutineId;
+    ofCar = !!t.routineId;
   const move = (by: -1 | 1) =>
     void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
   return (
@@ -502,38 +502,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                 ]}
               />
             </div>
-            {!ofCar && (
-              <div>
-                <label htmlFor="t-start" className="muted">
-                  Start
-                </label>
-                <DayInput
-                  id="t-start"
-                  value={t.startOn}
-                  clear="Remove the start date"
-                  save={(startOn) => change({ startOn })}
-                />
-              </div>
-            )}
-            <div>
-              <label htmlFor="t-due" className="muted">
-                Due
-              </label>
-              {t.dueMiles || t.repeatMiles ? (
-                <span id="t-due">
-                  {[t.dueMiles && `At ${mi(t.dueMiles)}`, t.dueOn && `about ${dueText(t.dueOn, me.today)}`]
-                    .filter(Boolean)
-                    .join(', ')}
-                </span>
-              ) : (
-                <DayInput
-                  id="t-due"
-                  value={t.dueOn}
-                  {...(ofCar ? {} : { clear: 'Remove the due date' })}
-                  save={(dueOn) => change({ dueOn })}
-                />
-              )}
-            </div>
+            <TaskDates t={t} id="t" save={change} />
             {me.access.tasks !== 'own' && (
               <div>
                 <label htmlFor="t-who" className="muted">

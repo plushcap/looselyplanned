@@ -12,22 +12,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { withScheme } from '@lp/shared';
 import { Fragment, useState } from 'react';
 import { call, useAct, useAction, useDo } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
-import { siteOf, toUrl, type Car, type Part } from '../lib/autos.ts';
+import { siteOf, type Car, type Part } from '../lib/autos.ts';
 import { NEW } from '../lib/choices.ts';
 import { fromCents, money, toCents } from '../lib/format.ts';
-import { Badge, Confirm, Empty, FormDialog, Problem, Ranked, SectionHead, toast } from '../ui.tsx';
+import { Badge, Confirm, Empty, FormDialog, moved, Problem, Ranked, SectionHead, toast } from '../ui.tsx';
 
-/** A list with one put next to another. */
-export function moved<T>(list: T[], at: (t: T) => string, id: string, to: { after: string } | { before: string }): T[] {
-  const one = list.find((x) => at(x) === id),
-    rest = list.filter((x) => at(x) !== id),
-    by = 'after' in to ? to.after : to.before,
-    n = rest.findIndex((x) => at(x) === by);
-  return one && n >= 0 ? rest.toSpliced('after' in to ? n + 1 : n, 0, one) : list;
-}
 export const Shelf = ({ n, need = 1 }: { n: number; need?: number }) =>
   n >= need ? (
     <Badge tint="green" icon={Check}>
@@ -58,7 +51,7 @@ interface StoreDraft {
 }
 let made = 0;
 const key = (): string => `new-${++made}`;
-export function PartForm({ c, part, kindId, onClose }: { c: Car; part?: Part; kindId?: string; onClose: () => void }) {
+function PartForm({ c, part, kindId, onClose }: { c: Car; part?: Part; kindId?: string; onClose: () => void }) {
   const act = useAct(),
     go = useDo(),
     [stores, setStores] = useState<StoreDraft[]>(
@@ -162,7 +155,7 @@ export function PartForm({ c, part, kindId, onClose }: { c: Car; part?: Part; ki
             stores: stores
               .filter((s) => s.name.trim() || s.url.trim() || s.price.trim())
               .map((s) => {
-                const link = toUrl(s.url);
+                const link = withScheme(s.url);
                 if (!link) throw new Error(`Add the link for ${s.name.trim() || 'the store'}, or remove it.`);
                 return { name: s.name.trim() || siteOf(link).slice(0, 80), url: link, priceCents: toCents(s.price) };
               }),

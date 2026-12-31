@@ -71,7 +71,7 @@ describe('cars', () => {
       await refused(run(teen, name, input), 403);
     await refused(run(kid, 'autos.list'), 403);
     // The policies say the same, whatever the code does.
-    for (const t of ['autos', 'autoRoutines', 'autoReadings'] as const) {
+    for (const t of ['autos', 'routines', 'autoReadings'] as const) {
       expect(await as(kid, () => db().selectFrom(t).select('id').execute())).toEqual([]);
       expect((await as(teen, () => db().selectFrom(t).select('id').execute())).length).toBeGreaterThan(0);
       expect((await as(teen, () => db().deleteFrom(t).executeTakeFirst())).numDeletedRows).toBe(0n);
@@ -187,6 +187,8 @@ describe('routine maintenance', () => {
     });
     for (const url of ['javascript:alert(1)', 'data:text/html,x', '/tasks', 'not a link'])
       await refused(run(owner, 'autos.update_routine', { id: j, links: [{ url }] }), 400);
+    await run(owner, 'autos.update_routine', { id: j, links: [{ url: ' youtu.be/abc ' }] });
+    expect((await routineOf(id, j)).links).toMatchObject([{ title: '', url: 'https://youtu.be/abc' }]);
     // A name already there is that kind, however it is typed.
     await run(owner, 'autos.update_routine', { id: j, parts: [{ kind: 'oil FILTER' }] });
     expect((await get(id)).kinds.map((k: { name: string }) => k.name)).toEqual(['Oil filter', 'Quart of oil']);
@@ -488,7 +490,7 @@ describe('routine maintenance as a task', () => {
     const id = await car(),
       soon = await routine(id, { sinceMiles: 35_300 }),
       later = await routine(id, { name: 'Coolant', everyMiles: 50_000 }),
-      ids = async (more: object = {}) => (await listed(more)).tasks.map((t: any) => t.autoRoutineId);
+      ids = async (more: object = {}) => (await listed(more)).tasks.map((t: any) => t.routineId);
     expect(await openOf(id)).toMatchObject([
       { title: 'Change the oil', repeatMiles: 5000, dueMiles: 40_300, startOn: now },
       { title: 'Coolant', repeatMiles: 50_000, dueMiles: 90_000, startOn: null },
@@ -556,6 +558,8 @@ describe('routine maintenance as a task', () => {
     await run(owner, 'autos.update_work', { id: work.serviceId, costCents: 2500 });
     await refused(run(owner, 'tasks.reopen', { id: taskId }), 400);
     await run(owner, 'autos.update_work', { id: work.serviceId, costCents: null });
+    // Someone corrected it, so it is theirs, though nothing they wrote is left in it.
+    await refused(run(owner, 'tasks.reopen', { id: taskId }), 400);
     await tick(nextId);
     await refused(run(owner, 'tasks.reopen', { id: taskId }), 400);
     expect(await openOf(id)).toHaveLength(1);
@@ -634,6 +638,12 @@ describe('routine maintenance as a task', () => {
     const [again] = await openOf(id);
     expect(again).toMatchObject({ dueMiles: 60_000 });
     expect(again!.id).not.toBe(taskId);
+    // Done again and its last task deleted, nothing of it is left to do or to show.
+    await run(owner, 'tasks.delete', { id: taskId });
+    await tick(again!.id);
+    await run(owner, 'tasks.delete', { id: again!.id });
+    expect((await get(id)).routines).toEqual([]);
+    expect(await history(id)).toHaveLength(2);
   });
   it('by time has a day, which someone may move, until it comes round again', async () => {
     const id = await car(),
@@ -643,6 +653,10 @@ describe('routine maintenance as a task', () => {
     await run(owner, 'tasks.update', { id: t!.id, dueOn: on(40) });
     expect(await routineOf(id, r)).toMatchObject({ dueOn: on(40) });
     await refused(run(owner, 'tasks.update', { id: t!.id, dueOn: null }), 400);
+    // A new mileage and the nightly round leave the day that was chosen.
+    await run(owner, 'autos.set_mileage', { id, miles: 40_000 });
+    await dailyRound(owner.householdId);
+    expect(await openOf(id)).toMatchObject([{ dueOn: on(40) }]);
     await tick(t!.id);
     expect(await openOf(id)).toMatchObject([{ dueOn: on(30) }]);
     // By both, whichever comes first.
@@ -657,11 +671,26 @@ describe('routine maintenance as a task', () => {
       db()
         .updateTable('tasks')
         .set({ dueOn: on(-4), startOn: on(-9) })
-        .where('autoRoutineId', '=', r)
+        .where('routineId', '=', r)
         .execute(),
     );
     await dailyRound(owner.householdId);
     expect(await openOf(id)).toMatchObject([{ dueOn: on(-4), startOn: on(-9), dueMiles: 45_000 }]);
+  });
+  it('stays a task of its car in a project, and out of the project’s copy', async () => {
+    const id = await car(),
+      r = await routine(id, { name: 'Bleed the brakes' }),
+      { taskId } = await routineOf(id, r),
+      project = (await run(owner, 'projects.create', { name: 'Spring repairs' })).id,
+      other = await run(owner, 'tasks.create', { title: 'Order the pads' });
+    for (const t of [taskId, other.id]) await run(owner, 'tasks.link', { id: t, to: { type: 'project', id: project } });
+    await refused(run(owner, 'tasks.make_work_item', { id: taskId, projectId: project }), 400);
+    const copy = (await run(owner, 'projects.copy', { id: project, name: 'Fall repairs', startedOn: now })).id;
+    expect((await run(owner, 'projects.get', { id: copy })).tasks.map((t: any) => t.title)).toEqual(['Order the pads']);
+    expect(await openOf(id)).toHaveLength(1);
+    expect(await run(owner, 'search.all', { search: 'Bleed the' })).toContainEqual(
+      expect.objectContaining({ id: taskId, title: 'Bleed the brakes · Wagon' }),
+    );
   });
   it('goes with its task or its car, and what was done stays', async () => {
     const id = await car(),
@@ -721,23 +750,23 @@ describe('its files', () => {
       j = await routine(id),
       w = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [j] });
     await file('Manual', { type: 'auto', id });
-    const how = await file('How to', { type: 'auto_routine', id: j });
+    const how = await file('How to', { type: 'routine', id: j });
     await file('Invoice', { type: 'auto_service', id: w.id });
     const of = (type: string, x: string) => run(owner, 'documents.of_item', { for: { type, id: x } });
     expect(names(await of('auto', id))).toEqual(['How to', 'Invoice', 'Manual']);
-    expect(names(await of('auto_routine', j))).toEqual(['How to']);
+    expect(names(await of('routine', j))).toEqual(['How to']);
     expect(names(await of('auto_service', w.id))).toEqual(['Invoice']);
     const c = await get(id);
     expect(c).toMatchObject({ folder: { name: 'Filed' }, routines: [{ files: 1 }], history: [{ files: 1 }] });
     const folder = await run(owner, 'documents.folder', { id: c.folder.id });
     expect(folder.path.map((p: any) => p.name)).toEqual(['Autos']);
     expect(folder.files.find((f: any) => f.id === how.id).links).toEqual([
-      { type: 'auto_routine', id: j, name: 'Filed · Change the oil', autoId: id },
+      { type: 'routine', id: j, name: 'Filed · Change the oil', autoId: id },
     ]);
     // Taken off the routine it stays in the folder; put on again, and the routine deleted, it still does.
-    await run(owner, 'documents.unlink', { id: how.id, from: { type: 'auto_routine', id: j } });
-    expect(names(await of('auto_routine', j))).toEqual([]);
-    await run(owner, 'documents.link', { id: how.id, to: { type: 'auto_routine', id: j } });
+    await run(owner, 'documents.unlink', { id: how.id, from: { type: 'routine', id: j } });
+    expect(names(await of('routine', j))).toEqual([]);
+    await run(owner, 'documents.link', { id: how.id, to: { type: 'routine', id: j } });
     await run(owner, 'autos.delete_routine', { id: j });
     expect(names(await of('auto', id))).toEqual(['How to', 'Invoice', 'Manual']);
     await run(owner, 'autos.update', { id, name: 'Renamed' });
@@ -760,7 +789,7 @@ describe('its files', () => {
   it('are nobody’s who can’t see the car', async () => {
     const id = await car(),
       j = await routine(id);
-    await file('Hidden', { type: 'auto_routine', id: j });
+    await file('Hidden', { type: 'routine', id: j });
     await run(owner, 'settings.set_access', { role: 'kid', area: 'documents', level: 'all' }).catch(() => undefined);
     await system(() =>
       db()
@@ -786,7 +815,7 @@ describe('its files', () => {
     const id = await car(),
       j = await routine(id),
       bought = (await run(owner, 'purchases.create', { item: 'Wagon' })).id;
-    const gone = await file('Gone', { type: 'auto_routine', id: j }),
+    const gone = await file('Gone', { type: 'routine', id: j }),
       shared = await file('Shared', { type: 'auto', id });
     await run(owner, 'documents.link', { id: shared.id, to: { type: 'purchase', id: bought } });
     await run(owner, 'autos.delete', { id, files: 'delete' });
@@ -809,9 +838,7 @@ describe('its files', () => {
         .execute(),
     );
     await retention(owner.householdId);
-    expect(await as(owner, () => db().selectFrom('autoRoutines').select('id').where('id', '=', j).execute())).toEqual(
-      [],
-    );
+    expect(await as(owner, () => db().selectFrom('routines').select('id').where('id', '=', j).execute())).toEqual([]);
   });
 });
 
@@ -878,13 +905,13 @@ describe('Home Assistant', () => {
     states = [state];
     await save(owner, { url: 'http://ha.test:8123/', token: TOKEN });
     const id = await car(more);
-    await run(owner, 'autos.update', { id, mileageSource: 'home_assistant', haEntity: 'sensor.wagon_odometer' });
+    await run(owner, 'autos.update', { id, haEntity: 'sensor.wagon_odometer' });
     return id;
   };
 
   it('is refused until it is set up, and kept only once it answers', async () => {
     const id = await car();
-    await refused(run(owner, 'autos.update', { id, mileageSource: 'home_assistant', haEntity: 'sensor.x' }), 400);
+    await refused(run(owner, 'autos.update', { id, haEntity: 'sensor.x' }), 400);
     await refused(odometers(owner), 409);
     for (const url of ['ftp://ha.test', 'http://me:pw@ha.test', 'ha.test'])
       await refused(save(owner, { url, token: TOKEN }), 400);
@@ -971,11 +998,7 @@ describe('Home Assistant', () => {
     };
     const checked = (minutes: number, haProblem: string | null) =>
       system(async () => {
-        await db()
-          .updateTable('autos')
-          .set({ haCheckedAt: new Date() })
-          .where('mileageSource', '=', 'home_assistant')
-          .execute();
+        await db().updateTable('autos').set({ haCheckedAt: new Date() }).where('haEntity', 'is not', null).execute();
         await db()
           .updateTable('autos')
           .set({ haCheckedAt: new Date(Date.now() - minutes * 60_000), haProblem })
@@ -996,7 +1019,7 @@ describe('Home Assistant', () => {
     const id = await connected(odometer('40500'));
     await readNow(owner, id);
     await remove(owner);
-    expect(await get(id)).toMatchObject({ mileageSource: 'hand', haEntity: null, mileage: { miles: 40_500 } });
+    expect(await get(id)).toMatchObject({ haEntity: null, mileage: { miles: 40_500 } });
     expect((await status(owner.householdId)).cars).toEqual([]);
   });
 });

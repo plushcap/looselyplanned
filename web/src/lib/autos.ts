@@ -44,8 +44,3 @@ export function siteOf(url: string): string {
   }
 }
 export const isVideo = (url: string): boolean => /^(m\.)?(youtube\.com|youtu\.be|vimeo\.com)$/.test(siteOf(url));
-/** A link as someone types one, with or without its https. */
-export const toUrl = (typed: string): string => {
-  const t = typed.trim();
-  return !t || /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : `https://${t}`;
-};

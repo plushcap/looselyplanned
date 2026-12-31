@@ -155,16 +155,6 @@ export interface AutoReadings {
   source: string;
 }
 
-export interface AutoRoutineLinks {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  position: number;
-  routineId: string;
-  title: Generated<string>;
-  url: string;
-}
-
 export interface AutoRoutineParts {
   autoId: string;
   householdId: Generated<string>;
@@ -172,18 +162,6 @@ export interface AutoRoutineParts {
   kindId: string;
   quantity: Generated<number>;
   routineId: string;
-}
-
-export interface AutoRoutines {
-  autoId: string;
-  createdAt: Generated<Timestamp>;
-  createdBy: Generated<string | null>;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  sinceMiles: number;
-  sinceOn: string;
-  steps: Generated<string>;
-  updatedAt: Generated<Timestamp>;
 }
 
 export interface AutoRoutineSpecs {
@@ -204,7 +182,6 @@ export interface Autos {
   haProblem: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
-  mileageSource: Generated<string>;
   name: string;
   photoKey: string | null;
   purchaseId: string | null;
@@ -237,6 +214,7 @@ export interface AutoServiceRoutines {
 export interface AutoServices {
   atShop: Generated<boolean>;
   autoId: string;
+  byTick: Generated<boolean>;
   contactId: string | null;
   costCents: Int8 | null;
   createdAt: Generated<Timestamp>;
@@ -547,7 +525,6 @@ export interface DateWishes {
 
 export interface DocumentLinks {
   autoId: string | null;
-  autoRoutineId: string | null;
   autoServiceId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -557,6 +534,7 @@ export interface DocumentLinks {
   memberId: string | null;
   projectId: string | null;
   purchaseId: string | null;
+  routineId: string | null;
   tripId: string | null;
 }
 
@@ -1526,6 +1504,27 @@ export interface RoleAccess {
   role: MemberRole;
 }
 
+export interface RoutineLinks {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  position: number;
+  routineId: string;
+  title: Generated<string>;
+  url: string;
+}
+
+export interface Routines {
+  autoId: string;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  sinceMiles: number;
+  sinceOn: string;
+  steps: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
 export interface SchemaMigrations {
   appliedAt: Generated<Timestamp>;
   checksum: string;
@@ -1611,8 +1610,8 @@ export interface TaskRanks {
 
 export interface Tasks {
   assigneeId: string | null;
-  autoRoutineId: string | null;
   categoryId: string;
+  chosenFrom: string | null;
   completedAt: Timestamp | null;
   completedBy: string | null;
   createdAt: Generated<Timestamp>;
@@ -1632,6 +1631,7 @@ export interface Tasks {
   repeatMiles: number | null;
   repeatRule: Json | null;
   repeatUntil: string | null;
+  routineId: string | null;
   seriesId: string | null;
   sourceKey: string | null;
   startOn: string | null;
@@ -1721,9 +1721,7 @@ export interface DB {
   autoParts: AutoParts;
   autoPartStores: AutoPartStores;
   autoReadings: AutoReadings;
-  autoRoutineLinks: AutoRoutineLinks;
   autoRoutineParts: AutoRoutineParts;
-  autoRoutines: AutoRoutines;
   autoRoutineSpecs: AutoRoutineSpecs;
   autos: Autos;
   autoServiceParts: AutoServiceParts;
@@ -1810,6 +1808,8 @@ export interface DB {
   pushSubscriptions: PushSubscriptions;
   recoveryCodes: RecoveryCodes;
   roleAccess: RoleAccess;
+  routineLinks: RoutineLinks;
+  routines: Routines;
   schemaMigrations: SchemaMigrations;
   sessions: Sessions;
   systemSettings: SystemSettings;

@@ -24,7 +24,7 @@ export async function finishTask(
     .execute();
   await tellReady(ctx, { type: 'task', id: t.id });
   let rule = t.repeatRule as RepeatRule | null;
-  if ((!rule && !(t.repeatMiles && t.autoRoutineId)) || t.repeatLeft === 0) return none;
+  if ((!rule && !(t.repeatMiles && t.routineId)) || t.repeatLeft === 0) return none;
   if (rule && t.repeatAnchor === 'due' && t.dueOn) rule = keepDay(rule, t.dueOn);
   const dueOn = rule && nextDate(rule, t.repeatAnchor === 'done' ? on : (t.dueOn ?? on));
   if (t.repeatUntil && dueOn && dueOn > t.repeatUntil) return none;
@@ -35,6 +35,7 @@ export async function finishTask(
     startOn: dueOn && t.startOn && t.dueOn ? addDays(dueOn, daysBetween(t.dueOn, t.startOn)) : null,
     dueOn,
     dueMiles: null,
+    chosenFrom: null,
     repeatLeft: t.repeatLeft === null ? null : t.repeatLeft - 1,
   });
   return nextId ? { nextId, nextDueOn: dueOn } : none;

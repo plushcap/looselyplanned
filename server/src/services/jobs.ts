@@ -1,4 +1,5 @@
 import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type Area, type IdType } from '@lp/shared';
+import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { openSealed, seal } from '../core/crypto.ts';
 import { config } from '../core/config.ts';
@@ -11,7 +12,6 @@ import { copyAtStart, halt as haltS3 } from '../backup/s3.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
 import { dateRoutines, holdCar } from './autos.ts';
 import { discard } from './files.ts';
-import { addTaskFirst } from './first-task.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
@@ -175,15 +175,47 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
           sourceKey: `remind:${d.id}:${year}`,
         });
       if (d.taskTitle && d.taskLeadDays !== null && daysBetween(now, next) <= d.taskLeadDays) {
-        const taskId = await addTaskFirst({
-          title: d.taskTitle,
-          private: only,
-          dueOn: next,
-          assigneeId: [only ? null : d.taskAssigneeId, d.ownerId].find((m) => m && here.has(m)) ?? null,
-          createdBy: d.ownerId,
-          sourceKey: `date:${d.id}:${year}`,
-        });
-        if (taskId) await db().insertInto('taskContacts').values({ taskId, contactId: d.contactId }).execute();
+        const category = await db()
+          .selectFrom('taskCategories')
+          .select(['id', 'defaultPriority'])
+          .where('deletedAt', 'is', null)
+          .where('visibility', '=', 'everyone')
+          .orderBy('rank')
+          .limit(1)
+          .executeTakeFirst();
+        if (category) {
+          await sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
+          // Before every task, and every place someone gave one in a list.
+          const [t, r] = await Promise.all([
+            db()
+              .selectFrom('tasks')
+              .select((eb) => eb.fn.min('rank').as('r'))
+              .executeTakeFirst(),
+            db()
+              .selectFrom('taskRanks')
+              .select((eb) => eb.fn.min('rank').as('r'))
+              .executeTakeFirst(),
+          ]);
+          const first = [t?.r, r?.r].filter((x): x is string => !!x).sort()[0] ?? null;
+          const assigneeId = [only ? null : d.taskAssigneeId, d.ownerId].find((m) => m && here.has(m)) ?? null;
+          const task = await db()
+            .insertInto('tasks')
+            .values({
+              title: d.taskTitle,
+              private: only,
+              categoryId: category.id,
+              priority: category.defaultPriority,
+              dueOn: next,
+              assigneeId,
+              createdBy: d.ownerId,
+              rank: generateKeyBetween(null, first),
+              sourceKey: `date:${d.id}:${year}`,
+            })
+            .onConflict((oc) => oc.columns(['householdId', 'sourceKey']).doNothing())
+            .returning('id')
+            .executeTakeFirst();
+          if (task) await db().insertInto('taskContacts').values({ taskId: task.id, contactId: d.contactId }).execute();
+        }
       }
       // A card task nobody did closes itself three days after the date.
       const thisYear = dateIn(Number(now.slice(0, 4)), d.month, d.day),

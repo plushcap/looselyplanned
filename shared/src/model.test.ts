@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONTACT_TAGS, DEFAULT_RELATIONSHIP_TYPES, MENU, menuOrder } from './model.ts';
+import { DEFAULT_CONTACT_TAGS, DEFAULT_RELATIONSHIP_TYPES, MENU, menuOrder, withScheme } from './model.ts';
 
 describe('the address book a household starts with', () => {
   it('has relationship types whose inverses exist and point back', () => {
@@ -43,5 +43,14 @@ describe('the order of the menu', () => {
   });
   it('leaves out a page that no longer exists, and a page named twice', () => {
     expect(menuOrder(['gone', 'health', 'health', ...MENU])).toEqual(['health', ...MENU.filter((p) => p !== 'health')]);
+  });
+});
+describe('a typed web address', () => {
+  it('takes its https when it is left out, and is otherwise left as it is', () => {
+    expect(withScheme(' shop.test/dp/1 ')).toBe('https://shop.test/dp/1');
+    expect(withScheme('shop.test:8443/a')).toBe('https://shop.test:8443/a');
+    expect(withScheme('http://a.test')).toBe('http://a.test');
+    expect(withScheme('javascript:alert(1)')).toBe('javascript:alert(1)');
+    expect(withScheme('')).toBe('');
   });
 });

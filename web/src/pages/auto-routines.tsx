@@ -1,5 +1,5 @@
 import type { ActionInput } from '@lp/server/api';
-import { mi } from '@lp/shared';
+import { mi, withScheme } from '@lp/shared';
 import {
   Check,
   CirclePlay,
@@ -16,7 +16,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ItemFiles, kindOptions, uploadAll } from '../files.tsx';
 import { call, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
@@ -30,7 +30,6 @@ import {
   partName,
   rhythm,
   siteOf,
-  toUrl,
   type Car,
   type Routine,
   type Work,
@@ -56,7 +55,7 @@ import { Shelf, StoreLinks } from './auto-parts.tsx';
 import { STATUS } from './projects.tsx';
 import { LinkPicker, LinkedTasks } from './tasks.tsx';
 
-export const State = ({ r }: { r: Pick<Routine, 'state'> }) =>
+const State = ({ r }: { r: Pick<Routine, 'state'> }) =>
   r.state === 'late' ? (
     <Badge tint="rose" icon={TriangleAlert}>
       Overdue
@@ -72,15 +71,7 @@ export const State = ({ r }: { r: Pick<Routine, 'state'> }) =>
   );
 
 /** What it is, when it comes due and whose it is. The rest of it is on its page. */
-export function RoutineForm({
-  c,
-  routine: given,
-  onClose,
-}: {
-  c: Car;
-  routine?: Routine;
-  onClose: (id?: string) => void;
-}) {
+function RoutineForm({ c, routine: given, onClose }: { c: Car; routine?: Routine; onClose: (id?: string) => void }) {
   const act = useAct(),
     { today, member, access } = useMe(),
     // As it was opened, whatever is loaded meanwhile.
@@ -415,6 +406,13 @@ function NeedsForm({ c, r, onClose }: { c: Car; r: Routine; onClose: () => void 
   );
 }
 /** Videos and pages about a routine. They open where they are: nothing of theirs is loaded here. */
+const LinkFact = ({ l, end }: { l: Routine['links'][number]; end?: ReactNode }) => (
+  <Fact icon={isVideo(l.url) ? CirclePlay : Link2} meta={l.title && siteOf(l.url)} end={end}>
+    <a href={l.url} target="_blank" rel="noreferrer">
+      {l.title || (isVideo(l.url) ? 'Video' : siteOf(l.url))}
+    </a>
+  </Fact>
+);
 function RoutineLinks({ r, can }: { r: Routine; can: boolean }) {
   const act = useAct(),
     go = useDo(),
@@ -435,10 +433,9 @@ function RoutineLinks({ r, can }: { r: Routine; can: boolean }) {
       {r.links.length ? (
         <div>
           {r.links.map((l, n) => (
-            <Fact
+            <LinkFact
               key={l.id}
-              icon={isVideo(l.url) ? CirclePlay : Link2}
-              meta={l.title && siteOf(l.url)}
+              l={l}
               end={
                 can && (
                   <span className="row">
@@ -467,11 +464,7 @@ function RoutineLinks({ r, can }: { r: Routine; can: boolean }) {
                   </span>
                 )
               }
-            >
-              <a href={l.url} target="_blank" rel="noreferrer">
-                {l.title || (isVideo(l.url) ? 'Video' : siteOf(l.url))}
-              </a>
-            </Fact>
+            />
           ))}
         </div>
       ) : (
@@ -489,7 +482,7 @@ function RoutineLinks({ r, can }: { r: Routine; can: boolean }) {
             { name: 'title', label: 'What it is', max: 200, placeholder: 'Oil change, start to finish' },
           ]}
           onSubmit={(v) => {
-            const link = { title: String(v['title']).trim(), url: toUrl(String(v['url'])) };
+            const link = { title: String(v['title']).trim(), url: withScheme(String(v['url'])) };
             return act('autos.update_routine', {
               id: r.id,
               links: at ? all.map((l, n) => (n === open ? link : l)) : [...all, link],
@@ -506,7 +499,7 @@ export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean })
     nav = useNavigate(),
     [open, setOpen] = useState<'edit' | 'log' | 'delete' | 'specs' | 'parts' | null>(null),
     lines = c.specs.flatMap((s) => s.lines.map((l) => ({ ...l, card: s.name }))),
-    ready = readyFor(c, r),
+    ready = lines.filter((l) => r.specs.includes(l.id)),
     steps = stepsOf(r),
     times = c.history.filter((h) => h.routines.some((x) => x.id === r.id)),
     due = [r.dueMiles !== null && mi(r.dueMiles), r.dueOn && shortDate(r.dueOn, today)].filter(Boolean).join(' or ');
@@ -548,7 +541,7 @@ export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean })
           )}
         </div>
         {ready.length ? (
-          <Ready c={c} r={r} />
+          <Ready lines={ready} />
         ) : (
           <p className="muted">Choose the sizes and specs this needs, to see them here.</p>
         )}
@@ -557,7 +550,7 @@ export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean })
         <div className="stack">
           <section className="card pad stack sm">
             <h2>How to do it</h2>
-            {steps.length ? <Steps r={r} /> : <p className="muted">No steps written down yet.</p>}
+            {steps.length ? <Steps steps={steps} /> : <p className="muted">No steps written down yet.</p>}
             {r.notes && <p className="pre">{r.notes}</p>}
           </section>
           <RoutineLinks r={r} can={can} />
@@ -617,7 +610,7 @@ export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean })
           <ItemFiles
             kinds="item"
             title="Documents"
-            of={{ type: 'auto_routine', id: r.id }}
+            of={{ type: 'routine', id: r.id }}
             folder={c.folder}
             root="Autos"
             hint="Drop the manual’s pages, diagrams or photos for this"
@@ -653,7 +646,7 @@ export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean })
 }
 
 // ── Work that was done ───────────────────────────────────────────────────────────────
-export const byWhom = (h: Work): string => (h.atShop ? h.shop || 'A shop' : (h.memberName ?? 'Us'));
+const byWhom = (h: Work): string => (h.atShop ? h.shop || 'A shop' : (h.memberName ?? 'Us'));
 const whatOf = (h: Work): string => [...h.routines.map((x) => x.name), h.other].filter(Boolean).join(', ');
 const SHOP = 'shop',
   NOBODY = 'nobody';
@@ -661,7 +654,7 @@ const SHOP = 'shop',
  * Log what was done, by someone here or by a shop, with its receipts. With `work`, correct what was logged, or, when a
  * task was just `ticked`, fill it in.
  */
-export function LogForm({
+function LogForm({
   c,
   routineIds = [],
   work: given,
@@ -919,7 +912,11 @@ export function LogForm({
         };
         if (work) {
           const { miles, ...rest } = changed(work, input) as Record<string, unknown>;
-          await act('autos.update_work', { id: work.id, ...rest, ...(typeof miles === 'number' ? { miles } : {}) });
+          await (files.length ? call : act)('autos.update_work', {
+            id: work.id,
+            ...rest,
+            ...(typeof miles === 'number' ? { miles } : {}),
+          });
           await attach(work.id);
           return;
         }
@@ -947,19 +944,17 @@ export function TaskRoutine({ autoId, id }: { autoId: string; id: string }) {
   const { data: c } = useAction('autos.get', { id: autoId }),
     r = c?.routines.find((x) => x.id === id);
   if (!c || !r) return null;
+  const ready = c.specs.flatMap((s) => s.lines.filter((l) => r.specs.includes(l.id))),
+    steps = stepsOf(r);
   return (
     <>
-      <Ready c={c} r={r} />
-      {(r.steps || r.links.length > 0) && (
+      {ready.length > 0 && <Ready lines={ready} />}
+      {(steps.length > 0 || r.links.length > 0) && (
         <div className="stack sm">
           <h4>How to do it</h4>
-          <Steps r={r} />
+          {steps.length > 0 && <Steps steps={steps} />}
           {r.links.map((l) => (
-            <Fact key={l.id} icon={isVideo(l.url) ? CirclePlay : Link2} meta={l.title && siteOf(l.url)}>
-              <a href={l.url} target="_blank" rel="noreferrer">
-                {l.title || (isVideo(l.url) ? 'Video' : siteOf(l.url))}
-              </a>
-            </Fact>
+            <LinkFact key={l.id} l={l} />
           ))}
         </div>
       )}
@@ -977,42 +972,30 @@ export function TaskRoutine({ autoId, id }: { autoId: string; id: string }) {
     </>
   );
 }
-const readyFor = (c: Car, r: Routine) =>
-  c.specs.flatMap((s) => s.lines.filter((l) => r.specs.includes(l.id)).map((l) => ({ ...l, card: s.name })));
 /** The sizes and specs it needs, large enough to read from under a car. */
-const Ready = ({ c, r }: { c: Car; r: Routine }) => {
-  const lines = readyFor(c, r);
-  return (
-    lines.length > 0 && (
-      <dl className="facts-grid tight need">
-        {lines.map((l) => (
-          <div key={l.id}>
-            <dt>{l.name}</dt>
-            <dd>{l.value || 'Not added'}</dd>
-          </div>
-        ))}
-      </dl>
-    )
-  );
-};
+const Ready = ({ lines }: { lines: { id: string; name: string; value: string }[] }) => (
+  <dl className="facts-grid tight need">
+    {lines.map((l) => (
+      <div key={l.id}>
+        <dt>{l.name}</dt>
+        <dd>{l.value || 'Not added'}</dd>
+      </div>
+    ))}
+  </dl>
+);
 const stepsOf = (r: Routine): string[] =>
   r.steps
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
-const Steps = ({ r }: { r: Routine }) => {
-  const steps = stepsOf(r);
-  return (
-    steps.length > 0 && (
-      <ol className="steps roomy">
-        {steps.map((s, n) => (
-          // oxlint-disable-next-line react/no-array-index-key -- two steps can say the same
-          <li key={n}>{s}</li>
-        ))}
-      </ol>
-    )
-  );
-};
+const Steps = ({ steps }: { steps: string[] }) => (
+  <ol className="steps roomy">
+    {steps.map((s, n) => (
+      // oxlint-disable-next-line react/no-array-index-key -- two steps can say the same
+      <li key={n}>{s}</li>
+    ))}
+  </ol>
+);
 /** Big repairs, each a project of its own. */
 function Projects({ c }: { c: Car }) {
   const { access } = useMe(),
@@ -1082,7 +1065,7 @@ function Projects({ c }: { c: Car }) {
           onClose={() => setOpen(null)}
           fields={[{ name: 'name', label: 'Name', required: true, max: 100, placeholder: 'Replace the head gasket' }]}
           onSubmit={async (v) => {
-            const { id } = await act('projects.create', { name: String(v['name']) });
+            const { id } = await call('projects.create', { name: String(v['name']) });
             await act('projects.link', { id, to });
             await nav(`/projects/${id}`);
           }}

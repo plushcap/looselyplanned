@@ -32,7 +32,7 @@ import {
 import { Bar } from '../panes.tsx';
 import { Choose } from '../picker.tsx';
 import { Avatar, Avatars, Badge, CheckCircle, Loading, Problem, WaitsOn, toast, useComplete } from '../ui.tsx';
-import { AssigneeSelect, DayInput, MilestoneRows, TaskPlan } from './task-plan.tsx';
+import { AssigneeSelect, MilestoneRows, TaskDates, TaskPlan } from './task-plan.tsx';
 
 // A project's work as an outline, a board and a timeline, and the card of what is open in any of them.
 
@@ -871,28 +871,7 @@ function TaskCard({ p, id }: { p: Project; id: string }) {
       {t.notes && <p className="ms-text">{t.notes}</p>}
       <fieldset disabled={readOnly} className="stack">
         <div className="kv">
-          <div>
-            <label htmlFor="k-start" className="muted">
-              Start
-            </label>
-            <DayInput
-              id="k-start"
-              value={t.startOn}
-              clear="Remove the start date"
-              save={(startOn) => go('tasks.update', { id, startOn })}
-            />
-          </div>
-          <div>
-            <label htmlFor="k-due" className="muted">
-              Due
-            </label>
-            <DayInput
-              id="k-due"
-              value={t.dueOn}
-              clear="Remove the due date"
-              save={(dueOn) => go('tasks.update', { id, dueOn })}
-            />
-          </div>
+          <TaskDates t={t} id="k" save={(dates) => go('tasks.update', { id, ...dates })} />
           {access.tasks !== 'own' && (
             <div>
               <label htmlFor="k-who" className="muted">

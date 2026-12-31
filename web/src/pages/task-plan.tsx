@@ -1,11 +1,12 @@
 import type { ActionOutput } from '@lp/server/api';
+import { mi } from '@lp/shared';
 import { Check, CircleDashed, Hourglass, Plus, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useQueries } from '@tanstack/react-query';
 import { call, queryClient, refresh, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { findTasks, type Choice } from '../lib/choices.ts';
-import { shortDate } from '../lib/format.ts';
+import { dueText, shortDate } from '../lib/format.ts';
 import { Fact } from '../panes.tsx';
 import { Choose, FindWindow } from '../picker.tsx';
 import { Confirm, FormDialog, usePeople, type FieldSpec } from '../ui.tsx';
@@ -20,7 +21,7 @@ const useIn = (t: Pick<Task, 'links'>) => {
   return access.projects === 'none' ? [] : t.links.filter((l) => l.type === 'project');
 };
 /** A day of a task, saved when it is left. */
-export function DayInput({
+function DayInput({
   id,
   value,
   clear,
@@ -54,6 +55,58 @@ export function DayInput({
         </button>
       )}
     </span>
+  );
+}
+/**
+ * When a task starts and is due. A car's routine maintenance always comes due, and has no start: by miles, its rule sets
+ * the day, and by date someone may choose another.
+ */
+export function TaskDates({
+  t,
+  id,
+  save,
+}: {
+  t: Task;
+  id: string;
+  save: (dates: { startOn: string | null } | { dueOn: string | null }) => Promise<unknown>;
+}) {
+  const { today } = useMe(),
+    ofCar = !!t.routineId;
+  return (
+    <>
+      {!ofCar && (
+        <div>
+          <label htmlFor={`${id}-start`} className="muted">
+            Start
+          </label>
+          <DayInput
+            id={`${id}-start`}
+            value={t.startOn}
+            clear="Remove the start date"
+            save={(startOn) => save({ startOn })}
+          />
+        </div>
+      )}
+      <div>
+        <label htmlFor={`${id}-due`} className="muted">
+          Due
+        </label>
+        {t.dueMiles || t.repeatMiles ? (
+          <span id={`${id}-due`}>
+            {[t.dueMiles && `At ${mi(t.dueMiles)}`, t.dueOn && `about ${dueText(t.dueOn, today)}`]
+              .filter(Boolean)
+              .join(', ')}
+          </span>
+        ) : (
+          <DayInput
+            id={`${id}-due`}
+            value={t.dueOn}
+            {...(ofCar ? {} : { clear: 'Remove the due date' })}
+            save={(dueOn) => save({ dueOn })}
+          />
+        )}
+      </div>
+    </>
   );
 }
 export function AssigneeSelect({ id, t }: { id: string; t: Pick<Task, 'id' | 'assigneeId'> }) {
@@ -264,10 +317,12 @@ export function TaskPlan({
                   <Plus aria-hidden />
                   Add a work item
                 </button>
-                <button type="button" className="btn full" onClick={() => ask('make')}>
-                  <CircleDashed aria-hidden />
-                  Make it a work item
-                </button>
+                {!t.routineId && (
+                  <button type="button" className="btn full" onClick={() => ask('make')}>
+                    <CircleDashed aria-hidden />
+                    Make it a work item
+                  </button>
+                )}
               </>
             )}
           </div>

@@ -26,7 +26,7 @@ const TARGET = {
 } as const;
 /** What is part of a car: its routine maintenance, or work done on it. A file can be on one, and is kept in the car's folder. */
 const CAR_PARTS = {
-  auto_routine: { table: 'autoRoutines', called: 'routine maintenance' },
+  routine: { table: 'routines', called: 'routine maintenance' },
   auto_service: { table: 'autoServices', called: 'work' },
 } as const;
 type CarPart = keyof typeof CAR_PARTS;

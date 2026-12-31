@@ -393,9 +393,7 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
     go = useDo(),
     { member, today } = useMe(),
     [was] = useState(c),
-    [from, setFrom] = useState<'hand' | 'home_assistant'>(
-      c.mileageSource === 'home_assistant' ? 'home_assistant' : 'hand',
-    ),
+    [from, setFrom] = useState<'hand' | 'home_assistant'>(c.haEntity ? 'home_assistant' : 'hand'),
     [chosen, setEntity] = useState(c.haEntity ?? ''),
     [asking, setAsking] = useState(false),
     ha = from === 'home_assistant' && c.homeAssistant;
@@ -513,14 +511,16 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
             },
           ]}
           onSubmit={async (v) => {
-            const moved = from !== c.mileageSource || (from === 'home_assistant' && entity !== (c.haEntity ?? ''));
+            const odometer = ha ? entity || null : from === 'hand' ? null : c.haEntity,
+              moved = odometer !== c.haEntity;
+            if (from === 'home_assistant' && !odometer) throw new Error('Choose its odometer in Home Assistant.');
             await act('autos.update', {
               id: c.id,
               ...changed(was, v),
-              ...(moved ? { mileageSource: from, haEntity: from === 'home_assistant' ? entity || null : null } : {}),
+              ...(moved ? { haEntity: odometer } : {}),
             });
             onClose();
-            if (moved && from === 'home_assistant') await readNow();
+            if (moved && odometer) await readNow();
           }}
         >
           <button type="button" className="btn" onClick={onClose}>
@@ -573,7 +573,7 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
     routine = tab === 'maintenance' ? c.routines.find((r) => r.id === part) : undefined,
     work = tab === 'history' ? c.history.find((h) => h.id === part) : undefined,
     old = !c.mileage || daysBetween(c.mileage.readOn, today) >= STALE,
-    ask = can && c.mileageSource === 'hand' && old && tab === 'maintenance' && !part;
+    ask = can && !c.haEntity && old && tab === 'maintenance' && !part;
   let body: ReactNode;
   if (part && (tab === 'maintenance' || tab === 'history') && !routine && !work)
     body = (
@@ -642,7 +642,7 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
         </div>
       </div>
       {ask && <ByHand c={c} />}
-      {can && c.mileageSource === 'home_assistant' && c.haProblem && old && (
+      {can && c.haEntity && c.haProblem && old && (
         <p className="note t-amber">
           <TriangleAlert aria-hidden />
           <span>

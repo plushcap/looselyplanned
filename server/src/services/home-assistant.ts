@@ -4,9 +4,10 @@ import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { AppError, conflict, invalid, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
-import { db, today, withScope } from '../db/db.ts';
+import { db, today } from '../db/db.ts';
 import { audit } from './audit.ts';
 import { dateRoutines, holdCar, readingsOf, saveReading } from './autos.ts';
+import { system } from './devices.ts';
 
 /**
  * Cars' mileage from the household's own Home Assistant. The Owner gives its address and an access token once; each car
@@ -32,8 +33,6 @@ interface Connection {
   url: string;
   token: string;
 }
-const system = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
-  withScope({ kind: 'system', householdId }, fn);
 async function readConnection(): Promise<Connection | null> {
   const row = await db().selectFrom('systemSettings').select('value').where('key', '=', KEY).executeTakeFirst();
   return row
@@ -52,7 +51,7 @@ export const status = (householdId: string) =>
       .selectFrom('autos')
       .select(['id', 'name', 'haEntity', 'haCheckedAt', 'haProblem'])
       .where('deletedAt', 'is', null)
-      .where('mileageSource', '=', 'home_assistant')
+      .where('haEntity', 'is not', null)
       .orderBy('id')
       .execute(),
   }));
@@ -94,8 +93,8 @@ export const remove = (ctx: Ctx): Promise<void> =>
     await db().deleteFrom('systemSettings').where('key', '=', KEY).execute();
     await db()
       .updateTable('autos')
-      .set({ mileageSource: 'hand', haEntity: null, haCheckedAt: null, haProblem: null })
-      .where('mileageSource', '=', 'home_assistant')
+      .set({ haEntity: null, haCheckedAt: null, haProblem: null })
+      .where('haEntity', 'is not', null)
       .execute();
     await audit('home_assistant.removed', ctx);
   });
@@ -191,7 +190,7 @@ const carsRead = () =>
     .selectFrom('autos')
     .select(['id', 'haEntity', 'haCheckedAt', 'haProblem'])
     .where('deletedAt', 'is', null)
-    .where('mileageSource', '=', 'home_assistant');
+    .where('haEntity', 'is not', null);
 /** Keep what was read, or why nothing was. The answer is the problem there was, or null. Run as the household. */
 async function keep(
   autoId: string,

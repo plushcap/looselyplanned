@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { addMonths, milesByMonth, repeatRule } from '@lp/shared';
+import { addMonths, milesByMonth, repeatRule, withScheme } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, text } from '../core/action.ts';
@@ -10,6 +10,7 @@ import {
   carsWithRoutines,
   checkMiles,
   dateRoutines,
+  deleteRoutine,
   dropRoutines,
   finishRoutines,
   photoVersion,
@@ -31,8 +32,8 @@ const miles = z.number().int().min(0).max(2_000_000).describe('Whole miles.');
 /** A page to open, never anything a browser would run. */
 const url = z
   .string()
-  .trim()
   .max(2000)
+  .transform(withScheme)
   .pipe(z.url({ protocol: /^https?$/, error: 'Use a link that starts with http:// or https://.' }));
 
 const carFields = {
@@ -120,13 +121,13 @@ const getCar = async (carId: string, hold = false) => {
 const holdIt = (carId: string) => getCar(carId, true);
 /** A routine, part, reading or work, with its car held, and still here after waiting for whoever held it. */
 async function holdOf(
-  table: 'autoRoutines' | 'autoParts' | 'autoPartKinds' | 'autoReadings' | 'autoServices',
+  table: 'routines' | 'autoParts' | 'autoPartKinds' | 'autoReadings' | 'autoServices',
   rowId: string,
   what: string,
 ): Promise<{ id: string; autoId: string }> {
   const find = async () => {
     const row = await db()
-      .selectFrom(table as 'autoRoutines')
+      .selectFrom(table as 'routines')
       .select(['id', 'autoId'])
       .where('id', '=', rowId)
       .executeTakeFirst();
@@ -188,11 +189,11 @@ async function setRoutineLists(
   },
 ): Promise<void> {
   if (i.links) {
-    await db().deleteFrom('autoRoutineLinks').where('routineId', '=', routineId).execute();
+    await db().deleteFrom('routineLinks').where('routineId', '=', routineId).execute();
     if (i.links.length)
       await db()
-        .insertInto('autoRoutineLinks')
-        .values(i.links.map((l, position) => ({ autoId, routineId, title: l.title.trim(), url: l.url, position })))
+        .insertInto('routineLinks')
+        .values(i.links.map((l, position) => ({ routineId, title: l.title.trim(), url: l.url, position })))
         .execute();
   }
   if (i.parts) {
@@ -381,6 +382,7 @@ const notAhead = async (on: string): Promise<void> => {
 /** After work is logged: the tasks for its routines are done, and when each is next due. */
 async function afterWork(ctx: Ctx, autoId: string, serviceId: string, routineIds: string[]) {
   const tasksDone = await finishRoutines(ctx, autoId, serviceId, routineIds);
+  await dateRoutines(autoId);
   return {
     tasksDone,
     next: (await carsWithRoutines([autoId]))[0]!.routines
@@ -391,7 +393,7 @@ async function afterWork(ctx: Ctx, autoId: string, serviceId: string, routineIds
 
 /** A car as it is shown anywhere: what it is, its mileage, and where that comes from. */
 const shown = ({
-  routines: _j,
+  routines: _r,
   householdId: _h,
   deletedAt: _d,
   updatedAt: _u,
@@ -506,9 +508,9 @@ export const autos = {
       const [links, routineSpecs, kinds, parts, cards, lines, work, workRoutines, workParts, { rows: readings }] =
         await Promise.all([
           db()
-            .selectFrom('autoRoutineLinks')
+            .selectFrom('routineLinks')
             .select(['id', 'routineId', 'title', 'url'])
-            .where('autoId', '=', car.id)
+            .where('routineId', 'in', (q) => q.selectFrom('routines').select('id').where('autoId', '=', car.id))
             .orderBy('position')
             .execute(),
           db().selectFrom('autoRoutineSpecs').select(['routineId', 'lineId']).where('autoId', '=', car.id).execute(),
@@ -576,12 +578,12 @@ export const autos = {
       const files = await db()
         .selectFrom('documentLinks as l')
         .innerJoin('documents as d', 'd.id', 'l.documentId')
-        .select((eb) => ['l.autoRoutineId', 'l.autoServiceId', eb.fn.countAll<number>().as('n')])
+        .select((eb) => ['l.routineId', 'l.autoServiceId', eb.fn.countAll<number>().as('n')])
         .where('d.deletedAt', 'is', null)
         .where(
-          sql<boolean>`(l.auto_routine_id = any(${car.routines.map((x) => x.id)}::uuid[]) or l.auto_service_id = any(${work.map((x) => x.id)}::uuid[]))`,
+          sql<boolean>`(l.routine_id = any(${car.routines.map((x) => x.id)}::uuid[]) or l.auto_service_id = any(${work.map((x) => x.id)}::uuid[]))`,
         )
-        .groupBy(['l.autoRoutineId', 'l.autoServiceId'])
+        .groupBy(['l.routineId', 'l.autoServiceId'])
         .execute();
       const purchase = car.purchaseId
         ? await db()
@@ -598,7 +600,7 @@ export const autos = {
           ...r,
           links: links.filter((l) => l.routineId === r.id).map(({ routineId: _r, ...l }) => l),
           specs: routineSpecs.filter((s) => s.routineId === r.id).map((s) => s.lineId),
-          files: Number(files.find((f) => f.autoRoutineId === r.id)?.n ?? 0),
+          files: Number(files.find((f) => f.routineId === r.id)?.n ?? 0),
         })),
         kinds: kinds.map((k) => ({
           ...k,
@@ -630,7 +632,7 @@ export const autos = {
           .limit(100)
           .execute(),
         // Those of its routine maintenance are above.
-        tasks: (await allTasksOf(ctx, 'auto', car.id)).filter((t) => !t.autoRoutineId),
+        tasks: await allTasksOf(ctx, 'auto', car.id, { but: 'routines' }),
         folder: ctx.access.documents === 'none' ? null : ((await findFolder({ type: 'auto', id: car.id })) ?? null),
         homeAssistant: await elevate('system', isConnected),
       };
@@ -669,30 +671,26 @@ export const autos = {
     input: z.strictObject({
       id,
       ...some(carFields),
-      mileageSource: z.enum(['hand', 'home_assistant']).optional().describe('Only a person can change this.'),
       haEntity: z
         .string()
         .regex(ENTITY, 'Choose a sensor, such as sensor.car_odometer.')
         .nullable()
         .optional()
-        .describe('Only a person can change this.'),
+        .describe('Its odometer in Home Assistant, or null to type its mileage in. Only a person can change this.'),
     }),
-    run: async (ctx, { id: carId, mileageSource, haEntity, ...i }) => {
+    run: async (ctx, { id: carId, haEntity, ...i }) => {
       const car = await holdIt(carId);
       // What an entity says is read with the household's own token, so which one is never an agent's to choose.
-      if (ctx.agent && (mileageSource !== undefined || haEntity !== undefined))
+      if (ctx.agent && haEntity !== undefined)
         throw forbidden('A person chooses where a car’s mileage comes from, in the app.');
       // One that has gone since stays as it was, or nothing else of the car could be changed.
       if (i.purchaseId !== car.purchaseId) await checkPurchase(i.purchaseId);
-      const source = mileageSource ?? car.mileageSource,
-        entity = source === 'hand' ? null : haEntity === undefined ? car.haEntity : haEntity;
-      if (source === 'home_assistant' && !entity) throw invalid('Choose its odometer in Home Assistant.');
-      if (source === 'home_assistant' && !(await elevate('system', isConnected)))
+      const moved = haEntity !== undefined && haEntity !== car.haEntity;
+      if (moved && haEntity && !(await elevate('system', isConnected)))
         throw invalid('Home Assistant isn’t set up yet. The Owner sets it up in Settings.');
-      const moved = source !== car.mileageSource || entity !== car.haEntity;
       const set = {
         ...given(i),
-        ...(moved ? { mileageSource: source, haEntity: entity, haCheckedAt: null, haProblem: null } : {}),
+        ...(moved ? { haEntity, haCheckedAt: null, haProblem: null } : {}),
       };
       if (Object.keys(set).length) await db().updateTable('autos').set(set).where('id', '=', carId).execute();
       if (i.name) await renameFolder({ type: 'auto', id: carId });
@@ -708,7 +706,7 @@ export const autos = {
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
     run: async (_ctx, i) => {
       await holdIt(i.id);
-      const routines = await db().selectFrom('autoRoutines').select('id').where('autoId', '=', i.id).execute();
+      const routines = await db().selectFrom('routines').select('id').where('autoId', '=', i.id).execute();
       await dropRoutines(routines.map((r) => r.id));
       await settleFiles({ type: 'auto', id: i.id }, i.files);
       await db().updateTable('autos').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
@@ -784,7 +782,7 @@ export const autos = {
         onceMiles: i.onceMiles ?? null,
       });
       const row = await db()
-        .insertInto('autoRoutines')
+        .insertInto('routines')
         .values({
           autoId,
           steps: i.steps ?? '',
@@ -793,10 +791,7 @@ export const autos = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      const taskId = await insertTask(
-        { title: i.name, notes: i.notes, assigneeId },
-        { ...repeat, autoRoutineId: row.id },
-      );
+      const taskId = await insertTask({ title: i.name, notes: i.notes, assigneeId }, { ...repeat, routineId: row.id });
       await linkTask(taskId, { type: 'auto', id: autoId });
       await setRoutineLists(autoId, row.id, { links, parts, specs });
       await dateRoutines(autoId);
@@ -815,7 +810,7 @@ export const autos = {
         [
           i.links?.map((l) => l.url),
           async () =>
-            (await db().selectFrom('autoRoutineLinks').select('url').where('routineId', '=', i.id).execute()).map(
+            (await db().selectFrom('routineLinks').select('url').where('routineId', '=', i.id).execute()).map(
               (l) => l.url,
             ),
         ],
@@ -840,7 +835,7 @@ export const autos = {
         ],
       ]),
     run: async (ctx, { id: routineId, links, parts, specs, name: title, notes, assigneeId, ...i }) => {
-      const { autoId } = await holdOf('autoRoutines', routineId, 'routine maintenance');
+      const { autoId } = await holdOf('routines', routineId, 'routine maintenance');
       const was = (await carsWithRoutines([autoId]))[0]!.routines.find((r) => r.id === routineId);
       if (!was) throw notFound('routine maintenance');
       const rule = {
@@ -861,7 +856,7 @@ export const autos = {
           if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
             throw forbidden('You can keep tasks for yourself only.');
         }
-        const set = { ...task, ...(moved ? repeat : {}) };
+        const set = { ...task, ...(moved ? { ...repeat, chosenFrom: null } : {}) };
         if (was.state !== 'done' || !moved) {
           const { numUpdatedRows } = await db()
             .updateTable('tasks')
@@ -884,13 +879,9 @@ export const autos = {
       // What it counted from while miles didn't matter to it may be nothing at all.
       if (rule.everyMiles && !was.everyMiles && !was.sinceMiles && i.sinceMiles === undefined)
         kept.sinceMiles = await milesToCountFrom(autoId, rule.everyMiles);
-      if (Object.keys(kept).length)
-        await db().updateTable('autoRoutines').set(kept).where('id', '=', routineId).execute();
+      if (Object.keys(kept).length) await db().updateTable('routines').set(kept).where('id', '=', routineId).execute();
       await setRoutineLists(autoId, routineId, { links, parts, specs });
-      const since =
-        (i.sinceMiles !== undefined && i.sinceMiles !== was.sinceMiles) ||
-        (i.sinceOn !== undefined && i.sinceOn !== was.sinceOn);
-      await dateRoutines(autoId, moved || since ? [routineId] : []);
+      await dateRoutines(autoId);
     },
   }),
   'autos.delete_routine': action({
@@ -902,9 +893,8 @@ export const autos = {
     mcp: 'open',
     input: byId,
     run: async (_ctx, i) => {
-      await holdOf('autoRoutines', i.id, 'routine maintenance');
-      await dropRoutines([i.id]);
-      await db().deleteFrom('autoRoutines').where('id', '=', i.id).execute();
+      await holdOf('routines', i.id, 'routine maintenance');
+      await deleteRoutine(i.id);
     },
   }),
 
@@ -982,25 +972,22 @@ export const autos = {
           )
         : {};
       // Whoever gives the mileage knows it now.
-      const set = { ...given(i), ...who, ...(i.miles === undefined ? {} : { milesGuessed: false }) };
-      const moved = now.doneOn !== was.doneOn || now.miles !== was.miles,
-        routinesNow = routineIds ?? had;
+      const set = { ...given(i), ...who, byTick: false, ...(i.miles === undefined ? {} : { milesGuessed: false }) };
+      const moved = now.doneOn !== was.doneOn || now.miles !== was.miles;
       if ((moved && !was.milesGuessed) || i.miles !== undefined)
         await checkMiles(autoId, now.doneOn, now.miles, serviceId);
-      if (Object.keys(set).length)
-        await db().updateTable('autoServices').set(set).where('id', '=', serviceId).execute();
+      await db().updateTable('autoServices').set(set).where('id', '=', serviceId).execute();
       if (routineIds) {
-        const again = await undoRoutines(serviceId, routineIds);
+        await undoRoutines(serviceId, routineIds);
         await setWorkRoutines(autoId, serviceId, routineIds);
-        await dateRoutines(autoId, again);
+        await finishRoutines(
+          ctx,
+          autoId,
+          serviceId,
+          routineIds.filter((r) => !had.includes(r)),
+        );
       }
-      if (moved) await dateRoutines(autoId, had);
-      await finishRoutines(
-        ctx,
-        autoId,
-        serviceId,
-        routinesNow.filter((r) => !had.includes(r)),
-      );
+      if (routineIds || moved || i.miles !== undefined) await dateRoutines(autoId);
       if (parts) await setWorkParts(autoId, serviceId, parts);
       const named = await db()
         .selectFrom('autoServiceRoutines')
@@ -1022,9 +1009,9 @@ export const autos = {
     run: async (_ctx, i) => {
       const { autoId } = await holdOf('autoServices', i.id, 'work');
       await setWorkParts(autoId, i.id, []);
-      const again = await undoRoutines(i.id);
+      await undoRoutines(i.id);
       await db().deleteFrom('autoServices').where('id', '=', i.id).execute();
-      await dateRoutines(autoId, again);
+      await dateRoutines(autoId);
     },
   }),
 

@@ -8,6 +8,7 @@ import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { db, elevate, onRollback, today } from '../db/db.ts';
+import { currentTurn } from '../services/autos.ts';
 import { audit } from '../services/audit.ts';
 import { discard, load, prepareUpload, store } from '../services/files.ts';
 import {
@@ -88,7 +89,7 @@ export async function linksOf(documentIds: string[]): Promise<Map<string, Chip[]
     union all select l.document_id, 'person', x.id, x.name, null from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
     union all select l.document_id, 'contact', x.id, x.display_name, null from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
     union all select l.document_id, 'auto', x.id, x.name, null from document_links l join autos x on x.id = l.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto_routine', j.id, x.name || ' · ' || coalesce((select t.title from tasks t where t.auto_routine_id = j.id and t.deleted_at is null order by t.completed_at desc nulls first, t.id desc limit 1), 'Routine maintenance'), x.id from document_links l join auto_routines j on j.id = l.auto_routine_id join autos x on x.id = j.auto_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'routine', r.id, x.name || ' · ' || coalesce((select t.title from tasks t where t.routine_id = r.id and t.deleted_at is null order by ${currentTurn} limit 1), 'Routine maintenance'), x.id from document_links l join routines r on r.id = l.routine_id join autos x on x.id = r.auto_id where x.deleted_at is null and l.document_id = ${ids}
     union all select l.document_id, 'auto_service', v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_routines w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id
       from document_links l join auto_services v on v.id = l.auto_service_id join autos x on x.id = v.auto_id where x.deleted_at is null and l.document_id = ${ids}
     order by 2, 4`.execute(db());

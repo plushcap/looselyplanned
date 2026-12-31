@@ -42,6 +42,7 @@ import {
   PRIORITY,
   PageHead,
   Problem,
+  moved,
   Ranked,
   RankedList,
   SectionHead,
@@ -1193,11 +1194,7 @@ function MenuOrder({ onClose }: { onClose: () => void }) {
         name={(p) => p.name}
         move={(id, to) =>
           // The whole order moves on, so a page this person can't open keeps its place for when they can.
-          setOrder((now) => {
-            const rest = now.filter((p) => p !== id),
-              at = 'after' in to ? rest.indexOf(to.after) + 1 : rest.indexOf(to.before);
-            return rest.toSpliced(at, 0, id);
-          })
+          setOrder((now) => moved(now, (p) => p, id, to))
         }
       >
         {({ id, name, icon: I }, handle, className) => (

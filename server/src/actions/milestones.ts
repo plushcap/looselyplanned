@@ -388,6 +388,7 @@ export const workItems = {
         .where('projectId', '=', i.projectId)
         .executeTakeFirst();
       if (!place) throw invalid('This task isn’t in that project.');
+      if (t.routineId) throw invalid('This is a car’s routine maintenance, so it stays a task.');
       await assertVisible({ type: 'project', id: i.projectId });
       await releaseWork(t.id);
       const row = await db()

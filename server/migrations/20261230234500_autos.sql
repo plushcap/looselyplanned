@@ -16,8 +16,7 @@ CREATE TABLE autos (
   description text NOT NULL DEFAULT '',
   purchase_id uuid,
   photo_key text,
-  mileage_source text NOT NULL DEFAULT 'hand' CHECK (mileage_source IN ('hand', 'home_assistant')),
-  -- Its odometer in Home Assistant, when it was last asked for, and what went wrong if something did.
+  -- Its odometer in Home Assistant if it has one there, or its mileage is typed in; when it was last asked for, and what went wrong if something did.
   ha_entity text, ha_checked_at timestamptz, ha_problem text,
   -- Routine maintenance this many miles or days away is due soon, and its task shows.
   remind_miles integer NOT NULL DEFAULT 500 CHECK (remind_miles BETWEEN 0 AND 10000),
@@ -25,7 +24,6 @@ CREATE TABLE autos (
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   created_by uuid DEFAULT current_member_id(), deleted_at timestamptz,
   UNIQUE (household_id, id),
-  CHECK (mileage_source = 'hand' OR ha_entity IS NOT NULL),
   FOREIGN KEY (household_id, purchase_id) REFERENCES purchases (household_id, id) ON DELETE SET NULL (purchase_id)
 );
 
@@ -42,7 +40,7 @@ CREATE TABLE auto_readings (
 );
 
 -- What a repeating task of routine maintenance is done by. The task has its name, notes, person, dates and repeat.
-CREATE TABLE auto_routines (
+CREATE TABLE routines (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
   auto_id uuid NOT NULL,
@@ -57,28 +55,30 @@ CREATE TABLE auto_routines (
   UNIQUE (household_id, auto_id, id),
   FOREIGN KEY (household_id, auto_id) REFERENCES autos (household_id, id) ON DELETE CASCADE
 );
-CREATE INDEX auto_routines_auto ON auto_routines (auto_id);
+CREATE INDEX routines_auto ON routines (auto_id);
 -- The tasks of a routine, one for each time it comes round, with at most one open. `repeat_miles` is how far to the next,
 -- beside or in place of `repeat_rule`, and `due_miles` where this one is due.
-ALTER TABLE tasks ADD COLUMN auto_routine_id uuid,
+ALTER TABLE tasks ADD COLUMN routine_id uuid,
   ADD COLUMN repeat_miles integer CHECK (repeat_miles BETWEEN 1 AND 1000000),
   ADD COLUMN due_miles integer CHECK (due_miles BETWEEN 1 AND 3000000),
-  ADD FOREIGN KEY (household_id, auto_routine_id) REFERENCES auto_routines (household_id, id)
-    ON DELETE SET NULL (auto_routine_id);
-CREATE INDEX tasks_auto_routine ON tasks (auto_routine_id) WHERE auto_routine_id IS NOT NULL;
-CREATE UNIQUE INDEX tasks_one_open_of_routine ON tasks (auto_routine_id)
-  WHERE auto_routine_id IS NOT NULL AND completed_at IS NULL AND deleted_at IS NULL;
+  -- Someone moved this turn's due date: the day it counted from then. Counted from another, it is due by its rule again.
+  ADD COLUMN chosen_from date,
+  ADD FOREIGN KEY (household_id, routine_id) REFERENCES routines (household_id, id)
+    ON DELETE SET NULL (routine_id);
+CREATE INDEX tasks_routine ON tasks (routine_id) WHERE routine_id IS NOT NULL;
+CREATE UNIQUE INDEX tasks_one_open_of_routine ON tasks (routine_id)
+  WHERE routine_id IS NOT NULL AND completed_at IS NULL AND deleted_at IS NULL;
 -- Pages about it, such as a video of someone doing it.
-CREATE TABLE auto_routine_links (
+CREATE TABLE routine_links (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
-  auto_id uuid NOT NULL, routine_id uuid NOT NULL,
+  routine_id uuid NOT NULL,
   title text NOT NULL DEFAULT '', url text NOT NULL CHECK (url ~* '^https?://' AND length(url) <= 2000),
   position integer NOT NULL,
   UNIQUE (household_id, id),
-  FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES auto_routines (household_id, auto_id, id) ON DELETE CASCADE
+  FOREIGN KEY (household_id, routine_id) REFERENCES routines (household_id, id) ON DELETE CASCADE
 );
-CREATE INDEX auto_routine_links_routine ON auto_routine_links (routine_id);
+CREATE INDEX routine_links_routine ON routine_links (routine_id);
 
 -- A kind of part, such as an oil filter, and each one that fits.
 CREATE TABLE auto_part_kinds (
@@ -149,7 +149,7 @@ CREATE TABLE auto_routine_parts (
   auto_id uuid NOT NULL, routine_id uuid NOT NULL, kind_id uuid NOT NULL,
   quantity integer NOT NULL DEFAULT 1 CHECK (quantity BETWEEN 1 AND 1000),
   UNIQUE (routine_id, kind_id),
-  FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES auto_routines (household_id, auto_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES routines (household_id, auto_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, auto_id, kind_id) REFERENCES auto_part_kinds (household_id, auto_id, id) ON DELETE CASCADE
 );
 CREATE TABLE auto_routine_specs (
@@ -157,7 +157,7 @@ CREATE TABLE auto_routine_specs (
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
   auto_id uuid NOT NULL, routine_id uuid NOT NULL, line_id uuid NOT NULL,
   UNIQUE (routine_id, line_id),
-  FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES auto_routines (household_id, auto_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES routines (household_id, auto_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, auto_id, line_id) REFERENCES auto_spec_lines (household_id, auto_id, id) ON DELETE CASCADE
 );
 
@@ -169,6 +169,8 @@ CREATE TABLE auto_services (
   done_on date NOT NULL, miles integer NOT NULL CHECK (miles BETWEEN 0 AND 2000000),
   -- Worked out when its task was ticked, until someone says what the odometer read. Never counted as a reading.
   miles_guessed boolean NOT NULL DEFAULT false,
+  -- Written when a task was ticked, and nothing in it changed by anyone since: opening the task again takes it away.
+  by_tick boolean NOT NULL DEFAULT false,
   -- Who did it: a shop, by its name and its contact if it has one, or a person here.
   at_shop boolean NOT NULL DEFAULT false, shop text NOT NULL DEFAULT '', contact_id uuid, member_id uuid,
   cost_cents bigint CHECK (cost_cents >= 0),
@@ -193,7 +195,7 @@ CREATE TABLE auto_service_routines (
   task_id uuid,
   UNIQUE (service_id, routine_id),
   FOREIGN KEY (household_id, auto_id, service_id) REFERENCES auto_services (household_id, auto_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES auto_routines (household_id, auto_id, id) ON DELETE SET NULL (routine_id),
+  FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES routines (household_id, auto_id, id) ON DELETE SET NULL (routine_id),
   FOREIGN KEY (household_id, task_id) REFERENCES tasks (household_id, id) ON DELETE SET NULL (task_id)
 );
 CREATE INDEX auto_service_routines_task ON auto_service_routines (task_id) WHERE task_id IS NOT NULL;
@@ -233,18 +235,18 @@ CREATE INDEX project_autos_auto ON project_autos (auto_id);
 
 -- ── Who sees what ─────────────────────────────────────────────────────────────────────
 CREATE TRIGGER touch BEFORE UPDATE ON autos FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
-CREATE TRIGGER touch BEFORE UPDATE ON auto_routines FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+CREATE TRIGGER touch BEFORE UPDATE ON routines FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE TRIGGER touch BEFORE UPDATE ON auto_parts FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 CREATE TRIGGER touch BEFORE UPDATE ON auto_services FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
 DO $$
 DECLARE
   t text;
-  parts text[] := ARRAY['auto_readings', 'auto_routines', 'auto_routine_links', 'auto_part_kinds', 'auto_parts', 'auto_part_stores',
+  parts text[] := ARRAY['auto_readings', 'routines', 'auto_part_kinds', 'auto_parts', 'auto_part_stores',
     'auto_spec_cards', 'auto_spec_lines', 'auto_routine_parts', 'auto_routine_specs', 'auto_services', 'auto_service_routines',
     'auto_service_parts'];
   seen text;
 BEGIN
-  FOREACH t IN ARRAY parts || ARRAY['autos', 'task_autos', 'project_autos'] LOOP
+  FOREACH t IN ARRAY parts || ARRAY['autos', 'routine_links', 'task_autos', 'project_autos'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('CREATE POLICY system_jobs ON %I USING (is_system() AND household_id = current_household_id()) WITH CHECK (is_system() AND household_id = current_household_id())', t);
@@ -255,9 +257,10 @@ BEGIN
     EXECUTE format('CREATE POLICY link_insert ON %s_autos FOR INSERT WITH CHECK (can_change(%L) AND %s)', t, t || 's', seen);
     EXECUTE format('CREATE POLICY link_delete ON %s_autos FOR DELETE USING (can_change(%L) AND %s)', t, t || 's', seen);
   END LOOP;
-  seen := 'in_household(household_id) AND EXISTS (SELECT 1 FROM autos a WHERE a.id = auto_id)';
-  -- Each part of a car follows it: the car's own policy answers in the EXISTS.
-  FOREACH t IN ARRAY parts LOOP
+  -- Each part of a car follows it: the car's own policy answers in the EXISTS. A routine's links follow the routine.
+  FOREACH t IN ARRAY parts || ARRAY['routine_links'] LOOP
+    seen := 'in_household(household_id) AND ' || CASE t WHEN 'routine_links' THEN 'EXISTS (SELECT 1 FROM routines r WHERE r.id = routine_id)'
+      ELSE 'EXISTS (SELECT 1 FROM autos a WHERE a.id = auto_id)' END;
     EXECUTE format('CREATE POLICY part_read ON %I FOR SELECT USING (%s)', t, seen);
     EXECUTE format('CREATE POLICY part_insert ON %I FOR INSERT WITH CHECK (access_to(''autos'') = ''all'' AND %s)', t, seen);
     EXECUTE format('CREATE POLICY part_update ON %I FOR UPDATE USING (access_to(''autos'') = ''all'' AND %s) WITH CHECK (access_to(''autos'') = ''all'' AND %s)', t, seen, seen);
@@ -282,18 +285,18 @@ ALTER TABLE folders ADD COLUMN auto_id uuid UNIQUE,
     CHECK (num_nonnulls(root, project_id, trip_id, contact_id, purchase_id, member_id, health_member_id, auto_id) <= 1);
 INSERT INTO folders (household_id, root, name, created_by) SELECT id, 'autos', 'Autos', NULL FROM households;
 
-ALTER TABLE document_links ADD COLUMN auto_id uuid, ADD COLUMN auto_routine_id uuid, ADD COLUMN auto_service_id uuid,
+ALTER TABLE document_links ADD COLUMN auto_id uuid, ADD COLUMN routine_id uuid, ADD COLUMN auto_service_id uuid,
   ADD FOREIGN KEY (household_id, auto_id) REFERENCES autos (household_id, id) ON DELETE CASCADE,
-  ADD FOREIGN KEY (household_id, auto_routine_id) REFERENCES auto_routines (household_id, id) ON DELETE CASCADE,
+  ADD FOREIGN KEY (household_id, routine_id) REFERENCES routines (household_id, id) ON DELETE CASCADE,
   ADD FOREIGN KEY (household_id, auto_service_id) REFERENCES auto_services (household_id, id) ON DELETE CASCADE,
   DROP CONSTRAINT document_links_check,
   ADD CONSTRAINT document_links_check
-    CHECK (num_nonnulls(project_id, trip_id, purchase_id, member_id, auto_id, auto_routine_id, auto_service_id) = 1),
+    CHECK (num_nonnulls(project_id, trip_id, purchase_id, member_id, auto_id, routine_id, auto_service_id) = 1),
   DROP CONSTRAINT document_links_document_id_project_id_trip_id_purchase_id_m_key,
   ADD CONSTRAINT document_links_once
-    UNIQUE NULLS NOT DISTINCT (document_id, project_id, trip_id, purchase_id, member_id, auto_id, auto_routine_id, auto_service_id);
+    UNIQUE NULLS NOT DISTINCT (document_id, project_id, trip_id, purchase_id, member_id, auto_id, routine_id, auto_service_id);
 CREATE INDEX document_links_auto ON document_links (auto_id) WHERE auto_id IS NOT NULL;
-CREATE INDEX document_links_auto_routine ON document_links (auto_routine_id) WHERE auto_routine_id IS NOT NULL;
+CREATE INDEX document_links_routine ON document_links (routine_id) WHERE routine_id IS NOT NULL;
 CREATE INDEX document_links_auto_service ON document_links (auto_service_id) WHERE auto_service_id IS NOT NULL;
 
 DROP POLICY folders_read ON folders;
@@ -340,24 +343,24 @@ DROP POLICY link_write_update ON document_links;
 DROP POLICY link_write_delete ON document_links;
 DROP FUNCTION can_see_document_link(uuid, uuid, uuid, uuid, uuid);
 CREATE FUNCTION can_see_document_link(doc uuid, project uuid, trip uuid, purchase uuid, person uuid, auto uuid,
-  auto_routine uuid, auto_service uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+  routine uuid, auto_service uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 BEGIN
   IF access_to('documents') = 'none' OR NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = doc) THEN RETURN false; END IF;
   IF project IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM projects x WHERE x.id = project); END IF;
   IF trip IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM trips x WHERE x.id = trip); END IF;
   IF purchase IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM purchases x WHERE x.id = purchase); END IF;
   IF auto IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM autos x WHERE x.id = auto); END IF;
-  IF auto_routine IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM auto_routines x WHERE x.id = auto_routine); END IF;
+  IF routine IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM routines x WHERE x.id = routine); END IF;
   IF auto_service IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM auto_services x WHERE x.id = auto_service); END IF;
   RETURN is_person() AND coalesce(access_to('documents') IN ('all', 'view') OR person = current_member_id(), false);
 END $$;
 CREATE POLICY link_read ON document_links FOR SELECT USING (in_household(household_id)
-  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, auto_routine_id, auto_service_id));
+  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, routine_id, auto_service_id));
 CREATE POLICY link_write_insert ON document_links FOR INSERT WITH CHECK (in_household(household_id) AND can_change('documents')
-  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, auto_routine_id, auto_service_id));
+  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, routine_id, auto_service_id));
 CREATE POLICY link_write_update ON document_links FOR UPDATE USING (in_household(household_id) AND can_change('documents')
-  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, auto_routine_id, auto_service_id))
+  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, routine_id, auto_service_id))
   WITH CHECK (in_household(household_id) AND can_change('documents')
-  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, auto_routine_id, auto_service_id));
+  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, routine_id, auto_service_id));
 CREATE POLICY link_write_delete ON document_links FOR DELETE USING (in_household(household_id) AND can_change('documents')
-  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, auto_routine_id, auto_service_id));
+  AND can_see_document_link(document_id, project_id, trip_id, purchase_id, member_id, auto_id, routine_id, auto_service_id));
