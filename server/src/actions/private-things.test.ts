@@ -129,7 +129,7 @@ describe('a private visit', () => {
     expect(await teamOf(owner, teen, c)).toHaveLength(1);
     const { id: other } = await run(teen, 'health.save_visit', { visitOn: '2026-04-04', contactId: d });
     const [entry] = await teamOf(teen, teen, d);
-    await run(teen, 'health.save_care_team', { id: entry.id, visibility: 'person_and_adults' });
+    await run(teen, 'health.save_care_team', { id: entry.id, visibility: 'everyone' });
     await run(teen, 'health.save_visit', { id: other, visibility: 'only_me' });
     expect(await teamOf(owner, teen, d)).toHaveLength(1);
   });
@@ -151,7 +151,13 @@ describe('a private visit', () => {
     const { id } = await run(teen, 'health.save_visit', { visitOn: '2026-04-06', contactId: a });
     await run(teen, 'health.save_visit', { id, contactId: b });
     const [entry] = await teamOf(teen, teen, a);
-    await run(teen, 'health.save_care_team', { id: entry.id, notes: 'Side door', isPrimary: true });
+    await run(teen, 'health.save_care_team', {
+      id: entry.id,
+      notes: 'Side door',
+      isPrimary: true,
+      // As the app sends it, unchanged.
+      visibility: entry.visibility,
+    });
     // The Teen has the first one for themselves as well.
     await run(teen, 'health.save_care_team', { contactId: a, visibility: 'only_me' });
     expect(await teamOf(teen, teen, a)).toHaveLength(2);
@@ -290,12 +296,25 @@ describe('an ID', () => {
     });
     const { id: taskId } = await run(owner, 'family.create_renewal_task', { id });
     expect((await run(adult, 'tasks.get', { id: taskId })).id).toBe(taskId);
+    await dailyRound(owner.householdId, '2029-08-01');
+    const notices = (who: Ctx) =>
+      as(who, () => db().selectFrom('notifications').select('id').where('sourceKey', 'like', `id:${id}:%`).execute());
+    expect(await notices(owner)).toHaveLength(1);
+    const { id: project } = await run(owner, 'projects.create', { name: 'Papers' });
+    await run(owner, 'tasks.link', { id: taskId, to: { type: 'project', id: project } });
+    await run(owner, 'work_items.create', { projectId: project, taskId, title: 'Take a photo' });
     // For the adults: the Owner keeps it, and nobody else sees it.
     await run(owner, 'ids.update', { id, visibility: 'adults' });
     expect((await run(owner, 'tasks.get', { id: taskId })).id).toBe(taskId);
     await refused(run(adult, 'tasks.get', { id: taskId }), 404);
+    expect(await notices(teen)).toEqual([]);
     await run(owner, 'ids.update', { id, visibility: 'person_and_adults' });
+    await dailyRound(owner.householdId, '2029-08-01');
+    await system(() => db().updateTable('tasks').set({ private: false }).where('id', '=', taskId).execute());
     await run(teen, 'ids.update', { id, visibility: 'only_me' });
+    expect([await notices(owner), await notices(teen)].map((n) => n.length)).toEqual([0, 1]);
+    // What was to be done for it stays in the project.
+    expect(JSON.stringify(await run(owner, 'projects.get', { id: project }))).toContain('Take a photo');
     await refused(run(owner, 'tasks.get', { id: taskId }), 404);
     expect(await openTasks(owner, '2029-06-15')).toEqual([]);
     expect(await openTasks(teen, '2029-06-15')).toMatchObject([{ assigneeId: teen.memberId }]);

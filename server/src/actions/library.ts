@@ -84,19 +84,21 @@ async function renewalTask(
   await db().updateTable('identityDocuments').set({ renewalTaskId: taskId }).where('id', '=', d.id).execute();
   return taskId;
 }
-/** An ID now seen by fewer people takes its open task from whoever no longer sees it; the writer gets one instead. */
-async function hideRenewalTask(
+/** An ID now seen by fewer people takes its notices and its open task from whoever no longer sees it; the writer gets a
+ * task instead. */
+async function hideWhatNamesIt(
   ctx: Ctx,
   d: { id: string; memberId: string; type: string; visibility: string; renewalTaskId: string | null },
 ): Promise<void> {
-  const { renewalTaskId } = d;
-  if (!renewalTaskId || !isHidden(d.visibility)) return;
+  if (!isHidden(d.visibility)) return;
   const went = await elevate('system', async () => {
-    const gone = await takeTask(
-      ctx,
-      renewalTaskId,
-      d.visibility === 'only_me' ? [d.memberId] : await adultsWhoSee('family'),
-    );
+    const sees = d.visibility === 'only_me' ? [d.memberId] : await adultsWhoSee('family');
+    await db()
+      .deleteFrom('notifications')
+      .where('sourceKey', 'like', `id:${d.id}:%`)
+      .where('memberId', 'not in', sees)
+      .execute();
+    const gone = d.renewalTaskId && (await takeTask(ctx, d.renewalTaskId, sees));
     if (gone) await db().updateTable('identityDocuments').set({ renewalTaskId: null }).where('id', '=', d.id).execute();
     return gone;
   });
@@ -992,7 +994,7 @@ export const family = {
         ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }),
       };
       if (Object.keys(set).length) await db().updateTable('identityDocuments').set(set).where('id', '=', iid).execute();
-      if (i.visibility) await hideRenewalTask(ctx, { ...d, visibility: i.visibility });
+      if (i.visibility) await hideWhatNamesIt(ctx, { ...d, visibility: i.visibility });
       const hidden = d.visibility === 'only_me' || i.visibility === 'only_me';
       await auditId('id.changed', ctx, { id: iid, visibility: hidden ? 'only_me' : d.visibility });
     },

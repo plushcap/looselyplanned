@@ -771,12 +771,13 @@ export const healthVisits = {
         v.providerId = await providerForContact(contactId);
       }
       if (!tid && !v.providerId) throw invalid('Choose the doctor.');
-      // Who sees them was chosen here, so no visit decides it any more.
+      // Someone who chose other eyes for them here decided that, so no visit does any more.
+      const chose = tid && v.visibility && v.visibility !== (await recordOf('healthCareTeam', tid)).visibility;
       return saveRecord(
         ctx,
         'healthCareTeam',
         { id: tid, memberId, visibility: v.visibility },
-        { ...v, ...(tid && v.visibility ? { fromVisitId: null } : {}) },
+        { ...v, ...(chose ? { fromVisitId: null } : {}) },
       );
     },
   }),

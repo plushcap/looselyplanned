@@ -213,20 +213,25 @@ export const mayHaveTask = (ctx: Ctx): boolean =>
  */
 export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promise<{ dueOn: string | null } | null> {
   const task = await db()
-    .updateTable('tasks')
-    .set({ private: true })
+    .selectFrom('tasks')
+    .select(['createdBy', 'assigneeId', 'dueOn'])
     .where('id', '=', taskId)
     .where('completedAt', 'is', null)
     .where('deletedAt', 'is', null)
-    .returning(['createdBy', 'assigneeId', 'dueOn'])
     .executeTakeFirst();
-  if (!task || [task.createdBy, task.assigneeId].every((m) => m === null || sees.includes(m))) return null;
-  // Whoever has it keeps it when nobody else could take its place: what it was for just no longer names it.
-  if (mayHaveTask(ctx)) {
-    await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', taskId).execute();
-    await releaseWork(taskId);
-  }
-  return { dueOn: task.dueOn };
+  if (!task) return null;
+  const goes = ![task.createdBy, task.assigneeId].every((m) => m === null || sees.includes(m)),
+    // Whoever has it keeps it where nobody else could take its place, and where an agent asks, whose deletes wait for its
+    // person: what it was for just no longer names it.
+    gone = goes && !ctx.agent && mayHaveTask(ctx);
+  // Before it is private, or its work items would count as hidden and go with it.
+  if (gone) await releaseWork(taskId);
+  await db()
+    .updateTable('tasks')
+    .set({ private: true, ...(gone ? { deletedAt: new Date() } : {}) })
+    .where('id', '=', taskId)
+    .execute();
+  return goes ? { dueOn: task.dueOn } : null;
 }
 /** What is linked to a room is linked to its house as well. */
 const isLinkedTo = ({ type, id: item }: z.infer<typeof linkRef>) =>

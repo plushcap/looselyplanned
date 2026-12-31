@@ -86,7 +86,9 @@ const shared = (page: Contacts): Contacts => (page.contacts ? { ...page, contact
 const CLEAN: Record<string, (data: never) => unknown> = {
   'calendar.list': (d: Calendar) => ({
     ...d,
-    items: d.items?.filter((i) => i.kind !== 'health' && !(i.kind === 'expiry' && i.type === 'person')),
+    items: d.items?.filter(
+      (i) => i.kind !== 'health' && !(i.kind === 'expiry' && (i.type === 'person' || i.type === 'document')),
+    ),
   }),
   'home.get': (d: Home) => ({
     ...d,
