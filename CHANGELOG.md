@@ -6,11 +6,12 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 ## Unreleased
 
 - Wrong passwords are forgotten with time, one every two minutes, so somebody guessing at a name no longer keeps its
-  person waiting. A right password never counts as a wrong one, even with the code still to come. Wrong codes after a right password are kept until its
-  person signs in.
+  person waiting. A right password never counts as a wrong one, even with the code still to come. Wrong codes after a
+  right password are kept until its person signs in.
 - Changing a password also ends an invitation nobody has used yet.
 - A phone or a computer gets notifications only while it is signed in: signing out, there or from Settings, stops
-  them. One nobody has used for a while still gets them, until its sign-in runs out or is ended. After this update a device that had them turns them on again by itself when the app is next opened on it.
+  them. One nobody has used for a while still gets them, until its sign-in runs out or is ended. After this update a
+  device that had them turns them on again by itself when the app is next opened on it.
 - Devices approved for kids stop working when the adult who approved them leaves or is no longer an adult, and
   removing a device signs out the kid on it. Kids enter their PIN again once after this update.
 - An email address, which invitations are sent to, is changed by its own person or by whoever makes invitations, and
