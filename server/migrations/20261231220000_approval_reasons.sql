@@ -4,5 +4,7 @@ ALTER TABLE approvals DROP COLUMN summary, ADD COLUMN does text NOT NULL DEFAULT
   -- A keyed hash of who asked for what, to know the same request sent again.
   ADD COLUMN same_as text,
   -- The input with the size of each file in place of the file, for one that has any: a list never opens those.
-  ADD COLUMN outline_sealed text;
+  ADD COLUMN outline_sealed text,
+  -- What would be removed, one by one: whoever decides reads it, and it has to be the same when it is done.
+  ADD COLUMN gone_sealed text;
 UPDATE approvals p SET does = x.summary FROM agent_activity x WHERE x.id = p.agent_activity_id;

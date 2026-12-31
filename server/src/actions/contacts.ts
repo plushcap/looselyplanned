@@ -894,10 +894,11 @@ export const contacts = {
     }),
     ownOnly: async (_ctx, i) => (await isPrivate(i.id)) && i.visibility !== 'everyone',
     // Sharing a private item needs the person's yes.
-    consent: async (ctx, i) =>
-      asksToShare(ctx) && i.visibility === 'everyone' && (await isPrivate(i.id))
-        ? asksPerson('Shows this private contact, with everything on it, to everyone.')
-        : null,
+    consent: async (ctx, i) => {
+      if (!i.visibility || (i.visibility === 'only_me') === (await isPrivate(i.id))) return null;
+      if (i.visibility === 'only_me') return drops('Hides this contact, with everything on it, from everyone else.');
+      return asksToShare(ctx) ? asksPerson('Shows this private contact, with everything on it, to everyone.') : null;
+    },
     run: async (ctx, { id: cid, phone, email, website, booking, ...i }) => {
       const c = await changeable(ctx, cid);
       if (i.visibility && i.visibility !== c.visibility) {

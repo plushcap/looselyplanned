@@ -12,7 +12,7 @@ import {
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksPerson, asksToShare, byId, given, id, name, page, timeZone } from '../core/action.ts';
+import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, timeZone } from '../core/action.ts';
 import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
@@ -173,10 +173,13 @@ export const settings = {
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(categoryFields).partial().shape }),
     // Opening a hidden category shows everyone what is in it.
-    consent: async (ctx, i) =>
-      asksToShare(ctx) && i.visibility === 'everyone' && (await getCategory(i.id)).visibility === 'owner'
+    consent: async (ctx, i) => {
+      if (!i.visibility || (await getCategory(i.id)).visibility === i.visibility) return null;
+      if (i.visibility === 'owner') return drops('Hides this category, and the tasks in it, from everyone else.');
+      return asksToShare(ctx)
         ? asksPerson('Shows everyone this category and the tasks in it. They are hidden now.')
-        : null,
+        : null;
+    },
     run: async (ctx, { id: cid, ...i }) => {
       mayEditCategories(ctx);
       if (i.visibility === 'owner') await lockRoutineCategories();
@@ -783,8 +786,6 @@ export const settings = {
           'x.action',
           'x.summary',
           'x.outcome',
-          'x.targetType',
-          'x.targetId',
           'a.name as agentName',
           'm.name as memberName',
           'c.clientName',
@@ -810,6 +811,7 @@ export const settings = {
           'p.operation',
           'p.does',
           'p.reason',
+          'p.goneSealed',
           'p.agentActivityId',
           'p.createdAt',
           'p.expiresAt',
@@ -820,7 +822,10 @@ export const settings = {
         .orderBy('p.createdAt')
         .execute();
       const details = await describeRequests(asked);
-      return asked.map(({ sealed: _s, agentActivityId: _a, ...p }, n) => ({ ...p, details: details[n]! }));
+      return asked.map(({ sealed: _s, goneSealed: _g, agentActivityId: _a, ...p }, n) => ({
+        ...p,
+        details: details[n]!,
+      }));
     },
   }),
   'audit.list': action({

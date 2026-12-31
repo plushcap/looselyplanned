@@ -498,6 +498,13 @@ describe('routine maintenance', () => {
     await run(agent, 'house.log_routine', { id: j.id, notes: 'Tight' });
     expect((await run(owner, 'tasks.get', { id: j.taskId })).house.filledIn).toBe(true);
     expect((await run(agent, 'tasks.reopen', { id: j.taskId })).status).toBe('pending_approval');
+    // With each of its reasons, where there are two.
+    const { taskId: next } = await routineOf(id, j.id);
+    await run(owner, 'tasks.link', { id: next, to: { type: 'person', id: adult.memberId } });
+    const { approvalId } = await run(agent, 'tasks.reopen', { id: j.taskId });
+    expect((await run(owner, 'approvals.list')).find((x: { id: string }) => x.id === approvalId).reason).toMatch(
+      /^Clears what was written down .* Deletes the next task it made/,
+    );
   });
   it('refuses before anyone is asked to approve it', async () => {
     const id = await home(),

@@ -12,7 +12,7 @@ export interface Ctx {
   session?: { id: string; reauthenticatedAt: Date | null };
   agent?: { id: string; name: string; clientId: string; clientName: string; scopes: string[] };
   /** Who approved exactly this call. */
-  approved?: { memberId: string; adult: boolean; reason: string };
+  approved?: { memberId: string; adult: boolean; reason: string; gone?: string[] };
 }
 /** The areas a person can grant a client, one by one. */
 export const SCOPE_AREAS = [

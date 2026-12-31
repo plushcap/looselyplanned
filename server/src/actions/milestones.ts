@@ -1,7 +1,20 @@
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksAll, asksPerson, byId, cents, date, given, id, name, text, type Asks } from '../core/action.ts';
+import {
+  action,
+  asksAll,
+  asksPerson,
+  asksToShare,
+  byId,
+  cents,
+  date,
+  given,
+  id,
+  name,
+  text,
+  type Asks,
+} from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { conflict, invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
@@ -251,9 +264,9 @@ async function assertPlace(
   if (!there) throw invalid('Choose a task of this project.');
 }
 /** Taking a work item out of a hidden task shows it to everyone with the project, so an agent's person is asked. */
-const shows = async (_ctx: Ctx, i: { id: string }): Promise<Asks | null> => {
+const shows = async (ctx: Ctx, i: { id: string }): Promise<Asks | null> => {
   const w = await getWork(i.id);
-  return w.taskId && (await hiddenTask(w.taskId))
+  return asksToShare(ctx) && w.taskId && (await hiddenTask(w.taskId))
     ? asksPerson('Shows this work item to everyone with the project. The task it is part of is hidden.')
     : null;
 };
@@ -272,6 +285,8 @@ export const workItems = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ projectId: id, ...z.strictObject(workFields).partial().required({ title: true }).shape }),
+    // One in a hidden task shows only to who sees the task.
+    ownOnly: async (_ctx, i) => !!i.taskId && hiddenTask(i.taskId),
     run: async (_ctx, i) => {
       await assertVisible({ type: 'project', id: i.projectId });
       await assertPlace(i.projectId, i);
@@ -375,7 +390,9 @@ export const workItems = {
     consent: async (ctx, i) =>
       (await hiddenTask(i.id))
         ? asksAll(
-            asksPerson('Shows what this hidden task says to everyone with the project, and deletes the task.'),
+            asksToShare(ctx)
+              ? asksPerson('Shows what this hidden task says to everyone with the project, and deletes the task.')
+              : null,
             workGoes(await workLost(ctx, i.id)),
           )
         : null,

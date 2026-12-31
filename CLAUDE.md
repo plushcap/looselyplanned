@@ -74,9 +74,11 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   private. Approving re-runs every check, who must approve included, since both can change while it waits.
 - **A request says all of what it would do** (`services/requests.ts`). A `consent` gives its reason in fixed words
   (`asksPerson`, `drops`), never with anything the agent sent. A new table whose ids a tool takes goes in `NAMED`, so its
-  items are asked about by name. A write that deletes something on the way asks as a delete does, and what joins two
-  things is as private as the more private one (`ownOnly`). `namesPrivate` finds what is private among the ids sent: a
-  new kind of private item goes there. A reason that has changed by the time it is approved is refused.
+  items are asked about by name, and a field that holds ids is one `pointsAt` knows. A write that deletes something on the
+  way asks as a delete does, and one that hides something shared too. Taking off a link, a tag or an owner isn't one: what
+  it joined is still there. What joins two things is as private as the more private one (`ownOnly`). `namesPrivate` finds
+  what is private among the ids sent: a new kind of private item goes there. A Teen's agent that changes something shared
+  and names something private is refused. So is an approval once its reason, or what would go (`gone`), has changed.
 - Tool names use underscores (`tasks_create`): clients refuse dots.
 
 ### Money, dates and identifiers

@@ -76,6 +76,7 @@ export interface Approvals {
   does: Generated<string>;
   expiresAt: Timestamp;
   forMemberId: string;
+  goneSealed: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   inputSealed: string;

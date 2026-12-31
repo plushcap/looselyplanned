@@ -7,7 +7,7 @@ import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { homes, isWorkedOn } from '../services/house.ts';
 import { linksKept, setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
-import { assertVisible, type LinkType } from '../services/links.ts';
+import { assertVisible, isPrivateLink, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
   hiddenTasks,
@@ -671,6 +671,7 @@ export const projects = {
       milestoneId: id.nullable().optional().describe('Of a purchase: the milestone its price counts in.'),
       about,
     }),
+    ownOnly: (_ctx, i) => isPrivateLink(i.to),
     run: async (_ctx, i) => {
       await getProject(i.id);
       await linkProject(i.id, i.to, i.milestoneId, i.about);
@@ -683,6 +684,7 @@ export const projects = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: projectLink }),
+    ownOnly: (_ctx, i) => isPrivateLink(i.to),
     run: async (_ctx, i) => {
       const { table, column } = PROJECT_LINKS[i.to.type];
       await sql`delete from ${sql.table(table)} where project_id = ${i.id} and ${sql.ref(column)} = ${i.to.id}`.execute(
@@ -1031,6 +1033,7 @@ export const trips = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
+    ownOnly: (_ctx, i) => isPrivateLink({ type: 'contact', id: i.contactId }),
     run: async (_ctx, i) => {
       await getTrip(i.id);
       await assertVisible({ type: 'contact', id: i.contactId });
@@ -1048,6 +1051,7 @@ export const trips = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
+    ownOnly: (_ctx, i) => isPrivateLink({ type: 'contact', id: i.contactId }),
     run: async (_ctx, i) => {
       await db().deleteFrom('tripContacts').where('tripId', '=', i.id).where('contactId', '=', i.contactId).execute();
     },

@@ -18,15 +18,25 @@ import { AppError, conflict, forbidden, invalid, reauthRequired } from './errors
 export interface Asks {
   for: 'person' | 'drops';
   why: string;
+  /** What would go, one by one: ids, or the text of what has none. Whoever decides is shown each. */
+  gone?: string[];
+  /** Items it touches that the call doesn't name. */
+  about?: string[];
 }
 type Consent = Asks | null;
 export const asksPerson = (why: string): Asks => ({ for: 'person', why });
-export const drops = (why: string): Asks => ({ for: 'drops', why });
+export const drops = (why: string, more: Pick<Asks, 'gone' | 'about'> = {}): Asks => ({ for: 'drops', why, ...more });
 /** Everything a call is asked about, together: its person decides where any of it is theirs alone. */
 export function asksAll(...asks: Consent[]): Consent {
-  const all = asks.filter((a) => a !== null),
-    why = all.map((a) => a.why).join(' ');
-  return !all.length ? null : all.some((a) => a.for === 'person') ? asksPerson(why) : drops(why);
+  const all = asks.filter((a) => a !== null);
+  return all.length
+    ? {
+        for: all.some((a) => a.for === 'person') ? 'person' : 'drops',
+        why: all.map((a) => a.why).join(' '),
+        gone: all.flatMap((a) => a.gone ?? []),
+        about: all.flatMap((a) => a.about ?? []),
+      }
+    : null;
 }
 /**
  * One thing a person can do. Defined once, served twice: POST /api/actions/<name> for the web
@@ -75,6 +85,7 @@ export const MCP_BLOCKED_KEYS = new Set([
   'subscriptionSealed',
   'inputSealed',
   'outlineSealed',
+  'goneSealed',
   'accessTokenSealed',
   'refreshTokenSealed',
 ]);
@@ -120,22 +131,32 @@ async function logActivity(
     .executeTakeFirstOrThrow();
   return row.id;
 }
+interface Ask {
+  audience: 'person' | 'adults';
+  why: string;
+  gone: string[];
+}
 /** Who must say yes before an agent does this. Sharing something private is its person's to decide, never shown to anyone else. */
-async function approver(
-  ctx: Ctx,
-  a: Action,
-  input: never,
-): Promise<{ audience: 'person' | 'adults'; why: string } | null> {
+async function approver(ctx: Ctx, a: Action, input: never): Promise<Ask | null> {
   if (!ctx.agent || a.effect === 'read') return null;
   const consent = await a.consent?.(ctx, input),
-    why = consent?.why ?? '';
-  if (consent?.for === 'person') return { audience: 'person', why };
-  if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input)))
-    // The adults would learn of what is private from being asked about it.
-    return (await namesPrivate(input))
-      ? { audience: 'person', why: `${why} It names something private, so only you are asked.`.trim() }
-      : { audience: 'adults', why };
-  return (consent || a.effect === 'delete') && ctx.settings.agentsAskBeforeDelete ? { audience: 'person', why } : null;
+    why = consent?.why ?? '',
+    gone = consent?.gone?.toSorted() ?? [];
+  if (consent?.for === 'person') return { audience: 'person', why, gone };
+  if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) {
+    const named = await namesPrivate(input, consent?.about);
+    // The adults would learn of what is private from being asked about it, and the Teen doesn't answer for what is shared.
+    if (named === 'besides')
+      throw forbidden(
+        `This changes something shared and involves something private, so nobody can be asked about it. ${ctx.memberName} can do it in the app.`,
+      );
+    return named
+      ? { audience: 'person', why: `${why} It is about something private, so only you are asked.`.trim(), gone }
+      : { audience: 'adults', why, gone };
+  }
+  return (consent || a.effect === 'delete') && ctx.settings.agentsAskBeforeDelete
+    ? { audience: 'person', why, gone }
+    : null;
 }
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
 export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';
@@ -148,7 +169,8 @@ export type WholeList = [what: string, sent: readonly string[] | undefined, ther
 /** An agent that leaves something out of a whole list deletes it, and asks as for any delete. */
 export const dropsAny = async (ctx: Ctx, lists: WholeList[]): Promise<Asks | null> => {
   if (!ctx.settings.agentsAskBeforeDelete && ctx.access.agent !== 'asks') return null;
-  const gone: string[] = [];
+  const says: string[] = [],
+    gone: string[] = [];
   for (const [what, sent, there] of lists) {
     if (!sent) continue;
     // Each one sent stands for one that is there: two may be alike.
@@ -158,10 +180,11 @@ export const dropsAny = async (ctx: Ctx, lists: WholeList[]): Promise<Asks | nul
       const at = left.indexOf(x);
       if (at >= 0) left.splice(at, 1);
       return at < 0;
-    }).length;
-    if (missing) gone.push(`${missing} of ${had.length} ${what}`);
+    });
+    if (missing.length) says.push(`${missing.length} of ${had.length} ${what}`);
+    gone.push(...missing);
   }
-  return gone.length ? drops(`Removes ${gone.join(', and ')}`) : null;
+  return gone.length ? drops(`Removes ${says.join(', and ')}.`, { gone }) : null;
 };
 
 /** Deletes that log an event of their own, with more to say. */
@@ -199,10 +222,11 @@ export async function runAction(
     return await withScope(memberScope(ctx), async () => {
       const ask = await approver(ctx, a, input);
       if (ask && !ctx.approved) return requestApproval(ctx, name, a, input, ask);
-      // Roles and items change while a request waits, and with them who may say yes.
-      if (ask && !(ask.audience === 'adults' ? ctx.approved!.adult : ctx.approved!.memberId === ctx.memberId))
+      // Roles and items change while a request waits, and with them who may say yes: the agent's person always may, where
+      // nobody has to.
+      if (ctx.approved && !(ask?.audience === 'adults' ? ctx.approved.adult : ctx.approved.memberId === ctx.memberId))
         throw conflict('Someone else has to approve this now. Have the agent ask again.');
-      if (ask?.why && ask.why !== ctx.approved!.reason)
+      if (ask && !sameAsk(ask, ctx.approved!))
         throw conflict('This would do something else by now than it said. Have the agent ask again.');
       const result = await a.run(ctx, input, prepared);
       if (!ctx.agent) {
@@ -245,11 +269,18 @@ export function friendly(error: unknown): unknown {
   return error;
 }
 
+/** Whether what was approved is what would be done now. A call that gives no reason does only what it was sent. */
+const sameAsk = (ask: Ask, was: { reason: string; gone?: string[] }): boolean =>
+  !ask.why || (ask.why === was.reason && JSON.stringify(ask.gone) === JSON.stringify(was.gone ?? []));
 /** What an approval's input is sealed to: its own request. */
 const approvalContext = (activityId: string): string => `approvals.input:${activityId}`;
 /** What an agent asked for, opened. */
 export const openRequest = (sealed: string, activityId: string): Record<string, unknown> =>
   JSON.parse(openSealed(sealed, approvalContext(activityId)).toString('utf8')) as Record<string, unknown>;
+const goneContext = (activityId: string): string => `approvals.gone:${activityId}`;
+/** What it would remove, opened. */
+export const openGone = (sealed: string | null, activityId: string): string[] =>
+  sealed ? (JSON.parse(openSealed(sealed, goneContext(activityId)).toString('utf8')) as string[]) : [];
 /** How many of an agent's requests can wait at once, and how many it makes in an hour: more would bury the one that matters. */
 const MOST_WAITING = 20,
   MOST_AN_HOUR = 60;
@@ -258,7 +289,7 @@ async function requestApproval(
   name: string,
   a: Action,
   input: Record<string, unknown>,
-  { audience, why }: { audience: 'person' | 'adults'; why: string },
+  { audience, why, gone }: Ask,
 ): Promise<PendingApproval> {
   const waiting = (id: string): PendingApproval => ({
     status: 'pending_approval',
@@ -269,7 +300,7 @@ async function requestApproval(
   await sql`select pg_advisory_xact_lock(hashtext('lp-approvals'), hashtext(${ctx.memberId}))`.execute(db());
   const sent = JSON.stringify(input),
     outline = JSON.stringify(input, (k, v: unknown) => (k.endsWith('Base64') && typeof v === 'string' ? v.length : v)),
-    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, audience, why, sent])),
+    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, audience, why, gone, sent])),
     anHourAgo = new Date(Date.now() - 3_600_000);
   const asked = await db()
       .selectFrom('approvals')
@@ -296,6 +327,7 @@ async function requestApproval(
       operation: name,
       inputSealed: seal(sent, approvalContext(activityId)),
       outlineSealed: outline === sent ? null : seal(outline, approvalContext(activityId)),
+      goneSealed: gone.length ? seal(JSON.stringify(gone), goneContext(activityId)) : null,
       sameAs,
       does: a.summary,
       reason: why,

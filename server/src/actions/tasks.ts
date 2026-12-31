@@ -35,6 +35,7 @@ import {
   assertMembers,
   assertVisible,
   chipsFor,
+  isPrivateLink,
   linkRef,
   linkTask,
   unlinkTask,
@@ -595,6 +596,9 @@ export const tasks = {
         sharing && i.assigneeId && ![t.createdBy, t.assigneeId, ctx.memberId].includes(i.assigneeId)
           ? asksPerson('Shows this hidden task to the person it is given to.')
           : null,
+        (await isHidden(i.categoryId ?? undefined)) && !(await hiddenTask(i.id))
+          ? drops('Hides this task from everyone else: the category it goes to is hidden.')
+          : null,
         house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null,
       );
     },
@@ -714,11 +718,10 @@ export const tasks = {
         throw invalid(DONE_SINCE);
       const next = t.completedAt ? await nextTurn(t.id) : null;
       return asksAll(
-        (await isFilledIn(t))
-          ? drops('Clears what was written down about this time it was done.')
-          : (await losesNext(t))
-            ? drops('Deletes the next task it made, which was changed since.')
-            : null,
+        (await isFilledIn(t)) ? drops('Clears what was written down about this time it was done.') : null,
+        next && (await losesNext(t))
+          ? drops('Deletes the next task it made, which was changed since.', { about: [next.id] })
+          : null,
         next ? workGoes(await workLost(ctx, next.id)) : null,
       );
     },
@@ -788,7 +791,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
+    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) || isPrivateLink(i.to),
     input: z.strictObject({ id, to: linkRef }),
     run: async (_ctx, i) => {
       await getTask(i.id);
@@ -800,7 +803,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
+    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) || isPrivateLink(i.to),
     consent: async (ctx, i) => (i.to.type === 'project' ? workGoes(await workLost(ctx, i.id, i.to.id)) : null),
     input: z.strictObject({ id, to: linkRef }),
     run: async (ctx, i) => {

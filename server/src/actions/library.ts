@@ -3,7 +3,20 @@ import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/s
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { recentlyReauthenticated } from '../auth/service.ts';
-import { action, asksPerson, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import {
+  action,
+  asksPerson,
+  asksToShare,
+  byId,
+  date,
+  drops,
+  given,
+  id,
+  like,
+  name,
+  page,
+  text,
+} from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
@@ -23,7 +36,16 @@ import {
   isPrivateFolder,
   renameFolder,
 } from '../services/folders.ts';
-import { OWNER_TYPES, assertVisible, homeOf, isPart, linkTask, ownFolder, type Chip } from '../services/links.ts';
+import {
+  OWNER_TYPES,
+  assertVisible,
+  homeOf,
+  isPart,
+  isPrivateLink,
+  linkTask,
+  ownFolder,
+  type Chip,
+} from '../services/links.ts';
 import { adultsWhoSee, whoSeesHidden } from '../services/readers.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import {
@@ -381,9 +403,7 @@ export const documents = {
     ownOnly: async (_ctx, i) =>
       i.visibility === 'only_me' ||
       (await isPrivateFolder(i.folderId ?? null)) ||
-      (i.for?.type === 'contact' &&
-        (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())
-          ?.visibility === 'only_me'),
+      (!!i.for && (await isPrivateLink(i.for))),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: addDocument,
   }),
@@ -445,7 +465,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: owner }),
-    ownOnly: (_ctx, i) => isPrivateFile(i.id),
+    ownOnly: async (_ctx, i) => (await isPrivateFile(i.id)) || isPrivateLink(i.to),
     run: async (ctx, i) => {
       const d = await linkable(ctx, i.id, i.to),
         own = ownFolder(i.to);
@@ -522,14 +542,18 @@ export const documents = {
     ownOnly: (_ctx, i) => isPrivateFile(i.id),
     // Moving a file out of a private folder shares it as much as changing who sees it.
     consent: async (ctx, i) => {
-      if (!asksToShare(ctx) || (!i.visibility && i.folderId === undefined)) return null;
-      const d = await getDocument(i.id);
+      if (!i.visibility && i.folderId === undefined) return null;
+      const d = await getDocument(i.id),
+        folder = i.folderId === undefined ? d.folderId : i.folderId;
+      if (!(await isPrivateFile(d.id)) && (i.visibility === 'only_me' || (await isPrivateFolder(folder))))
+        return drops('Hides this file from everyone else.');
+      if (!asksToShare(ctx)) return null;
       if (i.visibility && isWider(i.visibility, d.visibility))
         return asksPerson('Shows this file to more people than see it now.');
       return i.folderId !== undefined &&
         (i.visibility ?? d.visibility) !== 'only_me' &&
         (await isPrivateFolder(d.folderId)) &&
-        !(await isPrivateFolder(i.folderId))
+        !(await isPrivateFolder(folder))
         ? asksPerson('Moves this file out of a private folder, so others can see it.')
         : null;
     },

@@ -1,6 +1,6 @@
 import type { Ctx } from '../core/context.ts';
 import { isAdult, narrowAccess } from '../core/context.ts';
-import { friendly, openRequest, runAction } from '../core/action.ts';
+import { friendly, openGone, openRequest, runAction } from '../core/action.ts';
 import { AppError, conflict, forbidden, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
@@ -70,7 +70,15 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
     if (!agent) throw conflict('That agent is no longer connected, so nothing was changed.');
     await runAction(
       registry,
-      { ...agent, approved: { memberId: ctx.memberId, adult: isAdult(ctx), reason: taken.reason } },
+      {
+        ...agent,
+        approved: {
+          memberId: ctx.memberId,
+          adult: isAdult(ctx),
+          reason: taken.reason,
+          gone: openGone(taken.goneSealed, taken.agentActivityId),
+        },
+      },
       taken.operation,
       openRequest(taken.inputSealed, taken.agentActivityId),
     );

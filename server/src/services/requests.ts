@@ -1,6 +1,6 @@
 import { describeRepeat, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
-import { MCP_BLOCKED_KEYS, openRequest } from '../core/action.ts';
+import { MCP_BLOCKED_KEYS, openGone, openRequest } from '../core/action.ts';
 import { db } from '../db/db.ts';
 import { isPrivateFolder } from './folders.ts';
 import { hiddenTasks } from './planning.ts';
@@ -122,11 +122,30 @@ async function namesOf(ids: string[]): Promise<Map<string, Name>> {
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isId = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
-const idsIn = (v: unknown): string[] =>
-  isId(v) ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(idsIn) : [];
-/** Whether a call names something the adults don't all see, of what the caller does. */
-export async function namesPrivate(input: Record<string, unknown>): Promise<boolean> {
-  const ids = idsIn(input);
+/** Whether a field holds ids. In any other, one is only text: what it says decides nothing, and it is given no name. */
+export const pointsAt = (key: string): boolean => /^(ids?|after|before|moveTo|specs|add|remove)$|[a-z]Ids?$/.test(key);
+const idsIn = (v: unknown, key = ''): string[] =>
+  isId(v)
+    ? pointsAt(key)
+      ? [v]
+      : []
+    : Array.isArray(v)
+      ? v.flatMap((x) => idsIn(x, key))
+      : v && typeof v === 'object'
+        ? Object.entries(v).flatMap(([k, x]) => idsIn(x, k))
+        : [];
+/**
+ * Whether a call involves something the adults don't all see, of what the caller does: the `item` it is about, or only
+ * something `besides`, named in it or among `about`, while what it changes is shared.
+ */
+export async function namesPrivate(
+  input: Record<string, unknown>,
+  about: string[] = [],
+): Promise<'item' | 'besides' | null> {
+  if (await anyPrivate(idsIn(input['id'], 'id'))) return 'item';
+  return (await anyPrivate([...idsIn(input), ...about])) ? 'besides' : null;
+}
+async function anyPrivate(ids: string[]): Promise<boolean> {
   if (!ids.length) return false;
   const { rows } = await sql<{ yes: boolean; work: string | null; folder: string | null }>`
     with asked as materialized (select unnest(${ids}::uuid[]) as id)
@@ -144,7 +163,8 @@ export async function namesPrivate(input: Record<string, unknown>): Promise<bool
 /** Text someone else wrote, on one line, with nothing in it that hides or turns round what is beside it. */
 const plain = (v: string, most: number): string => {
   const one = v
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\u200B\u2060\uFEFF]+/gu, ' ')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\u2800]+/gu, ' ')
+    .replace(/\p{Default_Ignorable_Code_Point}+/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
   return one.length > most ? `${one.slice(0, most)}… (${one.length.toLocaleString('en-US')} characters in all)` : one;
@@ -166,6 +186,23 @@ const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const MOST = 20,
   LONGEST = 600;
 type Called = (id: string) => Name | undefined;
+/** Its quotes are what tells a text from what stands beside it, so it has none of its own. */
+const quoted = (v: string, most = LONGEST): string => `“${plain(v, most).replace(/[“”]/g, '"')}”`;
+const nameOf = (id: string, called: Called): string => {
+  const n = called(id);
+  return n
+    ? `${quoted(plain(n.name, 160) || 'No name', 200)} (${n.kind})`
+    : 'something you can’t see, or that isn’t here any more';
+};
+/** Everything that would go, however much: an id by its name, with what stands behind it, and the rest as it is. */
+const goes = (gone: string[], called: Called): string =>
+  gone
+    .map((g) => {
+      const [first = '', ...rest] = g.split(' '),
+        at = rest.join(' ').trim();
+      return isId(first) ? `${nameOf(first, called)}${at ? ` ${quoted(at)}` : ''}` : quoted(g.trim());
+    })
+    .join('; ');
 /** One value as whoever decides reads it. `key` is ours, from the action's schema, and `v` is the agent's. */
 function show(key: string, v: unknown, called: Called, inside = false): string {
   if (v === null) return 'none';
@@ -190,46 +227,47 @@ function show(key: string, v: unknown, called: Called, inside = false): string {
     if (key === 'repeat') return describeRepeat(v as RepeatRule);
     const { type, ...rest } = v as Record<string, unknown>;
     // A link: what it leads to says what kind that is.
-    if (typeof type === 'string' && isId(rest['id'])) return show(type, rest['id'], called);
+    if (typeof type === 'string' && isId(rest['id'])) return nameOf(rest['id'], called);
     return `(${Object.entries(v)
       .filter(([, x]) => x !== undefined)
       .map(([k, x]) => `${words(k)}: ${show(k, x, called, true)}`)
       .join(', ')})`;
   }
   const text = String(v);
-  if (isId(text)) {
-    const n = called(text);
-    return n
-      ? `“${plain(n.name || 'No name', 160)}” (${n.kind})`
-      : 'something you can’t see, or that isn’t here any more';
-  }
+  if (pointsAt(key) && isId(text)) return nameOf(text, called);
   if (key === 'visibility') return SEES[text] ?? text;
-  const said = plain(text, LONGEST);
-  // In a list its quotes are what tells it from what stands beside it, so it has none of its own.
-  return inside ? `“${said.replace(/[“”]/g, '"')}”` : said || 'nothing';
+  return inside ? quoted(text) : plain(text, LONGEST) || 'nothing';
 }
 /** What is changed comes first, then who will see it, then what else it touches. */
-const rank = (k: string, v: unknown): number =>
-  k === 'id' ? 0 : k === 'visibility' ? 1 : isId(v) || /Ids?$|^(to|from|for|on|links|records)$/.test(k) ? 2 : 3;
+const rank = (k: string): number =>
+  k === 'id' ? 0 : k === 'visibility' ? 1 : pointsAt(k) || /^(to|from|for|on|links|records)$/.test(k) ? 2 : 3;
 /** Everything a call was sent, by name: each a label of ours and a value of the agent's, kept apart. */
 export const describeInput = (input: Record<string, unknown>, called: Called): [label: string, value: string][] =>
   Object.entries(input)
     .filter(([, v]) => v !== undefined)
-    .sort(([a, x], [b, y]) => rank(a, x) - rank(b, y))
+    .sort(([a], [b]) => rank(a) - rank(b))
     .map(([k, v]) => [
       k === 'id' ? capital((isId(v) && called(v)?.kind) || 'item') : capital(words(k)),
       show(k, v, called),
     ]);
 /** What each request would do, with the names its reader may see. Read each time, so that it says what is true now. */
 export async function describeRequests(
-  requests: { agentActivityId: string; sealed: string }[],
+  requests: { agentActivityId: string; sealed: string; goneSealed: string | null }[],
 ): Promise<[label: string, value: string][][]> {
-  const inputs = requests.map((r) => openRequest(r.sealed, r.agentActivityId));
+  const opened = requests.map((r) => ({
+      input: openRequest(r.sealed, r.agentActivityId),
+      gone: openGone(r.goneSealed, r.agentActivityId),
+    })),
+    describe = (called: Called) =>
+      opened.map(({ input, gone }): [string, string][] => [
+        ...(gone.length ? [['Removes', goes(gone, called)] as [string, string]] : []),
+        ...describeInput(input, called),
+      ]);
   // Once to find out which names it takes, and once with them.
   const ids = new Set<string>();
-  for (const i of inputs) describeInput(i, (id) => void ids.add(id));
+  describe((id) => void ids.add(id));
   const names = await namesOf([...ids]);
-  return inputs.map((i) => describeInput(i, (id) => names.get(id)));
+  return describe((id) => names.get(id));
 }
 
 /** Requests that can't be given any more: a day old, or of an agent that isn't connected now. For the system scope. */
