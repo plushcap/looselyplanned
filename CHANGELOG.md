@@ -16,6 +16,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - Repairs and bigger work on the house are ordinary projects, which can now be linked to a room, keep links to videos and
   pages, and be added as already done. An appliance is an ordinary purchase, which can now say which house and room it
   is in, and keep its sizes, parts, links and the work done on it. Whoever can see Purchases can see House.
+- When a Teen's assistant would drop something from a list of links, parts or sizes, an adult is asked, as for anything
+  else it changes. The Teen alone was asked before.
 - Autos is a new page for your cars. Each has its routine maintenance, due by miles, by time or both, whichever comes
   first, or once at a mileage. It keeps how to do it, the sizes to have ready, the parts it takes, its documents, and
   links to videos. Parts of one kind stand in for each other, each with how many are on the shelf and links to where you

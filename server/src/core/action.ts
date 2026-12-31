@@ -8,6 +8,8 @@ import { requireAccess, type Ctx, type Need } from './context.ts';
 import { seal } from './crypto.ts';
 import { AppError, conflict, forbidden, invalid, reauthRequired } from './errors.ts';
 
+/** What an agent's person must say yes to: something that is only theirs to share, or something a list no longer has. */
+type Consent = 'person' | 'drops' | null;
 /**
  * One thing a person can do. Defined once, served twice: POST /api/actions/<name> for the web
  * app and a tool for MCP. `mcp: 'app_only'` is for what agents must never do, and nothing else.
@@ -22,7 +24,7 @@ export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown> {
   reauth?: boolean;
   input: I;
   /** For agents: who must approve this call first, beyond the rules every action follows. */
-  consent?: (ctx: Ctx, input: z.output<I>) => Promise<'person' | null> | 'person' | null;
+  consent?: (ctx: Ctx, input: z.output<I>) => Promise<Consent> | Consent;
   /** Whether this touches only the person's own things, so a Teen's agent needs no adult. */
   ownOnly?: (ctx: Ctx, input: z.output<I>) => Promise<boolean> | boolean;
   run: (ctx: Ctx, input: z.output<I>) => Promise<O>;
@@ -100,9 +102,10 @@ async function logActivity(
 /** Who must say yes before an agent does this. Sharing something private is its person's to decide, never shown to anyone else. */
 async function approver(ctx: Ctx, a: Action, input: never): Promise<'person' | 'adults' | null> {
   if (!ctx.agent || a.effect === 'read') return null;
-  if (await a.consent?.(ctx, input)) return 'person';
+  const consent = await a.consent?.(ctx, input);
+  if (consent === 'person') return 'person';
   if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) return 'adults';
-  return a.effect === 'delete' && ctx.settings.agentsAskBeforeDelete ? 'person' : null;
+  return consent === 'drops' || (a.effect === 'delete' && ctx.settings.agentsAskBeforeDelete) ? 'person' : null;
 }
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
 export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';
@@ -110,11 +113,11 @@ export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSh
 /** The fields of a new item with none of them required, as a change has them. */
 export const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
 
-/** An agent that leaves something out of a whole list deletes it, and asks its person as for any delete. */
+/** An agent that leaves something out of a whole list deletes it, and asks as for any delete. */
 export const dropsAny = async (
   ctx: Ctx,
   lists: [sent: readonly string[] | undefined, there: () => Promise<readonly string[]>][],
-): Promise<'person' | null> => {
+): Promise<'drops' | null> => {
   if (!ctx.settings.agentsAskBeforeDelete) return null;
   for (const [sent, there] of lists) {
     if (!sent) continue;
@@ -122,7 +125,7 @@ export const dropsAny = async (
     const left = [...sent];
     for (const x of await there()) {
       const at = left.indexOf(x);
-      if (at < 0) return 'person';
+      if (at < 0) return 'drops';
       left.splice(at, 1);
     }
   }

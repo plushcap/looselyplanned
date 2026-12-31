@@ -546,6 +546,14 @@ describe('files', () => {
 });
 
 describe('a person’s agent', () => {
+  it('of a Teen asks the adults, what it would drop from a list included', async () => {
+    const { id } = await run(owner, 'projects.create', { name: 'Shed', webLinks: [{ url: 'https://a.test/' }] }),
+      asked = await run(await agentFor(teen), 'projects.update', { id, webLinks: [], status: 'done' });
+    expect(asked.status).toBe('pending_approval');
+    await refused(decideApproval(teen, asked.approvalId, true), 404);
+    await decideApproval(adult, asked.approvalId, true);
+    expect(await run(owner, 'projects.get', { id })).toMatchObject({ links: [], status: 'done' });
+  });
   it('logs maintenance, asks before it drops something from a list, and needs tasks for what changes them', async () => {
     const agent = await agentFor(owner),
       id = await home(),
