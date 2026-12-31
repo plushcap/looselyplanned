@@ -35,6 +35,7 @@ import { load, prepareUpload, store, type Upload } from '../services/files.ts';
 import { ensureFolder, healthPersonOf } from '../services/folders.ts';
 import { insertContact, slugify } from './contacts.ts';
 import { holdContacts, providersInUse } from '../services/providers.ts';
+import { adultsWhoSee } from '../services/readers.ts';
 
 // ── Inputs ────────────────────────────────────────────────────────────────────────────
 
@@ -694,9 +695,12 @@ async function privateWithAll(
   vis: Visibility | undefined,
   stored?: Visibility,
 ): Promise<Visibility | undefined> {
-  let v = vis;
-  for (const r of records) v = await privateWith(fileTarget(r), v, stored);
-  return v;
+  let on: Visibility | null = null;
+  for (const r of records) {
+    const v = await hangsOn(fileTarget(r));
+    on = v && on ? narrower(v, on) : (v ?? on);
+  }
+  return asPrivateAs(on, vis, stored);
 }
 /**
  * The records of a file that this person sees, leaving out deleted ones, which decide nothing any more.
@@ -1086,7 +1090,8 @@ export async function saveRecord(
   i: { id?: string | undefined; memberId?: string | undefined; visibility?: Visibility | undefined },
   values: Record<string, unknown>,
 ): Promise<{ id: string }> {
-  const set = given(values);
+  const set = given(values),
+    rec = i.id ? await recordOf(t, i.id) : undefined;
   let vis = i.visibility;
   // A record is tied only to a visit the writer sees, and shows no wider than a private one, whether the visit is
   // given now or was before; the key keeps it to the same person's.
@@ -1100,11 +1105,10 @@ export async function saveRecord(
         .executeTakeFirst()
     )?.visitId;
   if (t !== 'healthVisits' && typeof visitId === 'string') {
-    vis = await privateWith({ visitId }, vis, i.id ? (await recordOf(t, i.id)).visibility : undefined);
+    vis = await privateWith({ visitId }, vis, rec?.visibility);
     if (vis) set['visibility'] = vis;
   }
-  if (i.id) {
-    const rec = await recordOf(t, i.id);
+  if (i.id && rec) {
     if (i.memberId && i.memberId !== rec.memberId) throw invalid('A record stays with the person it belongs to.');
     checkPrivate(ctx, rec.memberId, vis);
     if (Object.keys(set).length)
@@ -1113,7 +1117,7 @@ export async function saveRecord(
         .set(set as never)
         .where('id', '=', i.id)
         .execute();
-    if (vis === 'only_me' || vis === 'adults') await keepHangersPrivate(t, i.id, vis);
+    if (isHidden(vis)) await keepHangersPrivate(t, i.id, vis);
     return { id: i.id };
   }
   const memberId = await personOf(ctx, i.memberId);
@@ -1128,10 +1132,12 @@ export async function saveRecord(
 /** The visibility of the two that fewer people see. */
 const NARROW: Visibility[] = ['only_me', 'adults', 'person_and_adults', 'everyone'];
 export const narrower = (a: Visibility, b: Visibility): Visibility => (NARROW.indexOf(a) <= NARROW.indexOf(b) ? a : b);
+/** Kept from someone: for its person alone, or for the adults. */
+export const isHidden = (v: string | undefined): v is 'only_me' | 'adults' => v === 'only_me' || v === 'adults';
 
-type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
+export type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
 /** The visibility of the person's record a note or a file hangs on, if it hangs on one. */
-async function hangsOn(t: Targets): Promise<Visibility | null> {
+export async function hangsOn(t: Targets): Promise<Visibility | null> {
   if (t.resultId) {
     const r = await db().selectFrom('healthResults').select('testId').where('id', '=', t.resultId).executeTakeFirst();
     if (!r) throw notFound('result');
@@ -1144,12 +1150,16 @@ async function hangsOn(t: Targets): Promise<Visibility | null> {
  * What hangs on an "Only me" record is "Only me" too, and on one for adults it is for adults at most: a report or a note
  * never shows more than its draw does. `stored` is who sees it now, which stays where nothing else was asked.
  */
-export async function privateWith(
+export const privateWith = async (
   t: Targets,
   vis: Visibility | undefined,
   stored?: Visibility,
-): Promise<Visibility | undefined> {
-  const on = await hangsOn(t);
+): Promise<Visibility | undefined> => asPrivateAs(await hangsOn(t), vis, stored);
+function asPrivateAs(
+  on: Visibility | null,
+  vis: Visibility | undefined,
+  stored: Visibility | undefined,
+): Visibility | undefined {
   if (on === 'adults') return narrower(vis ?? stored ?? 'adults', 'adults');
   if (on !== 'only_me') return vis;
   if (vis && vis !== 'only_me') throw invalid('It belongs to a private record, so it stays private.');
@@ -1170,24 +1180,12 @@ async function keepHangersPrivate(t: Record_, rid: string, to: 'only_me' | 'adul
       .select('memberId')
       .where('id', '=', rid)
       .executeTakeFirstOrThrow();
-    await hangersPrivate(t, rid, { to, person: rec.memberId, kept: !(await seesAdultsOnly([rec.memberId])) });
+    await hangersPrivate(t, rid, {
+      to,
+      person: rec.memberId,
+      kept: !(await adultsWhoSee('health')).includes(rec.memberId),
+    });
   });
-}
-/**
- * Whether each of these people sees the health records kept for adults, as the policies decide it: an adult whose role
- * sees everyone's health. For the system scope.
- */
-export async function seesAdultsOnly(memberIds: string[]): Promise<boolean> {
-  const ids = [...new Set(memberIds)];
-  const { n } = await db()
-    .selectFrom('members as m')
-    .innerJoin('roleAccess as a', (j) => j.onRef('a.role', '=', 'm.role').on('a.area', '=', 'health'))
-    .select((eb) => eb.fn.countAll<string>().as('n'))
-    .where('m.id', 'in', ids)
-    .where('m.role', 'in', ['owner', 'adult'])
-    .where('a.level', 'in', ['all', 'view'])
-    .executeTakeFirstOrThrow();
-  return Number(n) === ids.length;
 }
 /** keepHangersPrivate's work, already in the system scope: one elevate for all of it, never one inside another. */
 async function hangersPrivate(
@@ -1650,6 +1648,8 @@ export const health = {
         ])
         .where('memberId', '=', memberId)
         .where('biomarkerId', '=', m.id)
+        // As targetsOf has them, so the first that covers a day is the one that counts.
+        .orderBy(sql`privacy_kind(visibility)`)
         .orderBy('startsOn')
         .execute();
       const results = (

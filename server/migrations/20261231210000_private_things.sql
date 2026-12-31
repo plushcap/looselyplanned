@@ -1,9 +1,10 @@
 -- What is private shows no sign of itself, and what comes from it is as private as it is.
 
 -- Who sees a health record comes in three kinds: its person alone, the adults, or its person with others. Two records of
--- different kinds may name the same doctor, day or key: refusing the second would tell its writer about the first.
-CREATE FUNCTION privacy_kind(vis item_visibility) RETURNS text LANGUAGE sql IMMUTABLE
-  RETURN CASE vis WHEN 'only_me' THEN 'only_me' WHEN 'adults' THEN 'adults' ELSE 'shared' END;
+-- different kinds may name the same doctor, day or key: refusing the second would tell its writer about the first. The
+-- more private kind comes first.
+CREATE FUNCTION privacy_kind(vis item_visibility) RETURNS integer LANGUAGE sql IMMUTABLE
+  RETURN CASE vis WHEN 'only_me' THEN 1 WHEN 'adults' THEN 2 ELSE 3 END;
 
 ALTER TABLE health_care_team DROP CONSTRAINT health_care_team_household_id_member_id_provider_id_key;
 CREATE UNIQUE INDEX health_care_team_doctor
@@ -20,6 +21,27 @@ CREATE UNIQUE INDEX health_tests_import_key ON health_tests (household_id, membe
 DROP INDEX health_notes_import_key;
 CREATE UNIQUE INDEX health_notes_import_key ON health_notes (household_id, member_id, import_key, privacy_kind(visibility))
   WHERE import_key IS NOT NULL;
+-- A record that changes kind may meet another with its key there. That never keeps it from being made private: a deleted
+-- one gives its key up, and beside a living one it goes on without.
+CREATE FUNCTION settle_import_key() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  taken boolean;
+BEGIN
+  EXECUTE format('UPDATE %I SET import_key = NULL WHERE household_id = $1 AND member_id = $2 AND import_key = $3
+    AND id <> $4 AND deleted_at IS NOT NULL AND privacy_kind(visibility) = privacy_kind($5)', TG_TABLE_NAME)
+    USING NEW.household_id, NEW.member_id, NEW.import_key, NEW.id, NEW.visibility;
+  EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I WHERE household_id = $1 AND member_id = $2 AND import_key = $3
+    AND id <> $4 AND privacy_kind(visibility) = privacy_kind($5))', TG_TABLE_NAME) INTO taken
+    USING NEW.household_id, NEW.member_id, NEW.import_key, NEW.id, NEW.visibility;
+  IF taken THEN NEW.import_key := NULL; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER settle_import_key BEFORE UPDATE OF visibility ON health_tests FOR EACH ROW
+  WHEN (NEW.import_key IS NOT NULL AND privacy_kind(NEW.visibility) <> privacy_kind(OLD.visibility))
+  EXECUTE FUNCTION settle_import_key();
+CREATE TRIGGER settle_import_key BEFORE UPDATE OF visibility ON health_notes FOR EACH ROW
+  WHEN (NEW.import_key IS NOT NULL AND privacy_kind(NEW.visibility) <> privacy_kind(OLD.visibility))
+  EXECUTE FUNCTION settle_import_key();
 -- A result shows as its draw does, so its key is its draw's.
 DROP INDEX health_results_import_key;
 CREATE UNIQUE INDEX health_results_import_key ON health_results (household_id, member_id, import_key, test_id)
@@ -70,23 +92,29 @@ UPDATE health_care_team t SET from_visit_id = v.id FROM health_visits v
   WHERE v.household_id = t.household_id AND v.member_id = t.member_id AND v.provider_id = t.provider_id
     AND t.created_at IN (v.created_at, v.updated_at);
 
--- Two providers that become one: what each kind of reader had stays theirs.
-CREATE OR REPLACE FUNCTION merge_health_providers(keep uuid, loser uuid) RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE
-  f record;
+-- Two entries for one doctor become one, with what was written on both.
+CREATE FUNCTION merge_care_entries(keep uuid, loser uuid) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   UPDATE health_care_team k SET
       role = CASE k.role WHEN 'other' THEN l.role ELSE k.role END,
       is_primary = k.is_primary OR l.is_primary,
       started_on = least(k.started_on, l.started_on),
       ended_on = CASE WHEN k.ended_on IS NULL OR l.ended_on IS NULL THEN NULL ELSE greatest(k.ended_on, l.ended_on) END,
-      notes = left(concat_ws(E'\n\n', nullif(k.notes, ''), nullif(nullif(l.notes, ''), k.notes)), 10000),
-      visibility = CASE WHEN 'person_and_adults' IN (k.visibility, l.visibility) THEN 'person_and_adults' ELSE k.visibility END
-    FROM health_care_team l WHERE k.provider_id = keep AND l.provider_id = loser AND l.member_id = k.member_id
-      AND privacy_kind(l.visibility) = privacy_kind(k.visibility);
-  DELETE FROM health_care_team l USING health_care_team k
-    WHERE l.provider_id = loser AND k.provider_id = keep AND k.member_id = l.member_id
-      AND privacy_kind(l.visibility) = privacy_kind(k.visibility);
+      notes = left(concat_ws(E'\n\n', nullif(k.notes, ''), nullif(nullif(l.notes, ''), k.notes)), 10000)
+    FROM health_care_team l WHERE k.id = keep AND l.id = loser;
+  DELETE FROM health_care_team WHERE id = loser;
+END $$;
+-- Two providers that become one: what each kind of reader had stays theirs.
+CREATE OR REPLACE FUNCTION merge_health_providers(keep uuid, loser uuid) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+  f record;
+BEGIN
+  FOR f IN SELECT k.id AS k, l.id AS l, l.visibility AS seen FROM health_care_team k
+      JOIN health_care_team l ON l.member_id = k.member_id AND privacy_kind(l.visibility) = privacy_kind(k.visibility)
+      WHERE k.provider_id = keep AND l.provider_id = loser LOOP
+    UPDATE health_care_team SET visibility = f.seen WHERE id = f.k AND f.seen = 'person_and_adults';
+    PERFORM merge_care_entries(f.k, f.l);
+  END LOOP;
   FOR f IN SELECT c.conrelid::regclass AS tbl, a.attname AS col FROM pg_constraint c
       JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) AND a.attname <> 'household_id'
       WHERE c.contype = 'f' AND c.confrelid = 'health_providers'::regclass LOOP
@@ -105,26 +133,22 @@ BEGIN
 END $$;
 
 -- An ID for adults only is for adults, whatever a role may do in Family.
-ALTER POLICY identity_read ON identity_documents USING (in_household(household_id) AND CASE visibility
-  WHEN 'only_me' THEN member_id = current_member_id() AND access_to('family') <> 'none'
-  WHEN 'adults' THEN is_adult() AND access_to('family') IN ('all', 'view')
-  ELSE access_to('family') IN ('all', 'view') OR (access_to('family') = 'own' AND member_id = current_member_id()) END);
-ALTER POLICY identity_write_delete ON identity_documents USING (in_household(household_id) AND can_change('family')
-  AND CASE visibility WHEN 'only_me' THEN member_id = current_member_id()
-    WHEN 'adults' THEN is_adult() AND access_to('family') = 'all'
-    ELSE access_to('family') = 'all' OR member_id = current_member_id() END);
-ALTER POLICY identity_write_insert ON identity_documents WITH CHECK (in_household(household_id) AND can_change('family')
-  AND CASE visibility WHEN 'only_me' THEN member_id = current_member_id()
-    WHEN 'adults' THEN is_adult() AND access_to('family') = 'all'
-    ELSE access_to('family') = 'all' OR member_id = current_member_id() END);
-ALTER POLICY identity_write_update ON identity_documents USING (in_household(household_id) AND can_change('family')
-  AND CASE visibility WHEN 'only_me' THEN member_id = current_member_id()
-    WHEN 'adults' THEN is_adult() AND access_to('family') = 'all'
-    ELSE access_to('family') = 'all' OR member_id = current_member_id() END)
-  WITH CHECK (in_household(household_id) AND can_change('family')
-  AND CASE visibility WHEN 'only_me' THEN member_id = current_member_id()
-    WHEN 'adults' THEN is_adult() AND access_to('family') = 'all'
-    ELSE access_to('family') = 'all' OR member_id = current_member_id() END);
+CREATE FUNCTION can_see_identity(person uuid, vis item_visibility) RETURNS boolean LANGUAGE sql STABLE
+  RETURN CASE vis WHEN 'only_me' THEN person = current_member_id() AND access_to('family') <> 'none'
+    WHEN 'adults' THEN is_adult() AND access_to('family') IN ('all', 'view')
+    ELSE access_to('family') IN ('all', 'view') OR (access_to('family') = 'own' AND person = current_member_id()) END;
+CREATE FUNCTION can_change_identity(person uuid, vis item_visibility) RETURNS boolean LANGUAGE sql STABLE
+  RETURN can_change('family') AND can_see_identity(person, vis)
+    AND (access_to('family') = 'all' OR person = current_member_id());
+ALTER POLICY identity_read ON identity_documents
+  USING (in_household(household_id) AND can_see_identity(member_id, visibility));
+ALTER POLICY identity_write_delete ON identity_documents
+  USING (in_household(household_id) AND can_change_identity(member_id, visibility));
+ALTER POLICY identity_write_insert ON identity_documents
+  WITH CHECK (in_household(household_id) AND can_change_identity(member_id, visibility));
+ALTER POLICY identity_write_update ON identity_documents
+  USING (in_household(household_id) AND can_change_identity(member_id, visibility))
+  WITH CHECK (in_household(household_id) AND can_change_identity(member_id, visibility));
 
 -- A private contact's folder keeps to its owner when the contact goes for good, however it goes.
 CREATE FUNCTION keep_folder_private() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -160,3 +184,50 @@ UPDATE audit_log l SET detail = '{}' WHERE event LIKE 'id.%' AND EXISTS (SELECT 
   WHERE i.visibility = 'only_me' AND (i.id::text = l.detail ->> 'identityDocumentId'
     OR EXISTS (SELECT 1 FROM documents d WHERE d.identity_document_id = i.id AND d.id::text = l.detail ->> 'documentId')));
 UPDATE audit_log SET detail = '{}' WHERE event LIKE '%.visibility' AND detail ? 'visibility';
+
+-- What was hidden before now gets the same: what hangs on a record kept for adults is for them too, and lets go of what
+-- its person wrote, where that is someone it is kept from.
+CREATE FUNCTION pg_temp.kept_from(person uuid) RETURNS boolean LANGUAGE sql STABLE
+  RETURN NOT EXISTS (SELECT 1 FROM public.members m JOIN public.role_access a ON a.household_id = m.household_id
+    AND a.role = m.role AND a.area = 'health' WHERE m.id = person AND m.role IN ('owner', 'adult')
+    AND a.level IN ('all', 'view'));
+DO $$
+DECLARE
+  t text;
+  c text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['health_tests', 'health_medication_courses', 'health_vision_prescriptions'] LOOP
+    EXECUTE format('UPDATE %I x SET visit_id = NULL FROM health_visits v WHERE v.id = x.visit_id AND v.deleted_at IS NULL
+      AND v.visibility = ''adults'' AND x.created_by = x.member_id AND pg_temp.kept_from(x.member_id)', t);
+    EXECUTE format('UPDATE %I x SET visibility = ''adults'' FROM health_visits v WHERE v.id = x.visit_id
+      AND v.deleted_at IS NULL AND v.visibility = ''adults'' AND privacy_kind(x.visibility) = 3', t);
+  END LOOP;
+  FOR t, c IN VALUES ('health_visits', 'visit_id'), ('health_tests', 'test_id'),
+      ('health_medication_courses', 'medication_course_id'), ('health_vision_prescriptions', 'vision_prescription_id') LOOP
+    EXECUTE format('DELETE FROM health_document_links l USING %I r, health_documents d WHERE r.id = l.%I
+      AND d.id = l.health_document_id AND r.deleted_at IS NULL AND r.visibility = ''adults''
+      AND d.created_by = d.member_id AND pg_temp.kept_from(d.member_id)', t, c);
+    EXECUTE format('UPDATE health_documents d SET visibility = ''adults'' FROM %I r, health_document_links l
+      WHERE r.id = l.%I AND d.id = l.health_document_id AND r.deleted_at IS NULL AND r.visibility = ''adults''
+      AND privacy_kind(d.visibility) = 3', t, c);
+    EXECUTE format('UPDATE health_notes n SET %2$I = NULL FROM %1$I r WHERE r.id = n.%2$I AND r.deleted_at IS NULL
+      AND r.visibility = ''adults'' AND n.created_by = n.member_id AND pg_temp.kept_from(n.member_id)', t, c);
+    EXECUTE format('UPDATE health_notes n SET visibility = ''adults'' FROM %1$I r WHERE r.id = n.%2$I
+      AND r.deleted_at IS NULL AND r.visibility = ''adults'' AND privacy_kind(n.visibility) = 3', t, c);
+  END LOOP;
+END $$;
+UPDATE health_notes n SET result_id = NULL FROM health_results r JOIN health_tests t ON t.id = r.test_id
+  WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND n.created_by = n.member_id
+    AND pg_temp.kept_from(n.member_id);
+UPDATE health_notes n SET visibility = 'adults' FROM health_results r JOIN health_tests t ON t.id = r.test_id
+  WHERE r.id = n.result_id AND t.deleted_at IS NULL AND t.visibility = 'adults' AND privacy_kind(n.visibility) = 3;
+DROP FUNCTION pg_temp.kept_from(uuid);
+-- A doctor is seen as the visit that brought them is, or as another visit to them that is as open as the entry.
+UPDATE health_care_team t SET from_visit_id = o.id FROM health_visits v, health_visits o
+  WHERE v.id = t.from_visit_id AND privacy_kind(v.visibility) < privacy_kind(t.visibility) AND o.member_id = t.member_id
+    AND o.provider_id = t.provider_id AND o.deleted_at IS NULL AND privacy_kind(o.visibility) >= privacy_kind(t.visibility);
+UPDATE health_care_team t SET visibility = v.visibility FROM health_visits v
+  WHERE v.id = t.from_visit_id AND privacy_kind(v.visibility) < privacy_kind(t.visibility);
+-- A task to renew an ID names it, so it is no more open than the ID.
+UPDATE tasks k SET private = true FROM identity_documents i WHERE i.renewal_task_id = k.id
+  AND i.visibility IN ('only_me', 'adults') AND i.deleted_at IS NULL AND k.completed_at IS NULL AND NOT k.private;

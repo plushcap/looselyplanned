@@ -89,7 +89,9 @@ const print = () => window.print();
  * "c:<id>", which makes them one of the person's doctors).
  */
 function useVisitDoctors(memberId: string): PickFrom {
-  const team = useAction('health.list_care_team', { memberId, show: 'current' }).data ?? [],
+  const entries = useAction('health.list_care_team', { memberId, show: 'current' }).data ?? [],
+    // One doctor may have an entry for the person alone and one for others to see.
+    team = [...new Map(entries.toReversed().map((t) => [t.providerId, t])).values()].toReversed(),
     { access } = useMe(),
     providers = useAction('health.list_providers', {}).data ?? [];
   const doctors: Choice[] = [

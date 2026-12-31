@@ -22,10 +22,18 @@ import {
   renameFolder,
 } from '../services/folders.ts';
 import { OWNER_TYPES, assertVisible, homeOf, isPart, linkTask, ownFolder, type Chip } from '../services/links.ts';
+import { adultsWhoSee } from '../services/readers.ts';
 import { changeable as changeableContact } from './contacts.ts';
-import { addHealthDocument, refileHealthFile, refuseCardPhoto, requireHealthChange, softDelete } from './health.ts';
+import {
+  addHealthDocument,
+  refileHealthFile,
+  isHidden,
+  refuseCardPhoto,
+  requireHealthChange,
+  softDelete,
+} from './health.ts';
 import { allTasksOf } from './plans.ts';
-import { insertTask } from './tasks.ts';
+import { insertTask, mayHaveTask, takeTask } from './tasks.ts';
 
 const owner = z.strictObject({ type: z.enum(OWNER_TYPES), id });
 const visibility = z.enum(['everyone', 'adults', 'only_me']);
@@ -61,6 +69,39 @@ const isPrivate = async (did: string): Promise<boolean> => {
   const d = await getDocument(did);
   return d.visibility === 'only_me' || isPrivateFolder(d.folderId);
 };
+/** The task to renew an ID, linked to its holder. It names the ID, so it is no more open than the ID is. */
+async function renewalTask(
+  d: { id: string; memberId: string; type: string; visibility: string },
+  assigneeId: string,
+  dueOn: string | null,
+): Promise<string> {
+  const holder = await getMember(d.memberId);
+  const taskId = await insertTask(
+    { title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`, assigneeId, dueOn },
+    { private: isHidden(d.visibility) },
+  );
+  await linkTask(taskId, { type: 'person', id: holder.id });
+  await db().updateTable('identityDocuments').set({ renewalTaskId: taskId }).where('id', '=', d.id).execute();
+  return taskId;
+}
+/** An ID now seen by fewer people takes its open task from whoever no longer sees it; the writer gets one instead. */
+async function hideRenewalTask(
+  ctx: Ctx,
+  d: { id: string; memberId: string; type: string; visibility: string; renewalTaskId: string | null },
+): Promise<void> {
+  const { renewalTaskId } = d;
+  if (!renewalTaskId || !isHidden(d.visibility)) return;
+  const went = await elevate('system', async () => {
+    const gone = await takeTask(
+      ctx,
+      renewalTaskId,
+      d.visibility === 'only_me' ? [d.memberId] : await adultsWhoSee('family'),
+    );
+    if (gone) await db().updateTable('identityDocuments').set({ renewalTaskId: null }).where('id', '=', d.id).execute();
+    return gone;
+  });
+  if (went && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId, went.dueOn);
+}
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
@@ -849,36 +890,27 @@ export const family = {
     run: async (ctx, i) => {
       const d = await getId(i.id);
       if (ctx.agent && d.type === 'social_security') throw forbidden('Agents can never use Social Security records.');
-      if (
+      // It may be another adult's alone. Only that there is one comes back.
+      const [open, adults] = await elevate('system', async () => [
         d.renewalTaskId &&
-        (await db()
-          .selectFrom('tasks')
-          .select('id')
-          .where('id', '=', d.renewalTaskId)
-          .where('deletedAt', 'is', null)
-          .where('completedAt', 'is', null)
-          .executeTakeFirst())
-      )
-        throw conflict('There is already a task to renew this.');
-      const holder = await getMember(d.memberId),
-        assigneeId = i.assigneeId ?? ctx.memberId,
-        hidden = d.visibility === 'only_me' || d.visibility === 'adults';
+          (await db()
+            .selectFrom('tasks')
+            .select('id')
+            .where('id', '=', d.renewalTaskId)
+            .where('deletedAt', 'is', null)
+            .where('completedAt', 'is', null)
+            .executeTakeFirst()),
+        await adultsWhoSee('family'),
+      ]);
+      if (open) throw conflict('There is already a task to renew this.');
+      const assigneeId = i.assigneeId ?? ctx.memberId;
       // The task names the ID, so it is no more open than the ID is.
       if (d.visibility === 'only_me' && assigneeId !== ctx.memberId)
         throw invalid('This ID is only yours to see, so its task is yours too.');
-      if (d.visibility === 'adults' && !['owner', 'adult'].includes((await getMember(assigneeId)).role))
+      if (d.visibility === 'adults' && !adults.includes(assigneeId))
         throw invalid('This ID is for adults, so its task is too.');
-      const taskId = await insertTask(
-        {
-          title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`,
-          assigneeId,
-          dueOn: d.expiresOn ? addMonths(d.expiresOn as unknown as string, -(d.remindMonthsBefore ?? 2)) : null,
-        },
-        { private: hidden },
-      );
-      await linkTask(taskId, { type: 'person', id: holder.id });
-      await db().updateTable('identityDocuments').set({ renewalTaskId: taskId }).where('id', '=', d.id).execute();
-      return { id: taskId };
+      const dueOn = d.expiresOn ? addMonths(d.expiresOn as unknown as string, -(d.remindMonthsBefore ?? 2)) : null;
+      return { id: await renewalTask(d, assigneeId, dueOn) };
     },
   }),
   // The rest of IDs is the app's alone: numbers, details and scans never pass through MCP.
@@ -960,6 +992,7 @@ export const family = {
         ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }),
       };
       if (Object.keys(set).length) await db().updateTable('identityDocuments').set(set).where('id', '=', iid).execute();
+      if (i.visibility) await hideRenewalTask(ctx, { ...d, visibility: i.visibility });
       const hidden = d.visibility === 'only_me' || i.visibility === 'only_me';
       await auditId('id.changed', ctx, { id: iid, visibility: hidden ? 'only_me' : d.visibility });
     },

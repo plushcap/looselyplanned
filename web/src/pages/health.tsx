@@ -650,28 +650,30 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
         </SectionHead>
         {g.targets.length ? (
           <ul className="stack sm">
-            {g.targets.map((t) => (
-              <li key={t.id} className="row between wrap">
-                <span>
-                  <span className="strong">{rangeText({ low: t.optimalLow, high: t.optimalHigh })}</span>{' '}
-                  <span className="meta">
-                    from {fullDate(t.startsOn)}
-                    {t.endsOn && ` to ${fullDate(t.endsOn)}`}
-                    {t.source && ` · ${t.source}`}
+            {g.targets
+              .toSorted((x, y) => x.startsOn.localeCompare(y.startsOn))
+              .map((t) => (
+                <li key={t.id} className="row between wrap">
+                  <span>
+                    <span className="strong">{rangeText({ low: t.optimalLow, high: t.optimalHigh })}</span>{' '}
+                    <span className="meta">
+                      from {fullDate(t.startsOn)}
+                      {t.endsOn && ` to ${fullDate(t.endsOn)}`}
+                      {t.source && ` · ${t.source}`}
+                    </span>
                   </span>
-                </span>
-                {can && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label="Delete target"
-                    onClick={() => void run('health.delete_target', { id: t.id }, 'Target deleted')}
-                  >
-                    <Trash2 aria-hidden />
-                  </button>
-                )}
-              </li>
-            ))}
+                  {can && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Delete target"
+                      onClick={() => void run('health.delete_target', { id: t.id }, 'Target deleted')}
+                    >
+                      <Trash2 aria-hidden />
+                    </button>
+                  )}
+                </li>
+              ))}
           </ul>
         ) : (
           <p className="muted">

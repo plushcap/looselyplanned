@@ -21,6 +21,7 @@ import {
   partial,
   person,
   medicalContact,
+  isHidden,
   narrower,
   personOf,
   providerForContact,
@@ -28,7 +29,6 @@ import {
   recordOf,
   resultsQuery,
   saveRecord,
-  seesAdultsOnly,
   shapeResult,
   shares,
   softDelete,
@@ -38,8 +38,9 @@ import {
 } from './health.ts';
 import { dosesOf } from './health-vaccines.ts';
 import { releaseWork } from '../services/planning.ts';
-import { insertTask } from './tasks.ts';
+import { insertTask, mayHaveTask, takeTask } from './tasks.ts';
 import { changeable } from './contacts.ts';
+import { adultsWhoSee } from '../services/readers.ts';
 import { holdContacts } from '../services/providers.ts';
 import { practiceDetails, practiceJobs, practicesOf, visitsToPractices, type Practice } from '../services/practices.ts';
 
@@ -107,8 +108,7 @@ async function followUpTask(
   v: { id: string; memberId: string; followUpOn: string | null | undefined; taskId: string | null; visibility: string },
 ): Promise<void> {
   if (v.followUpOn === undefined) return;
-  if (!(ctx.access.tasks === 'all' || ctx.access.tasks === 'own')) return;
-  if (ctx.agent && !ctx.agent.scopes.includes('tasks:write')) return;
+  if (!mayHaveTask(ctx)) return;
   // An agent's deletes wait for its person, so clearing the day as one lets go of the task and leaves it be.
   if (v.taskId && (v.followUpOn || !ctx.agent)) {
     const moved = await db()
@@ -156,85 +156,74 @@ async function followUpTask(
   await db().updateTable('healthVisits').set({ taskId }).where('id', '=', v.id).execute();
 }
 
-/**
- * A visit made private takes its open follow-up task from anyone it is now hidden from. Answers the day the task was for
- * when it had to go, so the writer gets one of their own.
- */
-async function letGoOfTask(v: { id: string; memberId: string; taskId: string | null; visibility: string }) {
-  if (!v.taskId || (v.visibility !== 'only_me' && v.visibility !== 'adults')) return null;
-  const { taskId } = v;
-  return elevate('system', async () => {
-    const task = await db()
-      .selectFrom('tasks')
-      .select(['createdBy', 'assigneeId', 'dueOn'])
-      .where('id', '=', taskId)
-      .where('completedAt', 'is', null)
-      .where('deletedAt', 'is', null)
-      .executeTakeFirst();
-    if (!task) return null;
-    const see = [task.createdBy, task.assigneeId].filter((m) => m !== null);
-    if (v.visibility === 'only_me' ? see.every((m) => m === v.memberId) : await seesAdultsOnly(see)) return null;
-    await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', taskId).execute();
-    await releaseWork(taskId);
-    await db().updateTable('healthVisits').set({ taskId: null }).where('id', '=', v.id).execute();
-    return task.dueOn;
-  });
-}
 const recordOfVisit = (id: string) =>
   db()
     .selectFrom('healthVisits')
-    .select(['id', 'memberId', 'taskId', 'visibility'])
+    .select(['id', 'memberId', 'taskId', 'visibility', 'followUpOn'])
     .where('id', '=', id)
     .executeTakeFirstOrThrow();
-/** The follow-up task after a visit was saved: nobody the visit is hidden from keeps one, and it is on the day given. */
+/**
+ * The follow-up task after a visit was saved: on the day given, and nobody the visit is hidden from keeps one. When one
+ * had to go for that, the writer gets their own for the same day.
+ */
 async function settleFollowUp(ctx: Ctx, visitId: string, followUpOn: string | null | undefined): Promise<void> {
-  const day = await letGoOfTask(await recordOfVisit(visitId));
-  const on = followUpOn === undefined ? (day ?? undefined) : followUpOn;
-  if (on !== undefined) await followUpTask(ctx, { ...(await recordOfVisit(visitId)), followUpOn: on });
+  const v = await recordOfVisit(visitId);
+  let on = followUpOn;
+  if (v.taskId && isHidden(v.visibility)) {
+    const { taskId } = v;
+    const went = await elevate('system', async () => {
+      const sees = v.visibility === 'only_me' ? [v.memberId] : await adultsWhoSee('health');
+      const gone = await takeTask(ctx, taskId, sees);
+      if (gone) await db().updateTable('healthVisits').set({ taskId: null }).where('id', '=', v.id).execute();
+      return gone;
+    });
+    if (went) {
+      v.taskId = null;
+      on ??= on === undefined ? (went.dueOn ?? v.followUpOn ?? undefined) : null;
+    }
+  }
+  if (on !== undefined) await followUpTask(ctx, { ...v, followUpOn: on });
 }
 /**
- * A doctor a visit brought onto the care team is seen no wider than the visit, unless another visit as open as the
+ * The doctors a visit brought onto the care team are seen no wider than the visit, unless another visit as open as the
  * entry names them too.
  */
-async function hideDoctorWithVisit(v: { id: string; memberId: string; visibility: Visibility }): Promise<void> {
+async function hideDoctorsWithVisit(v: { id: string; memberId: string; visibility: Visibility }): Promise<void> {
   await elevate('system', async () => {
-    const entry = await db()
+    // More than one, when the visit's doctor was changed.
+    const entries = await db()
       .selectFrom('healthCareTeam')
       .select(['id', 'providerId', 'visibility'])
       .where('fromVisitId', '=', v.id)
-      .executeTakeFirst();
-    if (!entry || narrower(entry.visibility, v.visibility) === entry.visibility) return;
-    const others = await db()
-      .selectFrom('healthVisits')
-      .select(['id', 'visibility'])
-      .where('memberId', '=', v.memberId)
-      .where('providerId', '=', entry.providerId)
-      .where('id', '!=', v.id)
-      .where('deletedAt', 'is', null)
       .execute();
-    const other = others.find((x) => narrower(entry.visibility, x.visibility) === entry.visibility);
-    if (other) {
-      await db().updateTable('healthCareTeam').set({ fromVisitId: other.id }).where('id', '=', entry.id).execute();
-      return;
+    for (const entry of entries) {
+      if (narrower(entry.visibility, v.visibility) === entry.visibility) continue;
+      const others = await db()
+        .selectFrom('healthVisits')
+        .select(['id', 'visibility'])
+        .where('memberId', '=', v.memberId)
+        .where('providerId', '=', entry.providerId)
+        .where('id', '!=', v.id)
+        .where('deletedAt', 'is', null)
+        .execute();
+      const other = others.find((x) => narrower(entry.visibility, x.visibility) === entry.visibility);
+      if (other) {
+        await db().updateTable('healthCareTeam').set({ fromVisitId: other.id }).where('id', '=', entry.id).execute();
+        continue;
+      }
+      // Those who see the visit may have the doctor there already: the two become one.
+      const there = await db()
+        .selectFrom('healthCareTeam')
+        .select('id')
+        .where('memberId', '=', v.memberId)
+        .where('providerId', '=', entry.providerId)
+        .where('id', '!=', entry.id)
+        .where(sql<boolean>`privacy_kind(visibility) = privacy_kind(${v.visibility}::item_visibility)`)
+        .executeTakeFirst();
+      if (there) await sql`select merge_care_entries(${there.id}, ${entry.id})`.execute(db());
+      else
+        await db().updateTable('healthCareTeam').set({ visibility: v.visibility }).where('id', '=', entry.id).execute();
     }
-    // Those who see the visit may have the doctor there already.
-    const { numDeletedRows } = await db()
-      .deleteFrom('healthCareTeam as t')
-      .where('t.id', '=', entry.id)
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('healthCareTeam as o')
-            .select('o.id')
-            .where('o.memberId', '=', v.memberId)
-            .where('o.providerId', '=', entry.providerId)
-            .where('o.id', '!=', entry.id)
-            .where(sql<boolean>`privacy_kind(o.visibility) = privacy_kind(${v.visibility}::item_visibility)`),
-        ),
-      )
-      .executeTakeFirst();
-    if (!numDeletedRows)
-      await db().updateTable('healthCareTeam').set({ visibility: v.visibility }).where('id', '=', entry.id).execute();
   });
 }
 
@@ -268,6 +257,14 @@ const profileOf = (memberId: string) =>
     )
     .where('m.id', '=', memberId)
     .executeTakeFirstOrThrow();
+/** For a page that is printed: someone with two entries for a doctor, each for other eyes, has the more private one. */
+const eachDoctorOnce = <T extends { providerId: string; visibility: Visibility }>(team: T[]): T[] =>
+  team.filter(
+    (t) =>
+      !team.some(
+        (o) => o !== t && o.providerId === t.providerId && narrower(o.visibility, t.visibility) !== t.visibility,
+      ),
+  );
 /** A person's doctors, dentists and the rest, with how to reach each from their contact where the caller sees it, and
  * their last and next visit with that person among the visits the caller sees. "current" leaves out the ones whose
  * time with the person has ended (archived); "past" is only those. */
@@ -486,7 +483,7 @@ export const healthVisits = {
             .onConflict((oc) => oc.doNothing())
             .execute();
       }
-      if (vid && v.visibility) await hideDoctorWithVisit(await recordOfVisit(saved));
+      if (vid && v.visibility) await hideDoctorsWithVisit(await recordOfVisit(saved));
       await settleFollowUp(ctx, saved, v.followUpOn);
       return { id: saved };
     },
@@ -907,7 +904,7 @@ export const healthVisits = {
           .limit(10)
           .execute(),
       ]);
-      return { today: now, person: profile, conditions, courses, careTeam, results, visits };
+      return { today: now, person: profile, conditions, courses, careTeam: eachDoctorOnce(careTeam), results, visits };
     },
   }),
   'health.emergency_card': action({

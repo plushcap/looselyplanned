@@ -10,9 +10,17 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { registry } from '../actions/registry.ts';
-import { insertHealthFile, narrower, type FileRecord, type Visibility } from '../actions/health.ts';
+import {
+  hangsOn,
+  insertHealthFile,
+  isHidden,
+  narrower,
+  type FileRecord,
+  type Targets,
+  type Visibility,
+} from '../actions/health.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
-import { invalid } from '../core/errors.ts';
+import { AppError, invalid } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 import { prepareUpload, sniff } from './files.ts';
 
@@ -287,49 +295,31 @@ export async function importCoralbaseHealth(
     elevate('system', async () => {
       const there = !!(await db().selectFrom(t).select('id').where('id', '=', rid).executeTakeFirst());
       if (SHARED.has(t)) return there;
-      if (there) await remember(rid);
+      if (there) {
+        await noted(rid);
+        return true;
+      }
       const known = db().selectFrom('healthImportedRecords').select('id').where('recordId', '=', rid);
-      return there || !!(await known.executeTakeFirst());
+      return !!(await known.executeTakeFirst());
     });
-  const remember = (rid: string) =>
-    elevate('system', () =>
-      db()
-        .insertInto('healthImportedRecords')
-        .values({ recordId: rid })
-        .onConflict((oc) => oc.columns(['householdId', 'recordId']).doNothing())
-        .execute(),
-    );
+  const noted = (rid: string) =>
+    db()
+      .insertInto('healthImportedRecords')
+      .values({ recordId: rid })
+      .onConflict((oc) => oc.columns(['householdId', 'recordId']).doNothing())
+      .execute();
+  const remember = (rid: string) => elevate('system', () => noted(rid));
   /**
    * A record as what it hangs on allows: seen by no more people than see that now, whatever the export says. Null when
    * that was deleted, or is now another person's alone, which leaves this out too.
    */
   const asItsRecord = async (values: Row): Promise<Row | null> => {
-    const on = await elevate('system', async () => {
-      const result = values['resultId']
-        ? await db()
-            .selectFrom('healthResults')
-            .select('testId')
-            .where('id', '=', values['resultId'] as string)
-            .executeTakeFirst()
-        : undefined;
-      const [table, rid] = values['resultId']
-        ? (['healthTests', result?.testId] as const)
-        : values['testId']
-          ? (['healthTests', values['testId'] as string] as const)
-          : values['medicationCourseId']
-            ? (['healthMedicationCourses', values['medicationCourseId'] as string] as const)
-            : (['healthVisionPrescriptions', values['visionPrescriptionId'] as string | undefined] as const);
-      if (!rid) return values['resultId'] ? null : undefined;
-      const row = await db()
-        .selectFrom(table as 'healthTests')
-        .select('visibility')
-        .where('id', '=', rid)
-        .where('deletedAt', 'is', null)
-        .executeTakeFirst();
-      return row?.visibility ?? null;
+    const on = await elevate('system', () => hangsOn(values as Targets)).catch((err: unknown) => {
+      if (err instanceof AppError && err.status === 404) return 'gone' as const;
+      throw err;
     });
-    if (on === null || (on === 'only_me' && values['memberId'] !== ctx.memberId)) return null;
-    if (on !== 'only_me' && on !== 'adults') return values;
+    if (on === 'gone' || (on === 'only_me' && values['memberId'] !== ctx.memberId)) return null;
+    if (!on || !isHidden(on)) return values;
     return { ...values, visibility: narrower((values['visibility'] as Visibility | undefined) ?? on, on) };
   };
   for (const t of Object.keys(TARGET) as (keyof typeof TARGET)[]) {
@@ -343,11 +333,8 @@ export async function importCoralbaseHealth(
         if (test && test['collection_date'] !== row['collection_date'])
           report.problems.push(`Result ${row['id'] as string} is dated apart from its draw: the draw's date is kept.`);
       }
-      if (await already(TARGET[t], row['id'] as string)) {
-        count(TARGET[t], false);
-        continue;
-      }
-      const kept = t === 'health_note' || t === 'health_result' ? await asItsRecord(values) : values;
+      const hangs = t === 'health_note' || t === 'health_result';
+      const kept = (await already(TARGET[t], row['id'] as string)) ? null : hangs ? await asItsRecord(values) : values;
       if (!kept) {
         count(TARGET[t], false);
         continue;
@@ -367,11 +354,9 @@ export async function importCoralbaseHealth(
 
   // Documents, with their files sealed as any other, in each person's Health folder.
   for (const row of data.health_document) {
-    if (await already('healthDocuments', row['id'] as string)) {
-      count('healthDocuments', false);
-      continue;
-    }
-    const kept = await asItsRecord(columns(row, RENAME.health_document!, people));
+    const kept = (await already('healthDocuments', row['id'] as string))
+      ? null
+      : await asItsRecord(columns(row, RENAME.health_document!, people));
     if (!kept) {
       count('healthDocuments', false);
       continue;
