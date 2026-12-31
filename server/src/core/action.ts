@@ -20,12 +20,10 @@ export interface Asks {
   why: string;
   /** What would go, one by one: ids, or the text of what has none. Whoever decides is shown each. */
   gone?: string[];
-  /** Items it touches that the call doesn't name. */
-  about?: string[];
 }
 type Consent = Asks | null;
 export const asksPerson = (why: string): Asks => ({ for: 'person', why });
-export const drops = (why: string, more: Pick<Asks, 'gone' | 'about'> = {}): Asks => ({ for: 'drops', why, ...more });
+export const drops = (why: string, gone: string[] = []): Asks => ({ for: 'drops', why, gone });
 /** Everything a call is asked about, together: its person decides where any of it is theirs alone. */
 export function asksAll(...asks: Consent[]): Consent {
   const all = asks.filter((a) => a !== null);
@@ -34,7 +32,6 @@ export function asksAll(...asks: Consent[]): Consent {
         for: all.some((a) => a.for === 'person') ? 'person' : 'drops',
         why: all.map((a) => a.why).join(' '),
         gone: all.flatMap((a) => a.gone ?? []),
-        about: all.flatMap((a) => a.about ?? []),
       }
     : null;
 }
@@ -144,7 +141,7 @@ async function approver(ctx: Ctx, a: Action, input: never): Promise<Ask | null> 
     gone = consent?.gone?.toSorted() ?? [];
   if (consent?.for === 'person') return { audience: 'person', why, gone };
   if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) {
-    const named = await namesPrivate(input, consent?.about);
+    const named = await namesPrivate(input, gone);
     // The adults would learn of what is private from being asked about it, and the Teen doesn't answer for what is shared.
     if (named === 'besides')
       throw forbidden(
@@ -184,7 +181,7 @@ export const dropsAny = async (ctx: Ctx, lists: WholeList[]): Promise<Asks | nul
     if (missing.length) says.push(`${missing.length} of ${had.length} ${what}`);
     gone.push(...missing);
   }
-  return gone.length ? drops(`Removes ${says.join(', and ')}.`, { gone }) : null;
+  return gone.length ? drops(`Removes ${says.join(', and ')}.`, gone) : null;
 };
 
 /** Deletes that log an event of their own, with more to say. */

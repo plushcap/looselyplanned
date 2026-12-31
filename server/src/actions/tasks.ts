@@ -585,20 +585,20 @@ export const tasks = {
         house = setsPace(i) && (await isOfHouse(t));
       // Before anyone is asked to approve what would then be refused.
       if (house) requireHouse(ctx, 'sets how often');
-      const sharing = asksToShare(ctx) && (i.categoryId || i.assigneeId) && (await hiddenTask(i.id));
+      const hidden = !!(i.categoryId || i.assigneeId) && (await hiddenTask(i.id)),
+        toHidden = await isHidden(i.categoryId ?? undefined),
+        sharing = hidden && asksToShare(ctx);
       const ends = i.repeat === null || !!i.repeatUntil || typeof i.repeatTimes === 'number';
       return asksAll(
         // One that is private besides stays hidden wherever it goes.
-        sharing && i.categoryId && !t.private && !(await isHidden(i.categoryId))
+        sharing && i.categoryId && !t.private && !toHidden
           ? asksPerson('Takes this task out of the hidden category it is in, so others may see it.')
           : null,
         // Whoever a hidden task is for sees it.
         sharing && i.assigneeId && ![t.createdBy, t.assigneeId, ctx.memberId].includes(i.assigneeId)
           ? asksPerson('Shows this hidden task to the person it is given to.')
           : null,
-        (await isHidden(i.categoryId ?? undefined)) && !(await hiddenTask(i.id))
-          ? drops('Hides this task from everyone else: the category it goes to is hidden.')
-          : null,
+        toHidden && !hidden ? drops('Hides this task from everyone else: the category it goes to is hidden.') : null,
         house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null,
       );
     },
@@ -719,8 +719,8 @@ export const tasks = {
       const next = t.completedAt ? await nextTurn(t.id) : null;
       return asksAll(
         (await isFilledIn(t)) ? drops('Clears what was written down about this time it was done.') : null,
-        next && (await losesNext(t))
-          ? drops('Deletes the next task it made, which was changed since.', { about: [next.id] })
+        next && (await losesNext(t, next))
+          ? drops('Deletes the next task it made, which was changed since.', [next.id])
           : null,
         next ? workGoes(await workLost(ctx, next.id)) : null,
       );

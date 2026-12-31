@@ -144,35 +144,37 @@ export async function releaseWork(taskId: string, projectId?: string): Promise<v
   });
 }
 
-/** How many work items go for good with a hidden task that is deleted, or taken out of this project. */
-const hiddenWork = async (taskId: string, projectId?: string): Promise<number> =>
+/** The work items that go for good with a hidden task that is deleted, or taken out of this project. */
+const hiddenWork = async (taskId: string, projectId?: string): Promise<string[]> =>
   (await hiddenTask(taskId))
     ? elevate('system', async () => {
-        const { n } = await db()
+        const rows = await db()
           .selectFrom('workItems')
-          .select((e) => e.fn.countAll<string>().as('n'))
+          .select('id')
           .where('taskId', '=', taskId)
           .$if(!!projectId, (q) => q.where('projectId', '=', projectId!))
-          .executeTakeFirstOrThrow();
-        return Number(n);
+          .execute();
+        return rows.map((w) => w.id);
       })
-    : 0;
+    : [];
 /** Whether this person may do that: work items are the project's, so it takes whoever may delete them there. */
 export const mayLoseWork = async (ctx: Ctx, taskId: string, projectId?: string): Promise<boolean> =>
-  ctx.access.projects === 'all' || !(await hiddenWork(taskId, projectId));
-/** How many go, for someone about to do that. Refused where they may not. */
-export async function workLost(ctx: Ctx, taskId: string, projectId?: string): Promise<number> {
-  const n = await hiddenWork(taskId, projectId);
-  if (n && ctx.access.projects !== 'all')
+  ctx.access.projects === 'all' || !(await hiddenWork(taskId, projectId)).length;
+/** Which go, for someone about to do that. Refused where they may not. */
+export async function workLost(ctx: Ctx, taskId: string, projectId?: string): Promise<string[]> {
+  const work = await hiddenWork(taskId, projectId);
+  if (work.length && ctx.access.projects !== 'all')
     throw forbidden(
       'This hidden task has work items in a project, which would go with it. Someone who can change projects does this.',
     );
-  return n;
+  return work;
 }
 
 /** What an agent's person is told of that. */
-export const workGoes = (n: number): Asks | null =>
-  n ? drops(`Deletes ${n} work item${n === 1 ? '' : 's'} of this hidden task for good.`) : null;
+export const workGoes = (work: string[]): Asks | null =>
+  work.length
+    ? drops(`Deletes ${work.length} work item${work.length === 1 ? '' : 's'} of this hidden task for good.`, work)
+    : null;
 
 export interface Roll {
   done: number;

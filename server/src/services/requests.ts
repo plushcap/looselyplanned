@@ -136,14 +136,14 @@ const idsIn = (v: unknown, key = ''): string[] =>
         : [];
 /**
  * Whether a call involves something the adults don't all see, of what the caller does: the `item` it is about, or only
- * something `besides`, named in it or among `about`, while what it changes is shared.
+ * something `besides`, named in it or among what would go, while what it changes is shared.
  */
 export async function namesPrivate(
-  input: Record<string, unknown>,
-  about: string[] = [],
+  { id, ...rest }: Record<string, unknown>,
+  gone: string[],
 ): Promise<'item' | 'besides' | null> {
-  if (await anyPrivate(idsIn(input['id'], 'id'))) return 'item';
-  return (await anyPrivate([...idsIn(input), ...about])) ? 'besides' : null;
+  if (await anyPrivate(idsIn(id, 'id'))) return 'item';
+  return (await anyPrivate([...idsIn(rest), ...gone.filter(isId)])) ? 'besides' : null;
 }
 async function anyPrivate(ids: string[]): Promise<boolean> {
   if (!ids.length) return false;
@@ -198,9 +198,8 @@ const nameOf = (id: string, called: Called): string => {
 const goes = (gone: string[], called: Called): string =>
   gone
     .map((g) => {
-      const [first = '', ...rest] = g.split(' '),
-        at = rest.join(' ').trim();
-      return isId(first) ? `${nameOf(first, called)}${at ? ` ${quoted(at)}` : ''}` : quoted(g.trim());
+      const at = g.slice(36).trim();
+      return isId(g.slice(0, 36)) ? `${nameOf(g.slice(0, 36), called)}${at && ` ${quoted(at)}`}` : quoted(g.trim());
     })
     .join('; ');
 /** One value as whoever decides reads it. `key` is ours, from the action's schema, and `v` is the agent's. */
@@ -225,9 +224,9 @@ function show(key: string, v: unknown, called: Called, inside = false): string {
   }
   if (typeof v === 'object') {
     if (key === 'repeat') return describeRepeat(v as RepeatRule);
-    const { type, ...rest } = v as Record<string, unknown>;
+    const { type, id } = v as Record<string, unknown>;
     // A link: what it leads to says what kind that is.
-    if (typeof type === 'string' && isId(rest['id'])) return nameOf(rest['id'], called);
+    if (typeof type === 'string' && isId(id)) return nameOf(id, called);
     return `(${Object.entries(v)
       .filter(([, x]) => x !== undefined)
       .map(([k, x]) => `${words(k)}: ${show(k, x, called, true)}`)

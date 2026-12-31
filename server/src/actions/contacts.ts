@@ -1294,7 +1294,7 @@ export const contacts = {
         now = await isPrivatePair(contactId, i.documentId);
       return asksAll(
         // As taking it off is a delete.
-        documentId ? drops('Takes the file that is attached now off this contact.') : null,
+        documentId ? drops('Takes the file that is attached now off this contact.', [documentId]) : null,
         now && !was ? drops('Hides this from everyone else: the file it gets is private.') : null,
         was && !now && asksToShare(ctx)
           ? asksPerson('Shows this to everyone who sees the contact. The file it has now is private.')

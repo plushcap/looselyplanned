@@ -544,18 +544,15 @@ export const documents = {
     consent: async (ctx, i) => {
       if (!i.visibility && i.folderId === undefined) return null;
       const d = await getDocument(i.id),
-        folder = i.folderId === undefined ? d.folderId : i.folderId;
-      if (!(await isPrivateFile(d.id)) && (i.visibility === 'only_me' || (await isPrivateFolder(folder))))
-        return drops('Hides this file from everyone else.');
+        was = await isPrivateFile(d.id),
+        now =
+          (i.visibility ?? d.visibility) === 'only_me' ||
+          (await isPrivateFolder(i.folderId === undefined ? d.folderId : i.folderId));
+      if (now && !was) return drops('Hides this file from everyone else.');
       if (!asksToShare(ctx)) return null;
       if (i.visibility && isWider(i.visibility, d.visibility))
         return asksPerson('Shows this file to more people than see it now.');
-      return i.folderId !== undefined &&
-        (i.visibility ?? d.visibility) !== 'only_me' &&
-        (await isPrivateFolder(d.folderId)) &&
-        !(await isPrivateFolder(folder))
-        ? asksPerson('Moves this file out of a private folder, so others can see it.')
-        : null;
+      return was && !now ? asksPerson('Moves this file out of a private folder, so others can see it.') : null;
     },
     run: async (ctx, { id: did, ...i }) => {
       const d = await getDocument(did);

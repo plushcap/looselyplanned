@@ -110,10 +110,8 @@ export const nextTurn = (taskId: string) =>
     .where('completedAt', 'is', null)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
-/** Whether opening a done task again would delete something people put on the next one since. */
-export async function losesNext(t: Task): Promise<boolean> {
-  const next = await nextTurn(t.id);
-  if (!next) return false;
+/** Whether opening a done task again would delete something people put on the next one, which goes, since. */
+export async function losesNext(t: Task, next: Task): Promise<boolean> {
   // What was changed on routine maintenance is kept, by `reopenTask`.
   if (!next.routineId && next.updatedAt.getTime() !== next.createdAt.getTime()) return true;
   return elevate('system', async () => {

@@ -7,7 +7,7 @@ import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { homes, isWorkedOn } from '../services/house.ts';
 import { linksKept, setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
-import { assertVisible, isPrivateLink, type LinkType } from '../services/links.ts';
+import { assertVisible, isPrivateContact, isPrivateLink, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
   hiddenTasks,
@@ -1033,7 +1033,7 @@ export const trips = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
-    ownOnly: (_ctx, i) => isPrivateLink({ type: 'contact', id: i.contactId }),
+    ownOnly: (_ctx, i) => isPrivateContact(i.contactId),
     run: async (_ctx, i) => {
       await getTrip(i.id);
       await assertVisible({ type: 'contact', id: i.contactId });
@@ -1051,7 +1051,7 @@ export const trips = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
-    ownOnly: (_ctx, i) => isPrivateLink({ type: 'contact', id: i.contactId }),
+    ownOnly: (_ctx, i) => isPrivateContact(i.contactId),
     run: async (_ctx, i) => {
       await db().deleteFrom('tripContacts').where('tripId', '=', i.id).where('contactId', '=', i.contactId).execute();
     },
