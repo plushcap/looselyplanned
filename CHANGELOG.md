@@ -5,6 +5,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Insurance cards are only in Healthcare now, on the Insurance tab, where they are added and changed as before. A person's
+  page in Family links to theirs.
 - Health is now two pages. Fitness has Activity (which was the Fitness tab), Workouts, Body and Journal. Healthcare has
   the rest: visits, doctors, blood work, medications, vaccines, eyes, insurance, documents, notes and reports. Each has
   its own place in the menu, old links lead to the right one, and what each person can see is the same on both.
