@@ -6,7 +6,7 @@ import type { Ctx } from '../core/context.ts';
 import { forbidden, invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { deleteRoutine, holdRoutineOf, lockRoutineCategories, sharedCategory, turnsOf } from '../services/autos.ts';
-import { findFolder } from '../services/folders.ts';
+import { findFolder, foldersOf } from '../services/folders.ts';
 import { correctTurn, finishTurn, getHome, holdHomeOf, homes, routinesOf, upcomingOf } from '../services/house.ts';
 import { assertMembers, linkTask } from '../services/links.ts';
 import {
@@ -97,12 +97,12 @@ const orNone = (ids: string[]) => [...ids, sql<string>`null`];
 /** The newest photo of each house itself, not of a room or of how something is done. */
 const photosOf = async (homeIds: string[]) =>
   (
-    await sql<{ homeId: string; id: string }>`select distinct on (f.purchase_id) f.purchase_id as home_id, d.id
-      from folders f join documents d on d.folder_id = f.id
-      where f.purchase_id = any(${homeIds}::uuid[]) and f.deleted_at is null and d.deleted_at is null and d.kind = 'photo'
+    await sql<{ homeId: string; id: string }>`select distinct on (f.item) f.item as home_id, d.id
+      from ${foldersOf('purchaseId', homeIds)} f join documents d on d.folder_id = f.id
+      where d.deleted_at is null and d.kind = 'photo'
         and d.mime in ('image/jpeg', 'image/png', 'image/webp')
         and not exists (select 1 from document_links l where l.document_id = d.id and (l.room_id is not null or l.routine_id is not null))
-      order by f.purchase_id, d.created_at desc, d.id desc`.execute(db())
+      order by f.item, d.created_at desc, d.id desc`.execute(db())
   ).rows;
 
 export const house = {
@@ -311,10 +311,10 @@ export const house = {
           on conflict do nothing`.execute(db());
         await sql`insert into project_purchases (project_id, purchase_id, is_about) select project_id, ${homeId}::uuid, true from project_rooms where room_id = ${i.id}::uuid
           on conflict (project_id, purchase_id) do update set is_about = true`.execute(db());
-        // Those in the house's own folder are there already.
+        // Those in the house's own folder, or one inside it, are there already.
         await sql`insert into document_links (document_id, purchase_id) select l.document_id, ${homeId}::uuid
             from document_links l join documents d on d.id = l.document_id
-            where l.room_id = ${i.id}::uuid and not exists (select 1 from folders f where f.id = d.folder_id and f.purchase_id = ${homeId}::uuid and f.deleted_at is null)
+            where l.room_id = ${i.id}::uuid and not exists (select 1 from ${foldersOf('purchaseId', [homeId])} f where f.id = d.folder_id)
           on conflict do nothing`.execute(db());
       });
       await db().deleteFrom('rooms').where('id', '=', i.id).execute();

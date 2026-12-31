@@ -88,9 +88,14 @@ test('the menu goes in a person’s own order, on a phone too, and back', async 
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(menu).toHaveText(usual);
 });
+/** A folder in the list beside the files. */
+const folderNamed = (page: Page, name: string) =>
+  page
+    .getByRole('navigation', { name: 'Folders', exact: true })
+    .getByRole('button', { name: new RegExp(`^${name}( ?\\d+)?$`) });
 test('a file goes into its project’s folder and opens again', async ({ page }) => {
   await page.goto('/projects');
-  const files = page.waitForResponse(/documents\.of_item/);
+  const files = page.waitForResponse(/documents\.list/);
   await page.getByRole('link', { name: 'Finish the basement' }).click();
   await files;
   await page.getByLabel('Choose files').setInputFiles({
@@ -103,12 +108,13 @@ test('a file goes into its project’s folder and opens again', async ({ page })
   const answer = await page.request.get((await link.getAttribute('href'))!);
   expect(await answer.text()).toBe('Framing: 2,400 dollars');
   expect(answer.headers()['x-content-type-options']).toBe('nosniff');
-  await page.getByRole('link', { name: /Documents › Projects/ }).click();
+  await page.getByRole('link', { name: 'Open its folder in Documents' }).click();
+  await expect(page.getByRole('link', { name: 'Open the project' })).toBeVisible();
   await expect(page.getByRole('link', { name: /framing-quote/ })).toBeVisible();
 });
 test('a file shows on another item too, and stops when unlinked there', async ({ page }) => {
   await page.goto('/projects');
-  const files = page.waitForResponse(/documents\.of_item/);
+  const files = page.waitForResponse(/documents\.list/);
   await page.getByRole('link', { name: 'Finish the basement' }).click();
   await files;
   await page.getByLabel('Choose files').setInputFiles({
@@ -117,16 +123,18 @@ test('a file shows on another item too, and stops when unlinked there', async ({
     buffer: Buffer.from('Tile: 300 dollars'),
   });
   await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeVisible();
-  await page.getByRole('button', { name: 'Edit tile-receipt.txt' }).click();
+  await page.getByRole('button', { name: 'tile-receipt.txt: more' }).click();
   await page.getByRole('button', { name: 'Show on another item' }).click();
   await page.getByRole('dialog', { name: 'Link to' }).getByLabel('Search by name').fill('Grandparents');
   await page.getByRole('option', { name: /Grandparents in spring/ }).click();
   await expect(page.getByLabel('tile-receipt.txt also shows on').getByText('Grandparents in spring')).toBeVisible();
   await page.goto('/trips');
   await page.getByRole('link', { name: 'Grandparents in spring' }).click();
+  await page.getByRole('tab', { name: 'Documents' }).click();
   await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /Filed in .*Finish the basement Project/ })).toBeVisible();
-  await page.getByRole('button', { name: 'Stop showing tile-receipt.txt here' }).click();
+  await page.getByRole('button', { name: 'tile-receipt.txt: more' }).click();
+  await page.getByRole('button', { name: 'Stop showing it here' }).click();
   await expect(page.getByRole('link', { name: /tile-receipt/ })).toBeHidden();
 });
 test('an ID number shows only when asked for', async ({ page }) => {
@@ -453,35 +461,98 @@ test('a file moves to another folder, and an old link to approvals still leads s
   await page
     .locator('input[type=file]')
     .setInputFiles({ name: 'mower.txt', mimeType: 'text/plain', buffer: Buffer.from('Mow') });
-  await page.getByRole('button', { name: 'Edit mower.txt' }).click();
-  await page.getByRole('button', { name: 'Move to another folder' }).click();
-  await page.getByPlaceholder('Search folders by name').fill('Manuals');
-  await page.getByRole('dialog').getByRole('button', { name: 'Manuals shelf' }).click();
+  await page.getByRole('button', { name: 'mower.txt: more' }).click();
+  await page.getByRole('button', { name: 'Move to…' }).click();
+  await page.getByRole('combobox', { name: 'Search folders' }).fill('Manuals');
+  await page.getByRole('option', { name: 'Manuals shelf' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
-  await page.getByRole('link', { name: /Manuals shelf/ }).click();
+  await folderNamed(page, 'Manuals shelf').click();
+  await expect(page.getByRole('heading', { name: 'Manuals shelf' })).toBeVisible();
   await expect(page.getByRole('link', { name: /mower/ })).toBeVisible();
   await page.goto('/approvals');
   await expect(page.getByRole('heading', { name: 'Notifications', level: 1 })).toBeVisible();
 });
+test('files and folders are dragged from one folder to another, and into order', async ({ page }) => {
+  await page.goto('/purchases');
+  const { id } = (await act(page, 'purchases.create', { item: 'Dragged desk' })) as { id: string },
+    of = { for: { type: 'purchase', id } },
+    make = (name: string) => act(page, 'documents.create_folder', { name, ...of });
+  for (const name of ['Papers', 'Photos', 'Quotes']) await make(name);
+  for (const name of ['one.txt', 'two.txt', 'three.txt'])
+    await act(page, 'documents.upload', { name, contentBase64: Buffer.from(name).toString('base64'), ...of });
+  await page.goto(`/purchases/${id}/documents`);
+  const folders = page.getByRole('navigation', { name: 'Folders', exact: true }).getByRole('listitem'),
+    folder = (name: string) => folders.filter({ hasText: name });
+  await expect(page.getByRole('link', { name: 'Documents (3)' })).toBeVisible();
+  // One file, then the two that are chosen.
+  await page.getByRole('row', { name: /one\.txt/ }).dragTo(folder('Papers'));
+  await expect(folder('Papers')).toContainText('1');
+  await page.getByRole('checkbox', { name: 'Choose two.txt' }).check();
+  await page.getByRole('checkbox', { name: 'Choose three.txt' }).check();
+  await page.getByRole('row', { name: /two\.txt/ }).dragTo(folder('Papers'));
+  await expect(folder('Papers')).toContainText('3');
+  await expect(folder('Not in a folder')).toContainText('0');
+  // Dropped on the top edge of another, a folder goes before it. Dropped in its middle, inside it.
+  await folder('Quotes').dragTo(folder('Papers'), { targetPosition: { x: 60, y: 2 } });
+  await expect(folders.filter({ hasText: /Quotes|Papers|Photos/ })).toHaveText([/Quotes/, /Papers/, /Photos/]);
+  await folder('Papers').dragTo(folder('Photos'));
+  await expect(folder('Photos')).toContainText('3');
+  await folder('Photos')
+    .getByRole('button', { name: /^Photos/ })
+    .first()
+    .click();
+  await expect(page.getByRole('cell', { name: 'Papers', exact: true })).toBeVisible();
+  // Deleting a folder deletes nothing that is in it.
+  await folder('Photos').getByRole('button', { name: 'Photos: more' }).click();
+  await page.getByRole('button', { name: 'Delete folder' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete folder' }).click();
+  await expect(folder('Photos')).toHaveCount(0);
+  await expect(folder('Papers')).toContainText('3');
+  await expect(page.getByRole('row', { name: /\.txt/ })).toHaveCount(3);
+});
+test('a file goes in the folder chosen for it, and one already in Documents can show there', async ({ page }) => {
+  await page.goto('/purchases');
+  const { id } = (await act(page, 'purchases.create', { item: 'Filed fridge' })) as { id: string };
+  await act(page, 'documents.create_folder', { name: 'Manuals', for: { type: 'purchase', id } });
+  await act(page, 'documents.upload', { name: 'Shared rebate.txt', contentBase64: 'YQ==' });
+  await page.goto(`/purchases/${id}/documents`);
+  await page.getByLabel('Folder the files go in').selectOption('Manuals');
+  await page
+    .getByLabel('Choose files')
+    .setInputFiles({ name: 'fridge.txt', mimeType: 'text/plain', buffer: Buffer.from('Cold') });
+  const row = page.getByRole('row', { name: /fridge\.txt/ });
+  await expect(row.getByText('In Manuals')).toBeVisible();
+  await page.getByRole('button', { name: 'Add one already in Documents' }).click();
+  await page.getByRole('dialog').getByRole('combobox').fill('rebate');
+  await page.getByRole('option', { name: /Shared rebate/ }).click();
+  await expect(page.getByRole('row', { name: /Shared rebate/ })).toBeVisible();
+  // What is kept elsewhere is not moved or deleted from here.
+  await expect(page.getByRole('checkbox', { name: 'Choose Shared rebate.txt' })).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Search by name' }).fill('fridge');
+  await expect(page.getByRole('row', { name: /Shared rebate/ })).toHaveCount(0);
+  await expect(row).toBeVisible();
+});
 test('a file dropped in a person’s Health folder is one of their health records', async ({ page }) => {
   await page.goto('/documents');
   const main = page.getByRole('main');
-  await main.getByRole('link', { name: /^Health/ }).click();
-  await main.getByRole('link', { name: /^Alex/ }).click();
-  await expect(page.getByRole('heading', { name: 'Alex', level: 1 })).toBeVisible();
+  await folderNamed(page, 'Health').click();
+  await main.getByRole('cell', { name: 'Alex' }).getByRole('button').click();
+  await expect(page.getByRole('heading', { name: /^Alex/ })).toBeVisible();
   await page.getByRole('button', { name: 'New folder' }).click();
   await page.getByRole('dialog').getByLabel('Name').fill('Allergist');
   await page.getByRole('dialog').getByRole('button', { name: 'Add folder' }).click();
-  await main.getByRole('link', { name: /^Allergist/ }).click();
-  await expect(page.getByRole('heading', { name: 'Allergist', level: 1 })).toBeVisible();
+  await main.getByRole('cell', { name: 'Allergist' }).getByRole('button').click();
+  await expect(page.getByRole('heading', { name: /^Allergist/ })).toBeVisible();
+  await expect(page.getByText('Files added here are health records')).toBeVisible();
   await page
     .locator('input[type=file]')
     .setInputFiles({ name: 'allergy-letter.txt', mimeType: 'text/plain', buffer: Buffer.from('Peanuts') });
-  await expect(page.getByRole('link', { name: /allergy-letter/ })).toContainText('Health record');
+  await expect(page.getByRole('link', { name: /allergy-letter/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /allergy-letter/ })).toContainText('Health record');
   await page.getByRole('link', { name: 'Open in Healthcare' }).click();
   await expect(page.getByRole('link', { name: 'allergy-letter.txt', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Open the folder allergy-letter.txt is in' }).click();
-  await expect(page.getByRole('heading', { name: 'Allergist', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Allergist/ })).toBeVisible();
 });
 test('a contact’s photo is cropped to the square chosen, by keyboard', async ({ page }) => {
   const sharp = createRequire(new URL('../server/package.json', import.meta.url))('sharp') as typeof import('sharp');
@@ -992,17 +1063,18 @@ test('the Owner keeps the purchase categories, and a home is kept with its paper
   await form.getByLabel('Name').fill('Cabin on the ridge');
   await form.getByLabel('Address').fill('4 Ridge Road');
   await form.getByLabel('Price in dollars').fill('250,000');
-  const files = page.waitForResponse(/documents\.of_item/);
+  const files = page.waitForResponse(/documents\.list/);
   await form.getByRole('button', { name: 'Add purchase' }).click();
   await expect(page.getByRole('heading', { name: 'Cabin on the ridge' })).toBeVisible();
+  await page.getByRole('link', { name: 'Documents', exact: true }).last().click();
   await files;
-  await page.getByLabel('What you are adding').selectOption('Closing papers');
+  await page.getByLabel('What the files are').selectOption('Closing papers');
   await page.getByLabel('Choose files').setInputFiles({
     name: 'settlement.pdf',
     mimeType: 'application/pdf',
     buffer: Buffer.from('%PDF-1.7 settlement'),
   });
-  await expect(page.getByText(/Closing papers · PDF/)).toBeVisible();
+  await expect(page.getByRole('row', { name: /settlement/ })).toContainText('Closing papers');
   await page.goto('/purchases');
   await page.getByRole('button', { name: 'Table', exact: true }).click();
   await expect(page.getByRole('row', { name: /Cabin on the ridge/ })).toContainText('$250,000');
@@ -1852,14 +1924,10 @@ test('a car: add it, give it routine maintenance, a video, a manual and a part, 
   await expect(page.getByRole('link', { name: /invoice/ })).toBeVisible();
   // Both are the household's documents, in the car's own folder.
   await page.goto('/documents');
+  await folderNamed(page, 'Autos').click();
   await page
-    .locator('main')
-    .getByRole('link', { name: /^Autos/ })
-    .click();
-  await expect(page.getByRole('heading', { name: 'Autos', level: 1 })).toBeVisible();
-  await page
-    .locator('main')
-    .getByRole('link', { name: /^Coupe/ })
+    .getByRole('main')
+    .locator('.doc-name', { hasText: /^Coupe$/ })
     .click();
   await expect(page.getByRole('link', { name: /manual-page/ })).toBeVisible();
   await expect(page.getByRole('link', { name: /invoice/ })).toBeVisible();

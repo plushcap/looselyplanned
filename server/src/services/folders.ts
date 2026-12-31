@@ -88,6 +88,19 @@ export const ensureFolder = (o: Owner): Promise<string> =>
       .execute();
     return (await findFolder(o))!.id;
   });
+type ItemColumn = (typeof FOLDER_COLUMN)[Owner['type']];
+/** Every folder of these items, the ones inside an item's own included: `id`, and `item`, whose it is. */
+export const foldersOf = (column: ItemColumn, ids: string[]) =>
+  sql<{ id: string; item: string | null }>`(with recursive f as (
+      select id, ${sql.ref(column)} as item from folders where ${sql.ref(column)} = any(${ids}::uuid[]) and deleted_at is null
+      union all select c.id, f.item from folders c join f on c.parent_id = f.id where c.deleted_at is null
+    ) select id, item from f)`;
+/** A folder and every one inside it. */
+export const foldersIn = (folderId: string) =>
+  sql<string>`(with recursive f as (select id from folders where id = ${folderId} and deleted_at is null
+      union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f)`;
+/** One change to where folders are at a time: two together could put each inside the other. */
+export const lockFolders = () => sql`select pg_advisory_xact_lock(hashtext('lp-folders'))`.execute(db());
 /** Renaming an item, or changing its date, renames its folder. */
 export const renameFolder = (o: Owner): Promise<void> =>
   elevate('system', async () => {
@@ -191,6 +204,28 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
       .execute();
   });
 }
+/** Where a folder is, seen whole: the section it is in, and the item whose folder it is or is inside. */
+export const placeOf = (folderId: string) =>
+  elevate('system', async () => {
+    const { rows } = await sql<{ section: string | null; inItem: boolean }>`with recursive up as (
+        select * from folders where id = ${folderId} union all select p.* from folders p join up on p.id = up.parent_id)
+      select max(root) as section, bool_or(num_nonnulls(project_id, trip_id, contact_id, purchase_id, member_id,
+        health_member_id, auto_id) > 0) as "inItem" from up`.execute(db());
+    return rows[0]!;
+  });
+/** What a folder holds, all the way down, seen whole: what this person can't see counts too. */
+export const contentsOf = (folderId: string) =>
+  elevate('system', async () => {
+    const { rows } = await sql<{ levels: number; items: boolean; makers: (string | null)[]; files: string[] }>`
+      with recursive f as (select folders.*, 1 as level from folders where id = ${folderId}
+        union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null),
+      d as (select id, created_by from documents where folder_id in (select id from f) and deleted_at is null)
+      select (select max(level) from f) as levels,
+        exists (select 1 from f where num_nonnulls(project_id, trip_id, contact_id, purchase_id, member_id, health_member_id, auto_id) > 0) as items,
+        array(select created_by from f union select created_by from d) as makers,
+        array(select id from d) as files`.execute(db());
+    return rows[0]!;
+  });
 /** The person whose Health folder holds this folder, itself or through one it is in. */
 export const healthPersonOf = (id: string | null): Promise<string | null> =>
   !id
@@ -224,12 +259,12 @@ export const isPrivateFolder = (id: string | null): Promise<boolean> =>
       );
 /** Folders go so deep and no deeper: who may see one is worked out from those above it, one by one. */
 const DEEPEST = 20;
-export async function assertRoomBelow(folderId: string): Promise<void> {
+export async function assertRoomBelow(folderId: string, levels = 1): Promise<void> {
   const { rows } = await elevate('system', () =>
     sql<{ depth: number }>`with recursive above as (
         select parent_id, 1 as depth from folders where id = ${folderId}
         union all select f.parent_id, a.depth + 1 from folders f join above a on f.id = a.parent_id where a.depth < ${DEEPEST}
       ) select max(depth) as depth from above`.execute(db()),
   );
-  if (rows[0]!.depth >= DEEPEST) throw invalid('Folders can only go so deep. Add this one higher up.');
+  if (rows[0]!.depth + levels > DEEPEST) throw invalid('Folders can only go so deep. Add this one higher up.');
 }

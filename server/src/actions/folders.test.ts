@@ -1,0 +1,271 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { registry } from './registry.ts';
+import { runAction } from '../core/action.ts';
+import type { Ctx } from '../core/context.ts';
+import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
+
+// People arrange files in folders of their own, in the library and inside an item's folder.
+let owner: Ctx, adult: Ctx, teen: Ctx;
+const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
+const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64');
+const upload = (ctx: Ctx, name: string, extra: object = {}): Promise<string> =>
+  run(ctx, 'documents.upload', { name, contentBase64: PDF, ...extra }).then((d) => d.id);
+const folder = (ctx: Ctx, name: string, extra: object = {}): Promise<string> =>
+  run(ctx, 'documents.create_folder', { name, ...extra }).then((d) => d.id);
+const tree = (ctx: Ctx, of?: object) => run(ctx, 'documents.tree', of ? { for: of } : {});
+const names = async (ctx: Ctx, input: object) =>
+  (await run(ctx, 'documents.list', input)).files.map((f: any) => f.name).sort();
+const place = async (ctx: Ctx, id: string, of?: object) => (await tree(ctx, of)).folders.find((f: any) => f.id === id);
+const section = async (root: string): Promise<string> =>
+  (await tree(owner)).folders.find((f: any) => f.root === root).id;
+const purchase = async (item: string) => ({
+  type: 'purchase',
+  id: (await run(owner, 'purchases.create', { item })).id as string,
+});
+
+beforeAll(async () => {
+  ({ owner } = await freshHousehold());
+  [adult, teen] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tee', 'teen')];
+});
+
+describe('folders in an item', () => {
+  it('are made before it has any file, and their files are still the item’s', async () => {
+    const of = await purchase('House');
+    expect(await tree(owner, of)).toEqual({ home: null, all: 0, loose: 0, elsewhere: 0, folders: [] });
+    const closing = await folder(owner, 'Closing', { for: of }),
+      deeds = await folder(owner, 'Deeds', { parentId: closing });
+    await upload(owner, 'survey.pdf', { for: of });
+    await upload(owner, 'deed.pdf', { folderId: deeds, kind: 'deed' });
+    const policy = await upload(owner, 'policy.pdf');
+    await run(owner, 'documents.link', { id: policy, to: of });
+    const t = await tree(owner, of);
+    expect(t).toMatchObject({ all: 3, loose: 1, elsewhere: 1 });
+    expect(t.folders).toMatchObject([
+      { id: closing, parentId: t.home, files: 0, item: null },
+      { id: deeds, parentId: closing, files: 1 },
+    ]);
+    expect(await names(owner, { for: of })).toEqual(['deed.pdf', 'policy.pdf', 'survey.pdf']);
+    expect(await names(owner, { for: of, place: 'loose' })).toEqual(['survey.pdf']);
+    expect(await names(owner, { for: of, place: 'kept' })).toEqual(['deed.pdf', 'survey.pdf']);
+    expect(await names(owner, { for: of, place: 'elsewhere' })).toEqual(['policy.pdf']);
+    expect(await names(owner, { for: of, folderId: closing })).toEqual([]);
+    expect(await names(owner, { for: of, folderId: closing, search: 'DEED' })).toEqual(['deed.pdf']);
+    const all = await run(owner, 'documents.of_item', { for: of });
+    expect(all.files.map((f: any) => [f.name, f.linked]).sort()).toEqual([
+      ['deed.pdf', false],
+      ['policy.pdf', true],
+      ['survey.pdf', false],
+    ]);
+    // One in a folder inside it is there already.
+    const deed = all.files.find((f: any) => f.name === 'deed.pdf').id;
+    await refused(run(owner, 'documents.link', { id: deed, to: of }), 409);
+    const listed = (await run(owner, 'purchases.list', { limit: 50 })).purchases.find((p: any) => p.id === of.id);
+    expect(listed.hasClosingPapers).toBe(true);
+    // They go with it when it goes with its files.
+    await run(owner, 'purchases.delete', { id: of.id, files: 'delete' });
+    expect((await run(owner, 'documents.search', { search: 'deed' })).files).toEqual([]);
+    expect(await place(owner, deeds)).toBeUndefined();
+  });
+  it('are never for an item someone can’t reach', async () => {
+    const agent = await agentFor(owner);
+    for (const [who, id] of [
+      [agent, owner.memberId],
+      [teen, owner.memberId],
+    ] as const)
+      await refused(run(who, 'documents.create_folder', { name: 'x', for: { type: 'person', id } }));
+    await refused(run(agent, 'documents.tree', { for: { type: 'person', id: owner.memberId } }));
+    await refused(run(agent, 'documents.list', { for: { type: 'person', id: owner.memberId } }));
+    const hidden = await run(adult, 'contacts.create', { displayName: 'Secret', visibility: 'only_me' });
+    await refused(run(owner, 'documents.create_folder', { name: 'x', for: { type: 'contact', id: hidden.id } }), 400);
+  });
+});
+
+describe('moving files', () => {
+  it('moves all of them, or none', async () => {
+    const to = await folder(owner, 'Taxes'),
+      [a, b] = [await upload(owner, 'a.pdf'), await upload(owner, 'b.pdf')];
+    await run(owner, 'documents.move', { ids: [a, b, a], folderId: to });
+    expect(await names(owner, { folderId: to })).toEqual(['a.pdf', 'b.pdf']);
+    const labs = (
+      await run(owner, 'health.upload_document', { name: 'l.pdf', documentType: 'lab_report', contentBase64: PDF })
+    ).id;
+    const scan = (await run(owner, 'documents.search', { search: 'l.pdf' })).files[0].id;
+    expect(labs).toBeTruthy();
+    await refused(run(owner, 'documents.move', { ids: [a, scan], folderId: null }), 400);
+    await refused(run(owner, 'documents.move', { ids: [a, scan], folderId: to }), 400);
+    await refused(run(owner, 'documents.move', { ids: [a], folderId: await section('trips') }), 400);
+    expect(await names(owner, { folderId: to })).toEqual(['a.pdf', 'b.pdf']);
+    await run(owner, 'documents.move', { ids: [a, b], folderId: null });
+    expect(await names(owner, { place: 'loose' })).toEqual(expect.arrayContaining(['a.pdf', 'b.pdf']));
+  });
+  it('keeps someone else’s file out of a private folder', async () => {
+    const { id } = await run(adult, 'contacts.create', { displayName: 'Quiet', visibility: 'only_me' }),
+      inside = await folder(adult, 'Inside', { for: { type: 'contact', id } }),
+      theirs = await upload(owner, 'theirs.pdf'),
+      own = await upload(adult, 'own.pdf');
+    await refused(run(adult, 'documents.move', { ids: [own, theirs], folderId: inside }));
+    await run(adult, 'documents.move', { ids: [own], folderId: inside });
+    expect(await names(owner, { search: 'own.pdf' })).toEqual([]);
+    // Out again is sharing it, which an agent asks for first.
+    const agent = await agentFor(adult);
+    await refused(run(owner, 'documents.move', { ids: [own], folderId: null }), 404);
+    expect(await run(agent, 'documents.move', { ids: [own], folderId: null })).toMatchObject({
+      status: 'pending_approval',
+    });
+    expect(await run(agent, 'documents.move_folder', { id: inside, parentId: null })).toMatchObject({
+      status: 'pending_approval',
+    });
+    expect(await names(owner, { search: 'own.pdf' })).toEqual([]);
+  });
+});
+
+describe('moving folders', () => {
+  it('takes what is in them, and never inside themselves', async () => {
+    const [a, b] = [await folder(owner, 'Outer'), await folder(owner, 'Inner')];
+    await upload(owner, 'inner.pdf', { folderId: b });
+    await run(owner, 'documents.move_folder', { id: b, parentId: a });
+    expect(await place(owner, b)).toMatchObject({ parentId: a, files: 1 });
+    await refused(run(owner, 'documents.move_folder', { id: a, parentId: b }), 400);
+    await refused(run(owner, 'documents.move_folder', { id: a, parentId: a }), 400);
+    const of = await purchase('Boat');
+    await upload(owner, 'title.pdf', { for: of });
+    await run(owner, 'documents.move_folder', { id: a, parentId: (await tree(owner, of)).home });
+    expect(await names(owner, { for: of })).toEqual(['inner.pdf', 'title.pdf']);
+  });
+  it('at the same time never puts two inside each other', async () => {
+    const [a, b] = [await folder(owner, 'Left'), await folder(owner, 'Right')];
+    const done = await Promise.allSettled([
+      run(owner, 'documents.move_folder', { id: a, parentId: b }),
+      run(owner, 'documents.move_folder', { id: b, parentId: a }),
+    ]);
+    expect(done.map((d) => d.status).sort()).toEqual(['fulfilled', 'rejected']);
+  });
+  it('keeps the order people give them', async () => {
+    const top = await folder(owner, 'Order'),
+      [x, y, z] = [
+        await folder(owner, 'X', { parentId: top }),
+        await folder(owner, 'Y', { parentId: top }),
+        await folder(owner, 'Z', { parentId: top }),
+      ];
+    const order = async () =>
+      (await tree(owner)).folders.filter((f: any) => f.parentId === top).map((f: any) => f.name);
+    expect(await order()).toEqual(['X', 'Y', 'Z']);
+    await run(owner, 'documents.move_folder', { id: z, parentId: top, before: x });
+    expect(await order()).toEqual(['Z', 'X', 'Y']);
+    await run(owner, 'documents.move_folder', { id: z, parentId: top, before: null });
+    expect(await order()).toEqual(['X', 'Y', 'Z']);
+    await run(owner, 'documents.move_folder', { id: y, parentId: null });
+    await run(owner, 'documents.move_folder', { id: y, parentId: top, before: x });
+    // A new one goes last.
+    await folder(owner, 'A', { parentId: top });
+    expect(await order()).toEqual(['Y', 'X', 'Z', 'A']);
+    await refused(run(owner, 'documents.move_folder', { id: z, parentId: top, before: top }), 404);
+  });
+  it('leaves the app’s sections, and items’ folders in theirs', async () => {
+    const [trips, purchases] = [await section('trips'), await section('purchases')];
+    await refused(run(owner, 'documents.move_folder', { id: trips, parentId: null }), 400);
+    const of = await purchase('Tent'),
+      other = await purchase('Stove');
+    for (const i of [of, other]) await upload(owner, 'r.pdf', { for: i });
+    const [home, next] = [(await tree(owner, of)).home, (await tree(owner, other)).home];
+    for (const parentId of [null, trips, next])
+      await refused(run(owner, 'documents.move_folder', { id: home, parentId }), 400);
+    const old = await folder(owner, 'Camping', { parentId: purchases });
+    await run(owner, 'documents.move_folder', { id: home, parentId: old });
+    expect((await tree(owner, of)).home).toBe(home);
+    // Nor by way of the folder it is in.
+    for (const parentId of [null, trips, next])
+      await refused(run(owner, 'documents.move_folder', { id: old, parentId }), 400);
+    await run(owner, 'documents.delete_folder', { id: old });
+    expect(await place(owner, home)).toMatchObject({ parentId: purchases });
+  });
+  it('keeps health folders with their person', async () => {
+    const health = (await tree(owner)).folders.filter((f: any) => f.item?.type === 'health');
+    const of = (who: Ctx) => health.find((f: any) => f.item.id === who.memberId).id;
+    const labs = await folder(owner, 'Labs', { parentId: of(owner) }),
+      plain = await folder(owner, 'Plain');
+    for (const [id, parentId] of [
+      [labs, of(adult)],
+      [labs, null],
+      [labs, plain],
+      [plain, labs],
+      [plain, await section('health')],
+      [labs, await section('health')],
+    ])
+      await refused(run(owner, 'documents.move_folder', { id, parentId }), 400);
+    await run(owner, 'documents.move_folder', { id: labs, parentId: of(owner), before: null });
+    await refused(run(teen, 'documents.move_folder', { id: labs, parentId: of(owner), before: null }), 404);
+  });
+  it('never hides what someone else added in a private folder', async () => {
+    const { id } = await run(adult, 'contacts.create', { displayName: 'Hush', visibility: 'only_me' });
+    await upload(adult, 'h.pdf', { for: { type: 'contact', id } });
+    const { home } = await tree(adult, { type: 'contact', id }),
+      shared = await folder(adult, 'Shared');
+    const theirs = await upload(owner, 'theirs2.pdf', { folderId: shared });
+    await refused(run(adult, 'documents.move_folder', { id: shared, parentId: home }));
+    await run(owner, 'documents.delete', { id: theirs });
+    await run(adult, 'documents.move_folder', { id: shared, parentId: home });
+    expect(await place(owner, shared)).toBeUndefined();
+  });
+  it('stops at the same depth as making one does', async () => {
+    let parentId = await folder(owner, 'Deep 1');
+    for (let n = 2; n < 20; n++) parentId = await folder(owner, `Deep ${n}`, { parentId });
+    const two = await folder(owner, 'Two');
+    await folder(owner, 'Levels', { parentId: two });
+    await refused(run(owner, 'documents.move_folder', { id: two, parentId }), 400);
+    await run(owner, 'documents.move_folder', { id: await folder(owner, 'One'), parentId });
+  });
+});
+
+describe('a Teen, who has only their own files', () => {
+  it('sees what is filed inside their Family folder', async () => {
+    const me = { type: 'person', id: teen.memberId };
+    const inside = await folder(owner, 'School', { for: me });
+    await upload(owner, 'report.pdf', { folderId: inside });
+    await upload(owner, 'talk.pdf', { folderId: inside, visibility: 'adults' });
+    expect(await names(teen, { for: me })).toEqual(['report.pdf']);
+    expect(await tree(teen, me)).toMatchObject({ all: 1, folders: [{ name: 'School', files: 1 }] });
+    // Someone they didn't make a folder for keeps theirs.
+    await refused(run(teen, 'documents.move_folder', { id: inside, parentId: null }));
+  });
+  it('never sees more by moving a folder into their own', async () => {
+    const box = await folder(teen, 'Box');
+    await upload(owner, 'not yours.pdf', { folderId: box });
+    const mine = await folder(teen, 'Mine', { for: { type: 'person', id: teen.memberId } });
+    await refused(run(teen, 'documents.move_folder', { id: box, parentId: mine }));
+    expect(await names(teen, { search: 'not yours' })).toEqual([]);
+    // Deleting it shows them no more either.
+    await run(teen, 'documents.delete_folder', { id: box });
+    expect(await names(teen, { search: 'not yours' })).toEqual([]);
+    expect(await names(owner, { place: 'loose', search: 'not yours' })).toEqual(['not yours.pdf']);
+  });
+});
+
+describe('deleting a folder', () => {
+  it('moves what is in it up, what is hidden included', async () => {
+    const outer = await folder(owner, 'Papers'),
+      gone = await folder(owner, 'Old', { parentId: outer }),
+      sub = await folder(owner, 'Sub', { parentId: gone });
+    await upload(owner, 'seen.pdf', { folderId: gone });
+    await upload(adult, 'hidden.pdf', { folderId: gone, visibility: 'only_me' });
+    await run(owner, 'documents.delete_folder', { id: gone });
+    expect(await place(owner, sub)).toMatchObject({ parentId: outer });
+    expect(await names(owner, { folderId: outer })).toEqual(['seen.pdf']);
+    expect(await names(adult, { folderId: outer })).toEqual(['hidden.pdf', 'seen.pdf']);
+  });
+  it('puts files in no folder where only a section is above', async () => {
+    const old = await folder(owner, 'Past trips', { parentId: await section('trips') });
+    await upload(owner, 'map.pdf', { folderId: old });
+    await run(owner, 'documents.delete_folder', { id: old });
+    expect(await names(owner, { place: 'loose', search: 'map' })).toEqual(['map.pdf']);
+  });
+  it('never opens what is left of a private contact’s', async () => {
+    const { id } = await run(adult, 'contacts.create', { displayName: 'Left', visibility: 'only_me' });
+    await upload(adult, 'letter.pdf', { for: { type: 'contact', id } });
+    const { home } = await tree(adult, { type: 'contact', id });
+    await run(adult, 'contacts.delete', { id, files: 'keep' });
+    await refused(run(adult, 'documents.delete_folder', { id: home }), 409);
+    expect(await names(owner, { search: 'letter' })).toEqual([]);
+  });
+});

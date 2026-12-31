@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Fragment, useState, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
+import { DocumentBrowser } from '../documents-browser.tsx';
 import { ItemFiles } from '../files.tsx';
 import { Attached, KindButtons, PartForm, Specs, State, StoreLinks, whereFields } from '../kept.tsx';
 import { refresh, uploadFile, useAct, useAction, useDo, useMe } from '../lib/api.ts';
@@ -839,7 +840,6 @@ function RoomPage({ h, r, can }: { h: House; r: Room; can: boolean }) {
           me.access.projects === 'all' && { name: 'New project', to: 'project' },
         )}
       <ItemFiles
-        kinds="item"
         of={{ type: 'room', id: r.id }}
         folder={h.folder}
         root="Purchases"
@@ -947,12 +947,9 @@ function OneHouse({ h, back }: { h: House; back: boolean }) {
   else if (tab === 'rooms') body = <Rooms h={h} can={can} />;
   else if (tab === 'documents')
     body = (
-      <ItemFiles
-        kinds="property"
-        title="Documents"
+      <DocumentBrowser
+        property
         of={{ type: 'purchase', id: h.id }}
-        folder={h.folder}
-        root="Purchases"
         hint="Drop surveys, permits, plans or anything about the house"
       />
     );

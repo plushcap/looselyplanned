@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { Dropzone, ItemFiles } from '../files.tsx';
+import { DocumentBrowser } from '../documents-browser.tsx';
+import { Dropzone } from '../files.tsx';
 import { call, errorText, isAdult, send, uploadFile, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fullDate, inDays } from '../lib/format.ts';
 import {
@@ -598,10 +599,9 @@ function Person({ id }: { id: string }) {
         name={p.name}
         sub={`Tasks about ${p.name}, whoever they are assigned to`}
       />
-      <ItemFiles
+      <DocumentBrowser
+        title="Documents"
         of={{ type: 'person', id }}
-        folder={p.folder}
-        root="Family"
         hint="Drop a birth certificate, school or medical record"
       />
       {open === 'edit' && (

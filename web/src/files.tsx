@@ -324,32 +324,26 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
     </div>
   );
 }
-/** The files of one item: those in its folder, and those linked to it from elsewhere. */
+/** The files of one part of a car or a house. They live in its folder, and show here by a link. */
 export function ItemFiles({
   of,
   folder,
   root,
   hint,
-  kinds,
   title = 'Files',
-  showLinked = true,
 }: {
   of: OwnerRef;
   folder: { id: string; name: string } | null;
   root: string;
   hint: string;
-  /** Ask what each file is, with a property's papers first for one. */
-  kinds?: 'item' | 'property';
   title?: string;
-  /** Off where the page lists what is linked itself, as a contact's Documents do. */
-  showLinked?: boolean;
 }) {
   const { access } = useMe(),
     can = access.documents === 'all' || access.documents === 'own',
     { data } = useAction('documents.of_item', { for: of }, access.documents !== 'none'),
     [kind, setKind] = useState('other');
   if (access.documents === 'none') return null;
-  const files = (data?.files ?? []).filter((f) => showLinked || !f.linked);
+  const files = data?.files ?? [];
   return (
     <section className="card pad stack">
       <h2>{title}</h2>
@@ -368,18 +362,16 @@ export function ItemFiles({
       )}
       {can && (
         <>
-          {kinds && (
-            <label className="field">
-              <span className="label">What you are adding</span>
-              <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
-                {kindOptions(kinds === 'property').map(([v, t]) => (
-                  <option key={v} value={v}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          <label className="field">
+            <span className="label">What you are adding</span>
+            <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
+              {kindOptions().map(([v, t]) => (
+                <option key={v} value={v}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
           <Dropzone text={hint} kind={kind} to={{ for: of }} />
         </>
       )}

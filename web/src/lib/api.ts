@@ -116,6 +116,7 @@ export function useActionPages<
     | 'tasks.list'
     | 'purchases.list'
     | 'contacts.list'
+    | 'documents.list'
     | 'projects.list'
     | 'health.list_tests'
     | 'health.list_workouts'

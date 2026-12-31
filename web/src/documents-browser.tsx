@@ -1,5 +1,3 @@
-import type { Chip as ChipData } from '@lp/server/api';
-import { useQueryClient } from '@tanstack/react-query';
 import {
   ChevronRight,
   Files,
@@ -19,9 +17,23 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import { KIND_ICON, KIND_NAME, kindOptions, uploadAll, type FileKind } from './files.tsx';
-import { send, useAct, type OwnerRef } from './lib/api.ts';
-import { fileSize, fileType, plural, shortDate } from './lib/format.ts';
+import {
+  call,
+  isAdult,
+  refresh,
+  useAct,
+  useAction,
+  useActionPages,
+  useDo,
+  useMe,
+  type ActionOutput,
+  type OwnerRef,
+} from './lib/api.ts';
+import { findFiles } from './lib/choices.ts';
+import { fileSize, fileType, fullDate, moment, plural } from './lib/format.ts';
+import { LinkPicker } from './pages/tasks.tsx';
 import { Menu } from './panes.tsx';
 import { Choose, FindWindow } from './picker.tsx';
 import {
@@ -30,44 +42,19 @@ import {
   Empty,
   FormDialog,
   Loading,
+  Problem,
   SearchBox,
+  ShowMore,
   TYPE_ICON,
   errorToast,
   fileHref,
   toast,
+  usePeople,
   useSettled,
 } from './ui.tsx';
-import { useQuery } from '@tanstack/react-query';
-import { useMe } from './lib/api.ts';
 
-export interface DocFolder {
-  id: string;
-  parentId: string | null;
-  name: string;
-  /** Files right in it. */
-  files: number;
-  /** A section the app makes: Purchases, Trips and the rest. */
-  root: string | null;
-  /** The item whose folder it is. */
-  item: { type: string; id: string } | null;
-}
-export interface DocFile {
-  id: string;
-  name: string;
-  kind: string;
-  mime: string;
-  sizeBytes: number;
-  createdAt: string;
-  addedBy: string | null;
-  folderId: string | null;
-  links: ChipData[];
-  linked?: boolean;
-}
-interface Library {
-  home: string | null;
-  folders: DocFolder[];
-  files: DocFile[];
-}
+type DocFolder = ActionOutput<'documents.tree'>['folders'][number];
+type DocFile = ActionOutput<'documents.list'>['files'][number];
 const SECTION_ICON: Record<string, typeof Files | undefined> = {
   projects: TYPE_ICON['project'],
   trips: TYPE_ICON['trip'],
@@ -78,10 +65,25 @@ const SECTION_ICON: Record<string, typeof Files | undefined> = {
   health: HeartPulse,
 };
 type Place = 'all' | 'loose' | 'elsewhere' | (string & {});
+const PLACES = ['all', 'loose', 'elsewhere'] as const;
 type Zone = 'before' | 'into' | 'after';
 const FILES = 'application/x-lp-files',
   FOLDER = 'application/x-lp-folder',
   OPEN_AFTER = 600;
+const AT_ONCE = 100;
+/** Where an item's page is, by the type its folder says. */
+const PAGE_OF: Record<string, [path: string, name: string]> = {
+  project: ['projects', 'project'],
+  trip: ['trips', 'trip'],
+  contact: ['contacts', 'contact'],
+  purchase: ['purchases', 'purchase'],
+  auto: ['autos', 'car'],
+  person: ['family', 'person'],
+};
+const WHO: Record<string, string> = { adults: 'Adults only', only_me: 'Only you' };
+const added = (f: DocFile): string => moment(f.createdAt).split(',').slice(0, 2).join(',');
+const whatIs = (f: DocFile): string =>
+  f.kind === 'health' ? 'Health record' : f.kind === 'other' ? fileType(f.mime) : KIND_NAME[f.kind as FileKind];
 const carried = (e: DragEvent): 'files' | 'folder' | 'upload' | null => {
   const t = [...e.dataTransfer.types];
   return t.includes(FILES) ? 'files' : t.includes(FOLDER) ? 'folder' : t.includes('Files') ? 'upload' : null;
@@ -119,30 +121,72 @@ function nodesOf(folders: DocFolder[], top: string | null): Node[] {
   return walk(top, 0, '');
 }
 
-export function DocumentBrowser({
-  of,
-  at,
-  onAt,
-  hint,
-  property,
-}: {
+const menuItem = (close: () => void) =>
+  function item(icon: ReactNode, text: string, then: () => void, bad = false) {
+    return (
+      <button
+        type="button"
+        className={`menu-item ${bad ? 'danger' : ''}`}
+        onClick={() => {
+          close();
+          then();
+        }}
+      >
+        {icon}
+        {text}
+      </button>
+    );
+  };
+interface BrowserProps {
   /** An item's files. Without one, the whole library. */
   of?: OwnerRef;
-  at: Place;
-  onAt: (p: Place) => void;
-  hint: string;
+  /** The folder that is open, where the page's address says it. Otherwise this keeps it. */
+  at?: Place;
+  onAt?: (p: Place) => void;
+  hint?: string;
+  /** Offer a property's papers first when asking what a file is. */
   property?: boolean;
-}) {
+  /** A heading, where it isn't in a tab that says it. */
+  title?: string;
+  /** Off where the page lists what is linked itself, as a contact's Documents do. */
+  showLinked?: boolean;
+}
+/** Files in their folders, to look through, add to and rearrange: of one item, in any tab, or the whole library. */
+export function DocumentBrowser({ title, ...props }: BrowserProps) {
+  const { access } = useMe();
+  if (access.documents === 'none') return null;
+  // Another item's folders are never shown, or added to, while this one's load.
+  const body = <Browser key={props.of ? props.of.type + props.of.id : 'all'} {...props} />;
+  return title ? (
+    <section className="stack">
+      <h2>{title}</h2>
+      {body}
+    </section>
+  ) : (
+    body
+  );
+}
+function Browser({
+  of,
+  at: given,
+  onAt,
+  hint = 'Drop files here, or on a folder',
+  property = false,
+  showLinked = true,
+}: Omit<BrowserProps, 'title'>) {
   const act = useAct(),
-    client = useQueryClient(),
-    { today } = useMe(),
-    { data } = useQuery({
-      queryKey: ['documents.library', of ?? null],
-      queryFn: () => send<Library>('POST', '/actions/documents.library', { body: of ? { for: of } : {}, read: true }),
-      placeholderData: (o) => o,
-    }),
+    tell = useDo(),
+    me = useMe(),
+    people = usePeople(),
+    level = me.access.documents,
+    // Another person's papers are for whoever has everyone's.
+    can = level === 'all' || (level === 'own' && (of?.type !== 'person' || of.id === me.member.id)),
+    ofItem = of ? { for: of } : {},
+    { data, error } = useAction('documents.tree', ofItem),
+    [kept, keep] = useState<Place>('all'),
+    at = given ?? kept,
     [q, setQ] = useState(''),
-    search = useSettled(q.trim().toLowerCase(), 150),
+    search = useSettled(q.trim()),
     [ticked, setTicked] = useState<ReadonlySet<string>>(new Set()),
     [opened, setOpened] = useState<ReadonlySet<string>>(new Set()),
     [dragging, setDragging] = useState<string | null>(null),
@@ -152,12 +196,10 @@ export function DocumentBrowser({
     [kind, setKind] = useState('other'),
     [open, setOpen] = useState<
       | { do: 'new'; in: string | null }
-      | { do: 'rename'; f: DocFolder }
-      | { do: 'delete-folder'; f: DocFolder }
-      | { do: 'move-folder'; f: DocFolder }
-      | { do: 'edit'; f: DocFile }
-      | { do: 'move'; ids: string[] }
-      | { do: 'delete'; ids: string[] }
+      | { do: 'rename' | 'delete-folder' | 'move-folder'; f: DocFolder }
+      | { do: 'edit' | 'link'; f: DocFile }
+      | { do: 'move'; files: DocFile[] }
+      | { do: 'delete'; files: DocFile[] }
       | { do: 'library' }
       | null
     >(null),
@@ -183,70 +225,96 @@ export function DocumentBrowser({
     const t = setTimeout(() => show([resting]), OPEN_AFTER);
     return () => clearTimeout(t);
   }, [resting]);
-  if (!data) return <Loading />;
+  const place = PLACES.find((p) => p === at),
+    listed = useActionPages(
+      'documents.list',
+      {
+        ...ofItem,
+        ...(place ? { place: place === 'all' && !showLinked ? 'kept' : place } : { folderId: at }),
+        ...(search && { search }),
+      },
+      (p) => p.files.length,
+      { enabled: !!data && (!!place || byId.has(at)) },
+    );
+  if (!data) return error ? <Problem error={error} /> : <Loading />;
 
-  const files = data.files,
-    elsewhere = files.filter((f) => f.linked).length,
-    here = byId.get(at),
-    folderName = (id: string | null) => (id && byId.get(id)?.path) || (of ? 'no folder' : 'Documents'),
-    inside = new Set(here ? [at, ...nodes.filter((n) => above(n.f.id).includes(at)).map((n) => n.f.id)] : []);
-  const shown = files
-    .filter((f) =>
-      search
-        ? f.name.toLowerCase().includes(search) && (!here || inside.has(f.folderId ?? ''))
-        : at === 'all'
-          ? true
-          : at === 'elsewhere'
-            ? f.linked
-            : at === 'loose'
-              ? !f.linked && f.folderId === home
-              : f.folderId === at,
-    )
-    .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt) || a.name.localeCompare(b.name));
-  const subs = search || !here ? [] : nodes.filter((n) => n.f.parentId === at);
-  const chosen = shown.filter((f) => ticked.has(f.id)).map((f) => f.id),
-    loose = files.filter((f) => !f.linked && f.folderId === home).length;
+  const here = byId.get(at),
+    gone = !here && !place,
+    elsewhere = showLinked ? data.elsewhere : 0,
+    all = showLinked ? data.all : data.all - data.elsewhere,
+    loose = data.loose,
+    folderName = (id: string | null) => (id && byId.get(id)?.path) || (of ? 'no folder' : 'Documents');
+  const files = gone ? undefined : listed.pages?.flatMap((p) => p.files),
+    shown = files ?? [],
+    count = search ? shown.length : here ? here.f.files : at === 'loose' ? loose : at === 'elsewhere' ? elsewhere : all;
+  const word = search.toLowerCase(),
+    subs = search
+      ? nodes.filter((n) => n.f.name.toLowerCase().includes(word) && (!here || above(n.f.parentId).includes(at)))
+      : here
+        ? nodes.filter((n) => n.f.parentId === at)
+        : [];
+  // What is only shown here is moved and deleted where it is kept.
+  const mine = shown.filter((f) => !f.linked),
+    chosen = mine.filter((f) => ticked.has(f.id));
   const section = here?.f.root ?? null;
-  const target = picked ?? (here && !section ? at : (home ?? ''));
+  const target = picked !== null && (picked === '' || byId.has(picked)) ? picked : here && !section ? at : '';
+  /** The item whose folder this is, or is in. */
+  const itemOf = (id: string | null) =>
+    above(id)
+      .map((x) => byId.get(x)!.f.item)
+      .findLast((x) => !!x) ?? null;
+  /** Whose Health folder it is in: a file there is their health record. */
+  const healthOf = (id: string | null): string | null => {
+    const item = itemOf(id);
+    return item?.type === 'health' ? item.id : null;
+  };
 
   const go = (p: Place) => {
     setPicked(null);
     setTicked(new Set());
     setQ('');
-    onAt(p);
+    keep(p);
+    onAt?.(p);
   };
-  const run = async (name: string, body: object, done?: string): Promise<boolean> => {
+  const move = async (list: DocFile[], to: string | null) => {
+    const ids = list.map((f) => f.id);
     try {
-      await act(name as never, body as never);
-      if (done) toast(done);
-      return true;
+      for (let n = 0; n < ids.length; n += AT_ONCE)
+        await call('documents.move', { ids: ids.slice(n, n + AT_ONCE), folderId: to ?? home });
+      toast(`${ids.length === 1 ? 'File' : plural(ids.length, 'file')} moved to ${folderName(to)}`);
+      setTicked(new Set());
     } catch (e) {
       errorToast(e);
-      return false;
     }
+    await refresh();
   };
-  const move = async (ids: string[], to: string | null) => {
-    if (
-      await run(
-        'documents.move',
-        { ids, to: to ?? home },
-        `${ids.length === 1 ? 'File' : plural(ids.length, 'file')} moved to ${folderName(to)}`,
-      )
-    )
-      setTicked(new Set());
+  const remove = async (list: DocFile[]) => {
+    try {
+      for (const f of list) await call('documents.delete', { id: f.id });
+      toast(list.length === 1 ? 'File deleted' : `${list.length} files deleted`);
+    } catch (e) {
+      errorToast(e);
+    }
+    await refresh();
   };
   const moveFolder = (id: string, to: { parent: string | null; before?: string | null }) => {
     if (to.parent) show([to.parent]);
-    return run('documents.move_folder', { id, parentId: to.parent ?? home, before: to.before ?? null });
+    return tell('documents.move_folder', {
+      id,
+      parentId: to.parent ?? home,
+      ...(to.before === undefined ? {} : { before: to.before }),
+    });
   };
   const upload = async (list: Iterable<File>, to: string | null) => {
-    const added = await uploadAll(list, { kind, ...(to ? { folderId: to } : of ? { for: of } : {}) }, (f) =>
-      setBusy(`Adding ${f.name}…`),
+    const done = await uploadAll(
+      list,
+      { ...(healthOf(to) ? {} : { kind }), ...(to ? { folderId: to } : of ? { for: of } : {}) },
+      (f) => setBusy(`Adding ${f.name}…`),
     );
     setBusy('');
-    if (added) {
-      toast(`${added === 1 ? 'File' : plural(added, 'file')} added to ${folderName(to)}`);
-      await client.invalidateQueries({ predicate: (x) => x.queryKey[0] !== 'session' });
+    if (done) {
+      toast(`${done === 1 ? 'File' : plural(done, 'file')} added to ${folderName(to)}`);
+      await refresh();
     }
   };
   /** The section of the library a folder is in, which an item's own folder never leaves. */
@@ -255,6 +323,8 @@ export function DocumentBrowser({
     const f = byId.get(id)?.f,
       p = parent ? byId.get(parent)?.f : null;
     if (!f || f.root || parent === id || above(parent).includes(id)) return false;
+    // Health folders stay with their person, and nothing else goes in one.
+    if (f.item?.type === 'health' || p?.root === 'health' || healthOf(id) !== healthOf(parent)) return false;
     return (
       !f.item ||
       (!!p && !p.item && sectionOf(parent) === sectionOf(id) && !above(parent).some((x) => byId.get(x)?.f.item))
@@ -269,92 +339,88 @@ export function DocumentBrowser({
       return mayGo(dragging, key) && byId.get(dragging)?.f.parentId !== key ? { parent: key } : null;
     const parent = on.parentId === home ? null : on.parentId;
     if (!mayGo(dragging, parent)) return null;
-    const row = nodes.filter((n) => n.f.parentId === on.parentId && n.f.id !== dragging);
+    const row = nodes.filter((n) => n.f.parentId === on.parentId && !n.f.root && !n.f.item && n.f.id !== dragging);
     return { parent, before: zone === 'before' ? key : (row[row.findIndex((n) => n.f.id === key) + 1]?.f.id ?? null) };
   };
-  const takes = (key: string) => key !== 'all' && key !== 'elsewhere' && !byId.get(key)?.f.root;
-  const dropOn = (key: string) => ({
-    onDragOver: (e: DragEvent) => {
-      const what = carried(e);
-      if (!what) return;
-      e.stopPropagation();
-      let zone: Zone = what === 'folder' && byId.has(key) ? zoneOf(e) : 'into';
-      if (what === 'folder' && (byId.get(key)?.f.root || byId.get(key)?.f.item)) zone = 'into';
-      if (what === 'folder' ? !placeOf(key, zone) : !takes(key)) {
-        if (what === 'upload') e.preventDefault();
-        // A closed section still opens, to reach what is in it.
-        setOver(byId.has(key) && what !== 'folder' ? { key, zone: 'into' } : null);
-        return;
-      }
-      e.preventDefault();
-      e.dataTransfer.dropEffect = what === 'upload' ? 'copy' : 'move';
-      setOver((o) => (o?.key === key && o.zone === zone ? o : { key, zone }));
-    },
-    onDragLeave: (e: DragEvent) => {
-      if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null))
-        setOver((o) => (o?.key === key ? null : o));
-    },
-    onDrop: (e: DragEvent) => {
-      const what = carried(e);
-      if (!what) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const zone = over?.key === key ? over.zone : 'into';
-      setOver(null);
-      const to = key === 'loose' ? null : key;
-      if (what === 'folder') {
-        const p = placeOf(key, zone);
-        if (dragging && p) void moveFolder(dragging, p);
-        setDragging(null);
-      } else if (!takes(key)) return;
-      else if (what === 'files') void move(JSON.parse(e.dataTransfer.getData(FILES)) as string[], to);
-      else void upload([...e.dataTransfer.files], to);
-    },
-  });
+  const takes = (key: string) => can && key !== 'all' && key !== 'elsewhere' && !byId.get(key)?.f.root;
+  const dropOn = (key: string) =>
+    can && {
+      onDragOver: (e: DragEvent) => {
+        const what = carried(e);
+        if (!what) return;
+        e.stopPropagation();
+        let zone: Zone = what === 'folder' && byId.has(key) ? zoneOf(e) : 'into';
+        if (what === 'folder' && (byId.get(key)?.f.root || byId.get(key)?.f.item)) zone = 'into';
+        if (what === 'folder' ? !placeOf(key, zone) : !takes(key)) {
+          if (what === 'upload') e.preventDefault();
+          // A closed section still opens, to reach what is in it.
+          setOver(byId.has(key) && what !== 'folder' ? { key, zone: 'into' } : null);
+          return;
+        }
+        e.preventDefault();
+        e.dataTransfer.dropEffect = what === 'upload' ? 'copy' : 'move';
+        setOver((o) => (o?.key === key && o.zone === zone ? o : { key, zone }));
+      },
+      onDragLeave: (e: DragEvent) => {
+        if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null))
+          setOver((o) => (o?.key === key ? null : o));
+      },
+      onDrop: (e: DragEvent) => {
+        const what = carried(e);
+        if (!what) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const zone = over?.key === key ? over.zone : 'into';
+        setOver(null);
+        const to = key === 'loose' ? null : key;
+        if (what === 'folder') {
+          const p = placeOf(key, zone);
+          if (dragging && p) void moveFolder(dragging, p);
+          setDragging(null);
+        } else if (!takes(key)) return;
+        else if (what === 'files') {
+          const ids = e.dataTransfer.getData(FILES).split(',');
+          void move(
+            mine.filter((f) => ids.includes(f.id)),
+            to,
+          );
+        } else void upload([...e.dataTransfer.files], to);
+      },
+    };
   const mark = (key: string) =>
     over?.key !== key || (!dragging && !takes(key)) ? '' : over.zone === 'into' ? 'drop-into' : `drop-${over.zone}`;
   const dragFolder = (f: DocFolder) =>
-    f.root
-      ? {}
-      : {
-          draggable: true,
-          onDragStart: (e: DragEvent) => {
-            e.dataTransfer.setData(FOLDER, f.id);
-            e.dataTransfer.effectAllowed = 'move';
-            setDragging(f.id);
-          },
-          onDragEnd: () => {
-            setDragging(null);
-            setOver(null);
-          },
-        };
-  const newFolder = (
-    <button type="button" className="link" onClick={() => setOpen({ do: 'new', in: here && !section ? at : home })}>
+    can &&
+    !f.root &&
+    f.item?.type !== 'health' && {
+      draggable: true,
+      onDragStart: (e: DragEvent) => {
+        e.dataTransfer.setData(FOLDER, f.id);
+        e.dataTransfer.effectAllowed = 'move';
+        setDragging(f.id);
+      },
+      onDragEnd: () => {
+        setDragging(null);
+        setOver(null);
+      },
+    };
+  const newFolder = can && section !== 'health' && (
+    <button type="button" className="link" onClick={() => setOpen({ do: 'new', in: here ? at : null })}>
       <FolderPlus aria-hidden />
       New folder
     </button>
   );
   const folderMenu = (f: DocFolder) =>
-    f.root && f.root !== 'family' && of ? null : (
+    !can || f.root === 'health' ? null : (
       <Menu label={`${f.name}: more`} className="icon-btn slim" button={<MoreHorizontal aria-hidden />}>
         {(close) => {
-          const item = (icon: ReactNode, text: string, then: () => void, bad = false) => (
-            <button
-              type="button"
-              className={`menu-item ${bad ? 'danger' : ''}`}
-              onClick={() => {
-                close();
-                then();
-              }}
-            >
-              {icon}
-              {text}
-            </button>
-          );
+          const item = menuItem(close);
           return (
             <>
               {item(<FolderPlus aria-hidden />, 'New folder in it', () => setOpen({ do: 'new', in: f.id }))}
-              {!f.root && item(<FolderInput aria-hidden />, 'Move to…', () => setOpen({ do: 'move-folder', f }))}
+              {!f.root &&
+                f.item?.type !== 'health' &&
+                item(<FolderInput aria-hidden />, 'Move to…', () => setOpen({ do: 'move-folder', f }))}
               {!f.root && !f.item && item(<Pencil aria-hidden />, 'Rename', () => setOpen({ do: 'rename', f }))}
               {!f.root &&
                 !f.item &&
@@ -364,6 +430,26 @@ export function DocumentBrowser({
         }}
       </Menu>
     );
+  const unlink = (f: DocFile, from: OwnerRef) => tell('documents.unlink', { id: f.id, from }, 'Link removed');
+  const fileMenu = (f: DocFile) => (
+    <Menu label={`${f.name}: more`} className="icon-btn slim" button={<MoreHorizontal aria-hidden />}>
+      {(close) => {
+        const item = menuItem(close);
+        return (
+          <>
+            {item(<Pencil aria-hidden />, 'Edit details', () => setOpen({ do: 'edit', f }))}
+            {!f.linked && item(<FolderInput aria-hidden />, 'Move to…', () => setOpen({ do: 'move', files: [f] }))}
+            {/* Health files are linked to health records, on their Healthcare page. */}
+            {f.kind !== 'health' &&
+              item(<Link2 aria-hidden />, 'Show on another item', () => setOpen({ do: 'link', f }))}
+            {f.linked && of
+              ? item(<Link2Off aria-hidden />, 'Stop showing it here', () => void unlink(f, of))
+              : item(<Trash2 aria-hidden />, 'Delete', () => setOpen({ do: 'delete', files: [f] }), true)}
+          </>
+        );
+      }}
+    </Menu>
+  );
   const iconOf = (f: DocFolder, on = false): ReactNode => {
     const I = (f.root && SECTION_ICON[f.root]) || (on ? FolderOpen : FolderIcon);
     return <I aria-hidden />;
@@ -396,7 +482,7 @@ export function DocumentBrowser({
         <span>{name}</span>
         <i>{count}</i>
       </button>
-      {n ? folderMenu(n.f) : <span className="no-menu" />}
+      {(n && folderMenu(n.f)) || <span className="no-menu" />}
     </li>
   );
   const seen = nodes.filter((n) =>
@@ -405,19 +491,32 @@ export function DocumentBrowser({
       .every((x) => opened.has(x)),
   );
   const choices: [string, string][] = [
-    [home ?? '', of ? 'No folder' : 'Documents, in no folder'],
+    ['', of ? 'No folder' : 'Documents, in no folder'],
     ...nodes.filter((n) => !n.f.root).map((n) => [n.f.id, n.path] as [string, string]),
   ];
   const everything = of ? 'All files' : 'All documents';
   const heading = search
     ? 'Search'
     : (here?.f.name ?? (at === 'loose' ? 'Not in a folder' : at === 'elsewhere' ? 'Kept elsewhere' : everything));
-  const tickAll = chosen.length === shown.length && shown.length > 0;
+  const tickAll = mine.length > 0 && chosen.length === mine.length;
+  const whole = of ? null : itemOf(here ? at : null),
+    page = whole && PAGE_OF[whole.type],
+    health = healthOf(target);
+  const openItem =
+    whole?.type === 'health' ? (
+      <Link className="btn" to={`/healthcare/documents?p=${whole.id}`}>
+        Open in Healthcare
+      </Link>
+    ) : whole && page && (whole.type !== 'person' || whole.id === me.member.id || me.access.family === 'all') ? (
+      <Link className="btn" to={`/${page[0]}/${whole.id}`}>
+        Open the {page[1]}
+      </Link>
+    ) : null;
   return (
     <div
-      className={`docs ${over?.key === 'page' ? 'over' : ''}`}
+      className="docs-in"
       onDragOver={(e) => {
-        if (carried(e) !== 'upload') return;
+        if (!can || carried(e) !== 'upload') return;
         e.preventDefault();
         setOver({ key: 'page', zone: 'into' });
       }}
@@ -425,297 +524,329 @@ export function DocumentBrowser({
         if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setOver(null);
       }}
       onDrop={(e) => {
-        if (carried(e) !== 'upload') return;
+        if (!can || carried(e) !== 'upload') return;
         e.preventDefault();
         setOver(null);
         void upload([...e.dataTransfer.files], target || null);
       }}
     >
-      <aside>
-        <nav className="card tree" aria-label="Folders">
-          <ul>
-            {row('all', everything, files.length, <Files aria-hidden />)}
-            {row('loose', 'Not in a folder', loose, <Inbox aria-hidden />)}
-            {seen.map((n) => row(n.f.id, n.f.name, n.total, iconOf(n.f, at === n.f.id), n))}
-            {elsewhere > 0 && row('elsewhere', 'Kept elsewhere', elsewhere, <Link2 aria-hidden />)}
-          </ul>
-          {newFolder}
-        </nav>
-        <section className="card pad stack sm adding">
-          <h2>Add files</h2>
-          <div className="field">
-            <span className="label">Folder</span>
-            <Choose label="Folder the files go in" value={target} onChange={(v) => setPicked(v)} options={choices} />
-          </div>
-          <div className="field">
-            <span className="label">What they are</span>
-            <Choose label="What the files are" value={kind} onChange={setKind} options={kindOptions(property)} />
-          </div>
-          <div className={`drop ${over?.key === 'page' ? 'over' : ''}`}>
-            <Upload aria-hidden />
-            <p className="muted" role="status">
-              {busy || hint}
-            </p>
-            <input
-              id={input}
-              className="sr"
-              type="file"
-              multiple
-              onChange={(e) => {
-                void upload([...(e.target.files ?? [])], target || null);
-                e.target.value = '';
-              }}
-            />
-            <label htmlFor={input} className="btn quiet">
-              Choose files
-            </label>
-          </div>
-          {of && (
-            <button type="button" className="link" onClick={() => setOpen({ do: 'library' })}>
-              <Library aria-hidden />
-              Add one already in Documents
-            </button>
-          )}
-        </section>
-      </aside>
-      <div className="stack sm">
-        <div className="docs-pick">
-          <Choose
-            label="Folder"
-            value={at}
-            onChange={go}
-            options={[
-              ['all', `${everything} (${files.length})`],
-              ['loose', `Not in a folder (${loose})`],
-              ...nodes.map((n) => [n.f.id, `${n.path} (${n.total})`] as [string, string]),
-              ...(elsewhere ? [['elsewhere', `Kept elsewhere (${elsewhere})`] as [string, string]] : []),
-            ]}
-          />
-          <div className="row between">
+      <div className="docs">
+        <aside>
+          <nav className="card tree" aria-label="Folders">
+            <ul>
+              {row('all', everything, all, <Files aria-hidden />)}
+              {row('loose', 'Not in a folder', loose, <Inbox aria-hidden />)}
+              {seen.map((n) => row(n.f.id, n.f.name, n.total, iconOf(n.f, at === n.f.id), n))}
+              {elsewhere > 0 && row('elsewhere', 'Kept elsewhere', elsewhere, <Link2 aria-hidden />)}
+            </ul>
             {newFolder}
-            {here && folderMenu(here.f)}
-          </div>
-        </div>
-        <div className="docs-head">
-          {chosen.length > 0 ? (
-            <div className="row wrap" role="toolbar" aria-label="Chosen files">
-              <b>{chosen.length} chosen</b>
-              <button type="button" className="btn" onClick={() => setOpen({ do: 'move', ids: chosen })}>
-                <FolderInput aria-hidden />
-                Move to…
-              </button>
-              <button type="button" className="btn" onClick={() => setOpen({ do: 'delete', ids: chosen })}>
-                <Trash2 aria-hidden />
-                Delete
-              </button>
-              <button type="button" className="icon-btn" aria-label="Choose none" onClick={() => setTicked(new Set())}>
-                <X aria-hidden />
-              </button>
-            </div>
-          ) : (
-            <div className="grow">
-              {here && above(at).length > 1 && (
-                <nav aria-label="Folders above" className="meta">
-                  {above(at)
-                    .slice(0, -1)
-                    .map((x) => (
-                      <span key={x}>
-                        <button type="button" className="crumb" onClick={() => go(x)}>
-                          {byId.get(x)!.f.name}
-                        </button>
-                        {' › '}
-                      </span>
+          </nav>
+          {can && (
+            <section className="card pad stack sm">
+              <h2>Add files</h2>
+              {section === 'family' && (
+                <div className="stack sm">
+                  <p className="muted">A person’s papers go in their own folder.</p>
+                  {people
+                    .filter((p) => p.id === me.member.id || me.access.family === 'all')
+                    .map((p) => (
+                      <Link key={p.id} className="btn" to={`/family/${p.id}`}>
+                        {p.name}
+                      </Link>
                     ))}
-                </nav>
+                </div>
               )}
-              <h2>
-                {heading} <span className="meta">{plural(shown.length, 'file')}</span>
-              </h2>
-            </div>
+              <div className="field">
+                <span className="label">Folder</span>
+                <Choose
+                  label="Folder the files go in"
+                  value={target}
+                  onChange={(v) => setPicked(v)}
+                  options={choices}
+                />
+              </div>
+              {health ? (
+                <p className="muted">
+                  Files added here are health records, shown to the person and adults unless you change that on the
+                  Healthcare page.
+                </p>
+              ) : (
+                <div className="field">
+                  <span className="label">What they are</span>
+                  <Choose label="What the files are" value={kind} onChange={setKind} options={kindOptions(property)} />
+                </div>
+              )}
+              <div className={`drop ${over?.key === 'page' ? 'over' : ''}`}>
+                <Upload aria-hidden />
+                <p className="muted" role="status">
+                  {busy || hint}
+                </p>
+                <input
+                  id={input}
+                  className="sr"
+                  type="file"
+                  multiple
+                  disabled={!!busy}
+                  onChange={(e) => {
+                    void upload([...(e.target.files ?? [])], target || null);
+                    e.target.value = '';
+                  }}
+                />
+                <label htmlFor={input} className="btn quiet">
+                  Choose files
+                </label>
+              </div>
+              {of && showLinked && (
+                <button type="button" className="link" onClick={() => setOpen({ do: 'library' })}>
+                  <Library aria-hidden />
+                  Add one already in Documents
+                </button>
+              )}
+              {home && (
+                <Link className="link" to={`/documents/${home}`}>
+                  <FolderOpen aria-hidden />
+                  Open its folder in Documents
+                </Link>
+              )}
+            </section>
           )}
-          <SearchBox label={here ? `Search ${here.f.name}` : 'Search by name'} value={q} onChange={setQ} />
-        </div>
-        <div className="card">
-          {shown.length + subs.length ? (
-            <table className="docs-table">
-              <thead>
-                <tr>
-                  <th>
-                    <input
-                      type="checkbox"
-                      aria-label="Choose every file shown"
-                      checked={tickAll}
-                      onChange={() => setTicked(tickAll ? new Set() : new Set(shown.map((f) => f.id)))}
-                    />
-                  </th>
-                  <th>Name</th>
-                  <th className="k">What it is</th>
-                  <th className="w">Folder</th>
-                  <th className="d">Added</th>
-                  <th className="s num">Size</th>
-                  <th>
-                    <span className="sr">Change</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {subs.map((n) => (
-                  <tr
-                    key={n.f.id}
-                    className={`${mark(n.f.id)} ${dragging === n.f.id ? 'dragging' : ''}`}
-                    {...dropOn(n.f.id)}
-                    {...dragFolder(n.f)}
-                  >
-                    <td aria-label="Not a file" />
-                    <td className="lead" aria-label={n.f.name}>
-                      <button type="button" className="doc-name" onClick={() => go(n.f.id)}>
-                        <span className="tile sm t-amber">{iconOf(n.f)}</span>
-                        <span className="title">{n.f.name}</span>
-                      </button>
-                    </td>
-                    <td className="k muted">Folder</td>
-                    <td className="w" aria-label="None" />
-                    <td className="d muted">{plural(n.total, 'file')}</td>
-                    <td className="s" aria-label="None" />
-                    <td aria-label="Change">{folderMenu(n.f)}</td>
-                  </tr>
-                ))}
-                {shown.map((f) => {
-                  const I = KIND_ICON[f.kind] ?? KIND_ICON['other']!;
-                  return (
-                    <tr
-                      key={f.id}
-                      className={ticked.has(f.id) ? 'on' : ''}
-                      draggable
-                      onDragStart={(e) => {
-                        const ids = ticked.has(f.id) ? chosen : [f.id];
-                        e.dataTransfer.setData(FILES, JSON.stringify(ids));
-                        e.dataTransfer.effectAllowed = 'move';
-                        pill.current!.textContent = ids.length === 1 ? f.name : `${ids.length} files`;
-                        e.dataTransfer.setDragImage(pill.current!, -8, 12);
-                      }}
-                      onDragEnd={() => setOver(null)}
-                    >
-                      <td>
+        </aside>
+        <div className="stack sm">
+          <div className="docs-pick">
+            <Choose
+              label="Folder"
+              value={at}
+              onChange={go}
+              options={[
+                ['all', `${everything} (${all})`],
+                ['loose', `Not in a folder (${loose})`],
+                ...nodes.map((n) => [n.f.id, `${n.path} (${n.total})`] as [string, string]),
+                ...(elsewhere ? [['elsewhere', `Kept elsewhere (${elsewhere})`] as [string, string]] : []),
+              ]}
+            />
+            <div className="row between">
+              {newFolder}
+              {here && folderMenu(here.f)}
+            </div>
+          </div>
+          <div className="docs-head">
+            {chosen.length > 0 ? (
+              <div className="row wrap" role="toolbar" aria-label="Chosen files">
+                <b>{chosen.length} chosen</b>
+                <button type="button" className="btn" onClick={() => setOpen({ do: 'move', files: chosen })}>
+                  <FolderInput aria-hidden />
+                  Move to…
+                </button>
+                <button type="button" className="btn" onClick={() => setOpen({ do: 'delete', files: chosen })}>
+                  <Trash2 aria-hidden />
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Choose none"
+                  onClick={() => setTicked(new Set())}
+                >
+                  <X aria-hidden />
+                </button>
+              </div>
+            ) : (
+              <div className="grow">
+                {here && above(at).length > 1 && (
+                  <nav aria-label="Folders above" className="meta">
+                    {above(at)
+                      .slice(0, -1)
+                      .map((x) => (
+                        <span key={x}>
+                          <button type="button" className="crumb" onClick={() => go(x)}>
+                            {byId.get(x)!.f.name}
+                          </button>
+                          {' › '}
+                        </span>
+                      ))}
+                  </nav>
+                )}
+                <h2>
+                  {heading}{' '}
+                  <span className="meta">
+                    {plural(count, 'file')}
+                    {search && listed.more && ' so far'}
+                  </span>
+                </h2>
+              </div>
+            )}
+            {openItem}
+            <SearchBox label={here ? `Search ${here.f.name}` : 'Search by name'} value={q} onChange={setQ} />
+          </div>
+          <div className="card">
+            {gone ? (
+              <Empty icon={FolderIcon} title="That folder isn’t here any more">
+                <button type="button" className="link" onClick={() => go('all')}>
+                  {everything}
+                </button>
+              </Empty>
+            ) : !files ? (
+              listed.error ? (
+                <Problem error={listed.error} />
+              ) : (
+                <Loading />
+              )
+            ) : shown.length + subs.length ? (
+              <table className="docs-table">
+                <thead>
+                  <tr>
+                    {can && (
+                      <th>
                         <input
                           type="checkbox"
-                          aria-label={`Choose ${f.name}`}
-                          checked={ticked.has(f.id)}
-                          onChange={() =>
-                            setTicked((t) =>
-                              t.has(f.id) ? new Set([...t].filter((x) => x !== f.id)) : new Set([...t, f.id]),
-                            )
-                          }
+                          disabled={!mine.length}
+                          aria-label="Choose every file shown"
+                          checked={tickAll}
+                          onChange={() => setTicked(tickAll ? new Set() : new Set(mine.map((f) => f.id)))}
                         />
-                      </td>
-                      <td className="lead">
-                        <a
-                          className="doc-name"
-                          href={fileHref(f.id)}
-                          target="_blank"
-                          rel="noreferrer"
-                          draggable={false}
-                        >
-                          <span className="tile sm">
-                            <I aria-hidden />
-                          </span>
+                      </th>
+                    )}
+                    <th>Name</th>
+                    <th className="k">What it is</th>
+                    <th className="w">Folder</th>
+                    <th className="d">Added</th>
+                    <th className="s num">Size</th>
+                    {can && (
+                      <th>
+                        <span className="sr">Change</span>
+                      </th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  {subs.map((n) => (
+                    <tr
+                      key={n.f.id}
+                      className={`${mark(n.f.id)} ${dragging === n.f.id ? 'dragging' : ''}`}
+                      {...dropOn(n.f.id)}
+                      {...dragFolder(n.f)}
+                    >
+                      {can && <td aria-label="Not a file" />}
+                      <td className="lead" aria-label={n.f.name}>
+                        <button type="button" className="doc-name" onClick={() => go(n.f.id)}>
+                          <span className="tile sm t-amber">{iconOf(n.f)}</span>
                           <span>
-                            <span className="title">{f.name}</span>
-                            <span className="meta small-only">
-                              {[
-                                f.kind === 'other' ? fileType(f.mime) : KIND_NAME[f.kind as FileKind],
-                                shortDate(f.createdAt.slice(0, 10), today),
-                                fileSize(f.sizeBytes),
-                              ].join(' · ')}
-                            </span>
+                            <span className="title">{n.f.name}</span>
+                            {search && n.path !== n.f.name && <span className="meta">{n.path}</span>}
                           </span>
-                        </a>
-                        {f.links.length > 0 && (
-                          <span className="chips">
-                            {f.links.map((l) => (
-                              <Chip key={l.type + l.id} link={l} />
-                            ))}
-                          </span>
-                        )}
+                        </button>
                       </td>
-                      <td className="k muted">
-                        {f.kind === 'other' ? fileType(f.mime) : KIND_NAME[f.kind as FileKind]}
-                      </td>
-                      <td className="w muted">
-                        {f.linked
-                          ? 'Kept elsewhere'
-                          : f.folderId && f.folderId !== home
-                            ? byId.get(f.folderId)?.f.name
-                            : ''}
-                      </td>
-                      <td className="d muted">{shortDate(f.createdAt.slice(0, 10), today)}</td>
-                      <td className="s num muted">{fileSize(f.sizeBytes)}</td>
-                      <td>
-                        <Menu
-                          label={`${f.name}: more`}
-                          className="icon-btn slim"
-                          button={<MoreHorizontal aria-hidden />}
-                        >
-                          {(close) => (
-                            <>
-                              {(
-                                [
-                                  [<Pencil key="i" aria-hidden />, 'Edit details', { do: 'edit', f }],
-                                  [<FolderInput key="i" aria-hidden />, 'Move to…', { do: 'move', ids: [f.id] }],
-                                ] as const
-                              ).map(([icon, text, what]) => (
-                                <button
-                                  key={text}
-                                  type="button"
-                                  className="menu-item"
-                                  onClick={() => {
-                                    close();
-                                    setOpen(what as never);
-                                  }}
-                                >
-                                  {icon}
-                                  {text}
-                                </button>
-                              ))}
-                              <button type="button" className="menu-item" onClick={close}>
-                                <Link2 aria-hidden />
-                                Show on another item
-                              </button>
-                              {f.linked ? (
-                                <button type="button" className="menu-item" onClick={close}>
-                                  <Link2Off aria-hidden />
-                                  Stop showing it here
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="menu-item danger"
-                                  onClick={() => {
-                                    close();
-                                    setOpen({ do: 'delete', ids: [f.id] });
-                                  }}
-                                >
-                                  <Trash2 aria-hidden />
-                                  Delete
-                                </button>
-                              )}
-                            </>
-                          )}
-                        </Menu>
-                      </td>
+                      <td className="k muted">Folder</td>
+                      <td className="w" aria-label="None" />
+                      <td className="d muted">{plural(n.total, 'file')}</td>
+                      <td className="s" aria-label="None" />
+                      {can && <td aria-label="Change">{folderMenu(n.f)}</td>}
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          ) : (
-            <Empty icon={FolderIcon} title={search ? 'Nothing by that name' : 'Nothing here yet'}>
-              {!search &&
-                (section
-                  ? 'Each item gets its folder here with its first file.'
-                  : 'Drop files here, or drag some in from another folder.')}
-            </Empty>
-          )}
+                  ))}
+                  {shown.map((f) => {
+                    const I = KIND_ICON[f.kind] ?? KIND_ICON['other']!,
+                      more = [WHO[f.visibility], f.expiresOn && `Expires ${fullDate(f.expiresOn)}`].filter(Boolean),
+                      movable = can && !f.linked,
+                      inFolder = !f.linked && f.folderId !== at && byId.get(f.folderId ?? '')?.f.name;
+                    return (
+                      <tr
+                        key={f.id}
+                        className={ticked.has(f.id) ? 'on' : ''}
+                        draggable={movable}
+                        onDragStart={(e) => {
+                          const ids = ticked.has(f.id) ? chosen.map((x) => x.id) : [f.id];
+                          e.dataTransfer.setData(FILES, ids.join(','));
+                          e.dataTransfer.effectAllowed = 'move';
+                          pill.current!.textContent = ids.length === 1 ? f.name : `${ids.length} files`;
+                          e.dataTransfer.setDragImage(pill.current!, -8, 12);
+                        }}
+                        onDragEnd={() => setOver(null)}
+                      >
+                        {can && (
+                          <td aria-label={movable ? undefined : 'Kept elsewhere'}>
+                            {movable && (
+                              <input
+                                type="checkbox"
+                                aria-label={`Choose ${f.name}`}
+                                checked={ticked.has(f.id)}
+                                onChange={() =>
+                                  setTicked((t) =>
+                                    t.has(f.id) ? new Set([...t].filter((x) => x !== f.id)) : new Set([...t, f.id]),
+                                  )
+                                }
+                              />
+                            )}
+                          </td>
+                        )}
+                        <td className="lead">
+                          <a
+                            className="doc-name"
+                            href={fileHref(f.id)}
+                            target="_blank"
+                            rel="noreferrer"
+                            draggable={false}
+                          >
+                            <span className="tile sm">
+                              <I aria-hidden />
+                            </span>
+                            <span>
+                              <span className="title">{f.name}</span>
+                              <span className="meta small-only">
+                                {[whatIs(f), added(f), fileSize(f.sizeBytes).replace(' ', '\u00a0')].join(' · ')}
+                              </span>
+                              {more.length > 0 && <span className="meta">{more.join(' · ')}</span>}
+                              {inFolder && <span className="meta where">In {inFolder}</span>}
+                            </span>
+                          </a>
+
+                          {f.linked && f.home && (
+                            <Link className="meta link filed" to={`/documents/${f.home.id}`}>
+                              <FolderOpen aria-hidden />
+                              Filed in {f.home.name}
+                            </Link>
+                          )}
+                          {f.links.length > 0 && (
+                            <span className="chips" aria-label={`${f.name} also shows on`}>
+                              {f.links.map((l) => (
+                                <Chip
+                                  key={l.type + l.id}
+                                  link={l}
+                                  {...(can && f.kind !== 'health'
+                                    ? { onRemove: () => void unlink(f, { type: l.type, id: l.id }) }
+                                    : {})}
+                                />
+                              ))}
+                            </span>
+                          )}
+                        </td>
+                        <td className="k muted">{whatIs(f)}</td>
+                        <td className="w muted">
+                          {inFolder && (
+                            <button type="button" className="crumb" onClick={() => go(f.folderId!)}>
+                              {inFolder}
+                            </button>
+                          )}
+                        </td>
+                        <td className="d muted" title={f.addedBy ? `Added by ${f.addedBy}` : undefined}>
+                          {added(f)}
+                        </td>
+                        <td className="s num muted">{fileSize(f.sizeBytes)}</td>
+                        {can && <td>{fileMenu(f)}</td>}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <Empty icon={FolderIcon} title={search ? 'Nothing by that name' : 'Nothing here yet'}>
+                {!search &&
+                  (section
+                    ? 'Each item gets its folder here with its first file.'
+                    : can && 'Add files, or move some here from another folder.')}
+              </Empty>
+            )}
+          </div>
+          <ShowMore more={gone ? undefined : listed.more} />
         </div>
       </div>
       <div className="drag-pill" ref={pill} aria-hidden />
@@ -728,8 +859,8 @@ export function DocumentBrowser({
           fields={[{ name: 'name', label: 'Name', required: true, max: 200 }]}
           onSubmit={async (v) => {
             await act('documents.create_folder', {
-              name: v['name'],
-              ...(open.in ? { parentId: open.in } : of ? ({ for: of } as object) : {}),
+              name: String(v['name']),
+              ...(open.in ? { parentId: open.in } : ofItem),
             });
             if (open.in) show([open.in]);
           }}
@@ -743,7 +874,7 @@ export function DocumentBrowser({
           initial={open.f}
           onClose={() => setOpen(null)}
           fields={[{ name: 'name', label: 'Name', required: true, max: 200 }]}
-          onSubmit={(v) => act('documents.rename_folder', { id: open.f.id, name: v['name'] })}
+          onSubmit={(v) => act('documents.rename_folder', { id: open.f.id, name: String(v['name']) })}
         />
       )}
       {open?.do === 'edit' && (
@@ -754,29 +885,68 @@ export function DocumentBrowser({
           onClose={() => setOpen(null)}
           fields={[
             { name: 'name', label: 'Name', required: true, max: 200 },
-            { name: 'kind', label: 'What it is', type: 'select', options: kindOptions(property), half: true },
-            { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
+            // What a health file is, and who sees it, is changed in Healthcare.
+            ...(open.f.kind === 'health'
+              ? []
+              : ([
+                  { name: 'kind', label: 'What it is', type: 'select', options: kindOptions(property), half: true },
+                  { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
+                  {
+                    name: 'visibility',
+                    label: 'Who can see it',
+                    type: 'select',
+                    options: [
+                      ['everyone', 'Everyone with Documents'],
+                      ...(isAdult(me) ? [['adults', 'Adults only'] as const] : []),
+                      ['only_me', 'Only me'],
+                    ],
+                  },
+                ] as const)),
           ]}
-          onSubmit={(v) => act('documents.update', { id: open.f.id, ...v })}
+          intro={
+            <span className="meta">
+              Added {added(open.f)}
+              {open.f.addedBy && ` by ${open.f.addedBy}`}
+            </span>
+          }
+          onSubmit={(v) =>
+            act(
+              'documents.update',
+              open.f.kind === 'health' ? { id: open.f.id, name: String(v['name']) } : { id: open.f.id, ...v },
+            )
+          }
+        />
+      )}
+      {open?.do === 'link' && (
+        <LinkPicker
+          types={['project', 'trip', 'purchase', 'auto', 'room', 'contact', 'person']}
+          onClose={() => setOpen(null)}
+          onPick={(to) => tell('documents.link', { id: open.f.id, to }, `${open.f.name} shows there too`)}
         />
       )}
       {(open?.do === 'move' || open?.do === 'move-folder') && (
         <FindWindow
           title={
             open.do === 'move'
-              ? `Move ${open.ids.length === 1 ? files.find((f) => f.id === open.ids[0])?.name : plural(open.ids.length, 'file')}`
+              ? `Move ${open.files.length === 1 ? open.files[0]!.name : plural(open.files.length, 'file')}`
               : `Move ${open.f.name}`
           }
           label="Search folders"
           options={[
-            { id: home ?? '-', name: of ? 'No folder' : 'Documents, in no folder' },
+            ...((open.do === 'move' ? !open.files.some((f) => f.kind === 'health') : mayGo(open.f.id, null))
+              ? [{ id: '-', name: of ? 'No folder' : 'Documents, in no folder' }]
+              : []),
             ...nodes
-              .filter((n) => (open.do === 'move' ? !n.f.root : mayGo(open.f.id, n.f.id)))
+              .filter((n) =>
+                open.do === 'move'
+                  ? !n.f.root && open.files.every((f) => healthOf(f.folderId) === healthOf(n.f.id))
+                  : mayGo(open.f.id, n.f.id),
+              )
               .map((n) => ({ id: n.f.id, name: n.path })),
-          ].filter((c) => open.do === 'move' || byId.has(c.id) || mayGo(open.f.id, null))}
+          ]}
           onPick={(c) => {
             const to = byId.has(c.id) ? c.id : null;
-            void (open.do === 'move' ? move(open.ids, to) : moveFolder(open.f.id, { parent: to }));
+            void (open.do === 'move' ? move(open.files, to) : moveFolder(open.f.id, { parent: to }));
             setOpen(null);
           }}
           onClose={() => setOpen(null)}
@@ -784,18 +954,14 @@ export function DocumentBrowser({
       )}
       {open?.do === 'delete' && (
         <Confirm
-          title={open.ids.length === 1 ? 'Delete this file' : `Delete ${open.ids.length} files`}
+          title={open.files.length === 1 ? 'Delete this file' : `Delete ${open.files.length} files`}
           action="Delete"
           onClose={() => setOpen(null)}
-          onConfirm={async () => {
-            await run(
-              'documents.delete',
-              { ids: open.ids },
-              open.ids.length === 1 ? 'File deleted' : `${open.ids.length} files deleted`,
-            );
-          }}
+          onConfirm={() => remove(open.files)}
         >
-          {open.ids.length === 1 ? 'It is' : 'They are'} removed for everyone.
+          {open.files.length === 1
+            ? `“${open.files[0]!.name}” is removed for everyone.`
+            : 'They are removed for everyone.'}
         </Confirm>
       )}
       {open?.do === 'delete-folder' && (
@@ -805,21 +971,21 @@ export function DocumentBrowser({
           onClose={() => setOpen(null)}
           onConfirm={async () => {
             if (at === open.f.id) go(open.f.parentId && open.f.parentId !== home ? open.f.parentId : 'all');
-            await run('documents.delete_folder', { id: open.f.id }, 'Folder deleted');
+            await tell('documents.delete_folder', { id: open.f.id }, 'Folder deleted');
           }}
         >
           No file is deleted. What is in it moves up to{' '}
           {open.f.parentId && open.f.parentId !== home ? byId.get(open.f.parentId)?.f.name : 'the top'}.
         </Confirm>
       )}
-      {open?.do === 'library' && (
+      {open?.do === 'library' && of && (
         <FindWindow
           title="Add one already in Documents"
-          options={[
-            { id: 'l1', name: 'Homeowners policy 2026.pdf' },
-            { id: 'l2', name: 'HOA rules.pdf' },
-          ]}
-          onPick={() => setOpen(null)}
+          find={findFiles}
+          onPick={(c) => {
+            void tell('documents.link', { id: c.id, to: of }, `${c.name} shows here too`);
+            setOpen(null);
+          }}
           onClose={() => setOpen(null)}
         />
       )}

@@ -32,7 +32,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { CARE_ROLES, VISIT_KINDS } from '@lp/shared';
 import { CareForm, ContactForm, TYPES } from '../contact-form.tsx';
-import { ItemFiles } from '../files.tsx';
+import { DocumentBrowser } from '../documents-browser.tsx';
 import { PhotoCrop } from '../photo-crop.tsx';
 import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { findContacts, findFiles, type Choice } from '../lib/choices.ts';
@@ -1507,10 +1507,9 @@ function ContactPanel({ id }: { id: string }) {
             </div>
           </section>
         )}
-        <ItemFiles
+        <DocumentBrowser
+          title="Files"
           of={{ type: 'contact', id }}
-          folder={c.folder}
-          root="Contacts"
           hint="Drop files about this contact"
           showLinked={false}
         />

@@ -18,7 +18,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import type { ActionInput } from '@lp/server/api';
-import { ItemFiles } from '../files.tsx';
+import { DocumentBrowser } from '../documents-browser.tsx';
 import { Specs, StoreLinks } from '../kept.tsx';
 import { errorText, refresh, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { carPath, leftText, milesOf, partName, sourceText, type Car as OneCar, type CarLine } from '../lib/autos.ts';
@@ -589,12 +589,8 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
   else if (tab === 'history') body = <History c={c} can={can} />;
   else if (tab === 'documents')
     body = (
-      <ItemFiles
-        kinds="item"
-        title="Documents"
+      <DocumentBrowser
         of={{ type: 'auto', id: c.id }}
-        folder={c.folder}
-        root="Autos"
         hint="Drop receipts, inspection reports, the registration or the manual"
       />
     );

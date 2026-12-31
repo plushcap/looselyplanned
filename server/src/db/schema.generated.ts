@@ -518,6 +518,10 @@ export interface Folders {
   memberId: string | null;
   name: string;
   parentId: string | null;
+  /**
+   * Its place among its neighbors once someone has ordered them. Those without one come after, by name.
+   */
+  position: number | null;
   privateTo: string | null;
   projectId: string | null;
   purchaseId: string | null;

@@ -176,13 +176,14 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
 function Purchase({ id }: { id: string }) {
   const { search } = useLocation(),
     { tab = 'overview' } = useParams(),
-    [at, setAt] = useState('all'),
     { data: p, error } = useAction('purchases.get', { id }),
     me = useMe(),
     go = useDo(),
     act = useAct(),
     nav = useNavigate(),
     can = me.access.purchases === 'all',
+    sees = me.access.documents !== 'none',
+    files = useAction('documents.tree', { for: { type: 'purchase', id } }, sees).data?.all,
     [open, setOpen] = useState<'edit' | 'delete' | 'warranty' | Warranty | null>(null);
   if (!p)
     return error ? (
@@ -248,11 +249,9 @@ function Purchase({ id }: { id: string }) {
         value={tab}
         tabs={[
           ['overview', 'Overview'],
-          [
-            'documents',
-            `Documents${(p as { documentCount?: number }).documentCount ? ` (${(p as { documentCount?: number }).documentCount})` : ''}`,
-          ],
+          ...(sees ? [['documents', `Documents${files ? ` (${files})` : ''}`]] : []),
           ['warranty', `Warranty${p.warranties.length ? ` (${p.warranties.length})` : ''}`],
+          ['links', `Links${p.links.length ? ` (${p.links.length})` : ''}`],
         ].map(([t, name]) => ({
           id: t!,
           name: name!,
@@ -262,10 +261,8 @@ function Purchase({ id }: { id: string }) {
         {tab === 'documents' ? (
           <DocumentBrowser
             of={{ type: 'purchase', id }}
-            at={at}
-            onAt={setAt}
             property={property}
-            hint="Drop files here, or on a folder"
+            hint={property ? 'Drop closing papers, surveys or permits' : 'Drop the receipt, manual or photos'}
           />
         ) : tab === 'warranty' ? (
           <section className="card clip">
@@ -350,34 +347,31 @@ function Purchase({ id }: { id: string }) {
               </p>
             )}
           </section>
+        ) : tab === 'links' ? (
+          <WebLinks links={p.links} can={can} save={(links) => act('purchases.update', { id, links })} />
         ) : (
-          <div className="split">
-            <div className="stack">
-              <section className="card pad stack">
-                <h2>Details</h2>
-                <dl className="facts-grid">
-                  {facts.map(([k, v, mono]) => (
-                    <div key={k}>
-                      <dt>{k}</dt>
-                      <dd className={mono && v !== 'None' ? 'mono' : ''}>{v}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-              {p.isHome && <PurchaseIsHouse p={p} />}
-              {!p.isHome && p.home && <PurchaseHouse p={p} homeId={p.home.id} can={can} />}
-              <LinkedTasks tasks={p.tasks} link={{ type: 'purchase', id }} name={p.item} />
-              <Notes value={p.notes} canEdit={can} save={(notes) => void go('purchases.update', { id, notes })} />
-            </div>
-            <div className="stack">
-              <WebLinks links={p.links} can={can} save={(links) => act('purchases.update', { id, links })} />
-              {can && (
-                <button type="button" className="link danger" onClick={() => setOpen('delete')}>
-                  <Trash2 aria-hidden />
-                  Delete purchase
-                </button>
-              )}
-            </div>
+          <div className="stack">
+            <section className="card pad stack">
+              <h2>Details</h2>
+              <dl className="facts-grid">
+                {facts.map(([k, v, mono]) => (
+                  <div key={k}>
+                    <dt>{k}</dt>
+                    <dd className={mono && v !== 'None' ? 'mono' : ''}>{v}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+            {p.isHome && <PurchaseIsHouse p={p} />}
+            {!p.isHome && p.home && <PurchaseHouse p={p} homeId={p.home.id} can={can} />}
+            <LinkedTasks tasks={p.tasks} link={{ type: 'purchase', id }} name={p.item} />
+            <Notes value={p.notes} canEdit={can} save={(notes) => void go('purchases.update', { id, notes })} />
+            {can && (
+              <button type="button" className="link danger to-start" onClick={() => setOpen('delete')}>
+                <Trash2 aria-hidden />
+                Delete purchase
+              </button>
+            )}
           </div>
         )}
       </Folder>

@@ -486,7 +486,6 @@ export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean })
             )}
           </section>
           <ItemFiles
-            kinds="item"
             title="Documents"
             of={{ type: 'routine', id: r.id }}
             folder={c.folder}
@@ -1078,7 +1077,6 @@ export function WorkPage({ c, h, can }: { c: Car; h: Work; can: boolean }) {
         </section>
         <div className="stack">
           <ItemFiles
-            kinds="item"
             title="Receipts and documents"
             of={{ type: 'auto_service', id: h.id }}
             folder={c.folder}

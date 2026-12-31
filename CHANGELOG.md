@@ -5,6 +5,14 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Documents has folders you arrange yourself. Make them in Documents, or inside the folder of a purchase, project, trip,
+  car, contact or person, and drag files and folders to where they belong or into the order you like. Choose several files
+  to move or delete them together, or use “Move to…” on a phone. Deleting a folder deletes nothing in it: what it held
+  moves up one level.
+- Purchases, projects, trips, autos, the house, contacts and Family show their files the same way, folders included, and
+  let you choose the folder a new file goes in. A file already in Documents can be shown there too. Trips has a Documents
+  tab for them.
+- A purchase has tabs: Overview, Documents, Warranty and Links, where its videos and links now are.
 - What is private shows less of itself. Adding a doctor, an optimal range or an imported record for someone no longer
   fails because of a private one they have, and merging two doctors keeps what each person sees apart. So a doctor can be
   in someone's care team twice, once for them alone.

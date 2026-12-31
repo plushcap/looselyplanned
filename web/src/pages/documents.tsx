@@ -7,15 +7,8 @@ export default function Documents() {
     nav = useNavigate();
   return (
     <>
-      <PageHead
-        title="Documents"
-        sub="Every file, in the folder it is kept in. Drag files and folders to rearrange them"
-      />
-      <DocumentBrowser
-        at={id ?? 'all'}
-        onAt={(p) => void nav(p === 'all' ? '/documents' : `/documents/${p}`)}
-        hint="Drop files here, or on a folder"
-      />
+      <PageHead title="Documents" sub="Every file, in the folder it is kept in" />
+      <DocumentBrowser at={id ?? 'all'} onAt={(p) => void nav(p === 'all' ? '/documents' : `/documents/${p}`)} />
     </>
   );
 }
