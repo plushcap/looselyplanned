@@ -179,7 +179,7 @@ export const settings = {
         return drops('Hides this category, with the tasks in it and their work items, from everyone else.');
       return asksToShare(ctx)
         ? asksPerson(
-            'Shows everyone this category and the tasks in it. They are hidden now.',
+            'Shows everyone this category, with the tasks in it and their work items. They are hidden now.',
             // Of whoever they are: only that they are the same tasks is kept.
             (
               await elevate('system', () =>

@@ -86,7 +86,7 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
   } catch (cause) {
     const error = friendly(cause);
     // What only has to wait for a moment can be approved again.
-    const later = error instanceof AppError && ['BUSY', 'DISK_FULL'].includes(error.code);
+    const later = error instanceof AppError && ['BUSY', 'CHANGED_AT_ONCE', 'DISK_FULL'].includes(error.code);
     const record = async (): Promise<void> => {
       const { numUpdatedRows } = await db()
         .updateTable('approvals')

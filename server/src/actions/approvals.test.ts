@@ -194,7 +194,7 @@ describe('sharing', () => {
       { id: categoryId } = await run(owner, 'categories.create', { name: 'Surprises', visibility: 'owner' }),
       { id } = await run(owner, 'tasks.create', { title: 'Party', categoryId });
     const asked = await asks(agent, 'tasks.update', { id, assigneeId: adult.memberId });
-    expect(asked.reason).toBe('Shows this hidden task to the person it is given to.');
+    expect(asked.reason).toBe('Shows this hidden task, with any work items in it, to the person it is given to.');
     expect(asked.details).toContainEqual(['Assignee', '“Alex” (person)']);
     expect((await run(agent, 'tasks.update', { id, assigneeId: owner.memberId })).ok).toBe(true);
     const theirs = await run(teen, 'tasks.create', { title: 'Mine' });
@@ -537,7 +537,7 @@ describe('what a request says', () => {
     await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', id).execute());
     expect((await run(agent, 'tasks.update', { id, categoryId: other.id })).ok).toBe(true);
     expect((await asks(agent, 'tasks.update', { id, categoryId: open.id, assigneeId: adult.memberId })).reason).toBe(
-      'Shows this hidden task to the person it is given to.',
+      'Shows this hidden task, with any work items in it, to the person it is given to.',
     );
     const { id: both } = await run(owner, 'tasks.create', { title: 'Both', categoryId });
     expect(
@@ -696,6 +696,99 @@ describe('what a request says', () => {
         .execute(),
     );
     expect((await asks(agent, 'work_items.make_task', { id })).reason).toMatch(/^Hides this work item/);
+    await clear();
+  });
+  it('is that a record is hidden by what it is put on', async () => {
+    const agent = await agentFor(owner),
+      { id: visitId } = await run(owner, 'health.save_visit', { visitOn: '2026-05-05', ...mine }),
+      { id } = await run(owner, 'health.save_test', { collectedOn: '2026-05-05', visibility: 'everyone' }),
+      { id: note } = await run(owner, 'health.save_note', {
+        noteType: 'observation',
+        notedOn: '2026-05-05',
+        body: 'x',
+        visibility: 'everyone',
+      });
+    for (const [name, on] of [
+      ['health.save_test', id],
+      ['health.save_note', note],
+    ])
+      expect((await asks(agent, name!, { id: on, visitId })).reason).toMatch(/^Hides this record, with what is on it/);
+    await clear();
+  });
+  it('says how long is left, the same request sent again too', async () => {
+    const agent = await agentFor(owner),
+      input = { id: await contact(owner, 'Soon gone') };
+    await clear();
+    expect((await run(agent, 'contacts.delete', input)).message).toContain('within 24 hours');
+    await system(() =>
+      db()
+        .updateTable('approvals')
+        .set({ expiresAt: new Date(Date.now() + 600_000) })
+        .where('status', '=', 'pending')
+        .execute(),
+    );
+    expect((await run(agent, 'contacts.delete', input)).message).toContain('within 10 minutes');
+    await clear();
+  });
+  it('is that a next turn loses its move, or a link taken off it', async () => {
+    const agent = await agentFor(owner),
+      { id: projectId } = await run(owner, 'projects.create', { name: 'Rounds' }),
+      { id: from } = await run(owner, 'milestones.create', { projectId, name: 'One' }),
+      { id: to } = await run(owner, 'milestones.create', { projectId, name: 'Two' }),
+      link = { type: 'contact', id: await contact(owner, 'Helper') };
+    const done = async () => {
+      const { id } = await run(owner, 'tasks.create', {
+        title: 'Round',
+        dueOn: '2026-06-01',
+        repeat: { every: 1, unit: 'week' },
+        links: [link],
+        milestoneId: from,
+      });
+      await run(owner, 'tasks.complete', { id });
+      const next = await system(() =>
+        db().selectFrom('tasks').select('id').where('previousId', '=', id).executeTakeFirstOrThrow(),
+      );
+      return { id, next: next.id };
+    };
+    const plain = await done();
+    expect((await run(agent, 'tasks.reopen', { id: plain.id })).status).toBeUndefined();
+    const moved = await done();
+    await run(owner, 'tasks.set_milestone', { id: moved.next, projectId, milestoneId: to });
+    await asks(agent, 'tasks.reopen', { id: moved.id });
+    const less = await done();
+    await run(owner, 'tasks.unlink', { id: less.next, to: link });
+    await asks(agent, 'tasks.reopen', { id: less.id });
+    await clear();
+  });
+  it('waits to be approved again when a change at the same time won', async () => {
+    const agent = await agentFor(owner),
+      a = await contact(owner, 'First'),
+      b = await contact(owner, 'Second'),
+      asked = await asks(agent, 'contacts.merge', { keepId: a, mergeId: b }),
+      scope = { kind: 'system', householdId: owner.householdId } as const,
+      hold = (id: string) => sql`select from contacts where id = ${id} for update`.execute(db());
+    // Holds the last of the two in the order they are held, then wants the first while the approval has it.
+    const [first, last] = [a, b].toSorted() as [string, string];
+    let approving: Promise<unknown> | undefined;
+    const other = withScope(scope, async () => {
+      await hold(last);
+      approving = decideApproval(owner, asked.id, true).then(
+        () => 'approved',
+        (e: { code: string }) => e.code,
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await hold(first);
+    }).then(
+      () => 'done',
+      () => 'lost',
+    );
+    const [ours, theirs] = [await other, await approving];
+    // The database chooses which of them goes on.
+    if (theirs === 'approved') expect(ours).toBe('lost');
+    else {
+      expect(theirs).toBe('CHANGED_AT_ONCE');
+      expect(await decideApproval(owner, asked.id, true)).toEqual({ status: 'approved' });
+    }
     await clear();
   });
 });

@@ -286,7 +286,7 @@ async function takeTask(
     // Only others have it: they keep it where nobody else could take its place, and where an agent asks, whose deletes
     // wait for its person. What it was for just no longer names it.
     left =
-      !task.completedAt && (own || (!heir && (keepsWork || (others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)))))),
+      !task.completedAt && (own || (!heir && others.length > 0 && (keepsWork || !!ctx.agent || !mayHaveTask(ctx)))),
     stays = !!task.completedAt || left;
   await db()
     .deleteFrom('notifications')
@@ -597,11 +597,13 @@ export const tasks = {
       return asksAll(
         // One that is private besides stays hidden wherever it goes.
         sharing && i.categoryId && !t.private && !toHidden
-          ? asksPerson('Takes this task out of the hidden category it is in, so others may see it.')
+          ? asksPerson(
+              'Takes this task out of the hidden category it is in, so others may see it and any work items in it.',
+            )
           : null,
         // Whoever a hidden task is for sees it.
         sharing && i.assigneeId && ![t.createdBy, t.assigneeId, ctx.memberId].includes(i.assigneeId)
-          ? asksPerson('Shows this hidden task to the person it is given to.')
+          ? asksPerson('Shows this hidden task, with any work items in it, to the person it is given to.')
           : null,
         toHidden && !hidden
           ? drops('Hides this task, with any work items in it, from everyone else: the category it goes to is hidden.')

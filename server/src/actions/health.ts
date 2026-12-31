@@ -159,15 +159,19 @@ export async function recordOf(t: Record_, rid: string): Promise<Stored> {
 /** Making a private record seen by others is its person's to decide, as it is everywhere. */
 export const shares =
   (t: Record_) =>
-  async (ctx: Ctx, i: { id?: string | undefined; visibility?: Visibility | undefined }): Promise<Asks | null> => {
-    if (!i.id || !i.visibility) return null;
-    const was = await recordOf(t, i.id);
-    if (isWider(was.visibility, i.visibility)) return drops('Hides this record from people who see it now.');
+  async (
+    ctx: Ctx,
+    i: Targets & { id?: string | undefined; visibility?: Visibility | undefined; records?: FileRecord[] | undefined },
+  ): Promise<Asks | null> => {
+    if (!i.id) return null;
+    const was = await recordOf(t, i.id),
+      // What it is put on may hide it too.
+      to = await (i.records ? privateWithAll(i.records, i.visibility, was) : privateWith(i, i.visibility, was));
+    if (!to) return null;
+    if (isWider(was.visibility, to)) return drops('Hides this record, with what is on it, from people who see it now.');
     if (!asksToShare(ctx)) return null;
     // Any wider than it is, whoever's it is: what the adults keep from someone is theirs to show, not an agent's.
-    return isWider(i.visibility, was.visibility)
-      ? asksPerson('Shows this record to more people than see it now.')
-      : null;
+    return isWider(to, was.visibility) ? asksPerson('Shows this record to more people than see it now.') : null;
   };
 export const ownRecord =
   (t: Record_) =>

@@ -286,7 +286,8 @@ export function friendly(error: unknown): unknown {
   if (code === '23503') return invalid("Something this links to isn't there any more.");
   if (code === '23505') return new AppError(409, 'CONFLICT', 'That is already there.');
   // Two changes each waited for the other, and the database let one go on.
-  if (code === '40P01') return new AppError(409, 'CONFLICT', 'Someone changed this at the same time. Try again.');
+  if (code === '40P01')
+    return new AppError(409, 'CHANGED_AT_ONCE', 'Someone changed this at the same time. Try again.');
   if (code === '23P01') return new AppError(409, 'CONFLICT', 'That overlaps one already there.');
   if (code === '23514' || code === '22007' || code === '22008')
     return invalid("Some of those values aren't allowed together.");
@@ -314,6 +315,10 @@ export const openGoes = (sealed: string | null, activityId: string): Goes =>
 /** How many of an agent's requests can wait at once, and how many it makes in an hour: more would bury the one that matters. */
 const MOST_WAITING = 20,
   MOST_AN_HOUR = 60;
+const timeLeft = (until: Date): string => {
+  const minutes = Math.max(1, Math.round((until.getTime() - Date.now()) / 60_000));
+  return minutes < 120 ? `${minutes} minutes` : `${Math.floor(minutes / 60)} hours`;
+};
 async function requestApproval(
   ctx: Ctx,
   name: string,
@@ -321,10 +326,10 @@ async function requestApproval(
   input: Record<string, unknown>,
   { audience, why, gone, same }: Ask,
 ): Promise<PendingApproval> {
-  const waiting = (id: string): PendingApproval => ({
+  const waiting = (id: string, until: Date): PendingApproval => ({
     status: 'pending_approval',
     approvalId: id,
-    message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this within 24 hours: in Loosely Planned, open Notifications (the bell at the top) and look under “Waiting for you”. Nothing has changed yet. Don't send it again.`,
+    message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this within ${timeLeft(until)}: in Loosely Planned, open Notifications (the bell at the top) and look under “Waiting for you”. Nothing has changed yet. Don't send it again.`,
   });
   // One at a time, so that calls sent together are counted together. A person has one agent, on however many clients.
   await sql`select pg_advisory_xact_lock(hashtext('lp-approvals'), hashtext(${ctx.memberId}))`.execute(db());
@@ -334,20 +339,21 @@ async function requestApproval(
     anHourAgo = new Date(Date.now() - 3_600_000);
   const asked = await db()
       .selectFrom('approvals')
-      .select(['id', 'sameAs', 'createdAt'])
+      .select(['id', 'sameAs', 'createdAt', 'expiresAt'])
       .select(sql<boolean>`status = 'pending' and expires_at > now()`.as('pending'))
       .where('forMemberId', '=', ctx.memberId)
       .where((eb) => eb.or([eb('status', '=', 'pending'), eb('createdAt', '>', anHourAgo)]))
       .execute(),
     pending = asked.filter((p) => p.pending),
     again = pending.find((p) => p.sameAs === sameAs);
-  if (again) return waiting(again.id);
+  if (again) return waiting(again.id, again.expiresAt);
   const tooMany = (why: string) =>
     new AppError(429, 'TOO_MANY_REQUESTS', `${why} Nothing has changed. Try again later.`);
   if (pending.length >= MOST_WAITING) throw tooMany(`${pending.length} requests are waiting for an answer already.`);
   if (asked.filter((p) => p.createdAt > anHourAgo).length >= MOST_AN_HOUR)
     throw tooMany('This agent has asked for too much in the last hour.');
-  const activityId = await logActivity(ctx, name, a, input, 'pending');
+  const activityId = await logActivity(ctx, name, a, input, 'pending'),
+    expiresAt = new Date(Date.now() + 86_400_000);
   const { id } = await db()
     .insertInto('approvals')
     .values({
@@ -362,7 +368,7 @@ async function requestApproval(
       sameAs,
       does: a.summary,
       reason: why,
-      expiresAt: new Date(Date.now() + 86_400_000),
+      expiresAt,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -383,7 +389,7 @@ async function requestApproval(
     body: a.summary,
     link: '/notifications',
   });
-  return waiting(id);
+  return waiting(id, expiresAt);
 }
 
 // ── Inputs most actions share ────────────────────────────────────────────────────────

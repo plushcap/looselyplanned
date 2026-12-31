@@ -131,8 +131,9 @@ const EVERY_TABLE = Object.keys(NAMED)
   .map((table) => `select '${table}' as name from ${table} x, asked where x.id = asked.id`)
   .join(' union ');
 /**
- * Keep what a call names, and what would go with it, as it is until the transaction ends: no change to it, and nothing
- * new that belongs to it. Held in one order, so that two of these never wait for each other.
+ * Keep what a call names, and what would go with it, as it is until the transaction ends, and add no task to a category
+ * it names. Held in one order, so that two of these never wait for each other. The locks an action takes come after, so
+ * someone's change and this can: one of them is then told to try again.
  */
 export async function holdNamed(input: Record<string, unknown>, gone: string[] = []): Promise<void> {
   const ids = [...idsIn(input), ...gone.filter(isId)];
@@ -144,7 +145,9 @@ export async function holdNamed(input: Record<string, unknown>, gone: string[] =
       db(),
     );
     for (const { name } of rows)
-      await sql`select from ${sql.table(name)} where id = any(${ids}::uuid[]) order by id for update`.execute(db());
+      await sql`select from ${sql.table(name)} where id = any(${ids}::uuid[]) order by id ${name === 'task_categories' ? sql`for update` : sql`for no key update`}`.execute(
+        db(),
+      );
   });
 }
 
