@@ -105,12 +105,13 @@ UPDATE health_care_team t SET from_visit_id = v.id FROM health_visits v
     AND t.created_at IN (v.created_at, v.updated_at);
 
 -- Two entries for one doctor become one, with what was written on both. No visit decides who sees it where one of them
--- was added by hand.
+-- was added by hand, and no more people see it than saw either.
 CREATE FUNCTION merge_care_entries(keep uuid, loser uuid) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   UPDATE health_care_team k SET
       role = CASE k.role WHEN 'other' THEN l.role ELSE k.role END,
       is_primary = k.is_primary OR l.is_primary,
+      visibility = CASE WHEN privacy_rank(l.visibility) < privacy_rank(k.visibility) THEN l.visibility ELSE k.visibility END,
       from_visit_id = CASE WHEN l.from_visit_id IS NOT NULL THEN k.from_visit_id END,
       started_on = least(k.started_on, l.started_on),
       ended_on = CASE WHEN k.ended_on IS NULL OR l.ended_on IS NULL THEN NULL ELSE greatest(k.ended_on, l.ended_on) END,
@@ -118,14 +119,16 @@ BEGIN
     FROM health_care_team l WHERE k.id = keep AND l.id = loser;
   DELETE FROM health_care_team WHERE id = loser;
 END $$;
--- Two providers that become one: entries for different eyes stay apart.
+-- Two providers that become one: entries for different eyes stay apart. Those its person and the adults see are not,
+-- whether everyone else does too.
 CREATE OR REPLACE FUNCTION merge_health_providers(keep uuid, loser uuid) RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE
   f record;
 BEGIN
   FOR f IN SELECT k.id AS k, l.id AS l FROM health_care_team k
-      JOIN health_care_team l ON l.member_id = k.member_id AND l.visibility = k.visibility
-      WHERE k.provider_id = keep AND l.provider_id = loser LOOP
+      JOIN health_care_team l ON l.member_id = k.member_id AND (l.visibility = k.visibility
+        OR (privacy_rank(l.visibility) > 2 AND privacy_rank(k.visibility) > 2))
+      WHERE k.provider_id = keep AND l.provider_id = loser ORDER BY l.visibility = k.visibility DESC LOOP
     PERFORM merge_care_entries(f.k, f.l);
   END LOOP;
   FOR f IN SELECT c.conrelid::regclass AS tbl, a.attname AS col FROM pg_constraint c
@@ -283,6 +286,10 @@ BEGIN
       AND NOT pg_temp.sees(n.member_id, r.member_id, r.visibility, r.area);
   END LOOP;
 END $$;
+-- A follow-up that was called for its own person and is someone else's now says whose visit it is for.
+UPDATE tasks k SET title = k.title || ' for ' || m.name FROM health_visits v JOIN members m ON m.id = v.member_id
+  WHERE v.task_id = k.id AND v.deleted_at IS NULL AND k.title = 'Book a follow-up visit' AND k.assignee_id <> v.member_id
+    AND k.deleted_at IS NULL AND k.completed_at IS NULL;
 -- And so do the notices that an ID expires.
 DELETE FROM notifications n USING identity_documents i WHERE n.source_key LIKE 'id:' || i.id || ':%'
   AND i.visibility IN ('only_me', 'adults') AND NOT pg_temp.sees(n.member_id, i.member_id, i.visibility, 'family');

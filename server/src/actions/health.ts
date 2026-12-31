@@ -1115,6 +1115,7 @@ export async function saveRecord(
   if (i.id && rec) {
     if (i.memberId && i.memberId !== rec.memberId) throw invalid('A record stays with the person it belongs to.');
     checkPrivate(ctx, rec.memberId, vis);
+    const twins = await twinsOf(t, i.id);
     if (Object.keys(set).length)
       await db()
         .updateTable(t)
@@ -1122,7 +1123,7 @@ export async function saveRecord(
         .where('id', '=', i.id)
         .execute();
     if (isHidden(vis)) await keepHangersPrivate(t, i.id, vis);
-    if (vis && vis !== rec.visibility) await onlyOnce(t, i.id);
+    await onlyOnce(t, i.id, twins);
     return { id: i.id };
   }
   const memberId = await personOf(ctx, i.memberId);
@@ -1146,14 +1147,18 @@ const SAME: Partial<Record<Record_, RawBuilder<unknown>>> = {
  * One shared with its person and the adults, and one shared with everyone, are the same to whoever sees both, so they
  * don't add a second. Someone who sees only one of them isn't refused, which would tell them of the other.
  */
-async function onlyOnce(t: Record_, rid: string): Promise<void> {
+export async function onlyOnce(t: Record_, rid: string, before: string[] = []): Promise<void> {
+  if ((await twinsOf(t, rid)).some((o) => !before.includes(o)))
+    throw conflict(t === 'healthBiomarkerTargets' ? 'That overlaps one already there.' : 'That is already there.');
+}
+/** The others that are the same as this one, as far as the writer sees them. A change may add none to them. */
+export async function twinsOf(t: Record_, rid: string): Promise<string[]> {
   const same = SAME[t];
-  if (!same) return;
-  const { rows } = await sql`select 1 from ${sql.table(TABLE[t])} n join ${sql.table(TABLE[t])} o
+  if (!same) return [];
+  const { rows } = await sql<{ id: string }>`select o.id from ${sql.table(TABLE[t])} n join ${sql.table(TABLE[t])} o
     on o.member_id = n.member_id and o.id <> n.id and ${same}
     where n.id = ${rid} and privacy_rank(n.visibility) > 2 and privacy_rank(o.visibility) > 2`.execute(db());
-  if (rows.length)
-    throw conflict(t === 'healthBiomarkerTargets' ? 'That overlaps one already there.' : 'That is already there.');
+  return rows.map((o) => o.id);
 }
 
 /** The visibility of the two that fewer people see. */

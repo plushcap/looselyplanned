@@ -322,6 +322,9 @@ export async function importCoralbaseHealth(
     if (!on || !isHidden(on)) return values;
     return { ...values, visibility: narrower((values['visibility'] as Visibility | undefined) ?? on, on) };
   };
+  /** Not here already, and not brought in: whoever runs this is told, or they would think it was. */
+  const leftOut = (what: string, row: Row) =>
+    report.problems.push(`${what} ${row['id'] as string} belongs to a record that can't take it here: left out.`);
   for (const t of Object.keys(TARGET) as (keyof typeof TARGET)[]) {
     for (const row of data[t]) {
       const values = columns(row, RENAME[t] ?? {}, people);
@@ -334,9 +337,13 @@ export async function importCoralbaseHealth(
           report.problems.push(`Result ${row['id'] as string} is dated apart from its draw: the draw's date is kept.`);
       }
       const hangs = t === 'health_note' || t === 'health_result';
-      const kept = (await already(TARGET[t], row['id'] as string)) ? null : hangs ? await asItsRecord(values) : values;
-      if (!kept) {
+      if (await already(TARGET[t], row['id'] as string)) {
         count(TARGET[t], false);
+        continue;
+      }
+      const kept = hangs ? await asItsRecord(values) : values;
+      if (!kept) {
+        leftOut(t === 'health_note' ? 'Note' : 'Result', row);
         continue;
       }
       // A result has no visibility of its own: its draw's decides.
@@ -354,11 +361,13 @@ export async function importCoralbaseHealth(
 
   // Documents, with their files sealed as any other, in each person's Health folder.
   for (const row of data.health_document) {
-    const kept = (await already('healthDocuments', row['id'] as string))
-      ? null
-      : await asItsRecord(columns(row, RENAME.health_document!, people));
-    if (!kept) {
+    if (await already('healthDocuments', row['id'] as string)) {
       count('healthDocuments', false);
+      continue;
+    }
+    const kept = await asItsRecord(columns(row, RENAME.health_document!, people));
+    if (!kept) {
+      leftOut('Document', row);
       continue;
     }
     const path = files.get(row['file'] as string);

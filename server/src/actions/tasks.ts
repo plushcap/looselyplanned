@@ -235,9 +235,9 @@ export async function takeTask(ctx: Ctx, taskId: string, sees: string[]): Promis
     ).map((m) => m.id),
     others = have.filter((m) => !sees.includes(m)),
     heir = have.find((m) => sees.includes(m)),
-    // Whoever has it keeps it where nobody else could take its place, and where an agent asks, whose deletes wait for its
-    // person: what it was for just no longer names it.
-    left = !task.completedAt && others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)),
+    // Only others have it: they keep it where nobody else could take its place, and where an agent asks, whose deletes
+    // wait for its person. What it was for just no longer names it.
+    left = !task.completedAt && !heir && others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)),
     stays = !!task.completedAt || left;
   await db()
     .deleteFrom('notifications')

@@ -222,6 +222,21 @@ describe('a change of who sees a visit', () => {
     expect((await run(teen, 'tasks.get', { id: task!.id })).notes).toBe('Ask about the knee');
     await refused(run(owner, 'tasks.get', { id: task!.id }), 404);
   });
+  it('leaves the follow-up to whoever has it and sees the visit, when their agent hides it too', async () => {
+    const id = await followed('2027-06-07');
+    const [task] = await openTasks(teen, '2027-06-07');
+    const agent = await agentFor(teen, ['health:read', 'health:write', 'tasks:read', 'tasks:write'] as never);
+    await run(agent, 'health.save_visit', { id, visibility: 'only_me' });
+    expect(await openTasks(owner, '2027-06-07')).toEqual([]);
+    expect(await openTasks(teen, '2027-06-07')).toEqual([{ id: task!.id, assigneeId: teen.memberId }]);
+  });
+  it('makes a follow-up that passes to someone else say whose it is', async () => {
+    const id = await followed('2027-06-08');
+    await run(owner, 'health.save_visit', { id, visibility: 'adults' });
+    const [task] = await openTasks(owner, '2027-06-08');
+    expect(await run(owner, 'tasks.get', { id: task!.id })).toMatchObject({ title: 'Book a follow-up visit for Theo' });
+    await refused(run(teen, 'tasks.get', { id: task!.id }), 404);
+  });
   it('is all that moves a task: one given away since stays with whoever has it', async () => {
     const { id } = await run(owner, 'health.save_visit', {
       visitOn: '2026-06-04',
@@ -265,6 +280,59 @@ describe('a doctor on someone’s care team', () => {
       run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: d, visibility: 'everyone' }),
       409,
     );
+  });
+});
+
+describe('two records that whoever sees both would see twice', () => {
+  const of = () => ({ memberId: kid.memberId });
+  it('aren’t made by a change either', async () => {
+    const [a, b] = [await doctor('Gia Marsh'), await doctor('Hal Marsh')];
+    await run(owner, 'health.save_care_team', { ...of(), contactId: a });
+    const { id } = await run(owner, 'health.save_care_team', { ...of(), contactId: b, visibility: 'everyone' });
+    await refused(run(owner, 'health.save_care_team', { id, contactId: a }), 409);
+    await run(owner, 'health.save_test', { ...of(), collectedOn: '2026-05-01', accessionNumber: 'T-1' });
+    const { id: draw } = await run(owner, 'health.save_test', {
+      ...of(),
+      collectedOn: '2026-05-01',
+      visibility: 'everyone',
+    });
+    await refused(run(owner, 'health.save_test', { id: draw, accessionNumber: 'T-1' }), 409);
+    await run(owner, 'health.save_test', { id: draw, accessionNumber: 'T-2' });
+  });
+  it('and are there already don’t keep either from being changed', async () => {
+    const c = await doctor('Ivy Marsh');
+    await run(owner, 'health.save_care_team', { ...of(), contactId: c });
+    const now = { ...teen, access: { ...teen.access, health: 'all' as const } };
+    const { id } = await withLevel('health', 'all', () =>
+      run(now, 'health.save_care_team', { ...of(), contactId: c, visibility: 'everyone' }),
+    );
+    await run(owner, 'health.save_care_team', { id, contactId: c, notes: 'Two doors down', visibility: 'everyone' });
+    expect((await teamOf(owner, kid, c)).map((e: any) => e.notes)).toContain('Two doors down');
+  });
+  it('aren’t brought by an import', async () => {
+    await run(owner, 'health.save_test', {
+      ...of(),
+      collectedOn: '2026-05-02',
+      accessionNumber: 'T-3',
+      visibility: 'everyone',
+    });
+    const day = { importKey: 'typed:1', test: { collectedOn: '2026-05-02', accessionNumber: 'T-3' }, results: [] };
+    const send = (visibility: string) =>
+      run(owner, 'health.import_results', { ...of(), days: [{ ...day, test: { ...day.test, visibility } }] });
+    expect((await send('person_and_adults')).tests).toMatchObject({ failed: 1, problems: [{ code: 'CONFLICT' }] });
+  });
+  it('are one doctor once two contacts are merged, seen by no more than saw either', async () => {
+    const pair = async (n: string, x: string, y: string) => {
+      const [keepId, mergeId] = [await doctor(n), await doctor(`${n}s`)];
+      await run(owner, 'health.save_care_team', { ...of(), contactId: keepId, visibility: x });
+      await run(owner, 'health.save_care_team', { ...of(), contactId: mergeId, visibility: y, notes: 'Rang' });
+      await run(owner, 'contacts.merge', { keepId, mergeId });
+      return teamOf(owner, kid, keepId);
+    };
+    const one = [{ visibility: 'person_and_adults', notes: 'Rang' }];
+    expect(await pair('Jo Lind', 'everyone', 'person_and_adults')).toMatchObject(one);
+    expect(await pair('Kay Lind', 'person_and_adults', 'everyone')).toMatchObject(one);
+    expect(await pair('Lou Lind', 'adults', 'everyone')).toHaveLength(2);
   });
 });
 
