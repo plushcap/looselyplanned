@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { CamelCasePlugin, Kysely, PostgresDialect, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { config, secret } from '../core/config.ts';
-import { AppError } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import type { DB } from './schema.generated.ts';
 
@@ -30,8 +29,6 @@ pool.on('error', () => undefined);
 pool.on('connect', (client) => {
   client.on('error', () => undefined);
 });
-/** How the pool says that a connection took too long: one of its own to come free, or a new one to open. */
-const NO_CONNECTION = ['timeout exceeded when trying to connect', 'Connection terminated due to connection timeout'];
 const base = new Kysely<DB>({
   dialect: new PostgresDialect({ pool }),
   plugins: [new CamelCasePlugin({ maintainNestedObjectKeys: true })],
@@ -59,9 +56,6 @@ export async function withScope<T>(scope: Scope, fn: () => Promise<T>): Promise<
     result = await inTransaction(scope, hooks, fn);
   } catch (error) {
     await settle(hooks.rolledBack);
-    // The pool gives this no code. Nothing was started, so it can be tried again.
-    if (error instanceof Error && NO_CONNECTION.includes(error.message))
-      throw new AppError(503, 'BUSY', 'The server is busy. Try again in a minute.');
     throw error;
   }
   await settle(hooks.committed);

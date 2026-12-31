@@ -191,11 +191,16 @@ export async function runAction(
       ).catch(() => undefined);
     // A person only tries again, but two actions that hold things in a different order are ours to fix.
     if ((error as { code?: unknown }).code === '40P01') logger.warn({ err: error, action: name }, 'Deadlock');
+    if (noConnection(error)) logger.warn({ err: error, action: name }, 'No database connection was free');
     throw friendly(error);
   }
 }
+/** How the pool says, with no code, that a connection took too long: one to come free, or a new one to open. */
+const NO_CONNECTION = ['timeout exceeded when trying to connect', 'Connection terminated due to connection timeout'];
+const noConnection = (error: unknown): boolean => error instanceof Error && NO_CONNECTION.includes(error.message);
 /** Database refusals that mean something to a person. Anything else stays an internal error. */
 export function friendly(error: unknown): unknown {
+  if (noConnection(error)) return new AppError(503, 'BUSY', 'The server is busy. Try again in a minute.');
   const code = (error as { code?: unknown }).code;
   if (code === '42501') return forbidden();
   if (code === '23503') return invalid("Something this links to isn't there any more.");

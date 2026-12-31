@@ -1,8 +1,9 @@
 import type { Ctx } from '../core/context.ts';
 import { isAdult, narrowAccess } from '../core/context.ts';
-import { approvalContext, runAction } from '../core/action.ts';
+import { approvalContext, friendly, runAction } from '../core/action.ts';
 import { openSealed } from '../core/crypto.ts';
 import { AppError, conflict, forbidden, notFound } from '../core/errors.ts';
+import { logger } from '../core/logger.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
 import { loadCtx } from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
@@ -74,7 +75,8 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
       JSON.parse(openSealed(taken.inputSealed, approvalContext(taken.agentActivityId)).toString('utf8')),
     );
     return { status: 'approved' };
-  } catch (error) {
+  } catch (cause) {
+    const error = friendly(cause);
     // What only has to wait for a moment can be approved again.
     const later = error instanceof AppError && ['BUSY', 'DISK_FULL'].includes(error.code);
     const record = async (): Promise<void> => {
@@ -90,8 +92,12 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
           .where('id', '=', taken.agentActivityId)
           .execute();
     };
-    // Tried twice: when the server is busy this waits for a connection too, and an approval left as it is stays stuck.
-    await withScope(system, record).catch(() => withScope(system, record));
+    // Tried twice: a busy server makes this wait for a connection too, and left as it is the approval stays answered.
+    await withScope(system, record)
+      .catch(() => withScope(system, record))
+      .catch((err: unknown) => {
+        logger.error({ err, approvalId }, 'How an approval went could not be saved');
+      });
     throw error instanceof AppError
       ? error
       : new AppError(500, 'APPROVAL_FAILED', 'The change could not be made. Nothing was changed.');

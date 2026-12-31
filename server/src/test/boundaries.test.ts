@@ -788,14 +788,14 @@ describe('uploads and devices', () => {
   it('can be approved again when the database had no connection free', async () => {
     const { id } = await run(owner, 'contacts.create', { displayName: 'Busy' }),
       asked = await run(await agentFor(teen), 'contacts.update', { id, displayName: 'Busier' });
-    const connect = pool.connect.bind(pool);
-    let calls = 0;
+    const connect = pool.connect.bind(pool),
+      none = () => Promise.reject(new Error('timeout exceeded when trying to connect'));
     // The first is taking the approval. The next two are its work, and writing down how that went.
-    const spy = vi.spyOn(pool, 'connect').mockImplementation(((...a: Parameters<typeof connect>) => {
-      calls++;
-      if (calls === 2 || calls === 3) return Promise.reject(new Error('timeout exceeded when trying to connect'));
-      return connect(...a);
-    }) as typeof pool.connect);
+    const spy = vi
+      .spyOn(pool, 'connect')
+      .mockImplementationOnce(connect)
+      .mockImplementationOnce(none)
+      .mockImplementationOnce(none);
     try {
       await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ status: 503, code: 'BUSY' });
     } finally {
