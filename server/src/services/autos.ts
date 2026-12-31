@@ -15,6 +15,7 @@ import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { conflict, invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
+import { needsOf } from './parts.ts';
 import { releaseWork } from './planning.ts';
 import { finishTask, reopenTask, type Task } from './repeats.ts';
 
@@ -98,7 +99,7 @@ export async function carsWithRoutines(ids?: string[]) {
       where r.read_on >= n.read_on - ${LOOK_BACK}::int`.execute(db());
   const routines = await db()
     .selectFrom('routines')
-    .select(['id', 'autoId', 'sinceMiles', 'sinceOn', 'steps'])
+    .select(['id', 'ownerId as autoId', sql<number>`since_miles`.as('sinceMiles'), 'sinceOn', 'steps'])
     .where('autoId', 'in', those)
     .orderBy('id')
     .execute();
@@ -131,23 +132,7 @@ export async function carsWithRoutines(ids?: string[]) {
       from auto_service_routines w join auto_services s on s.id = w.service_id
       where w.auto_id = any(${those}::uuid[]) and w.routine_id is not null
       order by w.routine_id, s.done_on desc, s.miles desc nulls last, s.id desc`.execute(db());
-  const needs = await db()
-    .selectFrom('autoRoutineParts as l')
-    .innerJoin('autoPartKinds as k', 'k.id', 'l.kindId')
-    .select((eb) => [
-      'l.routineId',
-      'l.kindId',
-      'k.name as kind',
-      'l.quantity',
-      eb
-        .selectFrom('autoParts as p')
-        .select((e) => e.fn.sum('p.onHand').as('n'))
-        .whereRef('p.kindId', '=', 'k.id')
-        .as('onHand'),
-    ])
-    .where('l.autoId', 'in', those)
-    .orderBy('l.id')
-    .execute();
+  const needs = await needsOf(those);
   return cars.map((c) => {
     const mileage: Mileage | null = mileageOn(
       readings.filter((r) => r.autoId === c.id),
@@ -194,7 +179,7 @@ export async function carsWithRoutines(ids?: string[]) {
               last: before,
               needs: needs
                 .filter((n) => n.routineId === r.id)
-                .map(({ routineId: _i, onHand, ...n }) => ({ ...n, onHand: Number(onHand ?? 0) })),
+                .map(({ routineId: _i, place: _p, ...n }) => n),
             },
           ];
         })
@@ -251,7 +236,7 @@ export const holdRoutineOf = (taskId: string): Promise<{ routineId: string; auto
         .selectFrom('tasks as t')
         .innerJoin('routines as r', 'r.id', 't.routineId')
         .innerJoin('autos as a', 'a.id', 'r.autoId')
-        .select(['r.id as routineId', 'r.autoId'])
+        .select(['r.id as routineId', 'a.id as autoId'])
         .where('t.id', '=', taskId)
         .where('a.deletedAt', 'is', null)
         .executeTakeFirst();

@@ -112,39 +112,6 @@ export interface AuthChallenges {
   memberId: string | null;
 }
 
-export interface AutoPartKinds {
-  autoId: string;
-  createdAt: Generated<Timestamp>;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-}
-
-export interface AutoParts {
-  autoId: string;
-  createdAt: Generated<Timestamp>;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  isUsual: Generated<boolean>;
-  kindId: string;
-  name: string;
-  notes: Generated<string>;
-  onHand: Generated<number>;
-  partNo: Generated<string>;
-  updatedAt: Generated<Timestamp>;
-}
-
-export interface AutoPartStores {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-  partId: string;
-  position: number;
-  priceCents: Int8 | null;
-  url: string;
-}
-
 export interface AutoReadings {
   autoId: string;
   createdAt: Generated<Timestamp>;
@@ -153,15 +120,6 @@ export interface AutoReadings {
   miles: number;
   readOn: string;
   source: string;
-}
-
-export interface AutoRoutineParts {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  kindId: string;
-  quantity: Generated<number>;
-  routineId: string;
 }
 
 export interface AutoRoutineSpecs {
@@ -229,24 +187,6 @@ export interface AutoServices {
   other: Generated<string>;
   shop: Generated<string>;
   updatedAt: Generated<Timestamp>;
-}
-
-export interface AutoSpecCards {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-  position: number;
-}
-
-export interface AutoSpecLines {
-  autoId: string;
-  cardId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-  position: number;
-  value: Generated<string>;
 }
 
 export interface BackupRecipients {
@@ -534,6 +474,7 @@ export interface DocumentLinks {
   memberId: string | null;
   projectId: string | null;
   purchaseId: string | null;
+  roomId: string | null;
   routineId: string | null;
   tripId: string | null;
 }
@@ -1385,6 +1326,58 @@ export interface PackingItems {
   tripId: string;
 }
 
+export interface Paints {
+  brand: Generated<string>;
+  code: Generated<string>;
+  color: Generated<string>;
+  createdAt: Generated<Timestamp>;
+  finish: Generated<string>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  leftOver: Generated<string>;
+  notes: Generated<string>;
+  paintedOn: string | null;
+  place: string;
+  roomId: string;
+  swatch: string | null;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface PartKinds {
+  autoId: string | null;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  ownerId: Generated<string>;
+  purchaseId: string | null;
+}
+
+export interface Parts {
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  isUsual: Generated<boolean>;
+  kindId: string;
+  name: string;
+  notes: Generated<string>;
+  onHand: Generated<number>;
+  ownerId: string;
+  partNo: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface PartStores {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  ownerId: string;
+  partId: string;
+  position: number;
+  priceCents: Int8 | null;
+  url: string;
+}
+
 export interface Passkeys {
   counter: Generated<Int8>;
   createdAt: Generated<Timestamp>;
@@ -1424,6 +1417,13 @@ export interface ProjectPurchases {
   milestoneId: string | null;
   projectId: string;
   purchaseId: string;
+}
+
+export interface ProjectRooms {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  projectId: string;
+  roomId: string;
 }
 
 export interface Projects {
@@ -1469,6 +1469,7 @@ export interface Purchases {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
+  homeId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   item: string;
@@ -1478,6 +1479,7 @@ export interface Purchases {
   orderNo: Generated<string>;
   priceCents: Int8 | null;
   purchasedOn: string;
+  roomId: string | null;
   serial: Generated<string>;
   store: Generated<string>;
   updatedAt: Generated<Timestamp>;
@@ -1507,22 +1509,37 @@ export interface RoleAccess {
   role: MemberRole;
 }
 
-export interface RoutineLinks {
+export interface Rooms {
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  homeId: string;
   householdId: Generated<string>;
   id: Generated<string>;
-  position: number;
+  isOutside: Generated<boolean>;
+  name: string;
+  notes: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface RoutineParts {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  kindId: string;
+  ownerId: string;
+  place: Generated<string>;
+  quantity: Generated<number>;
   routineId: string;
-  title: Generated<string>;
-  url: string;
 }
 
 export interface Routines {
-  autoId: string;
+  autoId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   householdId: Generated<string>;
   id: Generated<string>;
-  sinceMiles: number;
+  ownerId: Generated<string>;
+  purchaseId: string | null;
+  sinceMiles: number | null;
   sinceOn: string;
   steps: Generated<string>;
   updatedAt: Generated<Timestamp>;
@@ -1545,6 +1562,26 @@ export interface Sessions {
   revokedAt: Timestamp | null;
   tokenHash: string;
   userAgent: string | null;
+}
+
+export interface SpecCards {
+  autoId: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  ownerId: Generated<string>;
+  position: number;
+  purchaseId: string | null;
+}
+
+export interface SpecLines {
+  cardId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  ownerId: string;
+  position: number;
+  value: Generated<string>;
 }
 
 export interface SystemSettings {
@@ -1581,6 +1618,18 @@ export interface TaskContacts {
   taskId: string;
 }
 
+export interface TaskParts {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  ownerId: string;
+  partId: string | null;
+  place: Generated<string>;
+  quantity: number;
+  taken: Generated<number>;
+  taskId: string;
+}
+
 export interface TaskPeople {
   householdId: Generated<string>;
   id: Generated<string>;
@@ -1611,6 +1660,13 @@ export interface TaskRanks {
   taskId: string;
 }
 
+export interface TaskRooms {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  roomId: string;
+  taskId: string;
+}
+
 export interface Tasks {
   assigneeId: string | null;
   categoryId: string;
@@ -1621,6 +1677,7 @@ export interface Tasks {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
+  doneNotes: Generated<string>;
   dueMiles: number | null;
   dueOn: string | null;
   householdId: Generated<string>;
@@ -1700,6 +1757,17 @@ export interface Warranties {
   purchaseId: string;
 }
 
+export interface WebLinks {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  position: number;
+  projectId: string | null;
+  purchaseId: string | null;
+  routineId: string | null;
+  title: Generated<string>;
+  url: string;
+}
+
 export interface WorkItems {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -1721,18 +1789,12 @@ export interface DB {
   approvedDevices: ApprovedDevices;
   auditLog: AuditLog;
   authChallenges: AuthChallenges;
-  autoPartKinds: AutoPartKinds;
-  autoParts: AutoParts;
-  autoPartStores: AutoPartStores;
   autoReadings: AutoReadings;
-  autoRoutineParts: AutoRoutineParts;
   autoRoutineSpecs: AutoRoutineSpecs;
   autos: Autos;
   autoServiceParts: AutoServiceParts;
   autoServiceRoutines: AutoServiceRoutines;
   autoServices: AutoServices;
-  autoSpecCards: AutoSpecCards;
-  autoSpecLines: AutoSpecLines;
   backupRecipients: BackupRecipients;
   backupRuns: BackupRuns;
   budgetLines: BudgetLines;
@@ -1800,11 +1862,16 @@ export interface DB {
   oauthTokens: OauthTokens;
   onedriveConnection: OnedriveConnection;
   packingItems: PackingItems;
+  paints: Paints;
+  partKinds: PartKinds;
+  parts: Parts;
+  partStores: PartStores;
   passkeys: Passkeys;
   projectAutos: ProjectAutos;
   projectContacts: ProjectContacts;
   projectMembers: ProjectMembers;
   projectPurchases: ProjectPurchases;
+  projectRooms: ProjectRooms;
   projects: Projects;
   projectTrips: ProjectTrips;
   purchaseCategories: PurchaseCategories;
@@ -1812,18 +1879,23 @@ export interface DB {
   pushSubscriptions: PushSubscriptions;
   recoveryCodes: RecoveryCodes;
   roleAccess: RoleAccess;
-  routineLinks: RoutineLinks;
+  rooms: Rooms;
+  routineParts: RoutineParts;
   routines: Routines;
   schemaMigrations: SchemaMigrations;
   sessions: Sessions;
+  specCards: SpecCards;
+  specLines: SpecLines;
   systemSettings: SystemSettings;
   taskAutos: TaskAutos;
   taskCategories: TaskCategories;
   taskContacts: TaskContacts;
+  taskParts: TaskParts;
   taskPeople: TaskPeople;
   taskProjects: TaskProjects;
   taskPurchases: TaskPurchases;
   taskRanks: TaskRanks;
+  taskRooms: TaskRooms;
   tasks: Tasks;
   taskTrips: TaskTrips;
   taskWaits: TaskWaits;
@@ -1831,5 +1903,6 @@ export interface DB {
   tripMembers: TripMembers;
   trips: Trips;
   warranties: Warranties;
+  webLinks: WebLinks;
   workItems: WorkItems;
 }

@@ -107,6 +107,25 @@ async function approver(ctx: Ctx, a: Action, input: never): Promise<'person' | '
 /** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
 export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';
 
+/** An agent that leaves something out of a whole list deletes it, and asks its person as for any delete. */
+export const dropsAny = async (
+  ctx: Ctx,
+  lists: [sent: readonly string[] | undefined, there: () => Promise<readonly string[]>][],
+): Promise<'person' | null> => {
+  if (!ctx.settings.agentsAskBeforeDelete) return null;
+  for (const [sent, there] of lists) {
+    if (!sent) continue;
+    // Each one sent stands for one that is there: two may be alike.
+    const left = [...sent];
+    for (const x of await there()) {
+      const at = left.indexOf(x);
+      if (at < 0) return 'person';
+      left.splice(at, 1);
+    }
+  }
+  return null;
+};
+
 /** Deletes that log an event of their own, with more to say. */
 const AUDITS_ITSELF = new Set(['documents.delete', 'ids.delete']);
 export async function runAction(
