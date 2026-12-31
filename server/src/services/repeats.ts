@@ -44,7 +44,16 @@ export async function finishTask(
 }
 /** The task that comes after a done one, as it is given: an open copy, with every link and place it had. */
 export async function addTurn(t: Task): Promise<string | null> {
-  const { id: _id, createdAt: _c, updatedAt: _u, completedAt: _d, completedBy: _b, sourceKey: _s, ...copy } = t;
+  const {
+    id: _id,
+    createdAt: _c,
+    updatedAt: _u,
+    completedAt: _d,
+    completedBy: _b,
+    sourceKey: _s,
+    doneNotes: _n,
+    ...copy
+  } = t;
   // previous_id is unique, so one completion never makes two.
   const next = await db()
     .insertInto('tasks')
@@ -71,6 +80,7 @@ export async function addTurn(t: Task): Promise<string | null> {
       ['task_people', 'member_id'],
       ['task_purchases', 'purchase_id'],
       ['task_autos', 'auto_id'],
+      ['task_rooms', 'room_id'],
     ] as const)
       await sql`insert into ${sql.table(table)} (task_id, ${sql.ref(column)}) select ${next.id}::uuid, ${sql.ref(column)} from ${sql.table(table)} where task_id = ${t.id}`.execute(
         db(),
@@ -84,8 +94,8 @@ export async function addTurn(t: Task): Promise<string | null> {
 }
 
 /**
- * Open a done task again, and take back the next one it made, if nobody finished that. What a car's routine maintenance
- * is called and how often it comes round belong to the car, not to one turn: what was changed on the next one is kept.
+ * Open a done task again, and take back the next one it made, if nobody finished that. What routine maintenance
+ * is called and how often it comes round belong to it, not to one turn: what was changed on the next one is kept.
  */
 export async function reopenTask(taskId: string): Promise<void> {
   // The next one first: routine maintenance has one open task at a time.

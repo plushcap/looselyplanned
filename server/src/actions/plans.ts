@@ -1,10 +1,12 @@
 import { addDays, daysBetween, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
+import { action, byId, cents, date, dropsAny, given, id, name, page, text } from '../core/action.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
+import { homes } from '../services/house.ts';
+import { setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
 import { assertVisible, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
@@ -140,13 +142,26 @@ const rolled = (p: { status: string; targetDate: string | null }, r: Roll, now: 
   dueOn: r.dueOn,
   late: lateness(p.targetDate, r.openDueOn, now, p.status === 'on_hold' || p.status === 'done'),
 });
-const projectLink = z.strictObject({ type: z.enum(['contact', 'trip', 'purchase', 'auto']), id });
+const projectLink = z.strictObject({ type: z.enum(['contact', 'trip', 'purchase', 'auto', 'room']), id });
+const about = z
+  .boolean()
+  .optional()
+  .describe('Of a purchase: the work is on it, so its price isn’t spent here. A house always is.');
 const PROJECT_LINKS = {
   contact: { table: 'projectContacts', column: 'contactId' },
   trip: { table: 'projectTrips', column: 'tripId' },
   purchase: { table: 'projectPurchases', column: 'purchaseId' },
   auto: { table: 'projectAutos', column: 'autoId' },
+  room: { table: 'projectRooms', column: 'roomId' },
 } as const;
+/** The rooms, or the outside, that projects work on, each with its house. */
+const projectRooms = (ids: string[]) =>
+  db()
+    .selectFrom('projectRooms as l')
+    .innerJoin('rooms as x', 'x.id', 'l.roomId')
+    .select(['l.projectId', 'x.id', 'x.name', 'x.homeId'])
+    .where('l.projectId', 'in', [...ids, sql<string>`null`])
+    .execute();
 const projectCars = (ids: string[]) =>
   db()
     .selectFrom('projectAutos as l')
@@ -246,7 +261,7 @@ async function copyProject(
       .select('l.milestoneId')
       .where('l.projectId', '=', was.id)
       .where('t.deletedAt', 'is', null)
-      // The car has that already.
+      // The car or the house has that already.
       .where('t.routineId', 'is', null)
       .orderBy('t.id')
       .limit(MOST * 5)
@@ -357,21 +372,21 @@ async function linkProject(
   projectId: string,
   to: z.infer<typeof projectLink>,
   milestoneId?: string | null,
+  isAbout?: boolean,
 ): Promise<void> {
   if (milestoneId && to.type !== 'purchase') throw invalid('Only a purchase goes in a milestone.');
   await assertInProject(projectId, milestoneId);
   await assertVisible(to);
-  if (to.type === 'purchase')
+  if (to.type === 'purchase') {
+    const set = given({ milestoneId, isAbout: (await homes([to.id])).length ? true : isAbout });
     await db()
       .insertInto('projectPurchases')
-      .values({ projectId, purchaseId: to.id, milestoneId: milestoneId ?? null })
+      .values({ projectId, purchaseId: to.id, ...set })
       .onConflict((oc) =>
-        milestoneId === undefined
-          ? oc.doNothing()
-          : oc.columns(['projectId', 'purchaseId']).doUpdateSet({ milestoneId }),
+        Object.keys(set).length ? oc.columns(['projectId', 'purchaseId']).doUpdateSet(set) : oc.doNothing(),
       )
       .execute();
-  else {
+  } else {
     const { table, column } = PROJECT_LINKS[to.type];
     await sql`insert into ${sql.table(table)} (project_id, ${sql.ref(column)}) values (${projectId}, ${to.id}) on conflict do nothing`.execute(
       db(),
@@ -409,10 +424,11 @@ export const projects = {
       const ids = rows.map((r) => r.id);
       const now = await today(),
         roll = await rollUp('project', ids);
-      const [owners, spent, cars, contacts, trips] = [
+      const [owners, spent, cars, rooms, contacts, trips] = [
         await projectMembers(ids),
         await spending(ids),
         await projectCars(ids),
+        await projectRooms(ids),
         await db()
           .selectFrom('projectContacts as l')
           .innerJoin('contacts as x', 'x.id', 'l.contactId')
@@ -439,6 +455,9 @@ export const projects = {
             .map((x) => ({ type: 'contact' as const, id: x.id, name: x.name })),
           ...trips.filter((x) => x.projectId === r.id).map((x) => ({ type: 'trip' as const, id: x.id, name: x.name })),
           ...cars.filter((x) => x.projectId === r.id).map((x) => ({ type: 'auto' as const, id: x.id, name: x.name })),
+          ...rooms
+            .filter((x) => x.projectId === r.id)
+            .map((x) => ({ type: 'room' as const, id: x.id, name: x.name, homeId: x.homeId })),
         ],
       }));
     },
@@ -470,7 +489,7 @@ export const projects = {
         await db()
           .selectFrom('projectPurchases as l')
           .innerJoin('purchases as x', 'x.id', 'l.purchaseId')
-          .select(['x.id', 'x.item as name', 'x.priceCents', 'l.milestoneId'])
+          .select(['x.id', 'x.item as name', 'x.priceCents', 'l.milestoneId', 'l.isAbout'])
           .where('x.deletedAt', 'is', null)
           .where('l.projectId', '=', p.id)
           .orderBy('x.id')
@@ -488,15 +507,17 @@ export const projects = {
           .orderBy('id')
           .execute(),
         budgetLines: lines,
-        /** Its lines and what its linked purchases cost. */
-        spentCents: [...lines.map((l) => l.amountCents), ...purchases.map((x) => x.priceCents ?? 0)].reduce(
-          (a, n) => a + n,
-          0,
-        ),
+        /** Its lines and what was bought for it. */
+        spentCents: [
+          ...lines.map((l) => l.amountCents),
+          ...purchases.map((x) => (x.isAbout ? 0 : (x.priceCents ?? 0))),
+        ].reduce((a, n) => a + n, 0),
         contacts,
         trips,
         purchases,
         autos: (await projectCars([p.id])).map(({ projectId: _p, ...x }) => x),
+        rooms: (await projectRooms([p.id])).map(({ projectId: _p, ...x }) => x),
+        links: (await webLinksOf('projectId', [p.id])).map(({ of: _o, ...l }) => l),
         tasks: await allTasksOf(ctx, 'project', p.id, { limit: MOST }),
         folder: (await findFolder({ type: 'project', id: p.id })) ?? null,
       };
@@ -510,9 +531,14 @@ export const projects = {
     mcp: 'open',
     input: z.strictObject({
       ...z.strictObject(projectFields).partial().required({ name: true }).shape,
-      links: z.array(projectLink).max(20).optional().describe('What it is for, such as a car.'),
+      links: z
+        .array(projectLink.extend({ about }))
+        .max(20)
+        .optional()
+        .describe('What it is for, such as a car, a house or a room.'),
+      webLinks: webLinks.optional(),
     }),
-    run: async (ctx, { ownerIds, links = [], ...i }) => {
+    run: async (ctx, { ownerIds, links = [], webLinks: pages, ...i }) => {
       const row = await db()
         .insertInto('projects')
         .values({
@@ -524,7 +550,8 @@ export const projects = {
         .returning('id')
         .executeTakeFirstOrThrow();
       await setMembers('project', row.id, ownerIds ?? [ctx.memberId]);
-      for (const l of links) await linkProject(row.id, l);
+      for (const { about: isAbout, ...l } of links) await linkProject(row.id, l, undefined, isAbout);
+      await setWebLinks('projectId', row.id, pages);
       return row;
     },
   }),
@@ -534,8 +561,12 @@ export const projects = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape }),
-    run: async (_ctx, { id: pid, ownerIds, ...i }) => {
+    input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape, webLinks: webLinks.optional() }),
+    consent: (ctx, i) =>
+      dropsAny(ctx, [
+        [i.webLinks?.map((l) => l.url), async () => (await webLinksOf('projectId', [i.id])).map((l) => l.url)],
+      ]),
+    run: async (_ctx, { id: pid, ownerIds, webLinks: pages, ...i }) => {
       const was = await getProject(pid);
       const set = {
         ...given(i),
@@ -543,6 +574,7 @@ export const projects = {
       };
       if (Object.keys(set).length) await db().updateTable('projects').set(set).where('id', '=', pid).execute();
       if (ownerIds) await setMembers('project', pid, ownerIds);
+      await setWebLinks('projectId', pid, pages);
       if (i.name || i.startedOn) await renameFolder({ type: 'project', id: pid });
     },
   }),
@@ -580,13 +612,21 @@ export const projects = {
           db(),
         ),
       );
-      for (const t of ['taskProjects', 'projectContacts', 'projectTrips', 'projectPurchases', 'projectAutos'] as const)
+      for (const t of [
+        'taskProjects',
+        'projectContacts',
+        'projectTrips',
+        'projectPurchases',
+        'projectAutos',
+        'projectRooms',
+      ] as const)
         await db().deleteFrom(t).where('projectId', '=', i.id).execute();
       await db().updateTable('projects').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
   'projects.link': action({
-    summary: 'Link a project to a contact, trip, purchase or car. A purchase’s price counts as spent',
+    summary:
+      'Link a project to a contact, trip, purchase, car or room. A purchase’s price counts as spent, unless the work is about it',
     area: 'projects',
     need: 'all',
     effect: 'write',
@@ -595,10 +635,11 @@ export const projects = {
       id,
       to: projectLink,
       milestoneId: id.nullable().optional().describe('Of a purchase: the milestone its price counts in.'),
+      about,
     }),
     run: async (_ctx, i) => {
       await getProject(i.id);
-      await linkProject(i.id, i.to, i.milestoneId);
+      await linkProject(i.id, i.to, i.milestoneId, i.about);
     },
   }),
   'projects.unlink': action({

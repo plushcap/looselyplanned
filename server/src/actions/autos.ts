@@ -17,6 +17,7 @@ import {
   photoVersion,
   readingsOf,
   saveReading,
+  sharedCategory,
   undoRoutines,
   type Car,
 } from '../services/autos.ts';
@@ -27,7 +28,8 @@ import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
 import {
   createPart,
   kindsOf,
-  lower,
+  needKey,
+  needKeys,
   needs,
   partFields,
   partsOf,
@@ -98,10 +100,7 @@ const workFields = {
   memberId: id.nullable().describe('Who here did it, when no shop did.'),
   costCents: cents.nullable(),
   notes: text(),
-  parts: z
-    .array(used)
-    .max(50)
-    .describe('The parts used. They come off the shelf.'),
+  parts: z.array(used).max(50).describe('The parts used. They come off the shelf.'),
 };
 const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
 
@@ -374,56 +373,55 @@ export const autos = {
       const car = (await carsWithRoutines([i.id]))[0];
       if (!car) throw notFound('car');
       const now = await today();
-      const [links, routineSpecs, kinds, specs, work, workRoutines, workParts, { rows: readings }] =
-        await Promise.all([
-          webLinksOf(
-            'routineId',
-            car.routines.map((r) => r.id),
-          ),
-          db().selectFrom('autoRoutineSpecs').select(['routineId', 'lineId']).where('autoId', '=', car.id).execute(),
-          kindsOf(car.id),
-          specsOf(car.id),
-          db()
-            .selectFrom('autoServices as s')
-            .leftJoin('contacts as c', (j) => j.onRef('c.id', '=', 's.contactId').on('c.deletedAt', 'is', null))
-            .leftJoin('members as m', 'm.id', 's.memberId')
-            .select([
-              's.id',
-              's.doneOn',
-              's.miles',
-              's.milesGuessed',
-              's.atShop',
-              'c.id as contactId',
-              's.memberId',
-              'm.name as memberName',
-              's.costCents',
-              's.other',
-              's.notes',
-              sql<string>`coalesce(c.display_name, s.shop)`.as('shop'),
-            ])
-            .where('s.autoId', '=', car.id)
-            .orderBy('s.doneOn', 'desc')
-            .orderBy('s.id', 'desc')
-            .limit(500)
-            .execute(),
-          db()
-            .selectFrom('autoServiceRoutines')
-            .select(['serviceId', 'routineId', 'name'])
-            .where('autoId', '=', car.id)
-            .orderBy('id')
-            .execute(),
-          db()
-            .selectFrom('autoServiceParts')
-            .select(['serviceId', 'partId', 'name', 'quantity'])
-            .where('autoId', '=', car.id)
-            .orderBy('id')
-            .execute(),
-          // Fourteen months of them, and the one before, which says what was driven until the first.
-          sql<{ id: string; readOn: string; miles: number; source: string }>`
+      const [links, routineSpecs, kinds, specs, work, workRoutines, workParts, { rows: readings }] = await Promise.all([
+        webLinksOf(
+          'routineId',
+          car.routines.map((r) => r.id),
+        ),
+        db().selectFrom('autoRoutineSpecs').select(['routineId', 'lineId']).where('autoId', '=', car.id).execute(),
+        kindsOf(car.id),
+        specsOf(car.id),
+        db()
+          .selectFrom('autoServices as s')
+          .leftJoin('contacts as c', (j) => j.onRef('c.id', '=', 's.contactId').on('c.deletedAt', 'is', null))
+          .leftJoin('members as m', 'm.id', 's.memberId')
+          .select([
+            's.id',
+            's.doneOn',
+            's.miles',
+            's.milesGuessed',
+            's.atShop',
+            'c.id as contactId',
+            's.memberId',
+            'm.name as memberName',
+            's.costCents',
+            's.other',
+            's.notes',
+            sql<string>`coalesce(c.display_name, s.shop)`.as('shop'),
+          ])
+          .where('s.autoId', '=', car.id)
+          .orderBy('s.doneOn', 'desc')
+          .orderBy('s.id', 'desc')
+          .limit(500)
+          .execute(),
+        db()
+          .selectFrom('autoServiceRoutines')
+          .select(['serviceId', 'routineId', 'name'])
+          .where('autoId', '=', car.id)
+          .orderBy('id')
+          .execute(),
+        db()
+          .selectFrom('autoServiceParts')
+          .select(['serviceId', 'partId', 'name', 'quantity'])
+          .where('autoId', '=', car.id)
+          .orderBy('id')
+          .execute(),
+        // Fourteen months of them, and the one before, which says what was driven until the first.
+        sql<{ id: string; readOn: string; miles: number; source: string }>`
             with r as (${readingsOf([car.id])}) select id, read_on, miles, source from r
               where read_on >= coalesce((select max(read_on) from r where read_on < ${addMonths(now, -14)}), ${addMonths(now, -14)})
               order by read_on desc, miles desc`.execute(db()),
-        ]);
+      ]);
       // By id: only then can each index serve it under row-level security.
       const files = await db()
         .selectFrom('documentLinks as l')
@@ -647,17 +645,8 @@ export const autos = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      const shared = await db()
-        .selectFrom('taskCategories')
-        .select('id')
-        .where('deletedAt', 'is', null)
-        .where('visibility', '=', 'everyone')
-        .orderBy('rank')
-        .limit(1)
-        .executeTakeFirst();
-      if (!shared) throw invalid('Routine maintenance needs a task category that everyone sees. Add one first.');
       const taskId = await insertTask(
-        { title: i.name, notes: i.notes, assigneeId, categoryId: shared.id },
+        { title: i.name, notes: i.notes, assigneeId, categoryId: await sharedCategory() },
         { ...repeat, routineId: row.id },
       );
       await linkTask(taskId, { type: 'auto', id: autoId });
@@ -676,22 +665,8 @@ export const autos = {
     consent: (ctx, i) => {
       if ([i.name, i.notes, i.assigneeId].some((x) => x !== undefined)) requireTasks(ctx);
       return dropsAny(ctx, [
-        [
-          i.links?.map((l) => l.url),
-          async () => (await webLinksOf('routineId', [i.id])).map((l) => l.url),
-        ],
-        [
-          i.parts?.map((p) => lower(p.kind)),
-          async () =>
-            (
-              await db()
-                .selectFrom('routineParts as l')
-                .innerJoin('partKinds as k', 'k.id', 'l.kindId')
-                .select('k.name')
-                .where('l.routineId', '=', i.id)
-                .execute()
-            ).map((k) => lower(k.name)),
-        ],
+        [i.links?.map((l) => l.url), async () => (await webLinksOf('routineId', [i.id])).map((l) => l.url)],
+        [i.parts?.map(needKey), () => needKeys(i.id)],
         [
           i.specs,
           async () =>

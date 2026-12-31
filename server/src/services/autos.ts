@@ -23,6 +23,19 @@ import { finishTask, reopenTask, type Task } from './repeats.ts';
 export const photoVersion = (key: string | null): string | null =>
   key && createHash('sha256').update(key).digest('base64url').slice(0, 10);
 
+/** The category for new routine maintenance: the first that everyone sees. */
+export async function sharedCategory(): Promise<string> {
+  const c = await db()
+    .selectFrom('taskCategories')
+    .select('id')
+    .where('deletedAt', 'is', null)
+    .where('visibility', '=', 'everyone')
+    .orderBy('rank')
+    .limit(1)
+    .executeTakeFirst();
+  if (!c) throw invalid('Routine maintenance needs a task category that everyone sees. Add one first.');
+  return c.id;
+}
 /** What a routine needs of one kind of part, and how many there are of it. */
 export interface Need {
   kindId: string;
@@ -177,9 +190,7 @@ export async function carsWithRoutines(ids?: string[]) {
                 car,
               ),
               last: before,
-              needs: needs
-                .filter((n) => n.routineId === r.id)
-                .map(({ routineId: _i, place: _p, ...n }) => n),
+              needs: needs.filter((n) => n.routineId === r.id).map(({ routineId: _i, place: _p, ...n }) => n),
             },
           ];
         })
@@ -228,33 +239,39 @@ export async function saveReading(
 }
 
 // ── Routine maintenance and its tasks ────────────────────────────────────────────────
-/** The routine a task is a turn of, with its car held: the car always before the task. Null for any other task. */
-export const holdRoutineOf = (taskId: string): Promise<{ routineId: string; autoId: string } | null> =>
+/**
+ * The routine a task is a turn of, with its car or its house held: that always before the task. Null for any other task.
+ */
+export const holdRoutineOf = (
+  taskId: string,
+): Promise<{ routineId: string; autoId: string | null; homeId: string | null } | null> =>
   elevate('system', async () => {
     const find = () =>
       db()
         .selectFrom('tasks as t')
         .innerJoin('routines as r', 'r.id', 't.routineId')
-        .innerJoin('autos as a', 'a.id', 'r.autoId')
-        .select(['r.id as routineId', 'a.id as autoId'])
+        .leftJoin('autos as a', (j) => j.onRef('a.id', '=', 'r.autoId').on('a.deletedAt', 'is', null))
+        .leftJoin('purchases as p', (j) => j.onRef('p.id', '=', 'r.purchaseId').on('p.deletedAt', 'is', null))
+        .select(['r.id as routineId', 'a.id as autoId', 'p.id as homeId'])
         .where('t.id', '=', taskId)
-        .where('a.deletedAt', 'is', null)
+        .where(sql<boolean>`coalesce(a.id, p.id) is not null`)
         .executeTakeFirst();
     const row = await find();
     if (!row) return null;
-    await holdCar(row.autoId);
+    if (row.autoId) await holdCar(row.autoId);
+    else await db().selectFrom('purchases').select('id').where('id', '=', row.homeId).forNoKeyUpdate().execute();
     // The routine may have been deleted while this waited.
     return (await find()) ?? null;
   });
 /**
- * Whoever may see the cars sees what is due on them, so a routine's task is never in a category that hides it. Take this
+ * Whoever may see a car or a house sees what is due on it, so a routine's task is never in a category that hides it. Take this
  * before anything else that a change of either side holds, so neither slips past the other.
  */
 export const lockRoutineCategories = async (): Promise<void> => {
   await sql`select pg_advisory_xact_lock(hashtext('lp-routine-categories'))`.execute(db());
 };
 const SHARED =
-  'Everyone who can see a car sees its routine maintenance, so it can’t go in a category that hides its tasks.';
+  'Everyone who can see a car or a house sees its routine maintenance, so it can’t go in a category that hides its tasks.';
 export async function assertShowsRoutines(categoryId: string): Promise<void> {
   const c = await db()
     .selectFrom('taskCategories')
@@ -384,7 +401,7 @@ export const finishRoutines = (ctx: Ctx, autoId: string, serviceId: string, ids:
     return routines.length;
   });
 /** Whether a done task is the last turn of its routine: nothing was done after it. */
-const isLastTurn = async (t: Pick<Task, 'id' | 'routineId' | 'completedAt'>): Promise<boolean> =>
+export const isLastTurn = async (t: Pick<Task, 'id' | 'routineId' | 'completedAt'>): Promise<boolean> =>
   !(await db()
     .selectFrom('tasks')
     .select('id')
@@ -464,7 +481,7 @@ export const dropRoutines = (ids: string[]): Promise<void> =>
       .where('routineId', 'in', ids)
       .execute();
   });
-/** Delete a routine and its open task. Its files stay in the car's folder. */
+/** Delete a routine and its open task. Its files stay in the folder of its car or its house. */
 export async function deleteRoutine(routineId: string): Promise<void> {
   await dropRoutines([routineId]);
   await db().deleteFrom('routines').where('id', '=', routineId).execute();

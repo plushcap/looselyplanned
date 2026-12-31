@@ -1414,6 +1414,7 @@ export interface ProjectMembers {
 export interface ProjectPurchases {
   householdId: Generated<string>;
   id: Generated<string>;
+  isAbout: Generated<boolean>;
   milestoneId: string | null;
   projectId: string;
   purchaseId: string;

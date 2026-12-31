@@ -20,7 +20,7 @@ import {
   isPrivateFolder,
   renameFolder,
 } from '../services/folders.ts';
-import { OWNER_TYPES, assertVisible, homeOf, isCarPart, linkTask, ownFolder, type Chip } from '../services/links.ts';
+import { OWNER_TYPES, assertVisible, homeOf, isPart, linkTask, ownFolder, type Chip } from '../services/links.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import { addHealthDocument, refileHealthFile, refuseCardPhoto, requireHealthChange, softDelete } from './health.ts';
 import { allTasksOf } from './plans.ts';
@@ -82,19 +82,24 @@ export async function linksOf(documentIds: string[]): Promise<Map<string, Chip[]
   const map = new Map<string, Chip[]>(documentIds.map((d) => [d, []]));
   if (!documentIds.length) return map;
   const ids = sql`any(${documentIds}::uuid[])`;
-  const { rows } = await sql<{ documentId: string; autoId: string | null } & Omit<Chip, 'autoId'>>`
-    select l.document_id as "documentId", 'project' as type, x.id, x.name, null::uuid as "autoId" from document_links l join projects x on x.id = l.project_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'trip', x.id, x.name, null from document_links l join trips x on x.id = l.trip_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'purchase', x.id, x.item, null from document_links l join purchases x on x.id = l.purchase_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'person', x.id, x.name, null from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'contact', x.id, x.display_name, null from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto', x.id, x.name, null from document_links l join autos x on x.id = l.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'routine', r.id, x.name || ' · ' || coalesce((select t.title from tasks t where t.id = ${turnOf('r.id')}), 'Routine maintenance'), x.id from document_links l join routines r on r.id = l.routine_id join autos x on x.id = r.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto_service', v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_routines w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id
+  const { rows } = await sql<
+    { documentId: string; autoId: string | null; homeId: string | null } & Omit<Chip, 'autoId' | 'homeId'>
+  >`
+    select l.document_id as "documentId", 'project' as type, x.id, x.name, null::uuid as "autoId", null::uuid as "homeId" from document_links l join projects x on x.id = l.project_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'trip', x.id, x.name, null, null from document_links l join trips x on x.id = l.trip_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'purchase', x.id, x.item, null, null from document_links l join purchases x on x.id = l.purchase_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'person', x.id, x.name, null, null from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'contact', x.id, x.display_name, null, null from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'auto', x.id, x.name, null, null from document_links l join autos x on x.id = l.auto_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'routine', r.id, coalesce(x.name, h.item) || ' · ' || coalesce((select t.title from tasks t where t.id = ${turnOf('r.id')}), 'Routine maintenance'), x.id, h.id
+      from document_links l join routines r on r.id = l.routine_id left join autos x on x.id = r.auto_id left join purchases h on h.id = r.purchase_id
+      where coalesce(x.id, h.id) is not null and coalesce(x.deleted_at, h.deleted_at) is null and l.document_id = ${ids}
+    union all select l.document_id, 'auto_service', v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_routines w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id, null
       from document_links l join auto_services v on v.id = l.auto_service_id join autos x on x.id = v.auto_id where x.deleted_at is null and l.document_id = ${ids}
+    union all select l.document_id, 'room', r.id, h.item || ' · ' || r.name, null, h.id from document_links l join rooms r on r.id = l.room_id join purchases h on h.id = r.home_id where h.deleted_at is null and l.document_id = ${ids}
     order by 2, 4`.execute(db());
-  for (const { documentId, autoId, ...chip } of rows)
-    map.get(documentId)?.push({ ...chip, ...(autoId ? { autoId } : {}) });
+  for (const { documentId, autoId, homeId, ...chip } of rows)
+    map.get(documentId)?.push({ ...chip, ...(autoId ? { autoId } : {}), ...(homeId ? { homeId } : {}) });
   return map;
 }
 const withLinks = async <T extends { id: string }>(files: T[]): Promise<(T & { links: Chip[] })[]> => {
@@ -184,7 +189,7 @@ export async function addDocument(
       visibility: i.kind === 'id' ? 'person_and_adults' : (i.visibility ?? 'everyone'),
     })
     .execute();
-  if (i.for && isCarPart(i.for))
+  if (i.for && isPart(i.for))
     await db()
       .insertInto('documentLinks')
       .values({ documentId, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })
@@ -339,7 +344,7 @@ export const documents = {
   }),
   'documents.of_item': action({
     summary:
-      'The files of a project, trip, purchase, contact, person or car, or of one piece of a car’s routine maintenance or work done on it: those in its folder and those linked to it from elsewhere',
+      'The files of a project, trip, purchase, contact, person or car, or of a room, one piece of routine maintenance or work done on a car: those in its folder and those linked to it from elsewhere',
     area: 'documents',
     effect: 'read',
     mcp: 'open',
@@ -348,7 +353,7 @@ export const documents = {
       if (ctx.agent && i.for.type === 'person')
         throw forbidden('Agents can never add or open a person’s own family files.');
       await assertVisible(i.for);
-      // Those of routine maintenance or of work done are only the ones linked to it: the car's folder has everything.
+      // Those of routine maintenance or of work done are only the ones linked to it: the folder of the car or the house has everything.
       const own = ownFolder(i.for),
         folder = (own && (await findFolder(own))) ?? null;
       const linked =
@@ -390,7 +395,7 @@ export const documents = {
   }),
   'documents.link': action({
     summary:
-      'Show a file on another project, trip, purchase, contact, person, car, a car’s routine maintenance or work done as well. It stays in its folder, and still shows there',
+      'Show a file on another project, trip, purchase, contact, person, car, room, piece of routine maintenance or work done on a car as well. It stays in its folder, and still shows there',
     area: 'documents',
     effect: 'write',
     mcp: 'open',

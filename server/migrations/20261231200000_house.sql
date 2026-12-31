@@ -121,6 +121,9 @@ CREATE TABLE project_rooms (
 );
 CREATE INDEX project_rooms_room ON project_rooms (room_id);
 
+-- The house or the appliance that a project's work is on, rather than something bought for it: its price isn't spent there.
+ALTER TABLE project_purchases ADD COLUMN is_about boolean NOT NULL DEFAULT false;
+
 -- What was learned the time a task was done, which the next one doesn't start with.
 ALTER TABLE tasks ADD COLUMN done_notes text NOT NULL DEFAULT '';
 -- And the supplies that turn of routine maintenance used. The name stays when the supply is deleted.
@@ -168,7 +171,8 @@ BEGIN
     seen := 'EXISTS (SELECT 1 FROM purchases p WHERE p.id = owner_id)';
     CASE t
       WHEN 'rooms' THEN
-        seen := 'EXISTS (SELECT 1 FROM purchases p WHERE p.id = home_id)';
+        -- Of the room, by its table: a purchase has a home_id too.
+        seen := 'EXISTS (SELECT 1 FROM purchases p WHERE p.id = rooms.home_id)';
         mine := things || ' AND ' || seen;
       WHEN 'paints' THEN
         seen := 'EXISTS (SELECT 1 FROM rooms r WHERE r.id = room_id)';

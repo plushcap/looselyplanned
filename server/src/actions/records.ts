@@ -2,11 +2,14 @@ import { PURCHASE_ICONS, PURCHASE_KINDS, addMonths, daysBetween } from '@lp/shar
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
-import type { Ctx } from '../core/context.ts';
+import { action, byId, cents, date, dropsAny, given, id, name, page, text } from '../core/action.ts';
+import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
+import { dropRoutines } from '../services/autos.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { homes, placeIn, routineIdsOf } from '../services/house.ts';
+import { saveSpecs, setWebLinks, specFields, specsKept, specsOf, webLinks, webLinksOf } from '../services/parts.ts';
 import { rankAfter } from '../services/rank.ts';
 import { allTasksOf, files } from './plans.ts';
 
@@ -22,7 +25,12 @@ const purchaseFields = {
   model: text(100),
   serial: text(100),
   notes: text(),
+  homeId: id
+    .nullable()
+    .describe('The house it is in, from house.list, when it is an appliance or another part of one.'),
+  roomId: id.nullable().describe('The room it is in. Its house follows.'),
 };
+const purchaseLinks = webLinks.optional().describe('Videos and pages about it. The whole list, in order.');
 const warrantyFields = {
   name: name(),
   lengthMonths: z.number().int().min(1).max(1200).nullable(),
@@ -31,7 +39,7 @@ const warrantyFields = {
   planNo: text(100),
   claimContactId: id.nullable(),
 };
-const coverage = (until: string | null, now: string) =>
+export const coverage = (until: string | null, now: string) =>
   !until
     ? ('none' as const)
     : until < now
@@ -41,12 +49,13 @@ const coverage = (until: string | null, now: string) =>
         : ('covered' as const);
 /** Lists never show more than the last four of a policy or serial number. */
 const last4 = (s: string): string => (s.length > 4 ? `•••• ${s.slice(-4)}` : s);
-const getPurchase = async (pid: string) =>
+const getPurchase = async (pid: string, hold = false) =>
   (await db()
     .selectFrom('purchases')
     .selectAll()
     .where('id', '=', pid)
     .where('deletedAt', 'is', null)
+    .$if(hold, (q) => q.forNoKeyUpdate())
     .executeTakeFirst()) ??
   (() => {
     throw notFound('purchase');
@@ -241,6 +250,32 @@ export const purchases = {
           daysLeft: daysBetween(now, w.coveredUntil),
         })),
         tasks: await allTasksOf(ctx, 'purchase', p.id),
+        isHome: (await homes([p.id])).length > 0,
+        home: p.homeId
+          ? ((await db()
+              .selectFrom('purchases')
+              .select(['id', 'item as name'])
+              .where('id', '=', p.homeId)
+              .where('deletedAt', 'is', null)
+              .executeTakeFirst()) ?? null)
+          : null,
+        room: p.roomId
+          ? ((await db().selectFrom('rooms').select(['id', 'name']).where('id', '=', p.roomId).executeTakeFirst()) ??
+            null)
+          : null,
+        links: (await webLinksOf('purchaseId', [p.id])).map(({ of: _o, ...l }) => l),
+        ...(await specsOf(p.id)),
+        /** The projects it was bought for, or that worked on it. */
+        projects: await db()
+          .selectFrom('projectPurchases as l')
+          .innerJoin('projects as x', 'x.id', 'l.projectId')
+          .select(['x.id', 'x.name', 'x.status', 'x.startedOn', 'x.targetDate', 'l.isAbout'])
+          .where('l.purchaseId', '=', p.id)
+          .where('x.deletedAt', 'is', null)
+          .orderBy('x.startedOn', 'desc')
+          .orderBy('x.id', 'desc')
+          .limit(100)
+          .execute(),
         folder: (await findFolder({ type: 'purchase', id: p.id })) ?? null,
       };
     },
@@ -251,14 +286,24 @@ export const purchases = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject(purchaseFields).partial().required({ item: true }),
-    run: async (_ctx, i) => {
+    input: z.strictObject({
+      ...z.strictObject(purchaseFields).partial().required({ item: true }).shape,
+      links: purchaseLinks,
+    }),
+    run: async (_ctx, { links, ...i }) => {
       await checkCategory(i.categoryId);
-      return db()
+      const row = await db()
         .insertInto('purchases')
-        .values({ ...given(i), item: i.item, purchasedOn: i.purchasedOn ?? (await today()) })
+        .values({
+          ...given(i),
+          ...(await placeIn(null, i)),
+          item: i.item,
+          purchasedOn: i.purchasedOn ?? (await today()),
+        })
         .returning('id')
         .executeTakeFirstOrThrow();
+      await setWebLinks('purchaseId', row.id, links);
+      return row;
     },
   }),
   'purchases.update': action({
@@ -267,28 +312,57 @@ export const purchases = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape }),
-    run: async (_ctx, { id: pid, ...i }) => {
+    input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape, links: purchaseLinks }),
+    consent: (ctx, i) =>
+      dropsAny(ctx, [
+        [i.links?.map((l) => l.url), async () => (await webLinksOf('purchaseId', [i.id])).map((l) => l.url)],
+      ]),
+    run: async (_ctx, { id: pid, links, ...i }) => {
       await getPurchase(pid);
       await checkCategory(i.categoryId);
-      const set = given(i);
+      const set = { ...given(i), ...(await placeIn(pid, i)) };
       if (Object.keys(set).length) await db().updateTable('purchases').set(set).where('id', '=', pid).execute();
+      await setWebLinks('purchaseId', pid, links);
       if (i.item || i.purchasedOn) await renameFolder({ type: 'purchase', id: pid });
     },
   }),
   'purchases.delete': action({
-    summary: 'Delete a purchase. Its tasks stay',
+    summary:
+      'Delete a purchase. Its tasks stay. A house takes its rooms, paint, supplies and routine maintenance with it, and an agent needs to be allowed to change tasks too',
     area: 'purchases',
     need: 'all',
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
-    run: async (_ctx, i) => {
-      await getPurchase(i.id);
+    consent: async (ctx, i) => {
+      if ((await routineIdsOf(i.id)).length) requireWriteScope(ctx, 'tasks');
+      return null;
+    },
+    run: async (ctx, i) => {
+      await getPurchase(i.id, true);
+      const routines = await routineIdsOf(i.id);
+      if (routines.length) requireWriteScope(ctx, 'tasks');
+      await dropRoutines(routines);
+      await db().updateTable('purchases').set({ homeId: null, roomId: null }).where('homeId', '=', i.id).execute();
       await settleFiles({ type: 'purchase', id: i.id }, i.files);
       for (const t of ['taskPurchases', 'projectPurchases'] as const)
         await db().deleteFrom(t).where('purchaseId', '=', i.id).execute();
+      await db().deleteFrom('rooms').where('homeId', '=', i.id).execute();
       await db().updateTable('purchases').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
+    },
+  }),
+  'purchases.save_specs': action({
+    summary:
+      'Save the sizes and specs of an appliance or a house: every card and line, in order. Send the ids of those that stay: any left out is deleted',
+    area: 'purchases',
+    need: 'all',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ purchaseId: id, ...specFields }),
+    consent: (ctx, i) => dropsAny(ctx, specsKept(i.purchaseId, i.cards)),
+    run: async (_ctx, { purchaseId, ...i }) => {
+      await getPurchase(purchaseId, true);
+      await saveSpecs({ purchaseId }, i);
     },
   }),
   'purchases.add_warranty': action({

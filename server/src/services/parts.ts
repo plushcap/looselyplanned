@@ -139,6 +139,18 @@ export const needsOf = async (ownerIds: string[]) =>
       .execute()
   ).map((n) => ({ ...n, onHand: Number(n.onHand ?? 0) }));
 
+/** One need of a routine by what tells it from its others, for `dropsAny`. */
+export const needKey = (n: { kind: string; place?: string }): string => `${lower(n.kind)} ${n.place?.trim() ?? ''}`;
+export const needKeys = async (routineId: string): Promise<string[]> =>
+  (
+    await db()
+      .selectFrom('routineParts as l')
+      .innerJoin('partKinds as k', 'k.id', 'l.kindId')
+      .select(['k.name as kind', 'l.place'])
+      .where('l.routineId', '=', routineId)
+      .execute()
+  ).map(needKey);
+
 async function setStores(
   ownerId: string,
   partId: string,
@@ -169,12 +181,7 @@ export async function createPart(
   { kind, stores, ...i }: Fields & { kind: string; name: string },
 ): Promise<{ id: string }> {
   const kindId = await kindNamed(o, kind);
-  const others = await db()
-    .selectFrom('parts')
-    .select('id')
-    .where('kindId', '=', kindId)
-    .limit(1)
-    .executeTakeFirst();
+  const others = await db().selectFrom('parts').select('id').where('kindId', '=', kindId).limit(1).executeTakeFirst();
   // The first of its kind is the usual one until another is.
   const isUsual = i.isUsual ?? !others;
   if (isUsual) await clearUsual(kindId, null);
