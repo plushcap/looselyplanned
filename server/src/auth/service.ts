@@ -158,6 +158,17 @@ async function lacksSecondFactor(memberId: string): Promise<boolean> {
     .executeTakeFirstOrThrow();
   return (row.role === 'owner' || row.role === 'adult') && !row.totpConfirmedAt && !row.hasPasskey;
 }
+/**
+ * Hold how this person signs in while their session opens. It may have been changed or ended while what they gave was
+ * checked, and what ended it then found no session to end. `revokeAccess` holds the same row.
+ */
+const holdCredentials = (memberId: string) =>
+  db()
+    .selectFrom('credentials')
+    .select(['passwordHash', 'pinHash'])
+    .where('memberId', '=', memberId)
+    .forUpdate()
+    .executeTakeFirst();
 async function startSession(
   memberId: string,
   method: Method,
@@ -283,7 +294,8 @@ export function checkPassword(password: string, username: string): void {
  * Count the attempt before checking it, in its own transaction, so parallel guesses can't share
  * one count. From the tenth failure an account waits, up to 15 minutes, and one failure is forgotten every two minutes.
  * One address gets five wrong tries for a name in 15 minutes (`nameGuess`), fewer than are forgotten in that time, so
- * someone else guessing locks the account only from several addresses.
+ * someone else guessing locks the account only from several addresses. A wrong code after the right password isn't
+ * forgotten until they sign in (`wrongCodes`): whoever sent it isn't a stranger to the account.
  */
 const LOCK_AFTER = 10,
   FORGET_MS = 2 * 60_000;
@@ -300,6 +312,7 @@ async function takeAttempt(who: Account) {
         'c.totpSecretSealed',
         'c.totpConfirmedAt',
         'c.failedAttempts',
+        'c.wrongCodes',
         'c.countedAt',
         'c.lockedUntil',
         'm.role',
@@ -317,7 +330,7 @@ async function takeAttempt(who: Account) {
     // What is left of the two minutes counts toward the next one, so tries just under two minutes apart gain nothing.
     const since = row.countedAt?.getTime() ?? now,
       forgotten = Math.max(0, Math.floor((now - since) / FORGET_MS)),
-      left = Math.max(0, row.failedAttempts - forgotten),
+      left = Math.max(row.wrongCodes, row.failedAttempts - forgotten),
       failed = left + 1,
       lockedUntil =
         failed >= LOCK_AFTER ? new Date(now + Math.min(15 * 60_000, 15_000 * 2 ** (failed - LOCK_AFTER))) : null;
@@ -333,7 +346,7 @@ async function takeAttempt(who: Account) {
     return { ...row, locked: false, lockedUntil };
   });
 }
-const NO_ATTEMPTS = { failedAttempts: 0, countedAt: null, lockedUntil: null };
+const NO_ATTEMPTS = { failedAttempts: 0, wrongCodes: 0, countedAt: null, lockedUntil: null };
 const clearAttempts = (memberId: string) =>
   db()
     .updateTable('credentials')
@@ -383,7 +396,7 @@ async function provePassword(
   who: Account,
   password: string,
   code: string | undefined,
-): Promise<{ memberId: string; householdId: string }> {
+): Promise<{ memberId: string; passwordHash: string | null }> {
   const account = await takeAttempt(who);
   const right = await verifyPassword(password, account && !account.locked ? account.passwordHash : null);
   if (!account || account.locked || !right) {
@@ -397,7 +410,14 @@ async function provePassword(
         await clearAttemptOnce(account);
         return 'code' as const;
       }
-      if (!(await useSecondFactor(account.memberId, account.totpSecretSealed, code))) return 'wrong' as const;
+      if (!(await useSecondFactor(account.memberId, account.totpSecretSealed, code))) {
+        await db()
+          .updateTable('credentials')
+          .set((eb) => ({ wrongCodes: eb('wrongCodes', '+', 1) }))
+          .where('memberId', '=', account.memberId)
+          .execute();
+        return 'wrong' as const;
+      }
     } else if (
       adult &&
       (await db().selectFrom('passkeys').select('id').where('memberId', '=', account.memberId).executeTakeFirst())
@@ -414,7 +434,7 @@ async function provePassword(
       await auditFailure(account, 'password');
       throw WRONG();
     }
-    return { memberId: account.memberId, householdId: account.householdId };
+    return { memberId: account.memberId, passwordHash: account.passwordHash };
   });
 }
 /**
@@ -436,7 +456,10 @@ export async function signInWithPassword(
   userAgent?: string,
 ): Promise<NewSession> {
   const who = await provePassword({ username: input.username.trim().toLowerCase() }, input.password, input.code);
-  return withAuth(() => startSession(who.memberId, 'password', userAgent, true));
+  return withAuth(async () => {
+    if ((await holdCredentials(who.memberId))?.passwordHash !== who.passwordHash) throw WRONG();
+    return startSession(who.memberId, 'password', userAgent, true);
+  });
 }
 export async function reauthWithPassword(
   ctx: Ctx,
@@ -523,6 +546,7 @@ export const removeTotp = (ctx: Ctx): Promise<void> =>
  * open challenges, and an invitation nobody used, which would replace how they sign in.
  */
 export async function revokeAccess(memberId: string, keepSession?: string): Promise<void> {
+  await holdCredentials(memberId);
   await endSessions((eb) => eb.and([eb('memberId', '=', memberId), eb('id', 'is distinct from', keepSession ?? null)]));
   await dropInvitations(memberId);
   const clients = db()
@@ -692,7 +716,7 @@ export const passkeySignInOptions = (ctx?: Ctx) =>
 async function provePasskey(
   input: { challengeId: string; response: AuthenticationResponseJSON },
   ctx?: Ctx,
-): Promise<string> {
+): Promise<{ id: string; memberId: string }> {
   const expectedChallenge = await takeChallenge(input.challengeId, ctx ? 'reauth' : 'sign_in', ctx?.memberId ?? null);
   const key =
     expectedChallenge &&
@@ -733,14 +757,19 @@ async function provePasskey(
       .execute();
     await clearAttempts(key.memberId);
   });
-  return key.memberId;
+  return key;
 }
 export async function signInWithPasskey(
   input: { challengeId: string; response: AuthenticationResponseJSON },
   userAgent?: string,
 ): Promise<NewSession> {
-  const memberId = await provePasskey(input);
-  return withAuth(() => startSession(memberId, 'passkey', userAgent, true));
+  const { id, memberId } = await provePasskey(input);
+  return withAuth(async () => {
+    await holdCredentials(memberId);
+    if (!(await db().selectFrom('passkeys').select('id').where('id', '=', id).forUpdate().executeTakeFirst()))
+      throw WRONG();
+    return startSession(memberId, 'passkey', userAgent, true);
+  });
 }
 export async function reauthWithPasskey(
   ctx: Ctx,
@@ -979,7 +1008,8 @@ export const revokeDevice = (ctx: Ctx, id: string): Promise<void> =>
     await endDevices('id', id);
     await audit('device.revoked', ctx, { id });
   });
-const device = (token: string | undefined) =>
+/** A device an adult approved, and is still an adult here. Held where a session is about to open on it. */
+const device = (token: string | undefined, hold = false) =>
   token
     ? db()
         .selectFrom('approvedDevices as d')
@@ -989,6 +1019,7 @@ const device = (token: string | undefined) =>
         .where('d.revokedAt', 'is', null)
         .where('m.deletedAt', 'is', null)
         .where('m.role', 'in', ['owner', 'adult'])
+        .$if(hold, (q) => q.forUpdate('d'))
         .executeTakeFirst()
     : Promise.resolve(undefined);
 /** The kids who can sign in on this device; nothing on a device no adult approved. */
@@ -1011,8 +1042,8 @@ export async function signInWithPin(
   pin: string,
   userAgent?: string,
 ): Promise<NewSession> {
-  const approved = await withAuth(() => device(deviceToken));
-  if (!approved) throw forbidden('Ask an adult to approve this device first.');
+  const NOT_APPROVED = () => forbidden('Ask an adult to approve this device first.');
+  if (!(await withAuth(() => device(deviceToken)))) throw NOT_APPROVED();
   const account = await takeAttempt({ kidId: memberId });
   const right = await verifyPassword(pin, account && !account.locked ? account.pinHash : null);
   if (!account || !right) {
@@ -1020,6 +1051,9 @@ export async function signInWithPin(
     throw WRONG();
   }
   return withAuth(async () => {
+    if ((await holdCredentials(account.memberId))?.pinHash !== account.pinHash) throw WRONG();
+    const approved = await device(deviceToken, true);
+    if (!approved) throw NOT_APPROVED();
     await clearAttempts(account.memberId);
     await db().updateTable('approvedDevices').set({ lastUsedAt: new Date() }).where('id', '=', approved.id).execute();
     return startSession(account.memberId, 'pin', userAgent, false, approved.id);

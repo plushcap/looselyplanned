@@ -70,16 +70,40 @@ export async function pushState(): Promise<PushState> {
   const here = Notification.permission === 'granted' ? await subscription() : null;
   return here && (await call('notifications.subscribed', { endpoint: here.endpoint }, true)).on ? 'on' : 'off';
 }
+/** This device had notifications and is being given a new address: tried again when the app next opens if that fails. */
+const RENEWING = 'lp-push-renewing';
+const renewing = {
+  is: (): boolean => {
+    try {
+      return !!localStorage.getItem(RENEWING);
+    } catch {
+      return false;
+    }
+  },
+  set: (on: boolean): void => {
+    try {
+      if (on) localStorage.setItem(RENEWING, '1');
+      else localStorage.removeItem(RENEWING);
+    } catch {
+      /* Storage is off: it isn't tried again. */
+    }
+  },
+};
 async function subscribe(): Promise<void> {
   const registration = await navigator.serviceWorker.getRegistration();
   if (!registration) throw new Error('The app hasn’t finished loading. Reload it, then try again.');
   const { key } = await send<{ key: string }>('GET', '/push-key');
   // One the server doesn't have was given up by the push service, or made for someone else or with another key. The
   // browser would hand the same one back, and nothing would ever come to it.
-  await (await registration.pushManager.getSubscription())?.unsubscribe();
+  const old = await registration.pushManager.getSubscription();
+  if (old) {
+    renewing.set(true);
+    await old.unsubscribe();
+  }
   const made = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
   const { endpoint, keys } = made.toJSON();
   await send('POST', '/actions/notifications.subscribe', { body: { subscription: { endpoint, keys } } });
+  renewing.set(false);
 }
 /** From a tap only: browsers ignore the question otherwise. */
 export async function turnOnPush(): Promise<void> {
@@ -89,18 +113,25 @@ export async function turnOnPush(): Promise<void> {
 }
 /** The server first: when it can't be told, notifications stay on and this throws. */
 export async function turnOffPush(): Promise<void> {
+  renewing.set(false);
   const here = await subscription();
   if (!here) return;
   await call('notifications.unsubscribe', { endpoint: here.endpoint });
   await here.unsubscribe();
+}
+/** After signing out, which already ended them on the server: the browser forgets its address, if it can. */
+export async function forgetPush(): Promise<void> {
+  renewing.set(false);
+  await (await subscription().catch(() => null))?.unsubscribe().catch(() => false);
 }
 /**
  * As the app opens, make the server's record match the browser's. A browser can change a device's address, and on a
  * shared device the notifications have to be those of whoever is signed in now. Changes nothing where they are off.
  */
 export async function keepPush(): Promise<void> {
-  if (!canPush() || Notification.permission !== 'granted' || !(await subscription()) || (await pushState()) !== 'off')
-    return;
+  if (!canPush() || Notification.permission !== 'granted') return;
+  if (!renewing.is() && !(await subscription())) return;
+  if ((await pushState()) !== 'off') return;
   await subscribe().finally(async () => {
     // A first answer still on its way is from before, and asking again would only wait for it.
     await queryClient.cancelQueries({ queryKey: ['push-state'] });

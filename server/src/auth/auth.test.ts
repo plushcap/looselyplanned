@@ -120,8 +120,10 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     withAuth(() =>
       db().selectFrom('credentials').selectAll().where('memberId', '=', who.memberId).executeTakeFirstOrThrow(),
     );
-  const setCredentials = (who: Ctx, to: { failedAttempts?: number; countedAt?: Date; lockedUntil?: Date | null }) =>
-    withAuth(() => db().updateTable('credentials').set(to).where('memberId', '=', who.memberId).execute());
+  const setCredentials = (
+    who: Ctx,
+    to: { failedAttempts?: number; wrongCodes?: number; countedAt?: Date; lockedUntil?: Date | null },
+  ) => withAuth(() => db().updateTable('credentials').set(to).where('memberId', '=', who.memberId).execute());
   const tokenOf = async (from: Ctx, who: Ctx, replace?: boolean) =>
     (await invite(from, who.memberId, replace)).url.split('#')[1]!;
   /** Someone who joined, and signs in with their password alone. */
@@ -180,7 +182,48 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     // A wrong code keeps the wait it began.
     await expect(signIn('000000', 'a different long password')).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
     expect((await credentials(owner)).lockedUntil!.getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
-    await setCredentials(owner, { failedAttempts: 0, lockedUntil: null });
+    await setCredentials(owner, { failedAttempts: 0, wrongCodes: 0, lockedUntil: null });
+  });
+  it('doesn’t forget wrong codes after a right password until its person signs in', async () => {
+    const password = 'a different long password';
+    for (let i = 0; i < 3; i++) await expect(signIn('000000', password)).rejects.toMatchObject({ status: 401 });
+    await setCredentials(owner, { countedAt: ago(60) });
+    await expect(signIn(undefined, 'guess guess guess')).rejects.toMatchObject({ status: 401 });
+    expect(await credentials(owner)).toMatchObject({ failedAttempts: 4, wrongCodes: 3 });
+    await setCredentials(owner, { failedAttempts: 0, wrongCodes: 0, lockedUntil: null });
+  });
+  it('opens nothing for what was ended while it was checked', async () => {
+    const kid = await addMember(owner, 'Finn', 'kid');
+    await setKidPin(owner, kid.memberId, '402917');
+    const tablet = await approveDevice(owner, 'Attic tablet');
+    const { who } = await joined('Gwen', 'teen');
+    /** Ends it in a transaction still open when the other starts, and closed before that one can finish. */
+    const meanwhile = async (end: () => Promise<unknown>, then: () => Promise<unknown>) => {
+      let ended = () => {};
+      const first = new Promise<void>((r) => (ended = r));
+      const ending = withAuth(async () => {
+        await end();
+        ended();
+        await new Promise((r) => setTimeout(r, 1500));
+      });
+      await first;
+      await expect(then()).rejects.toMatchObject({ status: 403 });
+      await ending;
+    };
+    await meanwhile(
+      () =>
+        db()
+          .updateTable('approvedDevices')
+          .set({ revokedAt: new Date() })
+          .where('label', '=', 'Attic tablet')
+          .execute(),
+      () => signInWithPin(tablet, kid.memberId, '402917'),
+    );
+    await meanwhile(
+      () => db().updateTable('sessions').set({ revokedAt: new Date() }).where('id', '=', who.session!.id).execute(),
+      () => subscribe(who, 'late'),
+    );
+    expect(await subscribed(who)).toEqual([]);
   });
   it('counts a PIN only against a kid', async () => {
     const device = await approveDevice(owner, 'Hall tablet');
@@ -290,6 +333,9 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
           .where('memberId', '=', of.memberId)
           .execute(),
       );
+    // Nor does leaving it out change it.
+    for (const who of [adult, await agentFor(other)])
+      await run(who, 'family.update_profile', { id: other.memberId, phone: '555 0199' });
     await expect(write(adult, other)).rejects.toMatchObject({ code: '42501' });
     await expect(write(await agentFor(other), other)).rejects.toMatchObject({ code: '42501' });
     await write(adult, kid);

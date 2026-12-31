@@ -263,6 +263,7 @@ function MemberCard({ m, s }: { m: Member; s: Settings }) {
         <FormDialog
           narrow
           title={`${m.name}’s role`}
+          intro="Changing to or from Kid ends how they sign in now. When an Adult becomes a Teen or a Kid, the devices they approved for kids stop working."
           submit="Save"
           onClose={() => setOpen(null)}
           initial={m}

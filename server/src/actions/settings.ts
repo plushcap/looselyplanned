@@ -349,6 +349,17 @@ export const settings = {
         sid = randomUUID(),
         sessionId = ctx.session?.id;
       if (!sessionId) throw forbidden();
+      // Held, so ending this sign-in at the same time waits, and then finds the row to take with it.
+      const open = await elevate('auth', () =>
+        db()
+          .selectFrom('sessions')
+          .select('id')
+          .where('id', '=', sessionId)
+          .where('revokedAt', 'is', null)
+          .forShare()
+          .executeTakeFirst(),
+      );
+      if (!open) throw forbidden('You’re signed out here.');
       // One person per device: whoever turned it on last. The earlier row may be someone else's.
       await elevate('system', () =>
         db().deleteFrom('pushSubscriptions').where('endpointHash', '=', endpointHash).execute(),

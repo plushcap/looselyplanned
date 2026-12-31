@@ -822,16 +822,18 @@ const getMember = async (mid: string) =>
   (() => {
     throw notFound('person');
   })();
+const NOT_BY_AGENT = 'An email address is changed in the app, not by an agent.';
+const isNewEmail = async (memberId: string, email: string | null): Promise<boolean> =>
+  ((await db().selectFrom('memberProfiles').select('email').where('memberId', '=', memberId).executeTakeFirst())
+    ?.email ?? null) !== email;
 /**
  * An invitation, which can replace how someone signs in, is sent to this address. So only they change it, or whoever makes
  * invitations; an adult too for a Kid, who can't be invited. Never an agent (the database holds to all of this, too:
  * `guard_profile_email`). Someone else changing it is logged and told.
  */
 async function changeEmail(ctx: Ctx, m: { id: string; role: string }, email: string | null): Promise<void> {
-  if (!ctx.agent && m.id === ctx.memberId) return;
-  const was = await db().selectFrom('memberProfiles').select('email').where('memberId', '=', m.id).executeTakeFirst();
-  if ((was?.email ?? null) === email) return;
-  if (ctx.agent) throw forbidden('An email address is changed in the app, not by an agent.');
+  if ((!ctx.agent && m.id === ctx.memberId) || !(await isNewEmail(m.id, email))) return;
+  if (ctx.agent) throw forbidden(NOT_BY_AGENT);
   if (m.role !== 'kid' && ctx.access.settings !== 'all')
     throw forbidden('Each person changes their own email address, or the Owner does.');
   await audit('member.email_changed', ctx, { memberId: m.id });
@@ -928,6 +930,11 @@ export const family = {
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(profileFields).partial().shape }),
     ownOnly: (ctx, i) => i.id === ctx.memberId,
+    // Before anyone is asked to approve what would then be refused.
+    consent: async (_ctx, i) => {
+      if (i.email !== undefined && (await isNewEmail(i.id, i.email))) throw forbidden(NOT_BY_AGENT);
+      return null;
+    },
     run: async (ctx, { id: mid, name: newName, tint, ...i }) => {
       requireWriteScope(ctx, 'family');
       if (ctx.access.family !== 'all' && !(mid === ctx.memberId && ctx.access.family === 'own')) throw forbidden();

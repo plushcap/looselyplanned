@@ -15,7 +15,8 @@ request reads its person's role and access once, as its transaction starts: a ch
 Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved, and only
 while that person is still an adult of the household. Ending a device ends the kid's sign-in on it. Sensitive steps,
 such as showing an ID number or downloading a backup, ask again who you are. Signing out, or changing a password, also
-ends the notifications the device gets.
+ends the notifications the device gets. A device left idle has to sign in again, but gets them until that sign-in runs
+out or is ended.
 
 **Account recovery.** Someone with Settings, the Owner by default, can make a new invitation for a person who has lost
 their way in. Using it replaces that person's password, passkeys and authenticator app, so it also lets whoever made it
@@ -27,7 +28,7 @@ only theirs, or someone with Settings', to change, never an agent's. Changing a 
 or deleted, never which or of what kind. What was logged while others could see the ID stays.
 
 **Guessing.** Five wrong passwords for one name from one address are refused for 15 minutes. An account waits, up to 15
-minutes, only from its tenth wrong password, and one is forgotten every two minutes, so locking someone out takes
+minutes, only from its tenth wrong password, and one is forgotten every two minutes (but not a wrong code after the right password), so locking someone out takes
 several addresses that go on trying. Every address gets 30 sign-in tries in 15 minutes, and a signed-in person gets
 their own 30 for confirming it is them. A right password with a second step still to come says so, as is usual, and
 doesn't count as a wrong one: a reused password can be confirmed this way, but not used without the second factor.

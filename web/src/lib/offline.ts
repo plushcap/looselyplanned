@@ -1,6 +1,6 @@
 import { dehydrate, hydrate, type DehydratedState } from '@tanstack/react-query';
 import { errorText, queryClient, send, tellOtherTabs, type SignedIn, type SignedOut } from './api.ts';
-import { badge, turnOffPush } from './device.ts';
+import { badge, forgetPush } from './device.ts';
 import { toast } from '../ui.tsx';
 
 /** How long what was kept can be read with no connection. */
@@ -180,8 +180,8 @@ export async function openSaved(): Promise<SignedIn | null> {
 
 /** Sign out, and leave nothing of this person on the device: no notices, nothing kept. Throws when it couldn't. */
 export async function signOut(): Promise<void> {
-  await turnOffPush();
   await send('POST', '/sign-out', { body: {} });
+  await forgetPush();
   badge(0);
   // The other tabs first: one that is about to save would put this person's pages back.
   tellOtherTabs();

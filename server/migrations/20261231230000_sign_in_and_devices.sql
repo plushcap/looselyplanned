@@ -1,8 +1,15 @@
 -- Wrong tries are forgotten with time: `failed_attempts` counts up to this moment.
 ALTER TABLE credentials ADD COLUMN counted_at timestamptz;
+-- Wrong codes sent with the right password. They stay in `failed_attempts` until their person signs in.
+ALTER TABLE credentials ADD COLUMN wrong_codes integer NOT NULL DEFAULT 0;
 -- Whether this person ever had a password: kept when their role ends their sign-in, so a new invitation is still known to replace one.
 ALTER TABLE credentials ADD COLUMN had_password boolean NOT NULL DEFAULT false;
 UPDATE credentials SET had_password = true WHERE password_hash IS NOT NULL;
+-- Whose sign-in a change of role ended before this version has no row here, or a PIN's. The log says how they signed in.
+INSERT INTO credentials (member_id, had_password)
+  SELECT m.id, true FROM members m WHERE m.deleted_at IS NULL AND EXISTS (SELECT FROM audit_log l
+    WHERE l.member_id = m.id AND l.event = 'sign_in' AND l.detail ->> 'method' IN ('password', 'invite'))
+  ON CONFLICT (member_id) DO UPDATE SET had_password = true;
 
 -- A kid's session is known by the device it was opened on, and ends with it. The ones open now don't say: kids enter their PIN again.
 ALTER TABLE sessions ADD COLUMN device_id uuid REFERENCES approved_devices(id) ON DELETE CASCADE;
@@ -20,10 +27,13 @@ CREATE INDEX push_subscriptions_session ON push_subscriptions (session_id);
 CREATE POLICY push_auth ON push_subscriptions USING (current_scope() = 'auth');
 
 -- Invitations are sent to it: only the person changes it, or whoever makes invitations, and an adult for a Kid. Never an agent.
--- What is there is looked up: an insert that turns into an update is seen here as an insert first.
+-- An insert that turns into an update is seen here as an insert first, so there what is stored is looked up, and an address left
+-- out changes nothing.
 CREATE FUNCTION guard_profile_email() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF current_scope() = 'member' AND NEW.email IS DISTINCT FROM (SELECT email FROM member_profiles WHERE member_id = NEW.member_id)
+  IF current_scope() = 'member' AND (CASE TG_OP WHEN 'UPDATE' THEN NEW.email IS DISTINCT FROM OLD.email
+       ELSE NEW.email IS NOT NULL
+         AND NEW.email IS DISTINCT FROM (SELECT email FROM member_profiles WHERE member_id = NEW.member_id) END)
      AND (NOT is_person() OR NOT (NEW.member_id = current_member_id()
        OR access_to('settings') = 'all' OR EXISTS (SELECT FROM members WHERE id = NEW.member_id AND role = 'kid'))) THEN
     RAISE EXCEPTION 'this email address is not theirs to change' USING ERRCODE = '42501';

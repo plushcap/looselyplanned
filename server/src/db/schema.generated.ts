@@ -457,6 +457,7 @@ export interface Credentials {
   totpSecretSealed: string | null;
   updatedAt: Generated<Timestamp>;
   username: string | null;
+  wrongCodes: Generated<number>;
 }
 
 export interface DateWishes {
