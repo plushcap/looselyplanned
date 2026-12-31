@@ -98,6 +98,9 @@ describe('units', () => {
     expect(sameUnit('mcg/dL', 'µg/dL')).toBe(true);
     expect(sameUnit('10*3/uL', 'K/µL')).toBe(true);
     expect(sameUnit('x10^3/uL', '10³/uL')).toBe(true);
+    expect(sameUnit('x10E3/uL', 'K/mcL')).toBe(true);
+    expect(sameUnit('IU/L', 'U/L')).toBe(true);
+    expect(sameUnit('IU/mL', 'U/mL')).toBe(false);
     expect(sameUnit('10^6/uL', 'K/uL')).toBe(false);
     expect(sameUnit('mL/min/1.73m²', 'mL/min/1.73 m2')).toBe(true);
     expect(sameUnit('mmol/L', 'mg/dL')).toBe(false);

@@ -328,7 +328,8 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
     .executeTakeFirst();
   if (there?.testDeletedAt) throw deleted();
   // One in a unit of its own is converted again each time, as the marker's conversions may have been mended since.
-  const before = there && ((r.unit ?? there.unit)?.trim() ? { ...there, valueCanonical: null } : there),
+  const again = r.valueCanonical === undefined && (r.unit ?? there?.unit)?.trim(),
+    before = there && (again ? { ...there, valueCanonical: null } : there),
     values = { ...v, valueNumeric: value, ...canonicalOf(r, m, before), biomarkerId: m.id };
   if (there) {
     if (there.testId !== testId) throw conflict('That import key is a result on another draw.');

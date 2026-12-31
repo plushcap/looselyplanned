@@ -277,16 +277,22 @@ describe('blood work without the tracker', () => {
         (await run(ctx, 'health.daily', { key: 'waist-mass', memberId: ctx.memberId })).markers[0].latest.value,
       { id: testId } = await run(adult, 'health.save_test', { collectedOn: ago(3), visibility: 'only_me' });
     await run(adult, 'health.save_result', { testId, biomarkerId: waist, value: 70 });
+    await draw(ago(4), [[waist, { value: 90, valueCanonical: 90 }]]);
     await draw(ago(3), [[waist, { value: 80 }]]);
     await run(owner, 'health.save_biomarker', { id: waist, canonicalUnit: 'kg' });
     await run(owner, 'health.save_biomarker', { id: waist, canonicalUnit: 'lb' });
     expect([await of(owner), await of(adult)]).toEqual([176.4, 154.3]);
+    expect((await fitness(owner, 'waist-mass')).days[0].value).toBe(198.4);
   });
   it('takes a converted value as in the marker’s unit, however that is written', async () => {
     const iron = await marker('Iron', 'blood', { canonicalUnit: 'U/L', conventionalHigh: 99 });
     await draw(ago(4), [[iron, { value: 80, unit: 'IU/L', valueCanonical: 80, canonicalUnit: 'IU/L' }]]);
     const row = async () => (await run(owner, 'health.list_biomarkers', { bloodWork: true, search: 'iron' }))[0];
     expect((await row()).history).toMatchObject([{ value: 80, status: 'in_range' }]);
+    // In a spelling nobody knows, sent as converted; and a unit sent with nothing converted, which says nothing.
+    await draw(ago(3), [[iron, { value: 70, valueCanonical: 70, canonicalUnit: 'units/L' }]]);
+    await draw(ago(2), [[iron, { value: 60, canonicalUnit: 'units/L' }]]);
+    expect((await row()).history.map((h: { value: number }) => h.value)).toEqual([80, 70, 60]);
   });
   it('shows a lab marker without a unit in its newest result’s, never two units as one', async () => {
     const lead = await marker('Lead', 'blood', {});

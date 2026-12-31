@@ -95,7 +95,12 @@ export async function measuredDays(
         const value = num(r.valueNumeric),
           valueCanonical = num(r.valueCanonical);
         if ((value === null && valueCanonical === null) || (r.comparator ?? 'eq') !== 'eq') return [];
-        const all = { value, unit: r.unit, valueCanonical, canonicalUnit: r.canonicalUnit || m.unit };
+        const all = {
+          value,
+          unit: r.unit || (valueCanonical === null ? m.unit : null),
+          valueCanonical,
+          canonicalUnit: r.canonicalUnit || m.unit,
+        };
         return [{ on: r.on, unit: keptIn(r), value: resultIn(all, unit) }];
       }),
       inIt = (rows: { on: string; value: number | null }[]) =>

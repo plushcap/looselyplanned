@@ -521,7 +521,12 @@ export function canonicalOf(
   const was = there && { value: num(there.valueNumeric), canonical: num(there.valueCanonical) };
   if (r.valueCanonical !== undefined) {
     if (r.valueCanonical === null) return { canonicalUnit: null };
-    if (!r.canonicalUnit && r.valueCanonical === was?.canonical && there!.canonicalUnit)
+    // The same as is there stays in the unit that is there.
+    if (
+      there?.canonicalUnit &&
+      r.valueCanonical === was!.canonical &&
+      (!r.canonicalUnit || (r.canonicalUnit === there.canonicalUnit && m.id === there.biomarkerId))
+    )
       return { canonicalUnit: there!.canonicalUnit };
     // It is the value in the marker's unit: another way to write that unit is no other unit.
     const sent = r.canonicalUnit || m.canonicalUnit;
@@ -534,7 +539,7 @@ export function canonicalOf(
     // The unit it was converted to says nothing without the value: what is there keeps its own.
     asItWas = { canonicalUnit: undefined };
   if (same && was!.canonical !== null) return asItWas;
-  const kept = unit ? null : there ? (itsOwn && !there.unit && there.canonicalUnit) || null : r.canonicalUnit || null;
+  const kept = !unit && itsOwn && !there.unit && was!.canonical !== null ? there.canonicalUnit : null;
   if (kept && typeof value === 'number') return { valueCanonical: value, canonicalUnit: kept };
   const by = !unit || unit === m.canonicalUnit ? 1 : (m.unitConversions as Record<string, unknown>)[unit];
   return m.canonicalUnit && typeof value === 'number' && typeof by === 'number' && Number.isFinite(by)
@@ -545,18 +550,19 @@ export function canonicalOf(
         { valueCanonical: null, canonicalUnit: null };
 }
 /**
- * Results with no unit of a marker that had none are in the one it is given, and stay so when that changes. Everyone's,
+ * What says no unit, of a marker that had none, is in the one it is given, and stays so when that changes. Everyone's,
  * whoever may see them: the marker is the household's.
  */
 export const settleUnitless = (biomarkerId: string, canonicalUnit: string): Promise<unknown> =>
   elevate('system', () =>
     db()
       .updateTable('healthResults')
-      .set((eb) => ({ valueCanonical: eb.ref('valueNumeric'), canonicalUnit }))
+      .set((eb) => ({ valueCanonical: eb.fn.coalesce('valueCanonical', 'valueNumeric'), canonicalUnit }))
       .where('biomarkerId', '=', biomarkerId)
-      .where('valueNumeric', 'is not', null)
-      .where('valueCanonical', 'is', null)
-      .where((eb) => eb.or([eb('unit', 'is', null), eb('unit', '=', '')]))
+      .where(
+        sql<boolean>`case when value_canonical is null then value_numeric is not null and coalesce(unit, '') = ''
+          else coalesce(canonical_unit, '') = '' end`,
+      )
       .execute(),
   );
 /**
