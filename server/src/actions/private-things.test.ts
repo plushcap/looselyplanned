@@ -446,6 +446,36 @@ describe('a health file', () => {
       await refused(run(owner, 'health.update_document', { id, visibility: 'adults' }), 400);
     }
   });
+  it('go on two records of a visit while it is hidden, and both are done', async () => {
+    for (let n = 0; n < 12; n++) {
+      const { id: visitId } = await run(owner, 'health.save_visit', { memberId: teen.memberId, visitOn: '2026-05-02' });
+      const records: { type: string; id: string }[] = [];
+      for (const day of ['2026-05-02', '2026-05-03', '2026-05-04']) {
+        const { id } = await run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: day, visitId });
+        records.unshift({ type: 'test', id });
+      }
+      const [put, hid] = await Promise.allSettled([
+        run(owner, 'health.upload_document', {
+          memberId: teen.memberId,
+          name: 'r.pdf',
+          documentType: 'other',
+          contentBase64: Buffer.from('%PDF-1.7 r').toString('base64'),
+          records: n % 2 ? records : [...records, { type: 'visit', id: visitId }],
+        }),
+        new Promise((done) => setTimeout(done, n)).then(() =>
+          run(teen, 'health.save_visit', { id: visitId, visibility: 'only_me' }),
+        ),
+      ]);
+      expect(hid).toMatchObject({ status: 'fulfilled' });
+      if (put.status === 'rejected') expect(put.reason).toMatchObject({ status: 404 });
+      else
+        expect(
+          (await run(owner, 'health.list_documents', { memberId: teen.memberId })).filter(
+            (d: any) => d.id === put.value.id,
+          ),
+        ).toEqual([]);
+    }
+  });
 });
 
 describe('an optimal range', () => {
@@ -597,6 +627,68 @@ describe('an ID', () => {
         );
     }
     expect(seen).toEqual([]);
+  });
+  it('made private while its repeating task is finished, moved or copied lets both be done', async () => {
+    const { id: project } = await run(owner, 'projects.create', { name: 'Papers' });
+    const seen: unknown[] = [];
+    for (let n = 0; n < 18; n++) {
+      const { id } = await run(owner, 'ids.create', { memberId: teen.memberId, type: 'passport' });
+      const { id: task } = await run(owner, 'family.create_renewal_task', { id });
+      const { id: other } = await run(owner, 'tasks.create', { title: 'Beside it' });
+      await run(owner, 'tasks.update', { id: task, repeat: { unit: 'year', every: 1 } });
+      await run(owner, 'tasks.link', { id: task, to: { type: 'project', id: project } });
+      const [name, input] = [
+        ['tasks.complete', { id: task }],
+        ['tasks.rank', { id: task, after: other }],
+        ['projects.copy', { id: project, name: 'Again', startedOn: '2026-07-01' }],
+      ][n % 3] as [string, object];
+      const [did, hid] = await Promise.allSettled([
+        new Promise((done) => setTimeout(done, n % 5)).then(() => run(owner, name, input)),
+        run(teen, 'ids.update', { id, visibility: 'only_me' }),
+      ]);
+      expect(hid).toMatchObject({ status: 'fulfilled' });
+      // Hidden first, there is no such task any more.
+      if (did.status === 'rejected') expect(did.reason).toMatchObject({ status: 404 });
+      seen.push(
+        ...(await as(adult, () =>
+          db()
+            .selectFrom('tasks')
+            .select(['id', 'title'])
+            .where('identityDocumentId', '=', id)
+            .where('completedAt', 'is', null)
+            .execute(),
+        )),
+      );
+    }
+    expect(seen).toEqual([]);
+  });
+  it('is waited for by a copy of the project its task is in, and hides the copy’s too', async () => {
+    const { id: project } = await run(owner, 'projects.create', { name: 'Visa' });
+    const { id } = await run(owner, 'ids.create', { memberId: teen.memberId, type: 'passport' });
+    const { id: task } = await run(owner, 'family.create_renewal_task', { id });
+    await run(owner, 'tasks.link', { id: task, to: { type: 'project', id: project } });
+    const named = (who: Ctx, projectId: string) =>
+      as(who, () =>
+        db()
+          .selectFrom('tasks as t')
+          .innerJoin('taskProjects as l', 'l.taskId', 't.id')
+          .select('t.title')
+          .where('l.projectId', '=', projectId)
+          .where('t.deletedAt', 'is', null)
+          .execute(),
+      );
+    const before = await run(adult, 'projects.copy', { id: project, name: 'Before', startedOn: '2026-07-01' });
+    expect(await named(adult, before.id)).toHaveLength(1);
+    let copying: Promise<{ id: string }> | undefined;
+    await as(teen, async () => {
+      await db().updateTable('identityDocuments').set({ visibility: 'only_me' }).where('id', '=', id).execute();
+      copying = run(adult, 'projects.copy', { id: project, name: 'During', startedOn: '2026-07-01' });
+      await new Promise((done) => setTimeout(done, 200));
+      await db().updateTable('identityDocuments').set({ visibility: 'everyone' }).where('id', '=', id).execute();
+    });
+    const during = await copying!;
+    await run(teen, 'ids.update', { id, visibility: 'only_me' });
+    for (const c of [before.id, during.id]) expect(await named(adult, c)).toEqual([]);
   });
   it('for the adults can have a task again once the one who had it has left', async () => {
     const gone = await addMember(owner, 'Gil', 'adult');

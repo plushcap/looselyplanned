@@ -923,11 +923,12 @@ const getId = async (iid: string) =>
   (() => {
     throw notFound('ID');
   })();
-/** The ID, held until this is done, so its task and who sees it never change past each other. */
+/** The ID, held until this is done, so its task and who sees it never change past each other. Not FOR UPDATE: finishing a
+ * task made for it holds its key, for the next turn. */
 const holdId = async (iid: string) => {
   await getId(iid);
   await elevate('system', () =>
-    db().selectFrom('identityDocuments').select('id').where('id', '=', iid).forUpdate().execute(),
+    db().selectFrom('identityDocuments').select('id').where('id', '=', iid).forNoKeyUpdate().execute(),
   );
   return getId(iid);
 };

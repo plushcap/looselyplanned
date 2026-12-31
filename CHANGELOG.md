@@ -22,8 +22,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   put there. What the adults keep for themselves stays theirs when its person hides the visit it came from. What was
   hidden before this version is put right the same way.
 - An ID for adults only is hidden from Teens whatever their role may do in Family. A reminder about an ID goes only to
-  those who can see it, and so do its renewal tasks, the finished ones too, also when the ID is made private later. The
-  security log no longer says which "only me" ID was used.
+  those who can see it, and so do its renewal tasks, also when the ID is made private later. A finished one is then seen
+  only by whoever had it. The security log no longer says which "only me" ID was used.
 - An import tells you when a record is already here and seen by more people than you asked, and changes nothing on it.
   What you delete stays deleted, however long ago that was.
 - Only the person who added a file can move it to a private contact's folder. A private contact's folder stays private

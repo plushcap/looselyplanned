@@ -115,6 +115,15 @@ CREATE INDEX tasks_identity_document ON tasks (identity_document_id) WHERE ident
 CREATE INDEX tasks_health_visit ON tasks (health_visit_id) WHERE health_visit_id IS NOT NULL;
 UPDATE tasks k SET identity_document_id = i.id FROM identity_documents i JOIN tasks r ON r.id = i.renewal_task_id
   WHERE k.id IN (r.id, r.series_id) OR k.series_id = coalesce(r.series_id, r.id);
+-- An ID keeps only the task it has now. Those before are known by the title they were given, and by whom they are about:
+-- of two such IDs, the one fewer people see.
+CREATE FUNCTION pg_temp.renewal_of(type text) RETURNS text LANGUAGE sql IMMUTABLE
+  RETURN CASE type WHEN 'passport' THEN 'passport' WHEN 'global_entry' THEN 'global entry' WHEN 'drivers_license' THEN 'driver''s license'
+    WHEN 'social_security' THEN 'social security' WHEN 'state_id' THEN 'state id' ELSE 'other id' END;
+UPDATE tasks k SET identity_document_id = (SELECT i.id FROM identity_documents i JOIN task_people l ON l.member_id = i.member_id
+    WHERE l.task_id = k.id AND i.deleted_at IS NULL AND k.title LIKE 'Renew %’s ' || pg_temp.renewal_of(i.type)
+    ORDER BY privacy_rank(i.visibility), i.id LIMIT 1)
+  WHERE k.identity_document_id IS NULL AND k.title LIKE 'Renew %’s %';
 UPDATE tasks k SET health_visit_id = v.id FROM health_visits v JOIN tasks r ON r.id = v.task_id
   WHERE k.id IN (r.id, r.series_id) OR k.series_id = coalesce(r.series_id, r.id);
 
@@ -269,7 +278,8 @@ UPDATE health_care_team t SET visibility = v.visibility FROM health_visits v
   WHERE v.id = t.from_visit_id AND privacy_rank(v.visibility) < privacy_rank(t.visibility);
 -- The tasks of a hidden visit or ID are for those who see that. An open one that someone else has as well is left to
 -- whoever of them sees it. One only others have passes to the person of an "Only me" record, or to the adult who added
--- what is for adults (the Owner, when that was nobody who sees it), without what was written on it. One its own person
+-- what is for adults (the Owner, when that was nobody who sees it), without what was written on it. One that was private
+-- already was never theirs to read: it goes, and they get another. One its own person
 -- made stays theirs, and the record lets go of it. What was to be done for it stays in its project, for everyone there.
 CREATE FUNCTION pg_temp.may_have_task(who uuid) RETURNS boolean LANGUAGE sql STABLE
   RETURN EXISTS (SELECT 1 FROM public.members m JOIN public.role_access a ON a.household_id = m.household_id
@@ -279,6 +289,7 @@ DECLARE
   r record;
   heir uuid;
   theirs boolean;
+  made uuid;
 BEGIN
   FOR r IN SELECT k.id, k.household_id, k.completed_at, k.private, x.visibility, x.member_id, x.area, x.added_by, k.created_by,
       k.assignee_id
@@ -311,6 +322,21 @@ BEGIN
       UPDATE tasks SET deleted_at = now() WHERE id = r.id;
       UPDATE health_visits SET task_id = NULL WHERE task_id = r.id;
       UPDATE identity_documents SET renewal_task_id = NULL WHERE renewal_task_id = r.id;
+    ELSIF r.private AND NOT theirs THEN
+      INSERT INTO tasks (household_id, title, category_id, priority, due_on, rank, private, created_by, assignee_id,
+          identity_document_id, health_visit_id)
+        SELECT k.household_id, CASE r.area WHEN 'health' THEN 'Book a follow-up visit' || CASE WHEN heir = m.id THEN '' ELSE ' for ' || m.name END
+            ELSE 'Renew ' || m.name || '’s ' || pg_temp.renewal_of(i.type) END,
+          k.category_id, k.priority, k.due_on, k.rank, true, heir, heir, k.identity_document_id, k.health_visit_id
+        FROM tasks k JOIN members m ON m.id = r.member_id LEFT JOIN identity_documents i ON i.id = k.identity_document_id
+        WHERE k.id = r.id RETURNING id INTO made;
+      IF r.area = 'family' THEN
+        INSERT INTO task_people (household_id, task_id, member_id) VALUES (r.household_id, made, r.member_id);
+      END IF;
+      UPDATE health_visits SET task_id = made WHERE task_id = r.id;
+      UPDATE identity_documents SET renewal_task_id = made WHERE renewal_task_id = r.id;
+      DELETE FROM work_items WHERE task_id = r.id;
+      UPDATE tasks SET deleted_at = now() WHERE id = r.id;
     ELSIF NOT theirs OR EXISTS (SELECT 1 FROM members m WHERE m.id IN (r.created_by, r.assignee_id) AND m.deleted_at IS NULL
         AND NOT pg_temp.sees(m.id, r.member_id, r.visibility, r.area)) THEN
       UPDATE tasks SET created_by = heir, assignee_id = heir, notes = CASE WHEN theirs THEN notes ELSE '' END WHERE id = r.id;
@@ -328,5 +354,6 @@ DELETE FROM notifications n USING identity_documents i WHERE n.source_key LIKE '
   AND i.visibility IN ('only_me', 'adults') AND NOT pg_temp.sees(n.member_id, i.member_id, i.visibility, 'family');
 DROP FUNCTION pg_temp.may_have_task(uuid);
 DROP FUNCTION pg_temp.kept_from(uuid);
+DROP FUNCTION pg_temp.renewal_of(text);
 DROP FUNCTION pg_temp.sees(uuid, uuid, public.item_visibility, text);
 DROP FUNCTION pg_temp.sees_adults_only(uuid, text);

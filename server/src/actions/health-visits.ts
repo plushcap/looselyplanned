@@ -26,6 +26,7 @@ import {
   personOf,
   providerForContact,
   providerName,
+  heldRecord,
   recordOf,
   resultsQuery,
   saveRecord,
@@ -469,7 +470,7 @@ export const healthVisits = {
         if (v.providerId) throw invalid('Choose a contact or a provider, not both.');
         v.providerId = await providerForContact(contactId);
       }
-      const was = vid && v.visibility && (await recordOf('healthVisits', vid)).visibility;
+      const was = vid && v.visibility && (await heldRecord('healthVisits', vid, 'change')).visibility;
       const { id: saved } = await saveRecord(ctx, 'healthVisits', { id: vid, memberId, visibility: v.visibility }, v);
       if (v.providerId) {
         // Seeing a doctor from Contacts makes them one of the person's doctors; one already there stays. An adults-only
