@@ -11,7 +11,7 @@ export const KINDS: Record<Kind, { name: string; one: string; icon: LucideIcon; 
   date: { name: 'Important dates', one: 'Important date', icon: CakeSlice, tint: 'rose' },
   expiry: { name: 'Expirations', one: 'Expiration', icon: IdCard, tint: 'amber' },
   project: { name: 'Projects', one: 'Project', icon: Layers, tint: 'green', area: 'projects' },
-  health: { name: 'Health', one: 'Visit', icon: Stethoscope, tint: 'plum', area: 'health' },
+  health: { name: 'Healthcare', one: 'Visit', icon: Stethoscope, tint: 'plum', area: 'health' },
 };
 export const kindsFor = (access: Record<Area, AccessLevel>): Kind[] =>
   (Object.keys(KINDS) as Kind[]).filter((k) => {

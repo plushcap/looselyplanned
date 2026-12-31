@@ -2,6 +2,7 @@ import { menuOrder, type Area, type MenuPage } from '@lp/shared';
 import {
   Calendar,
   Car,
+  Dumbbell,
   FileText,
   Hammer,
   HeartPulse,
@@ -40,7 +41,8 @@ const PAGES: Record<MenuPage, Page> = {
   contacts: { to: '/contacts', name: 'Contacts', icon: Users, areas: ['shared_contacts', 'private_contacts'] },
   documents: { to: '/documents', name: 'Documents', icon: FileText, areas: ['documents'] },
   family: { to: '/family', name: 'Family', icon: User, areas: ['family'] },
-  health: { to: '/wellness', name: 'Health', icon: HeartPulse, areas: ['health'] },
+  health: { to: '/healthcare', name: 'Healthcare', icon: HeartPulse, areas: ['health'] },
+  fitness: { to: '/fitness', name: 'Fitness', icon: Dumbbell, areas: ['health'] },
   settings: { to: '/settings', name: 'Settings', icon: Settings },
 };
 /** The pages this person can open, in their order, or in one they are trying out. */

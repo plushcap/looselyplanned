@@ -22,7 +22,7 @@ export function WhoopNotice() {
   useOutcome(named);
   return <TrackerNotice t={WHOOP} />;
 }
-/** The Fitness tab's gear: the person's own Whoop connection. */
+/** The Activity tab's gear: the person's own Whoop connection. */
 export const WhoopGear = () => <SignInGear t={WHOOP} />;
 export function WhoopCard() {
   useOutcome(named);

@@ -110,7 +110,7 @@ const withLinks = async <T extends { id: string }>(files: T[]): Promise<(T & { l
 async function linkable(ctx: Ctx, did: string, to: z.infer<typeof owner>) {
   const d = await getDocument(did);
   if (d.kind === 'id') throw invalid('An ID scan stays with its ID.');
-  if (d.healthDocumentId) throw invalid('Link a health file to health records, on its Health page.');
+  if (d.healthDocumentId) throw invalid('Link a health file to health records, on its Healthcare page.');
   if (ctx.agent && to.type === 'person') throw forbidden('Agents can never add or open a person’s own family files.');
   await assertVisible(to);
   if (to.type === 'contact') await changeableContact(ctx, to.id);
@@ -489,13 +489,13 @@ export const documents = {
       if (d.healthDocumentId) {
         if (ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
         if (i.kind || i.expiresOn !== undefined || i.visibility)
-          throw invalid('Change what a health file is, or who sees it, on its Health page.');
+          throw invalid('Change what a health file is, or who sees it, on its Healthcare page.');
         if (i.folderId === null) throw invalid('A health file stays in its person’s Health folder.');
         await refileHealthFile(d.healthDocumentId, { name: i.name, folderId: i.folderId });
         return;
       }
       if (i.folderId && (await healthPersonOf(i.folderId)))
-        throw invalid('Upload a health file to a Health folder, or add it from Health.');
+        throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
       if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId)
         throw forbidden('Only the person who added this file can make it private.');
       if (i.folderId && (await getFolder(i.folderId)).root)

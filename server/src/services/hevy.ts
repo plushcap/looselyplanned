@@ -45,7 +45,7 @@ const hevy = device({
   tables: ['healthWorkouts', 'healthExercises'],
   reconnect: {
     body: 'Hevy stopped accepting your API key, so new workouts aren’t coming in.',
-    link: '/wellness/workouts',
+    link: '/fitness/workouts',
   },
   read: (householdId, c) => readAndWrite(householdId, c),
 });

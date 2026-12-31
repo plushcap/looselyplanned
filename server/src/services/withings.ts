@@ -53,7 +53,7 @@ const withings = device({
   tables: ['healthReadings'],
   reconnect: {
     body: 'Withings stopped accepting this server’s access, so new weigh-ins aren’t coming in.',
-    link: '/wellness/body',
+    link: '/fitness/body',
   },
   read: (householdId, c) => readAndWrite(householdId, c),
 });

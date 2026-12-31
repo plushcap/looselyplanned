@@ -553,7 +553,7 @@ const PATH: Record<string, string> = {
   auto: '/autos',
   house: '/house',
   folder: '/documents',
-  visit: '/wellness/visits',
+  visit: '/healthcare/visits',
 };
 /** What an item is part of, when it has no page of its own. */
 interface Within {

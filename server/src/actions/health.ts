@@ -233,7 +233,9 @@ async function sharedContact(contactId: string) {
   if (!c) throw notFound('contact');
   if (c.status === 'merged') throw invalid('This contact was merged into another. Choose that one.');
   if (c.visibility !== 'everyone')
-    throw invalid('This contact is private. Share it in Contacts first, since everyone with Health sees the doctors.');
+    throw invalid(
+      'This contact is private. Share it in Contacts first, since everyone with health access sees the doctors.',
+    );
   return c;
 }
 /** The provider row for a contact, made the first time the contact becomes someone's doctor. */
@@ -585,19 +587,41 @@ const newestUnit = (
 /** For `not in`, which the planner looks up once: a join would go through a person's results again for every marker. */
 const fitnessMarkers = (eb: ExpressionBuilder<DB, never>) =>
   eb.selectFrom('healthBiomarkers').select('id').where('domain', 'in', FITNESS_DOMAINS);
+const bodyMarkers = (eb: ExpressionBuilder<DB, never>) =>
+  eb.selectFrom('healthBiomarkers').select('id').where('domain', '=', 'body_composition');
+type OnTests = ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>;
+/** Not from a tracker's import, which marks each day it saves. */
+const notImported = (eb: OnTests) => eb.or([eb('t.sourceType', '!=', 'device'), eb('t.importKey', 'is', null)]);
 /**
  * Leaves out the days a tracker's import saved as draws: imported, from a device, with nothing on them but fitness
- * markers. One somebody added by hand, such as a body scan, stays.
+ * markers. One somebody added by hand, such as a cuff's reading, stays.
  */
-const notTrackerDay = (memberId: string) => (eb: ExpressionBuilder<DB & { t: DB['healthTests'] }, 't'>) => {
+const notTrackerDay = (memberId: string) => (eb: OnTests) => {
   const onResults = eb.selectFrom('healthResults as d').select('d.testId').where('d.memberId', '=', memberId);
   return eb.or([
-    eb('t.sourceType', '!=', 'device'),
-    eb('t.importKey', 'is', null),
+    notImported(eb),
     eb('t.id', 'not in', onResults),
     eb('t.id', 'in', onResults.where('d.biomarkerId', 'not in', fitnessMarkers)),
   ]);
 };
+/**
+ * A weigh-in typed in or imported: nothing on it but what a scale measures, and no visit, lab or doctor it is from. Its results are looked up a draw at a time,
+ * since few are left once the days a tracker saved are out: all of a person's results at once is far slower.
+ */
+const isWeighIn = (eb: OnTests) => {
+  const onIt = eb.selectFrom('healthResults as d').select('d.id').whereRef('d.testId', '=', 't.id');
+  return eb.and([
+    notImported(eb),
+    eb('t.sourceType', '!=', 'in_office'),
+    eb('t.visitId', 'is', null),
+    eb('t.performingLabId', 'is', null),
+    eb('t.orderingProviderId', 'is', null),
+    eb.exists(onIt),
+    eb.not(eb.exists(onIt.where('d.biomarkerId', 'not in', bodyMarkers))),
+  ]);
+};
+/** What a lab or a doctor found: neither a tracker's day nor a weigh-in, which are on Fitness. */
+const isDraw = (memberId: string) => (eb: OnTests) => eb.and([notTrackerDay(memberId)(eb), eb.not(isWeighIn(eb))]);
 
 // ── What a note or a file hangs on ───────────────────────────────────────────────────
 
@@ -1229,14 +1253,14 @@ export const health = {
       const memberId = await personOf(ctx, i.memberId),
         now = await today();
       const [latest, tests, courses, questions, conditions, vision] = await Promise.all([
-        // A tracker's own days are on the Fitness tab, not among what a lab or a doctor found.
+        // A tracker's own days are on Fitness, not among what a lab or a doctor found.
         latestResults(memberId).then((all) => all.filter((r) => !r.fromTracker)),
         db()
           .selectFrom('healthTests as t')
           .select(['t.id', 't.collectedOn', 't.name'])
           .where('t.memberId', '=', memberId)
           .where('t.deletedAt', 'is', null)
-          .where(notTrackerDay(memberId))
+          .where(isDraw(memberId))
           .orderBy('t.collectedOn', 'desc')
           .limit(5)
           .execute(),
@@ -1279,7 +1303,11 @@ export const health = {
       bloodWork: z
         .boolean()
         .optional()
-        .describe('Leave out the days a tracker’s import saved, which hold only fitness data'),
+        .describe('Leave out the days a tracker’s import saved, and weigh-ins, which hold only fitness data'),
+      weighIns: z
+        .boolean()
+        .optional()
+        .describe('Only weigh-ins: nothing on them but body composition, and no visit, lab or doctor they are from'),
     }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
@@ -1309,7 +1337,8 @@ export const health = {
         ])
         .where('t.memberId', '=', memberId)
         .where('t.deletedAt', 'is', null)
-        .$if(!!i.bloodWork, (q) => q.where(notTrackerDay(memberId)))
+        .$if(!!i.bloodWork, (q) => q.where(isDraw(memberId)))
+        .$if(!!i.weighIns, (q) => q.where(isWeighIn))
         .orderBy('t.collectedOn', 'desc')
         .orderBy('t.id', 'desc')
         .limit(i.limit)
@@ -1332,6 +1361,7 @@ export const health = {
           providerName('t.performingLabId').as('performingLab'),
           providerName('t.orderingProviderId').as('orderingProvider'),
         ])
+        .select((eb) => isWeighIn(eb).$castTo<boolean>().as('weighIn'))
         .where('t.id', '=', i.id)
         .where('t.deletedAt', 'is', null)
         .executeTakeFirst();
@@ -1352,7 +1382,12 @@ export const health = {
           .where('deletedAt', 'is', null)
           .execute(),
       ]);
-      return { ...t, results: results.map((r) => shapeResult(r, targets)), documents, noteList: notesOf };
+      return {
+        ...t,
+        results: results.map((r) => shapeResult(r, targets)),
+        documents,
+        noteList: notesOf,
+      };
     },
   }),
   'health.save_test': action({
@@ -1823,7 +1858,7 @@ export const health = {
             .where('contactId', '=', to)
             .where('deletedAt', 'is', null)
             .executeTakeFirst();
-          if (taken) throw conflict('That contact is already another provider in Health.');
+          if (taken) throw conflict('That contact is already another provider in Healthcare.');
           Object.assign(link, { contactId: to, name: c.displayName });
         } else if (called && called !== p.name && !v.contactId)
           throw invalid('A provider goes by its contact’s name. Change it there, with contacts.update.');
@@ -1835,7 +1870,8 @@ export const health = {
     },
   }),
   'health.delete_provider': action({
-    summary: 'Take a provider out of Health. Its contact stays. One on anyone’s doctors or records can’t be deleted',
+    summary:
+      'Take a provider out of Healthcare. Its contact stays. One on anyone’s doctors or records can’t be deleted',
     area: 'health',
     need: 'all',
     effect: 'delete',

@@ -5,6 +5,12 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Health is now two pages. Fitness has Activity (which was the Fitness tab), Workouts, Body and Journal. Healthcare has
+  the rest: visits, doctors, blood work, medications, vaccines, eyes, insurance, documents, notes and reports. Each has
+  its own place in the menu, old links lead to the right one, and what each person can see is the same on both.
+- A weight typed in by hand no longer shows among the draws in Blood work and on the Overview. Those are on Fitness,
+  in Body, under Weigh-ins, where each opens to correct or delete it. One from a visit, a lab
+  or a doctor stays a draw.
 - House is a new page for looking after your home. A home in Purchases is a house here, and a second one is listed beside
   it. Rooms and paint keeps every color, inside and out: the brand, the color's name and code, the sheen, when it was
   painted and what is left over. Each room shows its paint, appliances, projects, maintenance and photos together.

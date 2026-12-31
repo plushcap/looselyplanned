@@ -104,7 +104,8 @@ export function deviceClient(name: string, everyMs: number) {
 /** Whether this person may bring their own health in: anyone with Health who may change it. */
 export function mayConnect(ctx: Ctx, name: string): void {
   if (ctx.agent) throw forbidden(`An agent can’t connect a ${name} account.`);
-  if (ctx.access.health !== 'all' && ctx.access.health !== 'own') throw forbidden('Your role doesn’t include Health.');
+  if (ctx.access.health !== 'all' && ctx.access.health !== 'own')
+    throw forbidden('Your role doesn’t include Fitness and Healthcare.');
 }
 /**
  * Who sees what is written, read in the writing transaction under a share lock: a change of it (which updates the row)

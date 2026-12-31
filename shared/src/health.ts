@@ -36,12 +36,12 @@ export const BIOMARKER_DOMAINS = {
   genetic: 'Genetic',
   other: 'Other',
 } as const;
-/** What a tracker, a scale or a cuff measures: Health's Fitness and Body tabs. Every other domain is blood work's. */
+/** What a tracker, a scale or a cuff measures: Fitness's Activity and Body tabs. Every other domain is blood work's. */
 export const FITNESS_DOMAINS = ['fitness', 'vital_sign', 'body_composition'] as const;
 export const isFitness = (domain: string): boolean => (FITNESS_DOMAINS as readonly string[]).includes(domain);
-/** The tab of Health a marker is on. */
-export const markerTab = (domain: string): 'body' | 'fitness' | 'blood' =>
-  domain === 'body_composition' ? 'body' : isFitness(domain) ? 'fitness' : 'blood';
+/** The tab a marker is on: Activity and Body are on Fitness, blood work on Healthcare. */
+export const markerTab = (domain: string): 'body' | 'activity' | 'blood' =>
+  domain === 'body_composition' ? 'body' : isFitness(domain) ? 'activity' : 'blood';
 
 /** What a scale measures, by the key the catalogue gives it, with the name it has there. */
 export const BODY_MEASURES = {

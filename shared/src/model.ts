@@ -14,7 +14,7 @@ export const AREAS = {
   private_contacts: { label: 'Private contacts', levels: ['own', 'none'] },
   documents: { label: 'Documents', levels: ['all', 'view', 'own', 'none'] },
   family: { label: 'Family details and IDs', levels: ['all', 'own', 'none'] },
-  health: { label: 'Health', levels: ['all', 'view', 'own', 'none'] },
+  health: { label: 'Fitness and Healthcare', levels: ['all', 'view', 'own', 'none'] },
   agent: { label: 'Named agent through MCP', levels: ['all', 'asks', 'none'] },
   settings: { label: 'Settings', levels: ['all', 'none'] },
 } as const satisfies Record<string, { label: string; levels: readonly AccessLevel[] }>;
@@ -194,6 +194,7 @@ export const MENU = [
   'documents',
   'family',
   'health',
+  'fitness',
   'settings',
 ] as const;
 export type MenuPage = (typeof MENU)[number];

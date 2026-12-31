@@ -459,7 +459,7 @@ export const contacts = {
       kind: z.enum(['person', 'organization']).optional(),
       tag: slug(40).optional(),
       favorites: z.boolean().default(false),
-      doctors: z.boolean().default(false).describe('Only the doctors, clinics, labs and programs in Health.'),
+      doctors: z.boolean().default(false).describe('Only the doctors, clinics, labs and programs in Healthcare.'),
       search: text(200)
         .optional()
         .describe('Matches names, nicknames, employers, notes and any phone, email or handle.'),
@@ -843,7 +843,7 @@ export const contacts = {
         if (i.visibility === 'only_me') {
           await holdContacts([cid], 'change');
           if ((await providersOf(cid)).length)
-            throw conflict('This contact is a doctor in Health, so it stays shared.', 'CONTACT_IS_DOCTOR');
+            throw conflict('This contact is a doctor in Healthcare, so it stays shared.', 'CONTACT_IS_DOCTOR');
         }
       }
       if (c.status === 'merged' && i.status) throw conflict('This contact was merged into another.');

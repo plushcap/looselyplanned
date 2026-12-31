@@ -4,9 +4,9 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ChartCard, ChartFigure } from '../charts.tsx';
 import { useAction, useActionPages, useMe, type ActionOutput } from '../lib/api.ts';
-import { dayAndDate, fullDate, monthName, shortDate, timeOfDay } from '../lib/format.ts';
+import { dayAndDate, fullDate, monthName, plural, shortDate, timeOfDay } from '../lib/format.ts';
 import { change, trailingWeek, valueOf } from '../lib/health.ts';
-import { Empty, Loading, Problem, SectionHead, Segmented, ShowMore } from '../ui.tsx';
+import { Empty, Loading, Problem, SectionHead, Segmented, ShowMore, Tile } from '../ui.tsx';
 import {
   AlsoRecorded,
   Line,
@@ -108,7 +108,10 @@ export function BodyTab({ memberId, id, link }: View & { id: string | undefined 
           <NotMeasured list={data.notMeasured} tab="body" link={link} />
         </>
       ) : (
-        <WeighIns memberId={memberId} />
+        <>
+          <WeighIns memberId={memberId} />
+          <TypedIn memberId={memberId} link={link} />
+        </>
       )}
     </div>
   );
@@ -311,7 +314,7 @@ function WeighIns({ memberId }: { memberId: string }) {
   if (!list.length)
     return (
       <Empty icon={Weight} title="No weigh-ins from a scale">
-        Each time on a Withings scale shows here. A weight typed in or from another tracker is on Trends.
+        Each time on a Withings scale shows here. What another tracker measured is on Trends.
       </Empty>
     );
   // Only what this person's scale measures has a column.
@@ -371,6 +374,38 @@ function WeighIns({ memberId }: { memberId: string }) {
           </div>
         </div>
       ))}
+      <ShowMore more={more} />
+    </section>
+  );
+}
+/** Weigh-ins kept as results rather than a scale's readings: typed in, or imported from somewhere but a tracker. */
+function TypedIn({ memberId, link }: View) {
+  const { pages, error, more } = useActionPages('health.list_tests', { memberId, weighIns: true }, (p) => p.length),
+    list = pages?.flat() ?? [];
+  if (error && !pages) return <Problem error={error} />;
+  if (!list.length) return null;
+  return (
+    <section className="stack">
+      <SectionHead title="Typed in or imported" sub="Each opens with its notes and reports" />
+      <div className="card list">
+        {list.map((t) => (
+          <Link key={t.id} className="item" to={link(`weigh-in/${t.id}`)}>
+            <Tile icon={Weight} />
+            <span className="grow">
+              <span className="title">{t.name ?? 'Weigh-in'}</span>
+              <span className="meta">
+                {[
+                  fullDate(t.collectedOn),
+                  plural(t.results, 'measure'),
+                  t.documents > 0 && plural(t.documents, 'report'),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </span>
+          </Link>
+        ))}
+      </div>
       <ShowMore more={more} />
     </section>
   );

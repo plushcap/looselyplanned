@@ -6,7 +6,7 @@ import type { Ctx } from '../core/context.ts';
 import { db, today, withScope } from '../db/db.ts';
 import { addMember, freshHousehold } from '../test/helpers.ts';
 
-// A tracker's history is saved as results on one draw a day, and a connected tracker's days as readings. The Fitness tab
+// A tracker's history is saved as results on one draw a day, and a connected tracker's days as readings. The Activity tab
 // reads both as one, and Blood work reads neither. Every value here is made up.
 let owner: Ctx, adult: Ctx, now: string;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
@@ -153,8 +153,8 @@ describe('blood work without the tracker', () => {
       lab = await run(owner, 'health.list_tests', { bloodWork: true });
     expect(all.length).toBeGreaterThan(lab.length);
     expect(lab.map((t: { id: string }) => t.id)).toEqual(expect.arrayContaining([mixed, empty]));
-    // Four of weight, one each of height, blood and text, the one with both, and the empty one.
-    expect(lab).toHaveLength(9);
+    // One each of blood and text, the one with both, and the empty one: weights and a height are weigh-ins.
+    expect(lab).toHaveLength(4);
     const s = await run(owner, 'health.summary');
     expect(s.recentTests.map((t: { id: string }) => t.id)).toEqual(lab.slice(0, 5).map((t: { id: string }) => t.id));
   });
@@ -171,11 +171,46 @@ describe('blood work without the tracker', () => {
     expect(m.optimal).toEqual({ low: null, high: 85 });
     expect(rows.find((x: { key: string }) => x.key === 'urine-color').history).toMatchObject([{ value: null }]);
   });
-  it('keeps a device’s draw somebody added by hand, such as a body scan', async () => {
-    const scan = await draw(ago(30), [[weight, { value: 140, unit: 'lb' }]], { sourceType: 'device' });
+  it('keeps a device’s draw somebody added by hand, such as a cuff’s reading', async () => {
+    const cuff = await draw(ago(30), [[pulse, { value: 60 }]], { sourceType: 'device' });
     const lab = await run(owner, 'health.list_tests', { bloodWork: true });
-    expect(lab.map((t: { id: string }) => t.id)).toContain(scan);
-    await run(owner, 'health.delete_test', { id: scan });
+    expect(lab.map((t: { id: string }) => t.id)).toContain(cuff);
+    await run(owner, 'health.delete_test', { id: cuff });
+  });
+  it('lists a weigh-in typed in by hand apart, until something else is on it', async () => {
+    const ids = async (input: object) =>
+        (await run(owner, 'health.list_tests', input)).map((t: { id: string }) => t.id) as string[],
+      before = await run(owner, 'health.summary'),
+      scan = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { sourceType: 'device' }),
+      day = await tracked(ago(3), [[weight, { value: 141, unit: 'lb' }]]);
+    expect(await ids({ weighIns: true })).toContain(scan);
+    expect((await run(owner, 'health.get_test', { id: scan })).weighIn).toBe(true);
+    // An import's own days are in neither list: there may be years of them.
+    expect(await ids({ weighIns: true })).not.toContain(day);
+    expect(await ids({ bloodWork: true })).not.toContain(scan);
+    expect((await run(owner, 'health.summary')).recentTests).toEqual(before.recentTests);
+    await run(owner, 'health.save_result', { testId: scan, biomarkerId: sugar, value: 90, unit: 'mg/dL' });
+    expect(await ids({ weighIns: true })).not.toContain(scan);
+    expect(await ids({ bloodWork: true })).toContain(scan);
+    expect((await run(owner, 'health.get_test', { id: scan })).weighIn).toBe(false);
+    for (const id of [scan, day]) await run(owner, 'health.delete_test', { id });
+  });
+  it('leaves a weight from a visit, a clinic, a lab or a doctor among the draws', async () => {
+    const office = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { sourceType: 'in_office' }),
+      visitId = (await run(owner, 'health.save_visit', { visitOn: ago(3), reason: 'Checkup' })).id,
+      visit = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { visitId }),
+      lab = (await run(owner, 'health.save_provider', { name: 'Scan Lab', kind: 'performing_lab' })).id,
+      doctor = (await run(owner, 'health.save_provider', { name: 'Dr. Scale', kind: 'physician' })).id,
+      scan = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { performingLabId: lab }),
+      ordered = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { orderingProviderId: doctor });
+    for (const id of [office, visit, scan, ordered]) {
+      expect((await run(owner, 'health.list_tests', { bloodWork: true })).map((t: { id: string }) => t.id)).toContain(
+        id,
+      );
+      expect((await run(owner, 'health.get_test', { id })).weighIn).toBe(false);
+      await run(owner, 'health.delete_test', { id });
+    }
+    await run(owner, 'health.delete_visit', { id: visitId });
   });
   it('never holds a value in another unit against the usual range', async () => {
     const salt = await marker('Salt', 'blood', { canonicalUnit: 'mg/dL', conventionalLow: 70, conventionalHigh: 99 });

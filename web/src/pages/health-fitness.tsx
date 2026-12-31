@@ -42,7 +42,7 @@ const FIRST = [
 const GROUPS: [string, string[]][] = [
   ['Recovery', ['recovery-score', 'heart-rate-variability', 'resting-heart-rate', 'stress-level', 'body-battery']],
   ['Sleep', ['stages', 'sleep-performance', 'sleep-score', 'sleep-efficiency']],
-  ['Activity', ['steps', 'day-strain', 'total-calories', 'vo2max']],
+  ['Movement', ['steps', 'day-strain', 'total-calories', 'vo2max']],
   ['Vitals', ['skin-temperature', 'spo2', 'respiratory-rate']],
 ];
 /** Sleep's stages are drawn together, a night a bar. */
@@ -93,7 +93,7 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
             ? 'Connect Whoop above, and each day’s recovery, sleep and strain show here. So does what another watch or tracker measured, once it is imported.'
             : 'Nothing shared here.'}
         </Empty>
-        <NotMeasured list={data.notMeasured} tab="fitness" link={link} />
+        <NotMeasured list={data.notMeasured} tab="activity" link={link} />
       </div>
     );
   const of = (k: string) => data.markers.find((m) => m.key === k),
@@ -113,7 +113,7 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
       // One value is no trend: it is listed below, with its date.
       if (!m || m.days.length < 2) return [];
       drawn.add(m.key);
-      return [<Trend key={k} m={m} weekly={weekly} to={link(`fitness/${m.key}`)} />];
+      return [<Trend key={k} m={m} weekly={weekly} to={link(`activity/${m.key}`)} />];
     }),
   ]);
   const rest = data.markers.filter((m) => !drawn.has(m.key)),
@@ -122,13 +122,13 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
   return (
     <div className="stack lg">
       {connects && <WhoopNotice />}
-      {!tiles.length && gear && <SectionHead title="Fitness" gear={gear} />}
+      {!tiles.length && gear && <SectionHead title="Activity" gear={gear} />}
       {tiles.length > 0 && (
         <section className="stack">
           <SectionHead title="Latest" sub="Next to the usual value over the month before it" gear={gear} />
           <div className="cards health-stats fit-tiles">
             {tiles.map((m) => (
-              <Link key={m.id} className="card pad stat fit-tile" to={link(`fitness/${m.key}`)}>
+              <Link key={m.id} className="card pad stat fit-tile" to={link(`activity/${m.key}`)}>
                 <span className="meta">{short(m).replace(' Score', '')}</span>
                 <span className="stat-value">{say(m, m.latest.value)}</span>
                 <span className="meta">
@@ -143,7 +143,7 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
         <p className="meta">{lineSays(weekly)}</p>
         <RangeChoice range={range} setRange={setRange} />
       </div>
-      <OtherUnit list={data.otherUnit} to={(k) => link(`fitness/${k}`)} />
+      <OtherUnit list={data.otherUnit} to={(k) => link(`activity/${k}`)} />
       {groups.every(([, charts]) => !charts.length) && <p className="muted">Nothing was measured in this time.</p>}
       {groups.map(
         ([name, charts]) =>
@@ -158,15 +158,15 @@ export function Fitness({ memberId, link }: { memberId: string; link: (t: string
         link={link}
         list={[
           ...rest.map((m) => ({
-            to: `fitness/${m.key}`,
+            to: `activity/${m.key}`,
             name: short(m),
             on: m.latest.on,
             value: say(m, m.latest.value),
           })),
-          ...data.notNumeric.map((m) => ({ to: `fitness/${m.key}`, name: m.name, on: m.latestOn })),
+          ...data.notNumeric.map((m) => ({ to: `activity/${m.key}`, name: m.name, on: m.latestOn })),
         ]}
       />
-      <NotMeasured list={data.notMeasured} tab="fitness" link={link} />
+      <NotMeasured list={data.notMeasured} tab="activity" link={link} />
     </div>
   );
 }
@@ -239,7 +239,7 @@ export function NotMeasured({
   link,
 }: {
   list: { id: string; key: string; name: string }[];
-  tab: 'fitness' | 'body';
+  tab: 'activity' | 'body';
   link: (t: string) => string;
 }) {
   const me = useMe(),
@@ -546,7 +546,7 @@ function Stages({
     <ChartCard
       className="fit-two"
       title={byWeeks ? 'Sleep a night, by week' : 'Sleep each night'}
-      {...(total && { to: link('fitness/sleep-duration') })}
+      {...(total && { to: link('activity/sleep-duration') })}
       value={total ? `${valueOf(minutes(total, total.latest.value), 'min')}${old ? ` · ${old}` : ''}` : ''}
       summary={`${plural(known.length, byWeeks ? 'week' : 'night')} from ${fullDate(known[0]!)} to ${fullDate(known.at(-1)!)}, split into deep, REM and light sleep where the tracker told them apart.`}
       table={{

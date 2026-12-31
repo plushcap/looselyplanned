@@ -466,7 +466,7 @@ function HealthAccess({ p }: { p: ActionOutput<'family.get'> }) {
         title="Health access"
         sub={`${
           may
-            ? `Allow these people, and their agents, to work with ${whose} health records.`
+            ? `Allow these people, and their agents, to work with ${whose} health records, fitness and journal included.`
             : own
               ? 'Your role can’t change this.'
               : grown
