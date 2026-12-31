@@ -374,10 +374,10 @@ const differing = (a: string[], b: string[]): string[] => [
   ...b.filter((x) => !a.includes(x)),
 ];
 /**
- * Changing what was done of these routines, or deleting them, changes their tasks. Asked before anyone has to approve it,
+ * Logging or changing what was done of these routines, or deleting them, changes their tasks. Asked before anyone has to approve it,
  * and again with the car held, since what is there can change between the two.
  */
-const mayUndo = (ctx: Ctx, routineIds: string[]): void => {
+const mayChangeTasksOf = (ctx: Ctx, routineIds: string[]): void => {
   if (routineIds.length) requireWriteScope(ctx, 'tasks');
 };
 const partsOfWork = async (serviceId: string): Promise<string[]> =>
@@ -718,13 +718,13 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
     consent: async (ctx, i) => {
-      mayUndo(ctx, await routinesOfCar(i.id));
+      mayChangeTasksOf(ctx, await routinesOfCar(i.id));
       return null;
     },
     run: async (ctx, i) => {
       await holdIt(i.id);
       const routines = await routinesOfCar(i.id);
-      mayUndo(ctx, routines);
+      mayChangeTasksOf(ctx, routines);
       await dropRoutines(routines);
       await settleFiles({ type: 'auto', id: i.id }, i.files);
       await db().updateTable('autos').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
@@ -788,6 +788,11 @@ export const autos = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(routineFields), name: routineFields.name }),
+    // Before anyone is asked to approve what would then be refused.
+    consent: (ctx) => {
+      requireTasks(ctx);
+      return null;
+    },
     run: async (ctx, { autoId, links, parts, specs, ...i }) => {
       requireTasks(ctx);
       const assigneeId = i.assigneeId === undefined ? ctx.memberId : i.assigneeId;
@@ -837,8 +842,9 @@ export const autos = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(routineFields) }),
-    consent: (ctx, i) =>
-      dropsAny(ctx, [
+    consent: (ctx, i) => {
+      if ([i.name, i.notes, i.assigneeId].some((x) => x !== undefined)) requireTasks(ctx);
+      return dropsAny(ctx, [
         [
           i.links?.map((l) => l.url),
           async () =>
@@ -865,7 +871,8 @@ export const autos = {
               (s) => s.lineId,
             ),
         ],
-      ]),
+      ]);
+    },
     run: async (ctx, { id: routineId, links, parts, specs, name: title, notes, assigneeId, ...i }) => {
       if (i.sinceOn) await notAhead(i.sinceOn);
       const { autoId } = await holdOf('routines', routineId, 'routine maintenance');
@@ -946,9 +953,11 @@ export const autos = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(workFields), miles: workFields.miles }),
+    consent: (ctx, i) => {
+      mayChangeTasksOf(ctx, i.routineIds ?? []);
+      return null;
+    },
     run: async (ctx, { autoId, routineIds = [], parts = [], ...i }) => {
-      // Its tasks are done with it.
-      if (routineIds.length) requireWriteScope(ctx, 'tasks');
       await holdIt(autoId);
       const doneOn = i.doneOn ?? (await today());
       await notAhead(doneOn);
@@ -989,7 +998,7 @@ export const autos = {
     input: z.strictObject({ id, ...some(workFields) }),
     consent: async (ctx, i) => {
       // What it takes off opens again, and what it puts on is done.
-      if (i.routineIds) mayUndo(ctx, differing(i.routineIds, await routinesOfWork(i.id)));
+      if (i.routineIds) mayChangeTasksOf(ctx, differing(i.routineIds, await routinesOfWork(i.id)));
       return dropsAny(ctx, [
         [i.routineIds, () => routinesOfWork(i.id)],
         [i.parts?.map((p) => p.partId), () => partsOfWork(i.id)],
@@ -1004,7 +1013,7 @@ export const autos = {
         .executeTakeFirstOrThrow();
       const now = { ...was, ...given(i) },
         had = await routinesOfWork(serviceId);
-      if (routineIds) mayUndo(ctx, differing(routineIds, had));
+      if (routineIds) mayChangeTasksOf(ctx, differing(routineIds, had));
       await notAhead(now.doneOn);
       const whoChanged = [i.atShop, i.shop, i.contactId, i.memberId].some((x) => x !== undefined);
       const who = whoChanged
@@ -1052,12 +1061,12 @@ export const autos = {
     mcp: 'open',
     input: byId,
     consent: async (ctx, i) => {
-      mayUndo(ctx, await routinesOfWork(i.id));
+      mayChangeTasksOf(ctx, await routinesOfWork(i.id));
       return null;
     },
     run: async (ctx, i) => {
       const { autoId } = await holdOf('autoServices', i.id, 'work');
-      mayUndo(ctx, await routinesOfWork(i.id));
+      mayChangeTasksOf(ctx, await routinesOfWork(i.id));
       await setWorkParts(autoId, i.id, []);
       await undoRoutines(i.id);
       await db().deleteFrom('autoServices').where('id', '=', i.id).execute();

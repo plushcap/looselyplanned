@@ -61,16 +61,21 @@ export const readingsOf = (autoIds: string[]) => sql<
   union all select id, auto_id, done_on, miles, 'work' from auto_services
     where auto_id = any(${autoIds}::uuid[]) and not miles_guessed`;
 
-/** Whether a task `t` is the one its routine is at: the open one, or the last that was done. */
-export const atItsTurn = sql<boolean>`(t.routine_id is not null and t.id = (select x.id from tasks x
-  where x.routine_id = t.routine_id and x.deleted_at is null order by x.completed_at desc nulls first, x.id desc limit 1))`;
-/** The task each routine is at. Every one of them, whoever may see it. */
-const turnsOf = (routineIds: string[]): Promise<string[]> =>
+/**
+ * The id of the task a routine is at, as SQL: the open one, or the last that was done. Of those this person can see, so
+ * ask it as the system where it matters.
+ */
+export const turnOf = (
+  routine: 'r.id',
+) => sql<string>`(select x.id from tasks x where x.routine_id = ${sql.ref(routine)}
+  and x.deleted_at is null order by x.completed_at desc nulls first, x.id desc limit 1)`;
+/** The task each routine is at, or each of those named. Every one of them, whoever may see it. */
+export const turnsOf = (routineIds?: string[]): Promise<string[]> =>
   elevate('system', async () =>
     (
-      await sql<{ id: string }>`select t.id from tasks t
-        where t.routine_id = any(${routineIds}::uuid[]) and t.deleted_at is null and ${atItsTurn}`.execute(db())
-    ).rows.map((t) => t.id),
+      await sql<{ id: string | null }>`select ${turnOf('r.id')} as id from routines r
+        where ${routineIds ? sql`r.id = any(${routineIds}::uuid[])` : sql`true`}`.execute(db())
+    ).rows.flatMap((t) => t.id ?? []),
   );
 /**
  * The cars there are, or those named, each with its mileage today and its routine maintenance, the most pressing first.
@@ -276,8 +281,8 @@ export async function assertShowsRoutines(categoryId: string): Promise<void> {
 /** Refuse to hide a category that a routine is in now, or to move its tasks to a hidden one. */
 export const assertNoRoutines = (categoryId: string): Promise<void> =>
   elevate('system', async () => {
-    const { rows } = await sql`select 1 from tasks t where t.category_id = ${categoryId} and t.deleted_at is null
-      and ${atItsTurn} limit 1`.execute(db());
+    const { rows } = await sql`select 1 from routines r join tasks t on t.id = ${turnOf('r.id')}
+      where t.category_id = ${categoryId} limit 1`.execute(db());
     if (rows.length) throw conflict(`${SHARED} Move that maintenance to another category first.`);
   });
 /**

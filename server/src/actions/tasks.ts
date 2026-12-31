@@ -74,7 +74,7 @@ export async function getTask(taskId: string, hold = false) {
 async function holdTask(taskId: string, hold = false) {
   const first = await getTask(taskId),
     routine = first.routineId ? await holdRoutineOf(taskId) : null;
-  return { routine, t: routine || hold ? await getTask(taskId, hold) : first };
+  return { routine, t: first.routineId || hold ? await getTask(taskId, hold) : first };
 }
 export const isOwn = async (ctx: Ctx, taskId: string): Promise<boolean> => {
   const t = await db()

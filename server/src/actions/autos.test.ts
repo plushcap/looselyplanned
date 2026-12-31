@@ -779,6 +779,41 @@ describe('routine maintenance as a task', () => {
     await tick((await routineOf(id, r)).taskId);
     expect(await found()).toEqual([id]);
   });
+  it('is not found by its steps by someone who can’t see it now, though they did it before', async () => {
+    const id = await car(),
+      r = await routine(id, { assigneeId: adult.memberId });
+    await tick((await routineOf(id, r)).taskId);
+    await run(owner, 'autos.update_routine', { id: r, assigneeId: owner.memberId, steps: 'Fetch the xylophone' });
+    const found = () => run(adult, 'search.all', { search: 'xylophone' });
+    const level = (to: 'all' | 'own') =>
+      system(() =>
+        db()
+          .updateTable('roleAccess')
+          .set({ level: to })
+          .where('role', '=', 'adult')
+          .where('area', '=', 'tasks')
+          .execute(),
+      );
+    expect(await found()).toMatchObject([{ id }]);
+    await level('own');
+    expect(await found()).toEqual([]);
+    await level('all');
+  });
+  it('deleted while its tasks are being changed leaves the done one an ordinary task', async () => {
+    for (let n = 0; n < 8; n++) {
+      const id = await car(),
+        r = await routine(id, { everyMiles: undefined, repeat: { every: 1, unit: 'year', day: 1 } }),
+        { taskId } = await routineOf(id, r),
+        { nextId } = await tick(taskId);
+      await Promise.allSettled([
+        run(owner, 'autos.delete_routine', { id: r }),
+        run(owner, 'tasks.update', { id: taskId, dueOn: on(400) }),
+        run(owner, 'tasks.update', { id: nextId, title: 'Late' }),
+      ]);
+      expect(await run(owner, 'tasks.get', { id: taskId })).toMatchObject({ routineId: null, repeatRule: null });
+      await refused(run(owner, 'tasks.get', { id: nextId }), 404);
+    }
+  });
   it('forgets a day chosen under a rule that has changed since', async () => {
     const id = await car(),
       r = await routine(id, { everyMiles: undefined, repeat: { every: 30, unit: 'day' } }),
@@ -815,6 +850,7 @@ describe('routine maintenance as a task', () => {
     // Told at once, not once its person has approved it.
     await refused(run(agent, 'autos.delete_routine', { id: r }), 403);
     await refused(run(agent, 'autos.delete', { id }), 403);
+    await refused(run(agent, 'autos.update_routine', { id: r, name: 'X', links: [] }), 403);
     const { id: work } = await run(agent, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Vacuumed' });
     await run(agent, 'autos.update_work', { id: work, routineIds: [], notes: 'Twice' });
     await refused(run(agent, 'autos.update_work', { id: work, routineIds: [r] }), 403);
