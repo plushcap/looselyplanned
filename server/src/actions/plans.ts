@@ -5,7 +5,7 @@ import { action, byId, cents, date, dropsAny, given, id, name, page, text } from
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
-import { isWorkedOn } from '../services/house.ts';
+import { homes, isWorkedOn } from '../services/house.ts';
 import { linksKept, setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
 import { assertVisible, type LinkType } from '../services/links.ts';
 import {
@@ -379,7 +379,8 @@ async function linkProject(
   await assertInProject(projectId, milestoneId);
   await assertVisible(to);
   if (to.type === 'purchase') {
-    const set = given({ milestoneId, isAbout });
+    // Written down for a house too, for when it isn't one any more.
+    const set = given({ milestoneId, isAbout: (await homes([to.id])).length ? true : isAbout });
     await db()
       .insertInto('projectPurchases')
       .values({ projectId, purchaseId: to.id, ...set })

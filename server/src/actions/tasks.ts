@@ -602,10 +602,10 @@ export const tasks = {
     mcp: 'open',
     ...own,
     consent: async (ctx, i) => {
-      const t = await getTask(i.id),
-        loses = await isFilledIn(t);
-      if (loses && !(await elevate('system', () => isLastTurn(t)))) throw invalid(DONE_SINCE);
-      return (await own.consent(ctx, i)) ?? (loses ? 'drops' : null);
+      const t = await getTask(i.id);
+      if (t.completedAt && (await isOfHouse(t)) && !(await elevate('system', () => isLastTurn(t))))
+        throw invalid(DONE_SINCE);
+      return (await own.consent(ctx, i)) ?? ((await isFilledIn(t)) ? 'drops' : null);
     },
     input: byId,
     run: async (_ctx, i) => {

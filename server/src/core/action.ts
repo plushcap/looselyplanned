@@ -6,6 +6,7 @@ import { notify } from '../services/notify.ts';
 import { audit } from '../services/audit.ts';
 import { requireAccess, type Ctx, type Need } from './context.ts';
 import { seal } from './crypto.ts';
+import { logger } from './logger.ts';
 import { AppError, conflict, forbidden, invalid, reauthRequired } from './errors.ts';
 
 /** What an agent's person must say yes to: something that is only theirs to share, or something a list no longer has. */
@@ -185,6 +186,8 @@ export async function runAction(
       await withScope(memberScope(ctx), () =>
         logActivity(ctx, name, a, input, error instanceof AppError && error.status === 403 ? 'refused' : 'failed'),
       ).catch(() => undefined);
+    // A person only tries again, but two actions that hold things in a different order are ours to fix.
+    if ((error as { code?: unknown }).code === '40P01') logger.warn({ err: error, action: name }, 'Deadlock');
     throw friendly(error);
   }
 }

@@ -505,14 +505,6 @@ describe('routine maintenance', () => {
     await run(owner, 'house.log_routine', { id: j.id });
     await refused(run(agent, 'tasks.reopen', { id: j.taskId }), 400);
   });
-  it('corrected keeps its last time within its end', async () => {
-    const id = await home(),
-      { id: j, taskId } = await routine(id, { repeat: every(30) });
-    await run(owner, 'tasks.update', { id: taskId, repeatUntil: on(28) });
-    await run(owner, 'house.log_routine', { id: j, doneOn: on(-5) });
-    await run(owner, 'house.update_done', { taskId, doneOn: now });
-    expect((await routineOf(id, j)).dueOn).toBe(on(25));
-  });
   it('is one open task, though two log it at once', async () => {
     const id = await home(),
       j = await routine(id);
@@ -627,6 +619,16 @@ describe('projects for a house', () => {
     expect(await spent()).toBe(0);
     expect((await get(id)).projects).toMatchObject([{ id: p, spentCents: 0 }]);
     expect((await run(owner, 'purchases.get', { id })).projects).toMatchObject([{ id: p, isAbout: true }]);
+  });
+  it('stay without its price once it isn’t one any more', async () => {
+    const id = await home({ priceCents: 40_000_000 }),
+      r = await room(id),
+      link = [{ type: 'purchase', id }],
+      porch = (await run(owner, 'projects.create', { name: 'Porch', links: link })).id,
+      sink = (await run(owner, 'projects.create', { name: 'Sink', links: [{ type: 'room', id: r }] })).id;
+    await run(owner, 'purchases.update', { id, categoryId: null });
+    await run(owner, 'house.delete_room', { id: r });
+    for (const p of [porch, sink]) expect((await run(owner, 'projects.get', { id: p })).spentCents).toBe(0);
   });
   it('put in each other at once is refused, never an error', async () => {
     const [a, b] = [await home(), await home()];

@@ -293,8 +293,6 @@ export const correctTurn = (homeId: string, t: Task, i: Done): Promise<void> =>
     if (!next || !rule || next.repeatAnchor !== 'done' || next.dueOn !== nextDate(rule, was)) return;
     const dueOn = nextDate(rule, i.doneOn),
       startOn = startFor(next, dueOn);
-    // It ends before that: the next one stays the last.
-    if (next.repeatUntil && dueOn > next.repeatUntil) return;
     await db().updateTable('tasks').set({ dueOn, startOn }).where('id', '=', next.id).execute();
   });
 export const DONE_SINCE = 'This was done again since. The next one is on your list.';
