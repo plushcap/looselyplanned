@@ -32,3 +32,18 @@ SET value_canonical = coalesce(r.value_canonical, r.value_numeric), canonical_un
 FROM health_biomarkers b
 WHERE b.id = r.biomarker_id AND b.canonical_unit IS NOT NULL AND coalesce(r.canonical_unit, '') = ''
   AND (r.value_canonical IS NOT NULL OR (r.value_numeric IS NOT NULL AND coalesce(r.unit, '') = ''));
+-- One converted to the marker's unit as that was written then is in it still, but for units there is a way between, which
+-- say what the household changed it from.
+UPDATE health_results r SET canonical_unit = b.canonical_unit
+FROM health_biomarkers b
+WHERE b.id = r.biomarker_id AND b.canonical_unit IS NOT NULL AND r.canonical_unit <> b.canonical_unit
+  AND r.value_canonical IS NOT NULL
+  AND lower(r.canonical_unit) !~ '^(°?[cf]|lbs?|pounds?|kgs?|kilograms?|h|hrs?|hours?|min|mins|minutes?|s|secs?|seconds?|kcal|kj)$';
+-- A reading saved while its marker's unit was blank is in the tracker's own.
+UPDATE health_readings r SET unit = CASE
+    WHEN b.key = 'weight' OR lower(b.name) = 'body weight' THEN 'lb'
+    WHEN b.key = 'skin-temperature' THEN 'C'
+    WHEN b.key = 'total-calories' THEN 'kcal'
+    WHEN b.key IN ('sleep-duration', 'light-sleep-duration', 'deep-sleep-duration', 'rem-sleep-duration', 'awake-time')
+      THEN 'min' END
+FROM health_biomarkers b WHERE b.id = r.biomarker_id AND r.source = 'whoop' AND r.unit = '';

@@ -451,8 +451,11 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
     fromLab = home === 'blood';
   if (tab !== home) return <Navigate replace to={healthPath(`${home}/${encodeURIComponent(id)}`, memberId)} />;
   const latest = g.results.at(-1),
-    // A marker without a unit is in that of its newest result.
-    unit = b.canonicalUnit || (latest && (latest.canonicalUnit || latest.unit)) || '';
+    // A marker without a unit is in that of its newest result with one.
+    unit =
+      b.canonicalUnit ||
+      g.results.map((r) => (r.valueCanonical !== null && r.canonicalUnit) || r.unit).findLast(Boolean) ||
+      '';
   // One axis, one unit: a value that can't be turned into it is listed below.
   const points = g.results
     .map((r) => ({ x: r.collectedOn, y: resultIn(r, unit), r }))
@@ -460,7 +463,7 @@ function Marker({ memberId, id, can, tab }: { memberId: string; id: string; can:
   const bound = (r: { comparator: string | null }) => (r.comparator ?? 'eq') !== 'eq';
   // Fitness draws no limits, such as under 5. Here they are points that say so.
   const undrawn = g.results.filter((r) => (!fromLab && bound(r)) || !points.some((p) => p.r === r)).toReversed();
-  const printed = latest && sameUnit(latest.unit, unit) ? latest : undefined;
+  const printed = latest && sameUnit(latest.unit || latest.canonicalUnit, unit) ? latest : undefined;
   const current = g.targets.find((t) => t.startsOn <= me.today && (!t.endsOn || t.endsOn >= me.today));
   const optimal = current
     ? { low: current.optimalLow, high: current.optimalHigh }

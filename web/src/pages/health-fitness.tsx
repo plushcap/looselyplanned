@@ -217,8 +217,8 @@ export function OtherUnit({
             ) : (
               m.name
             )}{' '}
-            is set to {m.unit}, and what was measured in {m.measuredIn} can’t be shown in that. Edit the marker’s unit
-            to see it.
+            {m.isSet ? 'is set to' : 'has no unit set, and is shown in'} {m.unit}. What was measured in {m.measuredIn}{' '}
+            can’t be shown in that. Edit the marker’s unit to see it.
           </p>
         ))}
       </div>

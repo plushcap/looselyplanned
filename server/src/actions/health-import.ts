@@ -17,6 +17,8 @@ import {
   person,
   personOf,
   resultFields,
+  settleUnitless,
+  staleConversions,
   testFields,
   visibility,
 } from './health.ts';
@@ -245,8 +247,9 @@ async function importMarker(m: z.output<typeof markerRow>): Promise<Status> {
       .executeTakeFirst());
   if (there?.deletedAt) throw deleted();
   if (there) {
-    const set = changes(there, values);
+    const set = changes(there, staleConversions(there, values) ? { ...values, unitConversions: {} } : values);
     await change('healthBiomarkers', there.id, written(there.importKey === k ? set : { ...set, importKey: k }));
+    if (!there.canonicalUnit && values.canonicalUnit) await settleUnitless(there.id, values.canonicalUnit);
     return Object.keys(set).length || there.importKey !== k ? 'updated' : 'unchanged';
   }
   await db()
@@ -324,7 +327,9 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
     .where('r.importKey', '=', k)
     .executeTakeFirst();
   if (there?.testDeletedAt) throw deleted();
-  const values = { ...v, valueNumeric: value, ...canonicalOf(r, m, there), biomarkerId: m.id };
+  // One in a unit of its own is converted again each time, as the marker's conversions may have been mended since.
+  const before = there && ((r.unit ?? there.unit)?.trim() ? { ...there, valueCanonical: null } : there),
+    values = { ...v, valueNumeric: value, ...canonicalOf(r, m, before), biomarkerId: m.id };
   if (there) {
     if (there.testId !== testId) throw conflict('That import key is a result on another draw.');
     return change('healthResults', there.id, changes(there, values));

@@ -35,7 +35,7 @@ const pointsOf = (m: Row): Point[] =>
         ],
   );
 /** Whether the latest result is written in another unit than the marker's, which every chart is in. */
-const otherUnit = (m: Row) => !!m.latest && !sameUnit(m.latest.unit, m.canonicalUnit);
+const otherUnit = (m: Row) => !!m.latest && !sameUnit(m.latest.unit || m.latest.canonicalUnit, m.canonicalUnit);
 /** For a chart: the lab's range as printed when it is in the marker's unit, else the usual one. */
 const labRange = (m: Row) => {
   const r = m.latest,

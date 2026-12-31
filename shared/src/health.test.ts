@@ -95,6 +95,11 @@ describe('units', () => {
     expect(sameUnit(null, 'mg/dL')).toBe(true);
     expect(sameUnit('Lbs', 'lb')).toBe(true);
     expect(sameUnit('Hours', 'h')).toBe(true);
+    expect(sameUnit('mcg/dL', 'µg/dL')).toBe(true);
+    expect(sameUnit('10*3/uL', 'K/µL')).toBe(true);
+    expect(sameUnit('x10^3/uL', '10³/uL')).toBe(true);
+    expect(sameUnit('10^6/uL', 'K/uL')).toBe(false);
+    expect(sameUnit('mL/min/1.73m²', 'mL/min/1.73 m2')).toBe(true);
     expect(sameUnit('mmol/L', 'mg/dL')).toBe(false);
   });
   it('turn into each other and back', () => {
@@ -126,6 +131,7 @@ describe('units', () => {
       printed = { ...r, valueCanonical: null, canonicalUnit: null };
     expect(resultIn(r, 'kg')).toBe(80);
     expect(resultIn(r, 'lb')).toBe(176.4);
+    expect(resultIn({ ...r, value: 176.38 }, 'lbs')).toBe(176.38);
     expect(resultIn(r, 'st')).toBeNull();
     expect(resultIn({ ...r, value: 90, unit: 'mg/dL', canonicalUnit: 'mmol/L' }, 'mg/dL')).toBe(90);
     expect(resultIn(printed, 'kg')).toBeCloseTo(80, 1);

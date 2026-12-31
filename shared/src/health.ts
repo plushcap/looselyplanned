@@ -85,6 +85,7 @@ const SPELLINGS: Record<string, string> = {
   minutes: 'min',
   minute: 'min',
   mins: 'min',
+  percent: '%',
   sec: 's',
   secs: 's',
   second: 's',
@@ -95,7 +96,11 @@ export function plainUnit(unit: string): string {
   const u = unit
     .toLowerCase()
     .replace(/\s/g, '')
-    .replace(/[\u00b5\u03bc]/g, 'u');
+    .replace(/[\u00b5\u03bc]/g, 'u')
+    .replace(/^mcg/, 'ug')
+    .replace(/\u00b2/g, '2')
+    // Thousands, as a blood count is written: K/uL, 10^3/uL, 10*3/uL, x10^3/uL.
+    .replace(/^(x?10[*^]?3|\u00d710[*^]?3|x?10\u00b3)\//, 'k/');
   return SPELLINGS[u] ?? u;
 }
 const rounded = (v: number, places = 100) => Math.round(v * places) / places;
@@ -133,6 +138,8 @@ export function resultIn(
   r: { value: number | null; unit: string | null; valueCanonical: number | null; canonicalUnit: string | null },
   to: string | null,
 ): number | null {
+  // As printed, where that is what is asked for: what it was converted to is rounded.
+  if (r.value !== null && r.unit && to && sameUnit(r.unit, to)) return r.value;
   const converted = r.valueCanonical === null ? null : inUnit(r.valueCanonical, r.canonicalUnit, to);
   return converted ?? (r.value === null ? null : inUnit(r.value, r.unit || r.canonicalUnit, to));
 }

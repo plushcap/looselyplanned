@@ -387,6 +387,10 @@ describe('the reads after the first', () => {
     await read(adult);
     const reads = fake.calls.filter((q) => q.get('action') === 'getmeas');
     expect(reads).toHaveLength(2);
+    // Half a day more than the month that is looked over.
+    expect(Date.now() / 1000 - Number(reads[1]!.get('startdate'))).toBeGreaterThan(30.4 * 86_400);
+    const status = await myStatus(adult);
+    expect(status.changedAt!.getTime()).toBeGreaterThan(status.lastSyncedAt!.getTime());
     expect(reads[0]!.get('lastupdate')).not.toBeNull();
     expect(reads[1]!.get('startdate')).not.toBeNull();
     const list = await weighIns(adult);

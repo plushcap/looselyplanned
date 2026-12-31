@@ -23,9 +23,9 @@ const ofDay = (values: number[], how: string | null): number =>
  * What a tracker, a scale or a cuff measured, one value a marker a day, from the two places it is kept: the readings a
  * connected tracker brings in, and results, where an imported tracker's history and anything added by hand are. On a day
  * with both, the reading counts. From the first day on a Withings scale, what Whoop says of the same marker doesn't: its
- * weight is the one typed into its profile, the same every day. A result counts only as a number in its marker's unit:
- * not text, a bound such as "<0.2", or a value in another unit that was never converted. Given two dates, only the days from one to the other. `as` asks
- * for a unit other than the marker's own.
+ * weight is the one typed into its profile, the same every day. A result counts only as a number that is in its marker's
+ * unit or can be turned into it: not text, or a bound such as "<0.2". Given two dates, only the days from one to the
+ * other. `as` asks for a unit other than the marker's own.
  */
 export async function measuredDays(
   memberId: string,
@@ -199,7 +199,7 @@ export const healthDaily = {
         // Measured, but in a unit that can't be turned into the one the marker is set to: its unit has to be mended.
         otherUnit: found
           .filter((f) => f.otherUnit)
-          .map((f) => ({ ...named(f), unit: f.unit!, measuredIn: f.otherUnit! })),
+          .map((f) => ({ ...named(f), unit: f.unit!, measuredIn: f.otherUnit!, isSet: !!f.m.unit })),
         notMeasured: found
           .filter((f) => !f.days.length && !f.latestOther && !f.otherUnit && f.m.active && isFitness(f.m.domain))
           .map(named),

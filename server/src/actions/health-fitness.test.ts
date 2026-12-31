@@ -251,17 +251,50 @@ describe('blood work without the tracker', () => {
     // As the form sends it, with nothing but the notes changed.
     await save({ value: 9, unit: '', biomarkerId: leg, notes: 'After lunch' });
     expect((await kept()).slice(2)).toEqual([9, 'kg']);
+    // Corrected, it is in the unit it was typed in.
     await save({ value: 20 });
-    expect((await kept()).slice(2)).toEqual([20, 'lb']);
+    expect((await kept()).slice(2)).toEqual([20, 'kg']);
     await save({ unit: 'kg' });
     expect(await kept()).toEqual([20, 'kg', null, null]);
+    // The marker's own conversions were to kilograms, and went with them.
     await save({ unit: 'st', value: 2 });
-    expect(await kept()).toEqual([2, 'st', 12.7, 'lb']);
+    expect(await kept()).toEqual([2, 'st', null, null]);
+    await run(owner, 'health.save_biomarker', { id: leg, unitConversions: { st: 14 } });
+    await save({ value: 3 });
+    expect(await kept()).toEqual([3, 'st', 42, 'lb']);
+    // The unit alone relabels nothing.
+    await save({ canonicalUnit: 'kg' });
+    expect(await kept()).toEqual([3, 'st', 42, 'lb']);
     await save({ valueCanonical: 28 });
     expect((await kept()).slice(2)).toEqual([28, 'lb']);
     await save({ valueCanonical: null });
     expect((await kept()).slice(2)).toEqual([null, null]);
     await run(owner, 'health.delete_test', { id: test });
+  });
+  it('keeps a result with no unit in the one its marker is given first, whoever it is of', async () => {
+    const waist = await marker('Waist mass', 'body_composition', {}),
+      of = async (ctx: Ctx) =>
+        (await run(ctx, 'health.daily', { key: 'waist-mass', memberId: ctx.memberId })).markers[0].latest.value,
+      { id: testId } = await run(adult, 'health.save_test', { collectedOn: ago(3), visibility: 'only_me' });
+    await run(adult, 'health.save_result', { testId, biomarkerId: waist, value: 70 });
+    await draw(ago(3), [[waist, { value: 80 }]]);
+    await run(owner, 'health.save_biomarker', { id: waist, canonicalUnit: 'kg' });
+    await run(owner, 'health.save_biomarker', { id: waist, canonicalUnit: 'lb' });
+    expect([await of(owner), await of(adult)]).toEqual([176.4, 154.3]);
+  });
+  it('takes a converted value as in the marker’s unit, however that is written', async () => {
+    const iron = await marker('Iron', 'blood', { canonicalUnit: 'U/L', conventionalHigh: 99 });
+    await draw(ago(4), [[iron, { value: 80, unit: 'IU/L', valueCanonical: 80, canonicalUnit: 'IU/L' }]]);
+    const row = async () => (await run(owner, 'health.list_biomarkers', { bloodWork: true, search: 'iron' }))[0];
+    expect((await row()).history).toMatchObject([{ value: 80, status: 'in_range' }]);
+  });
+  it('shows a lab marker without a unit in its newest result’s, never two units as one', async () => {
+    const lead = await marker('Lead', 'blood', {});
+    await draw(ago(5), [[lead, { value: 5, unit: 'umol/L' }]]);
+    await draw(ago(4), [[lead, { value: 90, unit: 'mcg/dL' }]]);
+    await draw(ago(3), [[lead, { valueText: 'Negative' }]]);
+    const [m] = await run(owner, 'health.list_biomarkers', { bloodWork: true, search: 'lead' });
+    expect(m.history.map((h: { value: number | null }) => h.value)).toEqual([null, 90, null]);
   });
   it('leaves a lab value off the chart rather than show it as if in the marker’s new unit', async () => {
     const zinc = await marker('Zinc', 'blood', { canonicalUnit: 'ug/dL', conventionalHigh: 120 });
