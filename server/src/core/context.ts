@@ -47,6 +47,8 @@ export function narrowAccess(access: Ctx['access'], scopes: readonly string[]): 
   return Object.fromEntries((Object.keys(access) as Area[]).map((a) => [a, level(a)])) as Ctx['access'];
 }
 export const isAdult = (ctx: Ctx): boolean => ctx.role === 'owner' || ctx.role === 'adult';
+/** Whether this person's role may have an agent at all. */
+export const mayHaveAgent = (ctx: Ctx): boolean => ctx.role !== 'kid' && ctx.access.agent !== 'none';
 const RANK: Record<AccessLevel, number> = { none: 0, own: 1, view: 1, asks: 2, all: 3 };
 export type Need = 'some' | 'change' | 'all';
 /** 'some': any access. 'change': may change at least their own. 'all': may change everything. */

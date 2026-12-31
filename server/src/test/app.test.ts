@@ -25,7 +25,7 @@ import { setEmailTransport, type SmtpSettings } from '../services/email.ts';
 import { inviteEmail } from '../services/email-templates.ts';
 import { dailyRound, expireApprovals } from '../services/jobs.ts';
 import { startFakeAws, type FakeAws } from './fake-aws.ts';
-import { addMember, agentFor, as, freshHousehold, signedIn } from './helpers.ts';
+import { addMember, addPasskey, agentFor, as, freshHousehold, signedIn } from './helpers.ts';
 
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, token: string, csrf: string, server: Server, base: string;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
@@ -40,12 +40,7 @@ beforeAll(async () => {
   await new Promise((r) => server.once('listening', r));
   base = `http://localhost:${(server.address() as AddressInfo).port}`;
   // Stands in for a second factor, which its own tests cover.
-  await withAuth(() =>
-    db()
-      .insertInto('passkeys')
-      .values({ memberId: owner.memberId, credentialId: 'x', publicKey: Buffer.from('x'), label: 'Test' })
-      .execute(),
-  );
+  await addPasskey(owner, 'x');
 });
 afterAll(() => server.close());
 

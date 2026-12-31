@@ -13,7 +13,7 @@ import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, timeZone } from '../core/action.ts';
-import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
+import { SCOPE_AREAS, isAdult, mayHaveAgent, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { endAccess, endDevices, recentlyReauthenticated, stillSignedIn } from '../auth/service.ts';
@@ -346,20 +346,9 @@ export const settings = {
     }),
     run: async (ctx, i) => {
       const endpointHash = hashEndpoint(i.subscription.endpoint),
-        sid = randomUUID(),
-        sessionId = ctx.session?.id;
-      if (!sessionId) throw forbidden();
-      // Held, so ending this sign-in at the same time waits, and then finds the row to take with it.
-      const open = await elevate('auth', () =>
-        db()
-          .selectFrom('sessions')
-          .select('id')
-          .where('id', '=', sessionId)
-          .where('revokedAt', 'is', null)
-          .forShare()
-          .executeTakeFirst(),
-      );
-      if (!open) throw forbidden('You’re signed out here.');
+        sid = randomUUID();
+      // Ending this sign-in at the same time waits, and then finds the row to take with it.
+      await elevate('auth', () => stillSignedIn(ctx));
       // One person per device: whoever turned it on last. The earlier row may be someone else's.
       await elevate('system', () =>
         db().deleteFrom('pushSubscriptions').where('endpointHash', '=', endpointHash).execute(),
@@ -368,7 +357,7 @@ export const settings = {
         .insertInto('pushSubscriptions')
         .values({
           id: sid,
-          sessionId,
+          sessionId: ctx.session!.id,
           endpointHash,
           subscriptionSealed: seal(JSON.stringify(i.subscription), `push_subscriptions:${sid}`),
         })
@@ -755,7 +744,7 @@ export const settings = {
     }),
     run: async (ctx, i) => {
       const now = await elevate('auth', () => stillSignedIn(ctx));
-      if (now.role === 'kid' || now.access.agent === 'none') throw forbidden('Your role can’t have an agent.');
+      if (!mayHaveAgent(now)) throw forbidden('Your role can’t have an agent.');
       const scopes = grantable(now, i.scopes);
       // Upserted as the person, so the policy that lets them name only their own agent decides.
       const agent = await db()

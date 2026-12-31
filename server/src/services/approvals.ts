@@ -1,5 +1,5 @@
 import type { Ctx } from '../core/context.ts';
-import { isAdult, narrowAccess } from '../core/context.ts';
+import { isAdult, mayHaveAgent, narrowAccess } from '../core/context.ts';
 import { friendly, openGoes, openRequest, runAction } from '../core/action.ts';
 import { AppError, conflict, forbidden, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
@@ -21,7 +21,7 @@ export const agentCtx = (clientId: string): Promise<Ctx | null> =>
       .where((eb) => eb.or([eb('c.expiresAt', 'is', null), eb('c.expiresAt', '>', new Date())]))
       .executeTakeFirst();
     const ctx = row?.enabled && (await loadCtx(row.memberId));
-    if (!row || !ctx || ctx.access.agent === 'none' || ctx.role === 'kid') return null;
+    if (!row || !ctx || !mayHaveAgent(ctx)) return null;
     return {
       ...ctx,
       access: narrowAccess(ctx.access, row.scopes),

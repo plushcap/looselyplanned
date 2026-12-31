@@ -4,7 +4,7 @@ import type { Ctx } from '../core/context.ts';
 import { registry } from '../actions/registry.ts';
 import { runAction } from '../core/action.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
-import { PASSWORD, addMember, agentFor, as, freshHousehold, signedIn } from '../test/helpers.ts';
+import { PASSWORD, addMember, agentFor, as, freshHousehold, inviteToken, joined, signedIn } from '../test/helpers.ts';
 import {
   acceptInvite,
   approveDevice,
@@ -72,14 +72,12 @@ describe('sign-in', () => {
   it('lets an invited person join once', async () => {
     const adult = await addMember(owner, 'Ash', 'adult');
     await expect(invite(await signedIn(adult), adult.memberId)).rejects.toMatchObject({ status: 403 });
-    const inviteToken = (await invite(owner, adult.memberId)).url.split('#')[1]!;
-    await expect(acceptInvite({ token: inviteToken, username: 'olive', password: PASSWORD })).rejects.toMatchObject({
+    const first = await inviteToken(owner, adult);
+    await expect(acceptInvite({ token: first, username: 'olive', password: PASSWORD })).rejects.toMatchObject({
       code: 'USERNAME_TAKEN',
     });
-    expect((await acceptInvite({ token: inviteToken, username: 'ash', password: PASSWORD })).mfaSetupRequired).toBe(
-      true,
-    );
-    await expect(acceptInvite({ token: inviteToken, username: 'ash2', password: PASSWORD })).rejects.toMatchObject({
+    expect((await acceptInvite({ token: first, username: 'ash', password: PASSWORD })).mfaSetupRequired).toBe(true);
+    await expect(acceptInvite({ token: first, username: 'ash2', password: PASSWORD })).rejects.toMatchObject({
       code: 'INVITE_INVALID',
     });
     await expect(invite(owner, adult.memberId)).rejects.toMatchObject({ code: 'REPLACES_SIGN_IN' });
@@ -124,18 +122,6 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     who: Ctx,
     to: { failedAttempts?: number; wrongCodes?: number; countedAt?: Date; lockedUntil?: Date | null },
   ) => withAuth(() => db().updateTable('credentials').set(to).where('memberId', '=', who.memberId).execute());
-  const tokenOf = async (from: Ctx, who: Ctx, replace?: boolean) =>
-    (await invite(from, who.memberId, replace)).url.split('#')[1]!;
-  /** Someone who joined, and signs in with their password alone. */
-  const joined = async (name: string, role: 'adult' | 'teen') => {
-    const who = await addMember(owner, name, role);
-    const s = await acceptInvite({
-      token: await tokenOf(owner, who),
-      username: name.toLowerCase(),
-      password: PASSWORD,
-    });
-    return { who: (await ctxForSession(sessionCookie(s.token)))!.ctx, cookie: sessionCookie(s.token) };
-  };
   const subscribe = (who: Ctx, name: string) =>
     run(who, 'notifications.subscribe', {
       subscription: { endpoint: `https://fcm.googleapis.com/fcm/send/${name}`, keys: { p256dh: 'x', auth: 'y' } },
@@ -149,7 +135,7 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
   const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
 
   it('forgets a wrong try every two minutes, so one address can’t keep someone out', async () => {
-    const { who } = await joined('Tess', 'teen');
+    const { who } = await joined(owner, 'Tess', 'teen');
     const wrong = () =>
       expect(signInWithPassword({ username: 'tess', password: 'guess guess guess' })).rejects.toMatchObject({
         code: 'SIGN_IN_FAILED',
@@ -196,9 +182,9 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     const kid = await addMember(owner, 'Finn', 'kid');
     await setKidPin(owner, kid.memberId, '402917');
     const tablet = await approveDevice(owner, 'Attic tablet');
-    const { who } = await joined('Gwen', 'teen');
+    const { who } = await joined(owner, 'Gwen', 'teen');
     /** Ends it in a transaction still open when the other starts, and closed before that one can finish. */
-    const meanwhile = async (end: () => Promise<unknown>, then: () => Promise<unknown>) => {
+    const meanwhile = async (end: () => Promise<unknown>, then: () => Promise<unknown>, status = 403) => {
       let ended = () => {};
       const first = new Promise<void>((r) => (ended = r));
       const ending = withAuth(async () => {
@@ -207,7 +193,7 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
         await new Promise((r) => setTimeout(r, 1500));
       });
       await first;
-      await expect(then()).rejects.toMatchObject({ status: 403 });
+      await expect(then()).rejects.toMatchObject({ status });
       await ending;
     };
     await meanwhile(
@@ -222,6 +208,7 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     await meanwhile(
       () => db().updateTable('sessions').set({ revokedAt: new Date() }).where('id', '=', who.session!.id).execute(),
       () => subscribe(who, 'late'),
+      401,
     );
     expect(await subscribed(who)).toEqual([]);
   });
@@ -231,18 +218,18 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     expect((await credentials(owner)).failedAttempts).toBe(0);
   });
   it('ends an unused invitation when the password changes, and keeps only the last one made', async () => {
-    const { who, cookie } = await joined('Uma', 'teen');
-    const before = await tokenOf(owner, who, true);
+    const { who, cookie } = await joined(owner, 'Uma', 'teen');
+    const before = await inviteToken(owner, who, true);
     await changePassword(who, 'a different long password');
     expect(await ctxForSession(cookie)).not.toBeNull();
     const take = (token: string) => acceptInvite({ token, username: 'uma', password: PASSWORD });
     await expect(take(before)).rejects.toMatchObject({ code: 'INVITE_INVALID' });
-    const both = await Promise.all([tokenOf(owner, who, true), tokenOf(owner, who, true)]);
+    const both = await Promise.all([inviteToken(owner, who, true), inviteToken(owner, who, true)]);
     const taken = await Promise.allSettled(both.map(take));
     expect(taken.filter((t) => t.status === 'fulfilled')).toHaveLength(1);
   });
   it('still knows that an invitation replaces a sign-in after the person was a Kid for a while', async () => {
-    const { who, cookie } = await joined('Vera', 'adult');
+    const { who, cookie } = await joined(owner, 'Vera', 'adult');
     await run(owner, 'members.set_role', { id: who.memberId, role: 'kid' });
     expect(await ctxForSession(cookie)).toBeNull();
     expect(await credentials(who)).toMatchObject({ username: null, passwordHash: null, hadPassword: true });
@@ -258,7 +245,7 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     const ofOwner = await approveDevice(owner, 'Den tablet'),
       onOwners = await enter(ofOwner);
     for (const end of ['set_role', 'remove'] as const) {
-      const { who } = await joined(end === 'remove' ? 'Xena' : 'Yuri', 'adult');
+      const { who } = await joined(owner, end === 'remove' ? 'Xena' : 'Yuri', 'adult');
       const theirs = await approveDevice(who, 'Their laptop'),
         onTheirs = await enter(theirs);
       await run(owner, `members.${end}`, { id: who.memberId, ...(end === 'set_role' ? { role: 'teen' } : {}) });
@@ -277,7 +264,7 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     expect(await ctxForSession(onOwners)).toBeNull();
   });
   it('stops a device’s notifications with its session', async () => {
-    const { who: phone } = await joined('Zoe', 'teen');
+    const { who: phone } = await joined(owner, 'Zoe', 'teen');
     const on = async (name: string) => {
       const s = await signInWithPassword({ username: 'zoe', password: PASSWORD });
       const cookie = sessionCookie(s.token),
@@ -319,8 +306,8 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
     expect(await subscribed(phone)).toEqual([]);
   });
   it('lets only a person, or whoever invites, change the address invitations go to', async () => {
-    const { who: adult } = await joined('Abe', 'adult'),
-      { who: other } = await joined('Bea', 'adult'),
+    const { who: adult } = await joined(owner, 'Abe', 'adult'),
+      { who: other } = await joined(owner, 'Bea', 'adult'),
       kid = await addMember(owner, 'Cal', 'kid');
     const email = (who: Ctx, of: Ctx, to: string | null) =>
       run(who, 'family.update_profile', { id: of.memberId, email: to, phone: '555 0100' });
@@ -362,7 +349,7 @@ describe('what ends with a sign-in, and what a wrong try costs', () => {
       as(adult, () => db().deleteFrom('memberProfiles').where('memberId', '=', other.memberId).execute()),
     ).rejects.toMatchObject({ code: '42501' });
     // An adult for a Kid, not whoever may change the family.
-    const { who: teen } = await joined('Eli', 'teen');
+    const { who: teen } = await joined(owner, 'Eli', 'teen');
     await run(owner, 'settings.set_access', { role: 'teen', area: 'family', level: 'all' });
     const bare = await addMember(owner, 'Fay', 'kid');
     await email(adult, bare, 'fay@example.com');

@@ -42,6 +42,7 @@ declare module 'express-serve-static-core' {
   interface Request {
     ctx?: Ctx | undefined;
     sessionId?: string | undefined;
+    arrivedAt: number;
     mfaSetupRequired?: boolean | undefined;
   }
 }
@@ -85,15 +86,14 @@ const limiter = (
   });
 
 /**
- * Reads a body, then who is asking again if it was long in coming: they were looked up before it, and a sign-in that
- * ended meanwhile must not finish what it began.
+ * Reads a body, then who is asking again if the request came a while ago: they were looked up before it was waited for,
+ * and a sign-in that ended meanwhile must not finish what it began.
  */
 const thenAgain =
   (read: RequestHandler, who: RequestHandler): RequestHandler =>
   (req, res, next) => {
-    const started = Date.now();
     void read(req, res, (error?: unknown) => {
-      if (error || Date.now() - started < 1000) next(error);
+      if (error || Date.now() - req.arrivedAt < 1000) next(error);
       else Promise.resolve(who(req, res, next)).catch(next);
     });
   };
@@ -198,7 +198,8 @@ export function createApp(): express.Express {
       strictTransportSecurity: secure() ? { maxAge: 31_536_000, includeSubDomains: true } : false,
     }),
   );
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    req.arrivedAt = Date.now();
     res.setHeader(
       'Permissions-Policy',
       'camera=(self), geolocation=(), microphone=(), payment=(), publickey-credentials-get=(self), publickey-credentials-create=(self)',

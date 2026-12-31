@@ -4,7 +4,7 @@ import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withAuth } from '../db/db.ts';
 import { approveRequest, registerClient } from '../mcp/oauth.ts';
-import { PASSWORD, addMember, freshHousehold } from '../test/helpers.ts';
+import { PASSWORD, addMember, addPasskey, freshHousehold, inviteToken, joined } from '../test/helpers.ts';
 import * as auth from './service.ts';
 
 /** Runs once what someone gave has been found right, and before their session opens. */
@@ -36,15 +36,8 @@ afterEach(() => {
   between = null;
 });
 const run = (who: Ctx, name: string, input: unknown) => runAction(registry, who, name, input);
-const tokenFor = async (who: Ctx, replace = false) =>
-  (await auth.invite(owner, who.memberId, replace)).url.split('#')[1]!;
 const ctxOf = async (s: auth.NewSession) => (await auth.ctxForSession(auth.sessionCookie(s.token)))?.ctx;
-const joined = async (name: string, role: 'adult' | 'teen') => {
-  const who = await addMember(owner, name, role);
-  return (await ctxOf(
-    await auth.acceptInvite({ token: await tokenFor(who), username: name.toLowerCase(), password: PASSWORD }),
-  ))!;
-};
+const join = async (name: string, role: 'adult' | 'teen') => (await joined(owner, name, role)).who;
 const openSessions = (who: Ctx) =>
   withAuth(() =>
     db()
@@ -68,21 +61,15 @@ const ending = (end: () => Promise<unknown>) => async () => {
 
 describe('a sign-in that is ended while it is checked', () => {
   it('opens no session with a password, a passkey or a PIN', async () => {
-    const teen = await joined('Tess', 'teen'),
+    const teen = await join('Tess', 'teen'),
       kid = await addMember(owner, 'Kit', 'kid');
     await auth.setKidPin(owner, kid.memberId, '402917');
     const tablet = await auth.approveDevice(owner, 'Tablet');
-    const key = await withAuth(() =>
-      db()
-        .insertInto('passkeys')
-        .values({ memberId: teen.memberId, credentialId: 'tess', publicKey: Buffer.from('x'), label: 'Phone' })
-        .returning('credentialId')
-        .executeTakeFirstOrThrow(),
-    );
+    await addPasskey(teen, 'tess');
     const withPasskey = async () =>
       auth.signInWithPasskey({
         challengeId: (await auth.passkeySignInOptions()).challengeId,
-        response: { id: key.credentialId } as never,
+        response: { id: 'tess' } as never,
       });
     const ways = [
       [kid, () => auth.signInWithPin(tablet, kid.memberId, '402917')],
@@ -94,25 +81,15 @@ describe('a sign-in that is ended while it is checked', () => {
       between = ending(() => auth.endAccess(who.memberId, false));
       await expect(signIn()).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
       expect(await openSessions(who)).toEqual([]);
-      if (who === teen)
-        await auth.acceptInvite({ token: await tokenFor(teen, true), username: 'tess', password: PASSWORD });
-      await withAuth(() =>
-        db()
-          .insertInto('passkeys')
-          .values({ memberId: teen.memberId, credentialId: 'tess', publicKey: Buffer.from('x'), label: 'Phone' })
-          .onConflict((oc) => oc.doNothing())
-          .execute(),
-      );
+      if (who === teen) {
+        await auth.acceptInvite({ token: await inviteToken(owner, teen, true), username: 'tess', password: PASSWORD });
+        await addPasskey(teen, 'tess');
+      }
     }
   });
   it('takes back only the wait it began itself', async () => {
-    const adult = await joined('Ada', 'adult');
-    await withAuth(() =>
-      db()
-        .insertInto('passkeys')
-        .values({ memberId: adult.memberId, credentialId: 'ada', publicKey: Buffer.from('x'), label: 'Phone' })
-        .execute(),
-    );
+    const adult = await join('Ada', 'adult');
+    await addPasskey(adult, 'ada');
     const until = new Date(Date.now() + 600_000);
     between = () =>
       withAuth(() =>
@@ -134,7 +111,7 @@ describe('a sign-in that is ended while it is checked', () => {
 
 describe('a session that has ended', () => {
   it('finishes nothing that makes or changes a way in', async () => {
-    const adult = await joined('Boris', 'adult'),
+    const adult = await join('Boris', 'adult'),
       teen = await addMember(owner, 'Cy', 'teen'),
       kid = await addMember(owner, 'Di', 'kid');
     await auth.setKidPin(owner, kid.memberId, '402917');
@@ -179,8 +156,9 @@ describe('an invitation used at the same moment', () => {
         const name = `pat${how.slice(0, 1)}${i}`,
           who = await addMember(owner, name, 'teen');
         // Half join for the first time, and half have a sign-in to replace.
-        if (i % 2) await auth.acceptInvite({ token: await tokenFor(who), username: name, password: PASSWORD });
-        const token = await tokenFor(who, !!(i % 2));
+        if (i % 2)
+          await auth.acceptInvite({ token: await inviteToken(owner, who), username: name, password: PASSWORD });
+        const token = await inviteToken(owner, who, !!(i % 2));
         const [accepted, ended] = await Promise.allSettled([
           auth.acceptInvite({ token, username: name, password: PASSWORD }),
           // Hashing the password comes first, and takes a while.
@@ -196,8 +174,8 @@ describe('an invitation used at the same moment', () => {
   it('ends every other session, and a password change of one of those does nothing', async () => {
     for (let i = 0; i < 10; i++) {
       const name = `quin${i}`,
-        who = await joined(name, 'teen'),
-        token = await tokenFor(who, true);
+        who = await join(name, 'teen'),
+        token = await inviteToken(owner, who, true);
       const [accepted, changed] = await Promise.allSettled([
         auth.acceptInvite({ token, username: name, password: 'the recovered long password' }),
         auth.changePassword(who, 'a different long password'),

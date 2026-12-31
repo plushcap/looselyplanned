@@ -882,7 +882,7 @@ export const invite = (ctx: Ctx, memberId: string, replace = false): Promise<{ u
   withAuth(async () => {
     // Two at once for one person wait for each other, so only the last one made is good.
     const now = await stillSignedIn(ctx, memberId);
-    if (now.agent || now.access.settings !== 'all') throw forbidden();
+    if (now.access.settings !== 'all') throw forbidden();
     const member = await db()
       .selectFrom('members')
       .select(['id', 'role'])
