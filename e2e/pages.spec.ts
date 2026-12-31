@@ -91,8 +91,9 @@ const looks = [
   { size: 'desktop', width: 1440, height: 900, schemes: ['light', 'dark'] },
   { size: 'phone', width: 390, height: 844, schemes: ['light', 'dark'] },
 ] as const;
-const PARTS = 6;
-for (let part = 0; part < PARTS; part++)
+// Small enough for a slow machine to finish each in its time. The last two are the other views of some pages.
+const PARTS = 8;
+for (let part = 0; part < PARTS + 2; part++)
   test(`every page loads and fits: part ${part + 1}`, async ({ page }) => {
     const problems: string[] = [],
       asking = new Set<unknown>();
@@ -129,14 +130,14 @@ for (let part = 0; part < PARTS; part++)
       await page.goto(path, { waitUntil: 'networkidle' });
       await look(name, true);
     }
-    if (part === 0)
+    if (part === PARTS)
       for (const [name, view] of wide) {
         await page.goto(`/${name}`, { waitUntil: 'networkidle' });
         await page.getByRole('button', { name: view, exact: true }).click();
         await page.waitForLoadState('networkidle');
         await look(`${name}-${view.toLowerCase()}`, false, looks.slice(0, 2));
       }
-    if (part === 1) {
+    if (part === PARTS + 1) {
       await page.goto(`/projects/${ids['project']}`, { waitUntil: 'networkidle' });
       for (const view of ['Board', 'Timeline']) {
         await page.getByRole('button', { name: view, exact: true }).click();
