@@ -195,6 +195,19 @@ describe('blood work without the tracker', () => {
     expect((await run(owner, 'health.get_test', { id: scan })).weighIn).toBe(false);
     for (const id of [scan, day]) await run(owner, 'health.delete_test', { id });
   });
+  it('leaves a weight from a visit or a clinic among the draws', async () => {
+    const office = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { sourceType: 'in_office' }),
+      visitId = (await run(owner, 'health.save_visit', { visitOn: ago(3), reason: 'Checkup' })).id,
+      visit = await draw(ago(3), [[weight, { value: 140, unit: 'lb' }]], { visitId });
+    for (const id of [office, visit]) {
+      expect((await run(owner, 'health.list_tests', { bloodWork: true })).map((t: { id: string }) => t.id)).toContain(
+        id,
+      );
+      expect((await run(owner, 'health.get_test', { id })).weighIn).toBe(false);
+      await run(owner, 'health.delete_test', { id });
+    }
+    await run(owner, 'health.delete_visit', { id: visitId });
+  });
   it('never holds a value in another unit against the usual range', async () => {
     const salt = await marker('Salt', 'blood', { canonicalUnit: 'mg/dL', conventionalLow: 70, conventionalHigh: 99 });
     const statusOf = async () =>

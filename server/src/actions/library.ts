@@ -490,7 +490,7 @@ export const documents = {
         return;
       }
       if (i.folderId && (await healthPersonOf(i.folderId)))
-        throw invalid('Upload a health file to a Health folder, or add it from Health.');
+        throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
       if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId)
         throw forbidden('Only the person who added this file can make it private.');
       if (i.folderId && (await getFolder(i.folderId)).root)

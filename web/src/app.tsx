@@ -271,9 +271,15 @@ function LogHost() {
 }
 function Shell({ me }: { me: SignedIn }) {
   const { pathname } = useLocation(),
+    [params] = useSearchParams(),
     main = useRef<HTMLElement>(null),
     first = useRef(true),
     [more, setMore] = useState(false);
+  // Between Fitness and Healthcare, whoever is being looked at stays.
+  const at = (to: string) =>
+    params.has('p') && [pathname, to].every((x) => /^\/(fitness|healthcare)\b/.test(x))
+      ? `${to}?p=${encodeURIComponent(params.get('p')!)}`
+      : to;
   const items = menuFor(me),
     tabs = items.filter((n) => ['home', 'tasks', 'projects', 'trips'].includes(n.id)),
     rest = items.filter((n) => !tabs.includes(n));
@@ -346,7 +352,7 @@ function Shell({ me }: { me: SignedIn }) {
             <Mark />
           </Link>
           {items.map(({ to, name, icon: I }) => (
-            <NavLink key={to} to={to} end={to === '/'}>
+            <NavLink key={to} to={at(to)} end={to === '/'}>
               <I aria-hidden />
               {name}
             </NavLink>
@@ -398,7 +404,7 @@ function Shell({ me }: { me: SignedIn }) {
       </div>
       <nav className="tabs" aria-label="Main">
         {tabs.map(({ to, name, icon: I }) => (
-          <NavLink key={to} to={to} end={to === '/'}>
+          <NavLink key={to} to={at(to)} end={to === '/'}>
             <span className="pill">
               <I aria-hidden />
             </span>
@@ -422,7 +428,7 @@ function Shell({ me }: { me: SignedIn }) {
         <Modal title="More" narrow onClose={() => setMore(false)}>
           <nav className="list" aria-label="More">
             {rest.map(({ to, name, icon: I }) => (
-              <Link key={to} to={to} className="item" onClick={() => setMore(false)}>
+              <Link key={to} to={at(to)} className="item" onClick={() => setMore(false)}>
                 <I aria-hidden />
                 <span className="title grow">{name}</span>
               </Link>

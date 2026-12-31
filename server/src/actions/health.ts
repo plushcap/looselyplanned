@@ -233,7 +233,9 @@ async function sharedContact(contactId: string) {
   if (!c) throw notFound('contact');
   if (c.status === 'merged') throw invalid('This contact was merged into another. Choose that one.');
   if (c.visibility !== 'everyone')
-    throw invalid('This contact is private. Share it in Contacts first, since everyone with Health sees the doctors.');
+    throw invalid(
+      'This contact is private. Share it in Contacts first, since everyone with health access sees the doctors.',
+    );
   return c;
 }
 /** The provider row for a contact, made the first time the contact becomes someone's doctor. */
@@ -603,13 +605,17 @@ const notTrackerDay = (memberId: string) => (eb: OnTests) => {
   ]);
 };
 /**
- * A weigh-in someone typed in: nothing on it but what a scale measures. Its results are looked up a draw at a time,
+ * A weigh-in someone typed in: nothing on it but what a scale measures, and no visit, lab or doctor it is from. Its results are looked up a draw at a time,
  * since few are left once the days a tracker saved are out: all of a person's results at once is far slower.
  */
 const isWeighIn = (eb: OnTests) => {
   const onIt = eb.selectFrom('healthResults as d').select('d.id').whereRef('d.testId', '=', 't.id');
   return eb.and([
     notImported(eb),
+    eb('t.sourceType', '!=', 'in_office'),
+    eb('t.visitId', 'is', null),
+    eb('t.performingLabId', 'is', null),
+    eb('t.orderingProviderId', 'is', null),
     eb.exists(onIt),
     eb.not(eb.exists(onIt.where('d.biomarkerId', 'not in', bodyMarkers))),
   ]);
@@ -1238,7 +1244,7 @@ export const health = {
   }),
   'health.summary': action({
     summary:
-      'One person’s health at a glance: recent draws, lab and doctor’s results out of range, what they take, open questions. What a tracker or a scale measures is in health.daily',
+      'One person’s health at a glance: recent draws, lab and doctor’s results out of range, what they take, open questions. What a tracker measures is in health.daily',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -1852,7 +1858,7 @@ export const health = {
             .where('contactId', '=', to)
             .where('deletedAt', 'is', null)
             .executeTakeFirst();
-          if (taken) throw conflict('That contact is already another provider in Health.');
+          if (taken) throw conflict('That contact is already another provider in Healthcare.');
           Object.assign(link, { contactId: to, name: c.displayName });
         } else if (called && called !== p.name && !v.contactId)
           throw invalid('A provider goes by its contact’s name. Change it there, with contacts.update.');

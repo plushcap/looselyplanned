@@ -723,21 +723,21 @@ function Draw({ id, can, tab }: { id: string; can: boolean; tab: string }) {
   const { data: t, error } = useAction('health.get_test', { id }),
     act = useAct(),
     nav = useNavigate(),
+    { state } = useLocation(),
     [open, setOpen] = useState<'edit' | 'result' | 'delete' | 'upload' | 'note' | Result | null>(null);
   if (!t) return error ? <Problem error={error} /> : <Loading />;
-  // What is on it says which it is, wherever the link to it was.
+  // What is on it says which it is, wherever the link to it was. One just added stays put while its results go in.
   const home = t.weighIn ? 'weigh-in' : 'draws';
-  if (tab !== home) return <Navigate replace to={healthPath(`${home}/${id}`, t.memberId)} />;
-  const [name, list, listName] = t.weighIn
-      ? ['weigh-in', 'body/weigh-ins', 'Weigh-ins']
-      : ['draw', 'blood', 'Blood work'],
+  if (tab !== home && !state?.fresh) return <Navigate replace to={healthPath(`${home}/${id}`, t.memberId)} />;
+  const weighIn = tab === 'weigh-in',
+    [name, list, listName] = weighIn ? ['weigh-in', 'body/weigh-ins', 'Weigh-ins'] : ['draw', 'blood', 'Blood work'],
     panels = Map.groupBy(t.results, (r) => r.panel ?? 'Results');
   return (
     <div className="stack lg">
       <div className="page-head">
         <div>
           <Back to={healthPath(list, t.memberId)}>{listName}</Back>
-          <h2>{t.name ?? (t.weighIn ? 'Weigh-in' : 'Lab draw')}</h2>
+          <h2>{t.name ?? (weighIn ? 'Weigh-in' : 'Lab draw')}</h2>
           <p className="meta">
             {[
               fullDate(t.collectedOn),

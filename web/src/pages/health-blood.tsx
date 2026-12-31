@@ -202,7 +202,7 @@ export function BloodWork({ memberId, can, link }: { memberId: string; can: bool
           fields={testFields()}
           onSubmit={async (v) => {
             const r = await act('health.save_test', { memberId, ...v } as ActionInput<'health.save_test'>);
-            void nav(link(`draws/${r.id}`));
+            void nav(link(`draws/${r.id}`), { state: { fresh: true } });
           }}
         />
       )}

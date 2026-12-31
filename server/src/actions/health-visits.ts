@@ -606,7 +606,7 @@ export const healthVisits = {
         .executeTakeFirstOrThrow();
       if (known.kind !== 'physician')
         throw conflict(
-          'Health has this contact as something other than a doctor. Change that with health.save_provider.',
+          'Healthcare has this contact as something other than a doctor. Change that with health.save_provider.',
         );
       const jobs = await practiceJobs([doctor.id]),
         now = jobs[0];

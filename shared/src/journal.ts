@@ -1,4 +1,4 @@
-/** The journal in Health: what a day can have, and how days with something compare with days without it. */
+/** The journal in Fitness: what a day can have, and how days with something compare with days without it. */
 import { average } from './health.ts';
 
 export const JOURNAL_KINDS = { tag: 'Tag', number: 'Number', offset: 'Hours either way' } as const;

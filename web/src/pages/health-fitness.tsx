@@ -546,7 +546,7 @@ function Stages({
     <ChartCard
       className="fit-two"
       title={byWeeks ? 'Sleep a night, by week' : 'Sleep each night'}
-      {...(total && { to: link('fitness/sleep-duration') })}
+      {...(total && { to: link('activity/sleep-duration') })}
       value={total ? `${valueOf(minutes(total, total.latest.value), 'min')}${old ? ` · ${old}` : ''}` : ''}
       summary={`${plural(known.length, byWeeks ? 'week' : 'night')} from ${fullDate(known[0]!)} to ${fullDate(known.at(-1)!)}, split into deep, REM and light sleep where the tracker told them apart.`}
       table={{

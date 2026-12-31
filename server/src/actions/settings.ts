@@ -536,7 +536,7 @@ export const settings = {
         if (ctx.access.health !== 'all' || ctx.access.family !== 'all') throw forbidden();
       }
       if (memberId === givenTo) throw invalid('That is their own health already.');
-      if (allowed && to.role === 'kid') throw invalid('A Kid has no Health.');
+      if (allowed && to.role === 'kid') throw invalid('A Kid has no health access.');
       if (allowed)
         await db()
           .insertInto('memberHealthAccess')

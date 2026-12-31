@@ -811,6 +811,16 @@ test('links to the one Health page there was lead to where each tab is now', asy
     ).toBeVisible();
   }
 });
+test('the menu keeps whose health it is between Fitness and Healthcare', async ({ page }) => {
+  await page.goto('/healthcare/visits');
+  await page.getByRole('group', { name: 'Whose health' }).getByRole('button').nth(1).click();
+  await expect(page).toHaveURL(/\?p=/);
+  const { search } = new URL(page.url());
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Fitness' }).click();
+  await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe(`/fitness${search}`);
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Home', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).search).toBe('');
+});
 test('Blood work has only lab results, and takes a new draw', async ({ page }) => {
   const main = page.getByRole('main');
   await page.goto('/wellness/results/ldl-c');
