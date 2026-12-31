@@ -90,6 +90,24 @@ export const ensureFolder = (o: Owner): Promise<string> =>
       .execute();
     return (await findFolder(o))!.id;
   });
+type ItemColumn = (typeof FOLDER_COLUMN)[Owner['type']];
+/** Every folder of these items, the ones inside an item's own included: `id`, and `item`, whose it is. */
+export const foldersOf = (column: ItemColumn, ids: string[]) =>
+  sql<{ id: string; item: string | null }>`(with recursive f as (
+      select id, ${sql.ref(column)} as item from folders where ${sql.ref(column)} = any(${ids}::uuid[]) and deleted_at is null
+      union all select c.id, f.item from folders c join f on c.parent_id = f.id where c.deleted_at is null
+    ) select id, item from f)`;
+/** A folder and every one inside it. */
+export const foldersIn = (folderId: string) =>
+  sql<{ id: string }>`with recursive f as (select id from folders where id = ${folderId} and deleted_at is null
+      union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`;
+/**
+ * One change to the folders at a time: two together could put each inside the other, or something in one just deleted.
+ * Taken before looking at any, since what was seen before may have changed.
+ */
+export const lockFolders = () => sql`select pg_advisory_xact_lock(hashtext('lp-folders'))`.execute(db());
+/** Putting a file in a folder: many at a time, but not while the folders change. */
+export const holdFolders = () => sql`select pg_advisory_xact_lock_shared(hashtext('lp-folders'))`.execute(db());
 /** Renaming an item, or changing its date, renames its folder. */
 export const renameFolder = (o: Owner): Promise<void> =>
   elevate('system', async () => {
@@ -117,6 +135,7 @@ export const DOCUMENT_LINK_COLUMN = {
  * its request named.
  */
 export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'): Promise<void> {
+  await lockFolders();
   await elevate('system', async () => {
     // Its links go with it, those to files this person can't see included.
     if (o.type in DOCUMENT_LINK_COLUMN)
@@ -165,6 +184,38 @@ export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'):
       .execute();
   });
 }
+/** That a folder is an item's own. */
+const isItems = sql`num_nonnulls(${sql.join(Object.values(FOLDER_COLUMN).map((c) => sql.ref(c)))}) > 0`;
+/** Where a folder is, seen whole: the section it is in, and the item whose folder it is or is inside. */
+export const placeOf = (folderId: string) =>
+  elevate('system', async () => {
+    const { rows } = await sql<{ section: string | null; inItem: boolean }>`with recursive up as (
+        select * from folders where id = ${folderId} union all select p.* from folders p join up on p.id = up.parent_id)
+      select max(root) as section, bool_or(${isItems}) as "inItem" from up`.execute(db());
+    return rows[0]!;
+  });
+/** What a folder holds, all the way down, seen whole: what this person can't see counts too. */
+export const contentsOf = (folderId: string) =>
+  elevate('system', async () => {
+    const { rows } = await sql<{
+      levels: number;
+      items: boolean;
+      makers: (string | null)[];
+      owners: (string | null)[];
+      files: string[];
+      folders: string[];
+    }>`
+      with recursive f as (select folders.*, 1 as level from folders where id = ${folderId}
+        union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null),
+      d as (select id, created_by from documents where folder_id in (select id from f) and deleted_at is null)
+      select (select max(level) from f) as levels,
+        exists (select 1 from f where ${isItems}) as items,
+        array(select created_by from f union select created_by from d) as makers,
+        array(select distinct created_by from d) as owners,
+        array(select id from d) as files,
+        array(select id from f) as folders`.execute(db());
+    return rows[0]!;
+  });
 /** The files in these folders that go with their item: what a request names, and what is deleted. */
 const filesToGo = async (inside: string[], linkedElsewhere: string[]): Promise<string[]> =>
   (
@@ -181,32 +232,21 @@ export const dropsFiles =
   (type: Owner['type']) =>
   async (ctx: Ctx, i: { id: string; files: 'keep' | 'delete' }): Promise<Asks | null> => {
     if (i.files === 'keep') return null;
-    if (ctx.approved) await holdFolders({ type, id: i.id });
+    // Nothing more goes in until this is done.
+    if (ctx.approved) await lockFolders();
     const { inside, linkedElsewhere } = await filesIn({ type, id: i.id });
     const go = inside.length ? await filesToGo(inside, linkedElsewhere) : [];
     return go.length ? drops('Deletes the files in its folder too.', go) : null;
   };
-const foldersOf = async (o: Owner): Promise<string[]> =>
-  (
-    await sql<{
-      id: string;
-    }>`with recursive f as (select id from folders where ${sql.ref(FOLDER_COLUMN[o.type])} = ${o.id} and deleted_at is null
-    union all select c.id from folders c join f on c.parent_id = f.id where c.deleted_at is null) select id from f`.execute(
-      db(),
-    )
-  ).rows.map((r) => r.id);
-/** Let nothing more into the folders of an item until the transaction ends: one that was added meanwhile is held too. */
-const holdFolders = (o: Owner): Promise<void> =>
-  elevate('system', async () => {
-    for (let held = 0, all = await foldersOf(o); all.length > held; all = await foldersOf(o)) {
-      held = all.length;
-      await sql`select from folders where id = any(${all}::uuid[]) order by id for update`.execute(db());
-    }
-  });
 /** The folders of an item, and the files in them that something else has too, so they stay. */
 const filesIn = (o: Owner) =>
   elevate('system', async () => {
-    const folders = await foldersOf(o);
+    const folders = (
+      await db()
+        .selectFrom(foldersOf(FOLDER_COLUMN[o.type], [o.id]).as<'f'>('f'))
+        .select('f.id')
+        .execute()
+    ).map((r) => r.id);
     const linked = folders.length
       ? (
           await sql<{
@@ -261,14 +301,14 @@ export const isPrivateFolder = (id: string | null): Promise<boolean> =>
       );
 /** Folders go so deep and no deeper: who may see one is worked out from those above it, one by one. */
 const DEEPEST = 20;
-export async function assertRoomBelow(folderId: string): Promise<void> {
+export async function assertRoomBelow(folderId: string, levels = 1): Promise<void> {
   const { rows } = await elevate('system', () =>
     sql<{ depth: number }>`with recursive above as (
         select parent_id, 1 as depth from folders where id = ${folderId}
         union all select f.parent_id, a.depth + 1 from folders f join above a on f.id = a.parent_id where a.depth < ${DEEPEST}
       ) select max(depth) as depth from above`.execute(db()),
   );
-  if (rows[0]!.depth >= DEEPEST) throw invalid('Folders can only go so deep. Add this one higher up.');
+  if (rows[0]!.depth + levels > DEEPEST) throw invalid('Folders can only go so deep. Add this one higher up.');
 }
 export const getDocument = async (did: string) =>
   (await db()
@@ -282,11 +322,12 @@ export const getDocument = async (did: string) =>
   })();
 /** Whether a file is one person's alone: marked so, or in the folder of a private contact. */
 export async function isPrivateFile(did: string): Promise<boolean> {
-  // One that was deleted is still on what it was put on.
+  // One that was deleted is still on what it was put on. A health file's record says who sees it.
   const d = await db()
-    .selectFrom('documents')
-    .select(['visibility', 'folderId'])
-    .where('id', '=', did)
+    .selectFrom('documents as d')
+    .leftJoin('healthDocuments as h', 'h.id', 'd.healthDocumentId')
+    .select((eb) => [eb.fn.coalesce('h.visibility', 'd.visibility').as('visibility'), 'd.folderId'])
+    .where('d.id', '=', did)
     .executeTakeFirst();
   return !!d && (d.visibility === 'only_me' || (await isPrivateFolder(d.folderId)));
 }

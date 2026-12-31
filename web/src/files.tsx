@@ -16,7 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { errorText, isAdult, uploadFile, useAct, useAction, useDo, useMe, type OwnerRef } from './lib/api.ts';
 import { fileSize, fileType, fullDate, moment } from './lib/format.ts';
@@ -43,7 +43,7 @@ export const kindOptions = (property = false): (readonly [FileKind, string])[] =
   const kinds = Object.keys(KIND_NAME) as FileKind[];
   return (property ? ['other' as const, ...PROPERTY_KINDS, ...kinds.slice(1, 5)] : kinds).map((k) => [k, KIND_NAME[k]]);
 };
-const ICON = {
+export const KIND_ICON = {
   receipt: ReceiptText,
   warranty: Shield,
   manual: FileText,
@@ -73,6 +73,42 @@ export async function uploadAll(
   }
   return added;
 }
+/** Where files are dropped, or chosen. What it is on takes the drop, which may be more than this. */
+export function DropArea({
+  over,
+  text,
+  busy,
+  onFiles,
+}: {
+  over: boolean;
+  text: string;
+  busy: boolean;
+  onFiles: (files: File[]) => void;
+}) {
+  const id = useId();
+  return (
+    <div className={`drop ${over ? 'over' : ''}`}>
+      <Upload aria-hidden />
+      <p className="muted" role="status">
+        {text}
+      </p>
+      <input
+        id={id}
+        className="sr"
+        type="file"
+        multiple
+        disabled={busy}
+        onChange={(e) => {
+          onFiles([...(e.target.files ?? [])]);
+          e.target.value = '';
+        }}
+      />
+      <label htmlFor={id} className="btn quiet">
+        Choose files
+      </label>
+    </div>
+  );
+}
 export function Dropzone({
   text,
   kind,
@@ -81,17 +117,14 @@ export function Dropzone({
 }: {
   text: string;
   kind?: string;
-  to: { for?: OwnerRef; folderId?: string; identityDocumentId?: string };
+  to: { for: OwnerRef } | { identityDocumentId: string };
   onDone?: () => void;
 }) {
-  const id = useId(),
-    client = useQueryClient(),
+  const client = useQueryClient(),
     [over, setOver] = useState(false),
     [busy, setBusy] = useState('');
-  const add = async (files: FileList | null) => {
-    const added = await uploadAll(files ?? [], { ...to, ...(kind ? { kind } : {}) }, (f) =>
-      setBusy(`Adding ${f.name}…`),
-    );
+  const add = async (files: File[]) => {
+    const added = await uploadAll(files, { ...to, ...(kind ? { kind } : {}) }, (f) => setBusy(`Adding ${f.name}…`));
     setBusy('');
     if (added) {
       toast(added === 1 ? 'File added' : `${added} files added`);
@@ -101,7 +134,6 @@ export function Dropzone({
   };
   return (
     <div
-      className={`drop ${over ? 'over' : ''}`}
       onDragOver={(e) => {
         e.preventDefault();
         setOver(true);
@@ -110,27 +142,10 @@ export function Dropzone({
       onDrop={(e) => {
         e.preventDefault();
         setOver(false);
-        void add(e.dataTransfer.files);
+        void add([...e.dataTransfer.files]);
       }}
     >
-      <Upload aria-hidden />
-      <p className="muted" role="status">
-        {busy || text}
-      </p>
-      <input
-        id={id}
-        className="sr"
-        type="file"
-        multiple
-        disabled={!!busy}
-        onChange={(e) => {
-          void add(e.target.files);
-          e.target.value = '';
-        }}
-      />
-      <label htmlFor={id} className="btn quiet" style={{ background: 'var(--sunken)', cursor: 'pointer' }}>
-        Choose files
-      </label>
+      <DropArea over={over} text={busy || text} busy={!!busy} onFiles={(files) => void add(files)} />
     </div>
   );
 }
@@ -149,6 +164,65 @@ interface FileLine {
   /** On an item's page: shown there by a link, from the folder it lives in. */
   linked?: boolean;
   home?: { id: string; name: string } | null;
+}
+/** Who else sees a file, where not everyone does. */
+export const WHO: Record<string, string | undefined> = { adults: 'Adults only', only_me: 'Only you' };
+export const added = (f: { createdAt: string }): string => moment(f.createdAt).split(',').slice(0, 2).join(',');
+export function EditFile({
+  f,
+  property = false,
+  intro,
+  onClose,
+}: {
+  f: FileLine;
+  property?: boolean;
+  intro: ReactNode;
+  onClose: () => void;
+}) {
+  const act = useAct(),
+    adult = isAdult(useMe());
+  return (
+    <FormDialog
+      title="Edit file"
+      submit="Save"
+      onClose={onClose}
+      initial={f}
+      fields={[
+        { name: 'name', label: 'Name', required: true, max: 200 },
+        // What a health file is, and who sees it, is changed in Healthcare.
+        ...(f.kind === 'health'
+          ? []
+          : ([
+              { name: 'kind', label: 'What it is', type: 'select', options: kindOptions(property), half: true },
+              { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
+              {
+                name: 'visibility',
+                label: 'Who can see it',
+                type: 'select',
+                options: [
+                  ['everyone', 'Everyone with Documents'],
+                  ...(adult ? [['adults', 'Adults only'] as const] : []),
+                  ['only_me', 'Only me'],
+                ],
+              },
+            ] as const)),
+      ]}
+      intro={intro}
+      onSubmit={(v) =>
+        act('documents.update', f.kind === 'health' ? { id: f.id, name: v['name'] } : { id: f.id, ...v })
+      }
+    />
+  );
+}
+export function LinkFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
+  const go = useDo();
+  return (
+    <LinkPicker
+      types={['project', 'trip', 'purchase', 'auto', 'room', 'contact', 'person']}
+      onClose={onClose}
+      onPick={(to) => go('documents.link', { id: f.id, to }, `${f.name} shows there too`)}
+    />
+  );
 }
 function MoveFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
   const go = useDo(),
@@ -183,17 +257,15 @@ function MoveFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
     </Modal>
   );
 }
-export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; here?: OwnerRef }) {
+function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; here: OwnerRef }) {
   const go = useDo(),
-    act = useAct(),
-    adult = isAdult(useMe()),
     [open, setOpen] = useState<'edit' | 'move' | 'link' | 'delete' | null>(null);
   // Health files are linked to health records, on their Healthcare page.
   const linkable = canEdit && f.kind !== 'health';
   const unlink = (from: OwnerRef) => void go('documents.unlink', { id: f.id, from }, 'Link removed');
   return (
     <div>
-      <Tile icon={ICON[f.kind] ?? FileText} />
+      <Tile icon={KIND_ICON[f.kind] ?? FileText} />
       <span className="grow stack sm">
         <a href={fileHref(f.id)} target="_blank" rel="noreferrer">
           <span className="title">{f.name}</span>
@@ -203,10 +275,10 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
               fileType(f.mime),
               fileSize(f.sizeBytes),
               f.addedBy && `Added by ${f.addedBy}`,
-              moment(f.createdAt).split(',').slice(0, 2).join(','),
+              added(f),
               f.expiresOn && `Expires ${fullDate(f.expiresOn)}`,
               f.kind === 'health' && 'Health record',
-              f.visibility === 'adults' ? 'Adults only' : f.visibility === 'only_me' ? 'Only you' : '',
+              WHO[f.visibility],
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -235,7 +307,7 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
           <button type="button" className="link" aria-label={`Edit ${f.name}`} onClick={() => setOpen('edit')}>
             Edit
           </button>
-          {f.linked && here ? (
+          {f.linked ? (
             <button
               type="button"
               className="icon-btn"
@@ -257,31 +329,9 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
         </>
       )}
       {open === 'edit' && (
-        <FormDialog
-          title="Edit file"
-          submit="Save"
+        <EditFile
+          f={f}
           onClose={() => setOpen(null)}
-          initial={f}
-          fields={[
-            { name: 'name', label: 'Name', required: true, max: 200 },
-            // What a health file is, and who sees it, is changed in Healthcare.
-            ...(f.kind === 'health'
-              ? []
-              : ([
-                  { name: 'kind', label: 'What it is', type: 'select', options: kindOptions(), half: true },
-                  { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
-                  {
-                    name: 'visibility',
-                    label: 'Who can see it',
-                    type: 'select',
-                    options: [
-                      ['everyone', 'Everyone with Documents'],
-                      ...(adult ? [['adults', 'Adults only'] as const] : []),
-                      ['only_me', 'Only me'],
-                    ],
-                  },
-                ] as const)),
-          ]}
           intro={
             <span className="row wrap">
               <button type="button" className="link" onClick={() => setOpen('move')}>
@@ -296,19 +346,10 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
               )}
             </span>
           }
-          onSubmit={(v) =>
-            act('documents.update', f.kind === 'health' ? { id: f.id, name: v['name'] } : { id: f.id, ...v })
-          }
         />
       )}
       {open === 'move' && <MoveFile f={f} onClose={() => setOpen(null)} />}
-      {open === 'link' && (
-        <LinkPicker
-          types={['project', 'trip', 'purchase', 'auto', 'room', 'contact', 'person']}
-          onClose={() => setOpen(null)}
-          onPick={(to) => go('documents.link', { id: f.id, to }, `${f.name} shows there too`)}
-        />
-      )}
+      {open === 'link' && <LinkFile f={f} onClose={() => setOpen(null)} />}
       {open === 'delete' && (
         <Confirm
           title="Delete this file"
@@ -324,32 +365,26 @@ export function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; h
     </div>
   );
 }
-/** The files of one item: those in its folder, and those linked to it from elsewhere. */
+/** The files of one part of a car or a house. They live in its folder, and show here by a link. */
 export function ItemFiles({
   of,
   folder,
   root,
   hint,
-  kinds,
   title = 'Files',
-  showLinked = true,
 }: {
   of: OwnerRef;
   folder: { id: string; name: string } | null;
   root: string;
   hint: string;
-  /** Ask what each file is, with a property's papers first for one. */
-  kinds?: 'item' | 'property';
   title?: string;
-  /** Off where the page lists what is linked itself, as a contact's Documents do. */
-  showLinked?: boolean;
 }) {
   const { access } = useMe(),
     can = access.documents === 'all' || access.documents === 'own',
     { data } = useAction('documents.of_item', { for: of }, access.documents !== 'none'),
     [kind, setKind] = useState('other');
   if (access.documents === 'none') return null;
-  const files = (data?.files ?? []).filter((f) => showLinked || !f.linked);
+  const files = data?.files ?? [];
   return (
     <section className="card pad stack">
       <h2>{title}</h2>
@@ -368,18 +403,16 @@ export function ItemFiles({
       )}
       {can && (
         <>
-          {kinds && (
-            <label className="field">
-              <span className="label">What you are adding</span>
-              <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
-                {kindOptions(kinds === 'property').map(([v, t]) => (
-                  <option key={v} value={v}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          <label className="field">
+            <span className="label">What you are adding</span>
+            <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
+              {kindOptions().map(([v, t]) => (
+                <option key={v} value={v}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
           <Dropzone text={hint} kind={kind} to={{ for: of }} />
         </>
       )}

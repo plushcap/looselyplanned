@@ -23,7 +23,16 @@ import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, today } from '../db/db.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
-import { dropsFiles, findFolder, getDocument, isPrivateFile, renameFolder, settleFiles } from '../services/folders.ts';
+import {
+  contentsOf,
+  dropsFiles,
+  findFolder,
+  getDocument,
+  isPrivateFile,
+  lockFolders,
+  renameFolder,
+  settleFiles,
+} from '../services/folders.ts';
 import {
   holdContacts,
   mergeProviders,
@@ -528,6 +537,20 @@ const isPrivateAttachment = async (aid: string): Promise<boolean> => {
   return isPrivatePair(a.contactId, a.documentId);
 };
 
+/**
+ * A contact is kept from others only while nobody else's files are in its folder, as nobody moves those into a private
+ * one. The folders are held first, before the contact, as a file being added for it does.
+ */
+async function noOthersFiles(ctx: Ctx, cid: string): Promise<void> {
+  await lockFolders();
+  // Private already, it hides nothing more.
+  if (await isPrivate(cid)) return;
+  // Seen whole: an agent may not be allowed Documents.
+  const folder = await elevate('system', () => findFolder({ type: 'contact', id: cid }));
+  if (folder && (await contentsOf(folder.id)).owners.some((m) => m !== ctx.memberId))
+    throw conflict('Someone else has files in this contact’s folder, so it stays shared. Move them out first.');
+}
+
 export const contacts = {
   'contacts.list': action({
     summary:
@@ -917,10 +940,14 @@ export const contacts = {
     // Sharing a private item needs the person's yes.
     consent: async (ctx, i) => {
       if (!i.visibility || (i.visibility === 'only_me') === (await isPrivate(i.id))) return null;
-      if (i.visibility === 'only_me') return drops('Hides this contact, with everything on it, from everyone else.');
+      if (i.visibility === 'only_me') {
+        await noOthersFiles(ctx, i.id);
+        return drops('Hides this contact, with everything on it, from everyone else.');
+      }
       return asksToShare(ctx) ? asksPerson('Shows this private contact, with everything on it, to everyone.') : null;
     },
     run: async (ctx, { id: cid, phone, email, website, booking, ...i }) => {
+      if (i.visibility === 'only_me') await noOthersFiles(ctx, cid);
       const c = await changeable(ctx, cid);
       if (i.visibility && i.visibility !== c.visibility) {
         mayChange(ctx, { visibility: i.visibility });
@@ -971,6 +998,8 @@ export const contacts = {
     ownOnly: async (_ctx, i) => isPrivate(i.id),
     consent: dropsFiles('contact'),
     run: async (ctx, i) => {
+      // Before the contact is held, as a file being added for them does.
+      await lockFolders();
       await changeable(ctx, i.id);
       await holdContacts([i.id], 'change');
       // The answer says no more than that Health needs them: whose doctor they are may be hidden from the caller.

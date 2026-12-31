@@ -3,7 +3,7 @@ import { daysBetween } from '@lp/shared';
 import { BedDouble, Car, MapPin, Pencil, Plus, Ticket, Trash2, Utensils, Map as MapIcon, X } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { ItemFiles } from '../files.tsx';
+import { DocumentBrowser } from '../documents-browser.tsx';
 import { useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { clock, dateRange, longDay, plural } from '../lib/format.ts';
 import {
@@ -214,7 +214,7 @@ function Packing({ trip, can }: { trip: Trip; can: boolean }) {
     </section>
   );
 }
-const TABS = ['Itinerary', 'Packing', 'Bookings', 'Budget', 'Tasks'] as const;
+const TABS = ['Itinerary', 'Packing', 'Bookings', 'Budget', 'Tasks', 'Documents'] as const;
 function TripPage({ id }: { id: string }) {
   const { data: t, error } = useAction('trips.get', { id }),
     me = useMe(),
@@ -274,7 +274,10 @@ function TripPage({ id }: { id: string }) {
           className="stack"
           value={tab}
           onChange={setTab}
-          tabs={TABS.map((x) => ({ id: x, name: x === 'Tasks' && t.tasks.length ? `${x} · ${t.tasks.length}` : x }))}
+          tabs={TABS.filter((x) => x !== 'Documents' || me.access.documents !== 'none').map((x) => ({
+            id: x,
+            name: x === 'Tasks' && t.tasks.length ? `${x} · ${t.tasks.length}` : x,
+          }))}
         >
           {tab === 'Itinerary' &&
             (days.length ? (
@@ -317,6 +320,7 @@ function TripPage({ id }: { id: string }) {
             ))}
           {tab === 'Budget' && budget}
           {tab === 'Tasks' && tasks}
+          {tab === 'Documents' && <DocumentBrowser of={{ type: 'trip', id }} hint="Drop tickets, bookings or maps" />}
         </Folder>
         <div className="stack">
           {tab !== 'Budget' && budget}
@@ -342,7 +346,6 @@ function TripPage({ id }: { id: string }) {
               )}
             </section>
           )}
-          <ItemFiles of={{ type: 'trip', id }} folder={t.folder} root="Trips" hint="Drop tickets, bookings or maps" />
           {can && me.member.role !== 'kid' && (
             <button type="button" className="link danger" onClick={() => setOpen('delete')}>
               <Trash2 aria-hidden />

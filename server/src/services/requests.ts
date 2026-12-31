@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import { MCP_BLOCKED_KEYS, openGoes, openRequest } from '../core/action.ts';
 import { notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
-import { isPrivateFolder } from './folders.ts';
+import { isPrivateFolder, lockFolders } from './folders.ts';
 import { hiddenTasks, lockRoutineCategories } from './planning.ts';
 
 const of = (table: string, name: string, key: string): string => `(select ${name} from ${table} where id = x.${key})`;
@@ -143,6 +143,8 @@ const EVERY_LIVE = Object.keys(NAMED)
 const EVERY_TABLE = Object.keys(NAMED)
   .map((table) => `select '${table}' as name from ${table} x, asked where x.id = asked.id`)
   .join(' union ');
+/** What has a folder, or is in one. */
+const KEEPS_FILES = ['folders', 'documents', 'autos', 'contacts', 'projects', 'purchases', 'trips'];
 /** The car or the house that each of these belongs to: whatever changes one of them holds that first. */
 const KEEPERS = [
   'select r.owner_id as id from routines r join tasks x on x.routine_id = r.id',
@@ -155,8 +157,8 @@ const KEEPERS = [
   .join(' union ');
 /**
  * Keep what a call names, and what would go with it, as it is until the transaction ends. Nothing is put in a category
- * it names, or in anything it names when it `deletes`. Held in the order the actions take: the routine categories, the
- * car or the house, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
+ * it names, or in anything it names when it `deletes`. Held in the order the actions take: the folders, the routine
+ * categories, the car or the house, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
  * told to try again.
  */
 export async function holdNamed(input: Record<string, unknown>, gone: string[] = [], deletes = false): Promise<void> {
@@ -169,6 +171,8 @@ export async function holdNamed(input: Record<string, unknown>, gone: string[] =
       db(),
     );
     const tables = new Set(rows.map((r) => r.name));
+    // Before the items, as whoever adds a file to one of them does.
+    if (deletes || KEEPS_FILES.some((t) => tables.has(t))) await lockFolders();
     const keepers = (
       await sql<{
         id: string | null;
@@ -219,7 +223,7 @@ async function anyPrivate(ids: string[]): Promise<boolean> {
     with asked as materialized (select unnest(${ids}::uuid[]) as id)
     select x.visibility = 'only_me' as yes, null::uuid as work, null::uuid as folder from contacts x join asked using (id)
     union all select x.visibility = 'only_me', null, null from identity_documents x join asked using (id)
-    union all select x.visibility = 'only_me', null, x.folder_id from documents x join asked using (id)
+    union all select coalesce(h.visibility, x.visibility) = 'only_me', null, x.folder_id from documents x join asked using (id) left join health_documents h on h.id = x.health_document_id
     union all select x.visibility = 'owner', null, null from task_categories x join asked using (id)
     union all select false, x.task_id, null from work_items x join asked using (id)
     union all select false, null, x.id from folders x join asked using (id)`.execute(db());

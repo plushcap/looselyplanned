@@ -474,7 +474,6 @@ export function TaskHouse({ homeId, id }: { homeId: string; id: string }) {
         </section>
       )}
       <ItemFiles
-        kinds="item"
         of={{ type: 'routine', id: r.id }}
         folder={h.folder}
         root="Purchases"

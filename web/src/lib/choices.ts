@@ -1,5 +1,5 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { call } from './api.ts';
+import { call, type OwnerRef } from './api.ts';
 import { fullDate, moment } from './format.ts';
 
 // What a picker lists, whatever kind of thing it is. picker.tsx shows it.
@@ -112,17 +112,30 @@ export const findTasks: Finder = {
     };
   },
 };
+const asFile = (f: { id: string; name: string; createdAt: string }): Choice => ({
+  id: f.id,
+  name: f.name,
+  meta: `Added ${moment(f.createdAt)}`,
+});
 /** Files in Documents, newest first. */
 export const findFiles: Finder = {
   key: ['files'],
   find: async (search, page) => {
     const { files } = await call('documents.search', { search, limit: PAGE, offset: page * PAGE }, true);
     return {
-      choices: files.map((f) => ({ id: f.id, name: f.name, meta: `Added ${moment(f.createdAt)}` })),
+      choices: files.map(asFile),
       more: files.length === PAGE,
     };
   },
 };
+/** The ones that can still be shown on an item too. */
+export const filesToLink = (of: OwnerRef): Finder => ({
+  key: ['files', of.type, of.id],
+  find: async (search, page) => {
+    const { files } = await call('documents.search', { search, notOn: of, limit: PAGE, offset: page * PAGE }, true);
+    return { choices: files.map(asFile), more: files.length === PAGE };
+  },
+});
 /** Several finders as one, each under its own heading. A choice's id is its key, a colon, and its own id. */
 export const findEach = (from: Record<string, readonly [heading: string, Finder]>): Finder => ({
   key: ['each', ...Object.entries(from).map(([k, [, f]]) => [k, f.key])],

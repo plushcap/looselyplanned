@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { ItemFiles } from '../files.tsx';
+import { DocumentBrowser } from '../documents-browser.tsx';
 import { WebLinks, whereFields } from '../kept.tsx';
 import type { House } from '../lib/house.ts';
 import { call, refresh, useAct, useAction, useDo, useMe, useActionPages } from '../lib/api.ts';
@@ -800,12 +800,6 @@ function Project({ id }: { id: string }) {
             )}
           </section>
           <WebLinks links={p.links} can={can.project} save={(webLinks) => act('projects.update', { id, webLinks })} />
-          <ItemFiles
-            of={{ type: 'project', id }}
-            folder={p.folder}
-            root="Projects"
-            hint="Drop quotes, plans or photos"
-          />
           {can.project && (
             <div className="row wrap between">
               <button type="button" className="link" onClick={() => setDialog('copy')}>
@@ -820,6 +814,7 @@ function Project({ id }: { id: string }) {
           )}
         </div>
       </div>
+      <DocumentBrowser title="Documents" of={{ type: 'project', id }} hint="Drop quotes, plans or photos" />
     </>
   );
   return (

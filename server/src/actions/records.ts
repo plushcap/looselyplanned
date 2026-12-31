@@ -7,7 +7,7 @@ import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { dropRoutines } from '../services/autos.ts';
-import { dropsFiles, findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { dropsFiles, findFolder, foldersOf, lockFolders, renameFolder, settleFiles } from '../services/folders.ts';
 import { holdPlace, homes, placeIn, routineIdsOf } from '../services/house.ts';
 import {
   linksKept,
@@ -145,9 +145,8 @@ export const purchases = {
               async () =>
                 await db()
                   .selectFrom('documents as d')
-                  .innerJoin('folders as f', 'f.id', 'd.folderId')
-                  .select(['f.purchaseId', 'd.kind'])
-                  .where('f.purchaseId', 'in', ids)
+                  .innerJoin(foldersOf('purchaseId', ids).as<'f'>('f'), 'f.id', 'd.folderId')
+                  .select(['f.item as purchaseId', 'd.kind'])
                   .where('d.kind', 'in', ['receipt', 'closing', 'deed'])
                   .where('d.deletedAt', 'is', null)
                   // One filed elsewhere and linked here is on file too.
@@ -355,6 +354,8 @@ export const purchases = {
       return dropsFiles('purchase')(ctx, i);
     },
     run: async (ctx, i) => {
+      // Before it is held, as whoever adds a file to it does.
+      await lockFolders();
       await getPurchase(i.id, true);
       const routines = await routineIdsOf(i.id);
       if (routines.length) requireWriteScope(ctx, 'tasks');

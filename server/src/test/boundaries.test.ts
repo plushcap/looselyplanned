@@ -327,8 +327,11 @@ describe('deleting an item with its files', () => {
   });
   it('won’t strand someone’s private file in a deleted folder', async () => {
     const f = await run(owner, 'documents.create_folder', { name: 'Shared' });
-    await run(adult, 'documents.upload', file('mine.pdf', { folderId: f.id, visibility: 'only_me' }));
-    await refused(run(owner, 'documents.delete_folder', f), 409);
+    const mine = await run(adult, 'documents.upload', file('mine.pdf', { folderId: f.id, visibility: 'only_me' }));
+    await run(owner, 'documents.delete_folder', f);
+    const { files } = await run(adult, 'documents.list', { place: 'loose' });
+    expect(files.find((x: any) => x.id === mine.id)).toMatchObject({ visibility: 'only_me', folderId: null });
+    await refused(run(owner, 'documents.download', mine), 404);
   });
 });
 
