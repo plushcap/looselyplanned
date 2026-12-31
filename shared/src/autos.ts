@@ -99,12 +99,12 @@ export interface RoutineDue {
 const first = (a: string | null, b: string | null): string | null => (a && b ? (a < b ? a : b) : (a ?? b));
 /**
  * When routine maintenance is next due, by miles or by date, whichever comes first. `task` is the task for this turn of
- * it: when it is due only by date, a person may have moved that task's own date, which holds while it still counts from
- * the day it did then.
+ * it: when it is due only by date, a person may have chosen another day, which holds while it still counts from the day
+ * it did then.
  */
 export function routineDue(
   rule: RoutineRule,
-  task: { dueOn: string | null; chosenFrom: string | null; done: boolean },
+  task: { chosenOn: string | null; chosenFrom: string | null; done: boolean },
   last: { miles: number | null; doneOn: string } | null,
   car: { mileage: Pick<Mileage, 'miles' | 'perDay'> | null; today: string; remindMiles: number; remindDays: number },
 ): RoutineDue {
@@ -124,7 +124,7 @@ export function routineDue(
     dueMiles = rule.onceMiles ?? (rule.everyMiles === null ? null : from.miles + rule.everyMiles),
     dueOn =
       rule.repeat &&
-      ((dueMiles === null && task.chosenFrom === from.doneOn && task.dueOn) || nextDate(rule.repeat, from.doneOn)),
+      ((dueMiles === null && task.chosenFrom === from.doneOn && task.chosenOn) || nextDate(rule.repeat, from.doneOn)),
     milesLeft = dueMiles === null || !mileage ? null : dueMiles - mileage.miles,
     daysLeft = dueOn === null ? null : daysBetween(today, dueOn);
   /** The day the car has gone so many miles more. */

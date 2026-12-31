@@ -108,6 +108,7 @@ export async function carsWithRoutines(ids?: string[]) {
             't.title',
             't.notes',
             't.dueOn',
+            't.chosenOn',
             't.chosenFrom',
             't.dueMiles',
             't.repeatRule',
@@ -179,7 +180,12 @@ export async function carsWithRoutines(ids?: string[]) {
               assigneeId: t.assigneeId,
               assigneeName: t.assigneeName,
               categoryId: t.categoryId,
-              ...routineDue(rule, { dueOn: t.dueOn, chosenFrom: t.chosenFrom, done: !!t.completedAt }, before, car),
+              ...routineDue(
+                rule,
+                { chosenOn: t.chosenOn, chosenFrom: t.chosenFrom, done: !!t.completedAt },
+                before,
+                car,
+              ),
               last: before,
               needs: needs
                 .filter((n) => n.routineId === r.id)
@@ -284,7 +290,7 @@ export const moveDue = (autoId: string, routineId: string, dueOn: string): Promi
     await db()
       .updateTable('tasks')
       // Its start follows from when it is due.
-      .set({ dueOn, startOn: null, chosenFrom: r.last?.doneOn ?? r.sinceOn })
+      .set({ startOn: null, chosenOn: dueOn, chosenFrom: r.last?.doneOn ?? r.sinceOn })
       .where('id', '=', r.taskId)
       .execute();
     await dateRoutines(autoId);
@@ -390,8 +396,10 @@ const isLastTurn = async (t: Pick<Task, 'id' | 'routineId' | 'completedAt'>): Pr
  * Work was taken back from these routines, or all of its routines, before its rows go: a task it finished opens again,
  * unless it was done again since. Call dateRoutines after it.
  */
-export const undoRoutines = (serviceId: string, but: string[] = []): Promise<void> =>
-  elevate('system', async () => {
+export async function undoRoutines(autoId: string, serviceId: string, but: string[] = []): Promise<void> {
+  // One whose task this person can't see goes on as it was: they can't undo what they aren't shown.
+  const seen = (await carsWithRoutines([autoId]))[0]!.routines.map((r) => r.id);
+  await elevate('system', async () => {
     const lines = await db()
       .selectFrom('autoServiceRoutines as w')
       .leftJoin('tasks as t', (j) =>
@@ -402,9 +410,16 @@ export const undoRoutines = (serviceId: string, but: string[] = []): Promise<voi
       .where('w.routineId', 'is not', null)
       .execute();
     for (const { routineId, id, of, completedAt } of lines)
-      if (id && of === routineId && !but.includes(of!) && (await isLastTurn({ id, routineId, completedAt })))
+      if (
+        id &&
+        of === routineId &&
+        seen.includes(of!) &&
+        !but.includes(of!) &&
+        (await isLastTurn({ id, routineId, completedAt }))
+      )
         await reopenTask(id);
   });
+}
 /**
  * A routine's done task is opened again in Tasks. What ticking it wrote in the history goes with it, but never what
  * someone filled in.
@@ -446,7 +461,7 @@ export const dropRoutines = (ids: string[]): Promise<void> =>
     // An ordinary task from here on, which no car counts the miles of, and which doesn't come back.
     await db()
       .updateTable('tasks')
-      .set({ routineId: null, repeatRule: null, repeatMiles: null, dueMiles: null, chosenFrom: null })
+      .set({ routineId: null, repeatRule: null, repeatMiles: null, dueMiles: null, chosenOn: null, chosenFrom: null })
       .where('routineId', 'in', ids)
       .execute();
   });
@@ -455,17 +470,6 @@ export async function deleteRoutine(routineId: string): Promise<void> {
   await dropRoutines([routineId]);
   await db().deleteFrom('routines').where('id', '=', routineId).execute();
 }
-/** Whether a routine has no task but this one, so that it can't go and leave the routine where nobody finds it. */
-export const isOnlyTurn = (t: Pick<Task, 'id' | 'routineId'>): Promise<boolean> =>
-  elevate(
-    'system',
-    async () =>
-      !(await db()
-        .selectFrom('tasks')
-        .select('id')
-        .where('routineId', '=', t.routineId)
-        .where('id', '!=', t.id)
-        .where('deletedAt', 'is', null)
-        .limit(1)
-        .executeTakeFirst()),
-  );
+/** Whether this is the task its routine is at. Without it the routine would go back to an older one, long done. */
+export const isCurrentTurn = async (t: Pick<Task, 'id' | 'routineId'>): Promise<boolean> =>
+  (await turnsOf([t.routineId!]))[0] === t.id;

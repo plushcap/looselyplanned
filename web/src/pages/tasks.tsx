@@ -600,7 +600,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
         >
           “{t.title}” leaves every list it is on.
           {ofCar &&
-            !t.completedAt &&
+            (!t.completedAt || !(t.repeatMiles || t.repeatRule)) &&
             ' It won’t come round again, and its steps and links go. What was done stays in the car’s history.'}
         </Confirm>
       )}

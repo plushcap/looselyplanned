@@ -61,8 +61,10 @@ CREATE INDEX routines_auto ON routines (auto_id);
 ALTER TABLE tasks ADD COLUMN routine_id uuid,
   ADD COLUMN repeat_miles integer CHECK (repeat_miles BETWEEN 1 AND 1000000),
   ADD COLUMN due_miles integer CHECK (due_miles BETWEEN 1 AND 3000000),
-  -- Someone moved this turn's due date: the day it counted from then. Counted from another, it is due by its rule again.
-  ADD COLUMN chosen_from date,
+  -- Someone moved this turn's due date: the day they chose, and the day it counted from then. While it counts from
+  -- another, it is due by its rule.
+  ADD COLUMN chosen_on date, ADD COLUMN chosen_from date,
+  ADD CHECK ((chosen_on IS NULL) = (chosen_from IS NULL)),
   ADD FOREIGN KEY (household_id, routine_id) REFERENCES routines (household_id, id)
     ON DELETE SET NULL (routine_id);
 CREATE INDEX tasks_routine ON tasks (routine_id) WHERE routine_id IS NOT NULL;

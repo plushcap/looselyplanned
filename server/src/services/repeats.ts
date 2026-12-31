@@ -35,6 +35,7 @@ export async function finishTask(
     startOn: dueOn && t.startOn && t.dueOn ? addDays(dueOn, daysBetween(t.dueOn, t.startOn)) : null,
     dueOn,
     dueMiles: null,
+    chosenOn: null,
     chosenFrom: null,
     repeatLeft: t.repeatLeft === null ? null : t.repeatLeft - 1,
   });
@@ -81,7 +82,10 @@ export async function addTurn(t: Task): Promise<string | null> {
   return next.id;
 }
 
-/** Open a done task again, and take back the next one it made, if nobody finished that. */
+/**
+ * Open a done task again, and take back the next one it made, if nobody finished that. What a car's routine maintenance
+ * is called and how often it comes round belong to the car, not to one turn: what was changed on the next one is kept.
+ */
 export async function reopenTask(taskId: string): Promise<void> {
   // The next one first: routine maintenance has one open task at a time.
   const made = await db()
@@ -89,8 +93,22 @@ export async function reopenTask(taskId: string): Promise<void> {
     .set({ deletedAt: new Date(), previousId: null })
     .where('previousId', '=', taskId)
     .where('completedAt', 'is', null)
-    .returning('id')
+    .returningAll()
     .executeTakeFirst();
-  await db().updateTable('tasks').set({ completedAt: null, completedBy: null }).where('id', '=', taskId).execute();
+  const kept = made?.routineId && {
+    title: made.title,
+    notes: made.notes,
+    assigneeId: made.assigneeId,
+    categoryId: made.categoryId,
+    priority: made.priority,
+    repeatRule: made.repeatRule && JSON.stringify(made.repeatRule),
+    repeatMiles: made.repeatMiles,
+    dueMiles: made.dueMiles,
+  };
+  await db()
+    .updateTable('tasks')
+    .set({ completedAt: null, completedBy: null, ...kept })
+    .where('id', '=', taskId)
+    .execute();
   if (made) await releaseWork(made.id);
 }

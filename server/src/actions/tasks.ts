@@ -6,7 +6,7 @@ import { action, asksToShare, byId, date, given, id, like, name, page, text } fr
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { deleteRoutine, holdRoutineOf, isOnlyTurn, logTick, moveDue, untick } from '../services/autos.ts';
+import { deleteRoutine, holdRoutineOf, isCurrentTurn, logTick, moveDue, untick } from '../services/autos.ts';
 import {
   assertMembers,
   assertVisible,
@@ -468,7 +468,7 @@ export const tasks = {
     },
   }),
   'tasks.delete': action({
-    summary: 'Delete a task. The open task of a car’s routine maintenance takes the routine with it',
+    summary: 'Delete a task. The task a car’s routine maintenance is at takes the routine with it',
     area: 'tasks',
     effect: 'delete',
     mcp: 'open',
@@ -476,7 +476,7 @@ export const tasks = {
     input: byId,
     run: async (ctx, i) => {
       const { routine, t } = await holdTask(i.id);
-      if (routine && (!t.completedAt || (await isOnlyTurn(t)))) {
+      if (routine && (!t.completedAt || (await isCurrentTurn(t)))) {
         // It would only come back, or leave the car with maintenance nobody is told of.
         if (ctx.access.autos !== 'all')
           throw forbidden('This is a car’s routine maintenance. Someone who keeps the cars deletes it.');

@@ -4,7 +4,7 @@ import { addMonths, milesByMonth, repeatRule, withScheme } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, text } from '../core/action.ts';
-import type { Ctx } from '../core/context.ts';
+import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, onRollback, today } from '../db/db.ts';
 import {
@@ -296,15 +296,20 @@ async function whoDid(i: Who, was?: Who): Promise<Who> {
 async function setWorkRoutines(autoId: string, serviceId: string, routineIds: string[]): Promise<void> {
   const ids = [...new Set(routineIds)];
   const had = await routinesOfWork(serviceId),
-    added = ids.filter((x) => !had.includes(x));
-  // Those that stay are left as they are: each knows the task it finished. One that is gone stays by its name.
+    added = ids.filter((x) => !had.includes(x)),
+    seen = (await carsWithRoutines([autoId]))[0]!.routines;
+  // Those that stay are left as they are: each knows the task it finished. One that is gone stays by its name, and one
+  // this person can't see isn't theirs to take off.
   await db()
     .deleteFrom('autoServiceRoutines')
     .where('serviceId', '=', serviceId)
-    .where('routineId', 'in', [...had.filter((x) => !ids.includes(x)), sql<string>`null`])
+    .where('routineId', 'in', [
+      ...seen.map((r) => r.id).filter((x) => had.includes(x) && !ids.includes(x)),
+      sql<string>`null`,
+    ])
     .execute();
   if (!added.length) return;
-  const routines = (await carsWithRoutines([autoId]))[0]!.routines.filter((r) => added.includes(r.id));
+  const routines = seen.filter((r) => added.includes(r.id));
   if (routines.length < added.length) throw invalid("Some of that routine maintenance isn't here any more.");
   for (const r of routines)
     await db()
@@ -616,7 +621,10 @@ export const autos = {
         })),
         history: work.map((s) => ({
           ...s,
-          routines: workRoutines.filter((w) => w.serviceId === s.id).map((w) => ({ id: w.routineId, name: w.name })),
+          routines: workRoutines
+            .filter((w) => w.serviceId === s.id)
+            // By its name alone where it is gone, or its task is kept from this person.
+            .map((w) => ({ id: car.routines.some((r) => r.id === w.routineId) ? w.routineId : null, name: w.name })),
           parts: workParts
             .filter((w) => w.serviceId === s.id)
             .map((w) => ({ id: w.partId, name: w.name, quantity: w.quantity })),
@@ -707,9 +715,10 @@ export const autos = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       await holdIt(i.id);
       const routines = await db().selectFrom('routines').select('id').where('autoId', '=', i.id).execute();
+      if (routines.length) requireWriteScope(ctx, 'tasks');
       await dropRoutines(routines.map((r) => r.id));
       await settleFiles({ type: 'auto', id: i.id }, i.files);
       await db().updateTable('autos').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
@@ -778,6 +787,7 @@ export const autos = {
       const assigneeId = i.assigneeId === undefined ? ctx.memberId : i.assigneeId;
       if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
         throw forbidden('You can add tasks for yourself only.');
+      if (i.sinceOn) await notAhead(i.sinceOn);
       await holdIt(autoId);
       const repeat = asRepeat({
         everyMiles: i.everyMiles ?? null,
@@ -850,6 +860,7 @@ export const autos = {
         ],
       ]),
     run: async (ctx, { id: routineId, links, parts, specs, name: title, notes, assigneeId, ...i }) => {
+      if (i.sinceOn) await notAhead(i.sinceOn);
       const { autoId } = await holdOf('routines', routineId, 'routine maintenance');
       const was = (await carsWithRoutines([autoId]))[0]!.routines.find((r) => r.id === routineId);
       if (!was) throw notFound('routine maintenance');
@@ -871,7 +882,7 @@ export const autos = {
           if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
             throw forbidden('You can keep tasks for yourself only.');
         }
-        const set = { ...task, ...(moved ? { ...repeat, chosenFrom: null } : {}) };
+        const set = { ...task, ...(moved ? { ...repeat, chosenOn: null, chosenFrom: null } : {}) };
         if (was.state !== 'done' || !moved) {
           const { numUpdatedRows } = await db()
             .updateTable('tasks')
@@ -881,14 +892,16 @@ export const autos = {
           if (!numUpdatedRows) throw forbidden('That task is someone else’s to change.');
         }
         // It came once and was done. Due again, it is another task.
-        else
-          await addTurn({
+        else if (
+          !(await addTurn({
             ...(await getTask(was.taskId)),
             ...set,
             repeatRule: rule.repeat,
             dueOn: null,
             startOn: null,
-          });
+          }))
+        )
+          throw conflict('This can’t start again. Delete it and add it as new.');
       }
       const kept = given({ steps: i.steps, sinceMiles: i.sinceMiles, sinceOn: i.sinceOn });
       // What it counted from while miles didn't matter to it may be nothing at all.
@@ -907,8 +920,12 @@ export const autos = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    run: async (_ctx, i) => {
-      await holdOf('routines', i.id, 'routine maintenance');
+    run: async (ctx, i) => {
+      requireWriteScope(ctx, 'tasks');
+      const { autoId } = await holdOf('routines', i.id, 'routine maintenance');
+      // Kept in a category of someone's own, it isn't anyone else's to delete.
+      if (!(await carsWithRoutines([autoId]))[0]!.routines.some((r) => r.id === i.id))
+        throw notFound('routine maintenance');
       await deleteRoutine(i.id);
     },
   }),
@@ -923,6 +940,8 @@ export const autos = {
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(workFields), miles: workFields.miles }),
     run: async (ctx, { autoId, routineIds = [], parts = [], ...i }) => {
+      // Its tasks are done with it.
+      if (routineIds.length) requireWriteScope(ctx, 'tasks');
       await holdIt(autoId);
       const doneOn = i.doneOn ?? (await today());
       await notAhead(doneOn);
@@ -993,7 +1012,8 @@ export const autos = {
         await checkMiles(autoId, now.doneOn, now.miles, serviceId);
       await db().updateTable('autoServices').set(set).where('id', '=', serviceId).execute();
       if (routineIds) {
-        await undoRoutines(serviceId, routineIds);
+        requireWriteScope(ctx, 'tasks');
+        await undoRoutines(autoId, serviceId, routineIds);
         await setWorkRoutines(autoId, serviceId, routineIds);
         await finishRoutines(
           ctx,
@@ -1021,10 +1041,11 @@ export const autos = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       const { autoId } = await holdOf('autoServices', i.id, 'work');
+      if ((await routinesOfWork(i.id)).length) requireWriteScope(ctx, 'tasks');
       await setWorkParts(autoId, i.id, []);
-      await undoRoutines(i.id);
+      await undoRoutines(autoId, i.id);
       await db().deleteFrom('autoServices').where('id', '=', i.id).execute();
       await dateRoutines(autoId);
     },

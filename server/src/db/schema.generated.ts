@@ -1612,6 +1612,7 @@ export interface Tasks {
   assigneeId: string | null;
   categoryId: string;
   chosenFrom: string | null;
+  chosenOn: string | null;
   completedAt: Timestamp | null;
   completedBy: string | null;
   createdAt: Generated<Timestamp>;
