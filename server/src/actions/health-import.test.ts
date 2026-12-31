@@ -348,6 +348,13 @@ describe('who may import', () => {
     ]);
     expect(out.tests).toMatchObject({ failed: 1, problems: [{ code: 'SEEN_BY_MORE' }] });
     const [t] = (await testsOf(owner, adult.memberId)).filter((x) => x.collectedOn === '2025-10-11');
+    // Nor what was meant for the adults on one the whole household reads.
+    await run(adult, 'health.save_test', { id: t!.id, visibility: 'everyone' });
+    const adults = {
+      ...plain('wide:1', '2025-10-11'),
+      test: { collectedOn: '2025-10-11', visibility: 'person_and_adults' },
+    };
+    expect((await days(adult, [adults])).tests.problems).toMatchObject([{ code: 'SEEN_BY_MORE' }]);
     expect(JSON.stringify(await run(owner, 'health.get_test', { id: t!.id }))).not.toContain('Mine');
   });
   it('goes on with a person’s own draw when an adult has made one of the same day', async () => {

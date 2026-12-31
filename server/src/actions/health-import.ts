@@ -125,11 +125,9 @@ function theOne<T extends { visibility: Visibility; deletedAt: Date | null }>(
 ): T | undefined {
   const live = rows.filter((r) => !r.deletedAt);
   if (rows.length && !live.length) throw deleted();
-  // The one for the same eyes first, then one for fewer.
-  const fits = asked
-    ? (live.find((r) => (isHidden(asked) ? r.visibility === asked : !isHidden(r.visibility))) ??
-      live.find((r) => narrower(r.visibility, asked) === r.visibility))
-    : live[0];
+  // Of those no more people see than asked, the one for the same eyes first.
+  const open = asked ? live.filter((r) => narrower(r.visibility, asked) === r.visibility) : live,
+    fits = open.find((r) => r.visibility === asked) ?? open.find((r) => !isHidden(r.visibility)) ?? open[0];
   if (live.length && !fits)
     throw conflict(
       'It is already here, seen by more people than you asked, so nothing was changed. Change who sees it first, or leave visibility out.',
