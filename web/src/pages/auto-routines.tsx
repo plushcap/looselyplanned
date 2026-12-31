@@ -745,6 +745,10 @@ function LogForm({
           half: true,
           options: [
             ...people.map((p) => [p.id, p.name] as const),
+            // They may have left the household since.
+            ...(work?.memberId && !people.some((p) => p.id === work.memberId)
+              ? [[work.memberId, work.memberName ?? 'Someone who left'] as const]
+              : []),
             ...(who === NOBODY ? [[NOBODY, 'Not said'] as const] : []),
             [SHOP, 'A shop'],
           ],
@@ -1065,8 +1069,7 @@ function Projects({ c }: { c: Car }) {
           onClose={() => setOpen(null)}
           fields={[{ name: 'name', label: 'Name', required: true, max: 100, placeholder: 'Replace the head gasket' }]}
           onSubmit={async (v) => {
-            const { id } = await call('projects.create', { name: String(v['name']) });
-            await act('projects.link', { id, to });
+            const { id } = await act('projects.create', { name: String(v['name']), links: [to] });
             await nav(`/projects/${id}`);
           }}
         />

@@ -148,7 +148,7 @@ CREATE TABLE auto_routine_parts (
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
   auto_id uuid NOT NULL, routine_id uuid NOT NULL, kind_id uuid NOT NULL,
   quantity integer NOT NULL DEFAULT 1 CHECK (quantity BETWEEN 1 AND 1000),
-  UNIQUE (routine_id, kind_id),
+  UNIQUE (household_id, id), UNIQUE (routine_id, kind_id),
   FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES routines (household_id, auto_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, auto_id, kind_id) REFERENCES auto_part_kinds (household_id, auto_id, id) ON DELETE CASCADE
 );
@@ -156,7 +156,7 @@ CREATE TABLE auto_routine_specs (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
   auto_id uuid NOT NULL, routine_id uuid NOT NULL, line_id uuid NOT NULL,
-  UNIQUE (routine_id, line_id),
+  UNIQUE (household_id, id), UNIQUE (routine_id, line_id),
   FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES routines (household_id, auto_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, auto_id, line_id) REFERENCES auto_spec_lines (household_id, auto_id, id) ON DELETE CASCADE
 );
@@ -166,8 +166,9 @@ CREATE TABLE auto_services (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
   household_id uuid NOT NULL DEFAULT current_household_id() REFERENCES households(id),
   auto_id uuid NOT NULL,
-  done_on date NOT NULL, miles integer NOT NULL CHECK (miles BETWEEN 0 AND 2000000),
-  -- Worked out when its task was ticked, until someone says what the odometer read. Never counted as a reading.
+  done_on date NOT NULL, miles integer CHECK (miles BETWEEN 0 AND 2000000),
+  -- Worked out when its task was ticked, or null where nothing says, until someone says what the odometer read. Never
+  -- counted as a reading.
   miles_guessed boolean NOT NULL DEFAULT false,
   -- Written when a task was ticked, and nothing in it changed by anyone since: opening the task again takes it away.
   by_tick boolean NOT NULL DEFAULT false,
@@ -179,6 +180,7 @@ CREATE TABLE auto_services (
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   created_by uuid DEFAULT current_member_id(),
   UNIQUE (household_id, id), UNIQUE (household_id, auto_id, id),
+  CHECK (miles IS NOT NULL OR miles_guessed),
   CHECK (at_shop OR contact_id IS NULL), CHECK (NOT at_shop OR member_id IS NULL),
   FOREIGN KEY (household_id, auto_id) REFERENCES autos (household_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, contact_id) REFERENCES contacts (household_id, id) ON DELETE SET NULL (contact_id),
@@ -193,7 +195,7 @@ CREATE TABLE auto_service_routines (
   auto_id uuid NOT NULL, service_id uuid NOT NULL, routine_id uuid, name text NOT NULL,
   -- The task it finished, which opens again if this is taken back.
   task_id uuid,
-  UNIQUE (service_id, routine_id),
+  UNIQUE (household_id, id), UNIQUE (service_id, routine_id),
   FOREIGN KEY (household_id, auto_id, service_id) REFERENCES auto_services (household_id, auto_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, auto_id, routine_id) REFERENCES routines (household_id, auto_id, id) ON DELETE SET NULL (routine_id),
   FOREIGN KEY (household_id, task_id) REFERENCES tasks (household_id, id) ON DELETE SET NULL (task_id)
@@ -207,7 +209,7 @@ CREATE TABLE auto_service_parts (
   quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 1000),
   -- How many came off the shelf: fewer than were used, when the count had run out.
   taken integer NOT NULL DEFAULT 0 CHECK (taken >= 0),
-  UNIQUE (service_id, part_id),
+  UNIQUE (household_id, id), UNIQUE (service_id, part_id),
   FOREIGN KEY (household_id, auto_id, service_id) REFERENCES auto_services (household_id, auto_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, auto_id, part_id) REFERENCES auto_parts (household_id, auto_id, id) ON DELETE SET NULL (part_id)
 );
@@ -262,16 +264,16 @@ BEGIN
     seen := 'in_household(household_id) AND ' || CASE t WHEN 'routine_links' THEN 'EXISTS (SELECT 1 FROM routines r WHERE r.id = routine_id)'
       ELSE 'EXISTS (SELECT 1 FROM autos a WHERE a.id = auto_id)' END;
     EXECUTE format('CREATE POLICY part_read ON %I FOR SELECT USING (%s)', t, seen);
-    EXECUTE format('CREATE POLICY part_insert ON %I FOR INSERT WITH CHECK (access_to(''autos'') = ''all'' AND %s)', t, seen);
-    EXECUTE format('CREATE POLICY part_update ON %I FOR UPDATE USING (access_to(''autos'') = ''all'' AND %s) WITH CHECK (access_to(''autos'') = ''all'' AND %s)', t, seen, seen);
-    EXECUTE format('CREATE POLICY part_delete ON %I FOR DELETE USING (access_to(''autos'') = ''all'' AND %s)', t, seen);
+    EXECUTE format('CREATE POLICY part_insert ON %I FOR INSERT WITH CHECK (access_to(''autos'') = ''all'' AND can_change(''autos'') AND %s)', t, seen);
+    EXECUTE format('CREATE POLICY part_update ON %I FOR UPDATE USING (access_to(''autos'') = ''all'' AND can_change(''autos'') AND %s) WITH CHECK (access_to(''autos'') = ''all'' AND can_change(''autos'') AND %s)', t, seen, seen);
+    EXECUTE format('CREATE POLICY part_delete ON %I FOR DELETE USING (access_to(''autos'') = ''all'' AND can_change(''autos'') AND %s)', t, seen);
   END LOOP;
 END $$;
 CREATE POLICY area_read ON autos FOR SELECT USING (in_household(household_id) AND access_to('autos') IN ('all', 'view'));
-CREATE POLICY area_insert ON autos FOR INSERT WITH CHECK (in_household(household_id) AND access_to('autos') = 'all');
-CREATE POLICY area_update ON autos FOR UPDATE USING (in_household(household_id) AND access_to('autos') = 'all')
-  WITH CHECK (in_household(household_id) AND access_to('autos') = 'all');
-CREATE POLICY area_delete ON autos FOR DELETE USING (in_household(household_id) AND access_to('autos') = 'all');
+CREATE POLICY area_insert ON autos FOR INSERT WITH CHECK (in_household(household_id) AND access_to('autos') = 'all' AND can_change('autos'));
+CREATE POLICY area_update ON autos FOR UPDATE USING (in_household(household_id) AND access_to('autos') = 'all' AND can_change('autos'))
+  WITH CHECK (in_household(household_id) AND access_to('autos') = 'all' AND can_change('autos'));
+CREATE POLICY area_delete ON autos FOR DELETE USING (in_household(household_id) AND access_to('autos') = 'all' AND can_change('autos'));
 
 -- ── Its files ─────────────────────────────────────────────────────────────────────────
 -- A car has a folder, as other items do. A file can also show on a piece of its routine maintenance, or on work that was done.

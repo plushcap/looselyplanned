@@ -167,7 +167,12 @@ function PartForm({ c, part, kindId, onClose }: { c: Car; part?: Part; kindId?: 
         };
         await (part
           ? act('autos.update_part', { id: part.id, ...changed(was, input) })
-          : act('autos.create_part', { autoId: c.id, ...input } as unknown as ActionInput<'autos.create_part'>));
+          : // Not ticked isn't no: the first of its kind is the usual one until another is.
+            act('autos.create_part', {
+              autoId: c.id,
+              ...input,
+              isUsual: v['isUsual'] || undefined,
+            } as unknown as ActionInput<'autos.create_part'>));
       }}
     />
   );

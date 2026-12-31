@@ -46,7 +46,7 @@ export interface CarRoutine extends RoutineDue {
   sinceMiles: number;
   sinceOn: string;
   steps: string;
-  last: { serviceId: string; miles: number; milesGuessed: boolean; doneOn: string } | null;
+  last: { serviceId: string; miles: number | null; milesGuessed: boolean; doneOn: string } | null;
   needs: Need[];
 }
 
@@ -124,7 +124,7 @@ export async function carsWithRoutines(ids?: string[]) {
     select distinct on (w.routine_id) w.routine_id, s.id as service_id, s.miles, s.miles_guessed, s.done_on
       from auto_service_routines w join auto_services s on s.id = w.service_id
       where w.auto_id = any(${those}::uuid[]) and w.routine_id is not null
-      order by w.routine_id, s.done_on desc, s.miles desc, s.id desc`.execute(db());
+      order by w.routine_id, s.done_on desc, s.miles desc nulls last, s.id desc`.execute(db());
   const needs = await db()
     .selectFrom('autoRoutineParts as l')
     .innerJoin('autoPartKinds as k', 'k.id', 'l.kindId')
@@ -289,6 +289,20 @@ export const moveDue = (autoId: string, routineId: string, dueOn: string): Promi
       .execute();
     await dateRoutines(autoId);
   });
+const least = (miles: number | null): number | null => miles && Math.min(miles, 2_000_000);
+/**
+ * What the car's history calls maintenance, for good and for everyone who sees the car. Its task may be in a category
+ * that only its maker sees, and then it isn't named.
+ */
+export const nameForAll = (categoryId: string, title: string): Promise<string> =>
+  elevate('system', async () => {
+    const c = await db()
+      .selectFrom('taskCategories')
+      .select('visibility')
+      .where('id', '=', categoryId)
+      .executeTakeFirst();
+    return c?.visibility === 'everyone' ? title : 'Routine maintenance';
+  });
 /**
  * A routine's task was ticked in Tasks: write it in the car's history, whoever ticked it, with the mileage worked out
  * until someone says. The answer is that work.
@@ -302,7 +316,8 @@ export const logTick = (ctx: Ctx, t: Task, autoId: string, on: string): Promise<
       .values({
         autoId,
         doneOn: on,
-        miles: Math.min(m?.miles ?? t.dueMiles ?? 0, 2_000_000),
+        // Nothing at all may be known of a car whose maintenance goes by date.
+        miles: least(m?.miles ?? t.dueMiles),
         milesGuessed: !known,
         byTick: true,
         memberId: ctx.memberId,
@@ -311,7 +326,13 @@ export const logTick = (ctx: Ctx, t: Task, autoId: string, on: string): Promise<
       .executeTakeFirstOrThrow();
     await db()
       .insertInto('autoServiceRoutines')
-      .values({ autoId, serviceId, routineId: t.routineId, name: t.title, taskId: t.id })
+      .values({
+        autoId,
+        serviceId,
+        routineId: t.routineId,
+        name: await nameForAll(t.categoryId, t.title),
+        taskId: t.id,
+      })
       .execute();
     await dateRoutines(autoId);
     return serviceId;
@@ -422,7 +443,12 @@ export const dropRoutines = (ids: string[]): Promise<void> =>
       await releaseWork(t.id);
       await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', t.id).execute();
     }
-    await db().updateTable('tasks').set({ routineId: null }).where('routineId', 'in', ids).execute();
+    // An ordinary task from here on, which no car counts the miles of, and which doesn't come back.
+    await db()
+      .updateTable('tasks')
+      .set({ routineId: null, repeatRule: null, repeatMiles: null, dueMiles: null, chosenFrom: null })
+      .where('routineId', 'in', ids)
+      .execute();
   });
 /** Delete a routine and its open task. Its files stay in the car's folder. */
 export async function deleteRoutine(routineId: string): Promise<void> {

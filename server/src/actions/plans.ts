@@ -353,6 +353,31 @@ async function copyWaits(tasks: Map<string, string>, stones: Map<string, string>
     .filter((w) => w.onTaskId ?? w.onMilestoneId);
   if (to.length) await db().insertInto('taskWaits').values(to).execute();
 }
+async function linkProject(
+  projectId: string,
+  to: z.infer<typeof projectLink>,
+  milestoneId?: string | null,
+): Promise<void> {
+  if (milestoneId && to.type !== 'purchase') throw invalid('Only a purchase goes in a milestone.');
+  await assertInProject(projectId, milestoneId);
+  await assertVisible(to);
+  if (to.type === 'purchase')
+    await db()
+      .insertInto('projectPurchases')
+      .values({ projectId, purchaseId: to.id, milestoneId: milestoneId ?? null })
+      .onConflict((oc) =>
+        milestoneId === undefined
+          ? oc.doNothing()
+          : oc.columns(['projectId', 'purchaseId']).doUpdateSet({ milestoneId }),
+      )
+      .execute();
+  else {
+    const { table, column } = PROJECT_LINKS[to.type];
+    await sql`insert into ${sql.table(table)} (project_id, ${sql.ref(column)}) values (${projectId}, ${to.id}) on conflict do nothing`.execute(
+      db(),
+    );
+  }
+}
 export const projects = {
   'projects.list': action({
     summary: 'List projects with their progress, when their tasks run, and which are late',
@@ -483,8 +508,11 @@ export const projects = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject(projectFields).partial().required({ name: true }),
-    run: async (ctx, { ownerIds, ...i }) => {
+    input: z.strictObject({
+      ...z.strictObject(projectFields).partial().required({ name: true }).shape,
+      links: z.array(projectLink).max(20).optional().describe('What it is for, such as a car.'),
+    }),
+    run: async (ctx, { ownerIds, links = [], ...i }) => {
       const row = await db()
         .insertInto('projects')
         .values({
@@ -496,6 +524,7 @@ export const projects = {
         .returning('id')
         .executeTakeFirstOrThrow();
       await setMembers('project', row.id, ownerIds ?? [ctx.memberId]);
+      for (const l of links) await linkProject(row.id, l);
       return row;
     },
   }),
@@ -569,25 +598,7 @@ export const projects = {
     }),
     run: async (_ctx, i) => {
       await getProject(i.id);
-      if (i.milestoneId && i.to.type !== 'purchase') throw invalid('Only a purchase goes in a milestone.');
-      await assertInProject(i.id, i.milestoneId);
-      await assertVisible(i.to);
-      if (i.to.type === 'purchase')
-        await db()
-          .insertInto('projectPurchases')
-          .values({ projectId: i.id, purchaseId: i.to.id, milestoneId: i.milestoneId ?? null })
-          .onConflict((oc) =>
-            i.milestoneId === undefined
-              ? oc.doNothing()
-              : oc.columns(['projectId', 'purchaseId']).doUpdateSet({ milestoneId: i.milestoneId }),
-          )
-          .execute();
-      else {
-        const { table, column } = PROJECT_LINKS[i.to.type];
-        await sql`insert into ${sql.table(table)} (project_id, ${sql.ref(column)}) values (${i.id}, ${i.to.id}) on conflict do nothing`.execute(
-          db(),
-        );
-      }
+      await linkProject(i.id, i.to, i.milestoneId);
     },
   }),
   'projects.unlink': action({

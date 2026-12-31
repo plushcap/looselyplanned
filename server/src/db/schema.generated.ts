@@ -223,7 +223,7 @@ export interface AutoServices {
   householdId: Generated<string>;
   id: Generated<string>;
   memberId: string | null;
-  miles: number;
+  miles: number | null;
   milesGuessed: Generated<boolean>;
   notes: Generated<string>;
   other: Generated<string>;

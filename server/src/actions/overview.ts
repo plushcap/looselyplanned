@@ -24,9 +24,9 @@ export interface CalendarItem {
   /** Whose it is: a task's assignee, or the person an ID or a visit belongs to. */
   memberId: string | null;
 }
-/** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
 /** A task `t` by its name, and the car it is for when it is routine maintenance: two cars each want their oil changed. */
 const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join autos a on a.id = r.auto_id where r.id = t.routine_id), '')`;
+/** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
 export async function calendarItems(
   from: string,
   to: string,

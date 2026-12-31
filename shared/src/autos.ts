@@ -105,7 +105,7 @@ const first = (a: string | null, b: string | null): string | null => (a && b ? (
 export function routineDue(
   rule: RoutineRule,
   task: { dueOn: string | null; chosenFrom: string | null; done: boolean },
-  last: { miles: number; doneOn: string } | null,
+  last: { miles: number | null; doneOn: string } | null,
   car: { mileage: Pick<Mileage, 'miles' | 'perDay'> | null; today: string; remindMiles: number; remindDays: number },
 ): RoutineDue {
   if (task.done)
@@ -119,7 +119,7 @@ export function routineDue(
       soonOn: null,
       used: 1,
     };
-  const from = last ?? { miles: rule.sinceMiles, doneOn: rule.sinceOn },
+  const from = { miles: last?.miles ?? rule.sinceMiles, doneOn: last?.doneOn ?? rule.sinceOn },
     { mileage, today } = car,
     dueMiles = rule.onceMiles ?? (rule.everyMiles === null ? null : from.miles + rule.everyMiles),
     dueOn =

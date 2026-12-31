@@ -16,8 +16,8 @@ export const partName = (p: { name: string; partNo: string }): string => `${p.na
 export const rhythm = (r: Pick<Routine, 'everyMiles' | 'repeat' | 'onceMiles'>): string =>
   r.onceMiles === null ? everyText(r) : `Once, at ${mi(r.onceMiles)}`;
 /** A mileage that was only worked out says so. */
-export const about = (x: { miles: number; milesGuessed: boolean }): string =>
-  `${x.milesGuessed ? 'About ' : ''}${mi(x.miles)}`;
+export const about = (x: { miles: number | null; milesGuessed: boolean }): string =>
+  x.miles === null ? 'Mileage not known' : `${x.milesGuessed ? 'About ' : ''}${mi(x.miles)}`;
 /** Whether its date comes before its mileage does. */
 export const byDate = (d: RoutineDue): boolean =>
   d.daysLeft !== null && (d.milesLeft === null || d.dueOn === d.aboutOn);

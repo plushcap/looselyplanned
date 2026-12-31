@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { addMonths, milesByMonth, repeatRule, withScheme } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import {
   deleteRoutine,
   dropRoutines,
   finishRoutines,
+  nameForAll,
   photoVersion,
   readingsOf,
   saveReading,
@@ -304,10 +306,11 @@ async function setWorkRoutines(autoId: string, serviceId: string, routineIds: st
   if (!added.length) return;
   const routines = (await carsWithRoutines([autoId]))[0]!.routines.filter((r) => added.includes(r.id));
   if (routines.length < added.length) throw invalid("Some of that routine maintenance isn't here any more.");
-  await db()
-    .insertInto('autoServiceRoutines')
-    .values(routines.map((r) => ({ autoId, serviceId, routineId: r.id, name: r.name })))
-    .execute();
+  for (const r of routines)
+    await db()
+      .insertInto('autoServiceRoutines')
+      .values({ autoId, serviceId, routineId: r.id, name: await nameForAll(r.categoryId, r.name) })
+      .execute();
 }
 /** The parts work used, and the shelf with them: only what differs is taken off it or put back. */
 async function setWorkParts(
@@ -791,7 +794,19 @@ export const autos = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      const taskId = await insertTask({ title: i.name, notes: i.notes, assigneeId }, { ...repeat, routineId: row.id });
+      // Where everyone sees it: maintenance in a category of someone's own would be missing from the car for the others.
+      const shared = await db()
+        .selectFrom('taskCategories')
+        .select('id')
+        .where('deletedAt', 'is', null)
+        .where('visibility', '=', 'everyone')
+        .orderBy('rank')
+        .limit(1)
+        .executeTakeFirst();
+      const taskId = await insertTask(
+        { title: i.name, notes: i.notes, assigneeId, categoryId: shared?.id },
+        { ...repeat, routineId: row.id },
+      );
       await linkTask(taskId, { type: 'auto', id: autoId });
       await setRoutineLists(autoId, row.id, { links, parts, specs });
       await dateRoutines(autoId);
@@ -846,7 +861,7 @@ export const autos = {
         moved =
           rule.everyMiles !== was.everyMiles ||
           rule.onceMiles !== was.onceMiles ||
-          JSON.stringify(rule.repeat) !== JSON.stringify(was.repeat),
+          !isDeepStrictEqual(rule.repeat, was.repeat),
         repeat = asRepeat(rule),
         task = given({ title, notes, assigneeId });
       if (moved || Object.keys(task).length) {
@@ -974,7 +989,7 @@ export const autos = {
       // Whoever gives the mileage knows it now.
       const set = { ...given(i), ...who, byTick: false, ...(i.miles === undefined ? {} : { milesGuessed: false }) };
       const moved = now.doneOn !== was.doneOn || now.miles !== was.miles;
-      if ((moved && !was.milesGuessed) || i.miles !== undefined)
+      if (now.miles !== null && ((moved && !was.milesGuessed) || i.miles !== undefined))
         await checkMiles(autoId, now.doneOn, now.miles, serviceId);
       await db().updateTable('autoServices').set(set).where('id', '=', serviceId).execute();
       if (routineIds) {

@@ -442,6 +442,8 @@ export const tasks = {
         if (i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
         if (i.dueOn && i.dueOn !== was.dueOn && (was.repeatMiles || was.dueMiles))
           throw invalid('This is due by mileage. Change that on the car’s page.');
+        if (i.dueOn && i.dueOn !== was.dueOn && was.completedAt)
+          throw invalid('This was done. Change when the next one is due.');
       }
       await assertMembers([i.assigneeId]);
       if (ctx.access.tasks === 'own' && i.assigneeId !== undefined && i.assigneeId !== ctx.memberId)
@@ -450,7 +452,7 @@ export const tasks = {
         inOrder(i.startOn === undefined ? was.startOn : i.startOn, i.dueOn === undefined ? was.dueOn : i.dueOn);
       const rule = was.repeatRule as RepeatRule | null;
       // A yearly task comes back on its due date, so moving the date moves the day with it.
-      if (repeat === undefined && i.dueOn && i.dueOn !== was.dueOn && rule?.unit === 'year' && rule.day) {
+      if (!routine && repeat === undefined && i.dueOn && i.dueOn !== was.dueOn && rule?.unit === 'year' && rule.day) {
         const { day: _day, ...rest } = rule;
         repeat = rest;
       }

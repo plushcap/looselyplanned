@@ -659,9 +659,50 @@ describe('routine maintenance as a task', () => {
     expect(await openOf(id)).toMatchObject([{ dueOn: on(40) }]);
     await tick(t!.id);
     expect(await openOf(id)).toMatchObject([{ dueOn: on(30) }]);
+    // The one that is done is over: its date is nothing to do with the next.
+    await refused(run(owner, 'tasks.update', { id: t!.id, dueOn: on(-20) }), 400);
+    expect(await openOf(id)).toMatchObject([{ dueOn: on(30) }]);
     // By both, whichever comes first.
     const both = await routine(id, { name: 'Oil', sinceMiles: 39_000, repeat: year, sinceOn: on(-360) });
     expect(await routineOf(id, both)).toMatchObject({ dueMiles: 44_000, state: 'soon' });
+  });
+  it('keeps its rule, and the day someone chose, when its page is saved with the rule it had', async () => {
+    const id = await car(),
+      repeat = { unit: 'year', every: 1, day: 1 },
+      r = await routine(id, { name: 'Wipers', everyMiles: undefined, repeat }),
+      { taskId, dueOn } = await routineOf(id, r);
+    await run(owner, 'tasks.update', { id: taskId, dueOn: on(100) });
+    expect(await routineOf(id, r)).toMatchObject({ dueOn: on(100), repeat });
+    await run(owner, 'autos.update_routine', { id: r, steps: 'Lift the arm', repeat });
+    expect(await routineOf(id, r)).toMatchObject({ dueOn: on(100) });
+    await run(owner, 'autos.update_routine', { id: r, sinceOn: on(-1) });
+    expect((await routineOf(id, r)).dueOn).not.toBe(on(100));
+    expect(dueOn).not.toBe(on(100));
+  });
+  it('of a car nobody gave a mileage is written down without one, and counts by miles from when it has one', async () => {
+    const id = await car({ miles: undefined }),
+      repeat = { every: 12, unit: 'month' },
+      r = await routine(id, { name: 'Wipers', everyMiles: undefined, repeat });
+    await tick((await routineOf(id, r)).taskId);
+    expect((await history(id))[0]).toMatchObject({ miles: null, milesGuessed: true });
+    await run(owner, 'autos.set_mileage', { id, miles: 60_000 });
+    await run(owner, 'autos.update_routine', { id: r, everyMiles: 5000 });
+    expect(await routineOf(id, r)).toMatchObject({ dueMiles: 65_000, state: 'ok' });
+  });
+  it('is put where everyone sees it, and one kept private isn’t named in the history', async () => {
+    const id = await car(),
+      mine = (await run(owner, 'categories.create', { name: 'Just me', visibility: 'owner' })).id;
+    const r = await routine(id, { name: 'A surprise' }),
+      { taskId } = await routineOf(id, r);
+    await run(owner, 'tasks.update', { id: taskId, categoryId: mine });
+    const { nextId } = await tick(taskId);
+    await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] });
+    expect((await get(id, adult)).routines).toEqual([]);
+    expect((await get(id, adult)).history.flatMap((h: any) => h.routines.map((x: any) => x.name))).toEqual([
+      'Routine maintenance',
+      'Routine maintenance',
+    ]);
+    expect(nextId).toBeTruthy();
   });
   it('that is passed keeps the day it was first late, whatever the nightly round does', async () => {
     const id = await car(),
@@ -700,6 +741,17 @@ describe('routine maintenance as a task', () => {
     await run(owner, 'tasks.delete', { id: nextId });
     expect((await get(id)).routines.map((x: any) => x.id)).toEqual([other]);
     expect((await get(id)).tasks).toMatchObject([{ title: 'Change the oil' }]);
+    // What was done is an ordinary task now, with nothing left of the car's miles.
+    const [done] = (await get(id)).tasks;
+    await run(owner, 'tasks.reopen', { id: done.id });
+    await run(owner, 'tasks.update', { id: done.id, dueOn: on(5) });
+    expect(await run(owner, 'tasks.get', { id: done.id })).toMatchObject({
+      dueOn: on(5),
+      dueMiles: null,
+      repeatMiles: null,
+      repeatRule: null,
+    });
+    await run(owner, 'tasks.complete', { id: done.id });
     expect(await history(id)).toMatchObject([{ routines: [{ id: null, name: 'Change the oil' }] }]);
     await run(owner, 'autos.delete', { id });
     expect(await openOf(id)).toEqual([]);
@@ -739,6 +791,8 @@ describe('a car’s projects', () => {
     await run(owner, 'projects.unlink', { id: project, to });
     expect((await get(id)).projects).toEqual([]);
     await run(owner, 'projects.link', { id: project, to });
+    const second = (await run(owner, 'projects.create', { name: 'New tires', links: [to] })).id;
+    expect((await run(owner, 'projects.get', { id: second })).autos).toMatchObject([{ id }]);
     await run(owner, 'autos.delete', { id });
     expect((await run(owner, 'projects.get', { id: project })).autos).toEqual([]);
   });

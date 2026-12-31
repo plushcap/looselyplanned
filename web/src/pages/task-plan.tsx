@@ -91,9 +91,12 @@ export function TaskDates({
         <label htmlFor={`${id}-due`} className="muted">
           Due
         </label>
-        {t.dueMiles || t.repeatMiles ? (
+        {ofCar && (t.dueMiles || t.repeatMiles || t.completedAt) ? (
           <span id={`${id}-due`}>
-            {[t.dueMiles && `At ${mi(t.dueMiles)}`, t.dueOn && `about ${dueText(t.dueOn, today)}`]
+            {[
+              t.dueMiles && `At ${mi(t.dueMiles)}`,
+              t.dueOn && (t.dueMiles ? `about ${dueText(t.dueOn, today)}` : dueText(t.dueOn, today)),
+            ]
               .filter(Boolean)
               .join(', ')}
           </span>
