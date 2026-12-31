@@ -12,22 +12,25 @@ the areas its connection was given. The app connects as a role that can't bypass
 request reads its person's role and access once, as its transaction starts: a change to them applies from the next request.
 
 **Signing in.** Passkeys, or a password with an authenticator app. Owners and Adults must have a second factor.
-Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved. Sensitive
-steps, such as showing an ID number or downloading a backup, ask again who you are.
+Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved, and only
+while that person is still an adult of the household. Ending a device ends the kid's sign-in on it. Sensitive steps,
+such as showing an ID number or downloading a backup, ask again who you are. Signing out, or changing a password, also
+ends the notifications the device gets.
 
 **Account recovery.** Someone with Settings, the Owner by default, can make a new invitation for a person who has lost
 their way in. Using it replaces that person's password, passkeys and authenticator app, so it also lets whoever made it
 sign in as them and see what is theirs alone. The app asks before making one, tells the person, and logs it and its use
-in the security log.
+in the security log. That holds after a change of role that ended their sign-in too. The address it is emailed to is
+only theirs, or someone with Settings', to change, never an agent's. Changing a password ends an invitation nobody used.
 
 **The security log.** The Owner reads it. Of an ID that is only its person's, it says that one was added, changed, shown
 or deleted, never which or of what kind. What was logged while others could see the ID stays.
 
 **Guessing.** Five wrong passwords for one name from one address are refused for 15 minutes. An account waits, up to 15
-minutes, only from its tenth wrong password in a row, so locking someone out takes several addresses. Every address gets
-30 sign-in tries in 15 minutes, and a signed-in person gets their own 30 for confirming it is them. A right password with
-a second step still to come says so, as is usual: a reused password can be confirmed this way, but not used without the
-second factor.
+minutes, only from its tenth wrong password, and one is forgotten every two minutes, so locking someone out takes
+several addresses that go on trying. Every address gets 30 sign-in tries in 15 minutes, and a signed-in person gets
+their own 30 for confirming it is them. A right password with a second step still to come says so, as is usual, and
+doesn't count as a wrong one: a reused password can be confirmed this way, but not used without the second factor.
 
 **Encryption at rest.** Every file has its own AES-256-GCM key. Those keys, ID numbers, and stored credentials are
 sealed with a key derived from the `data_encryption_key` secret, and tied to the row they belong to. Other fields,

@@ -13,6 +13,7 @@ import { Brand } from '../app.tsx';
 import { ApiError, reauth, send, tellOtherTabs, useMe, type SignedOut, errorText } from '../lib/api.ts';
 import { saveText } from '../lib/age.ts';
 import { ago } from '../lib/format.ts';
+import { signOut } from '../lib/offline.ts';
 import { Avatar, Confirm, Form, FormDialog, Loading, Modal, Problem, toast, type FieldSpec } from '../ui.tsx';
 
 const cancelled = (e: unknown): unknown =>
@@ -496,8 +497,7 @@ export function Factors() {
   );
 }
 export function SecuritySetup() {
-  const me = useMe(),
-    client = useQueryClient();
+  const me = useMe();
   return (
     <Page
       title="One more step"
@@ -508,10 +508,7 @@ export function SecuritySetup() {
         type="button"
         className="link"
         onClick={() =>
-          void send('POST', '/sign-out', { body: {} }).then(
-            () => client.invalidateQueries({ queryKey: ['session'] }),
-            (e: unknown) => toast(errorText(e), { bad: true }),
-          )
+          void signOut().catch((e: unknown) => toast(`You’re still signed in. ${errorText(e)}`, { bad: true }))
         }
       >
         Sign out

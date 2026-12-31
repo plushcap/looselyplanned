@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { config } from '../core/config.ts';
 import { csrfToken, ctxForSession, loadCtx, sessionCookie, setup, setupCode } from '../auth/service.ts';
@@ -44,6 +45,22 @@ export async function addMember(owner: Ctx, name: string, role: Exclude<Role, 'o
     return m;
   });
   return (await withAuth(() => loadCtx(id)))!;
+}
+/** The same person, signed in on a device of their own. */
+export async function signedIn(who: Ctx): Promise<Ctx> {
+  const { id } = await withAuth(() =>
+    db()
+      .insertInto('sessions')
+      .values({
+        memberId: who.memberId,
+        tokenHash: randomUUID(),
+        method: 'password',
+        expiresAt: new Date(Date.now() + 86_400_000),
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow(),
+  );
+  return { ...who, session: { id, reauthenticatedAt: new Date() } };
 }
 export const as = <T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, fn);

@@ -6,7 +6,7 @@ import type { Ctx } from '../core/context.ts';
 import { withScope } from '../db/db.ts';
 import { notify } from '../services/notify.ts';
 import { sendPushes, sendTestPush } from '../services/push.ts';
-import { addMember, freshHousehold } from './helpers.ts';
+import { addMember, freshHousehold, signedIn } from './helpers.ts';
 
 vi.mock('web-push', async (original) => ({ ...(await original<object>()), sendNotification: vi.fn() }));
 const sent = vi.mocked(sendNotification);
@@ -31,7 +31,7 @@ const messages = () =>
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  adult = await addMember(owner, 'Alex', 'adult');
+  adult = await signedIn(await addMember(owner, 'Alex', 'adult'));
   await run(owner, 'notifications.subscribe', { subscription: phone('olive') });
   await run(adult, 'notifications.subscribe', { subscription: phone('alex') });
 });

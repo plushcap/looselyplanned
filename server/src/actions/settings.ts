@@ -16,12 +16,13 @@ import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, ti
 import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
-import { endAccess, recentlyReauthenticated } from '../auth/service.ts';
+import { endAccess, endDevicesOf, recentlyReauthenticated } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
 import { assertNoRoutines } from '../services/autos.ts';
 import { lockRoutineCategories } from '../services/planning.ts';
+import { notify } from '../services/notify.ts';
 import { describeRequests, expireRequests } from '../services/requests.ts';
 import { hashEndpoint } from '../services/push.ts';
 import { ensureFolder } from '../services/folders.ts';
@@ -345,7 +346,9 @@ export const settings = {
     }),
     run: async (ctx, i) => {
       const endpointHash = hashEndpoint(i.subscription.endpoint),
-        sid = randomUUID();
+        sid = randomUUID(),
+        sessionId = ctx.session?.id;
+      if (!sessionId) throw forbidden();
       // One person per device: whoever turned it on last. The earlier row may be someone else's.
       await elevate('system', () =>
         db().deleteFrom('pushSubscriptions').where('endpointHash', '=', endpointHash).execute(),
@@ -354,6 +357,7 @@ export const settings = {
         .insertInto('pushSubscriptions')
         .values({
           id: sid,
+          sessionId,
           endpointHash,
           subscriptionSealed: seal(JSON.stringify(i.subscription), `push_subscriptions:${sid}`),
         })
@@ -373,16 +377,18 @@ export const settings = {
     },
   }),
   'notifications.subscribed': action({
-    summary: 'Whether this device gets your notifications',
+    summary: 'Whether this device gets your notifications, for as long as you are signed in here',
     area: null,
     effect: 'read',
     mcp: 'app_only',
     input: z.strictObject({ endpoint: z.string().max(2000) }),
-    run: async (_ctx, i) => ({
+    // One from an earlier sign-in here would end with that one, so the app makes it again.
+    run: async (ctx, i) => ({
       on: !!(await db()
         .selectFrom('pushSubscriptions')
         .select('id')
         .where('endpointHash', '=', hashEndpoint(i.endpoint))
+        .where('sessionId', '=', ctx.session?.id ?? null)
         .executeTakeFirst()),
     }),
   }),
@@ -566,7 +572,20 @@ export const settings = {
       // Whose choice it is follows the role: what an adult chose for a Teen doesn't go on once they are an Adult.
       if (was.role !== i.role) await endHealthAccess(i.id);
       // Kids use a PIN on a device an adult approved, everyone else a password or passkey: neither carries over.
-      if ((was.role === 'kid') !== (i.role === 'kid')) await elevate('auth', () => endAccess(i.id));
+      const ends = (was.role === 'kid') !== (i.role === 'kid');
+      await elevate('auth', async () => {
+        if (ends) await endAccess(i.id, false);
+        if (i.role !== 'adult') await endDevicesOf(i.id);
+      });
+      if (ends)
+        await elevate('system', () =>
+          notify([i.id], {
+            kind: 'system',
+            title: `${ctx.memberName} changed your role`,
+            body: 'It ended the way you signed in before, and signed you out everywhere. If you didn’t expect it, talk to them.',
+            link: '/settings/account',
+          }),
+        );
       await audit('member.role_changed', ctx, i);
     },
   }),
@@ -634,9 +653,11 @@ export const settings = {
           .executeTakeFirst())
       )
         throw invalid('The Owner can’t be removed.');
-      await elevate('auth', () => endAccess(i.id));
+      await elevate('auth', async () => {
+        await endAccess(i.id, true);
+        await endDevicesOf(i.id);
+      });
       await endHealthAccess(i.id);
-      await elevate('system', () => db().deleteFrom('pushSubscriptions').where('memberId', '=', i.id).execute());
       await audit('member.removed', ctx, { memberId: i.id });
     },
   }),

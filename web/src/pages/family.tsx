@@ -625,7 +625,10 @@ function Person({ id }: { id: string }) {
             half('legalName', 'Legal name'),
             half('birthDate', 'Date of birth', { type: 'date' }),
             half('phone', 'Phone', { type: 'tel', max: 40 }),
-            half('email', 'Email', { type: 'email', max: 320 }),
+            // Invitations go to it, so it is the person’s own to change, or the Owner’s.
+            ...(id === me.member.id || p.role === 'kid' || me.access.settings === 'all'
+              ? [half('email', 'Email', { type: 'email', max: 320 })]
+              : []),
             half('schoolOrWork', 'School or work'),
             half('allergies', 'Allergies', { half: false, max: 1000 }),
             half('emergencyContact', 'Emergency contact', { half: false, max: 300 }),

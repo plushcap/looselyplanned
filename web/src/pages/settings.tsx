@@ -107,7 +107,7 @@ function InviteDialog({ member, onClose }: { member: Member; onClose: () => void
           setReplace(true);
         }}
       >
-        {member.name} already signs in. When the new link is used, it replaces their password, passkeys and
+        {member.name} has signed in before. When the new link is used, it replaces their password, passkeys and
         authenticator app, and signs them out everywhere. They’re told, and it goes in the security log.
       </Confirm>
     );
@@ -290,7 +290,7 @@ function MemberCard({ m, s }: { m: Member; s: Settings }) {
             await act('members.remove', { id: m.id });
           }}
         >
-          Their sign-ins and agent stop at once. What they added stays.
+          Their sign-ins and agent stop at once, and so do the devices they approved for kids. What they added stays.
         </Confirm>
       )}
     </div>

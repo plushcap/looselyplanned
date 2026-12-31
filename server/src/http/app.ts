@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { FILE_KINDS, SYNC_EVERY, SYNC_TIMES_MAX } from '@lp/shared';
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
-import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit, type Options } from 'express-rate-limit';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { z } from 'zod';
@@ -66,13 +66,19 @@ const setCookie = (res: Response, n: string, value: string, days: number): void 
   });
 };
 /** By address unless `key` says otherwise: a person, or an address and the name it tries. */
-const limiter = (limit: number, minutes: number, key?: (req: Request) => string): RequestHandler =>
+const limiter = (
+  limit: number,
+  minutes: number,
+  key?: (req: Request) => string,
+  more: Partial<Options> = {},
+): RequestHandler =>
   rateLimit({
     windowMs: minutes * 60_000,
     limit,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     skip: () => config().NODE_ENV === 'test',
+    ...more,
     ...(key ? { keyGenerator: key } : {}),
     handler: (_req, _res, next) =>
       next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many tries. Wait a few minutes, then try again.')),
@@ -252,7 +258,8 @@ export function createApp(): express.Express {
   const json = express.json({ limit: '15mb' }),
     small = express.json({ limit: '100kb' }),
     guess = limiter(30, 15);
-  // Wrong passwords for one name from one address stop here, well before the account itself waits.
+  // Wrong passwords for one name from one address stop here, well before the account itself waits. A right one doesn't
+  // count, nor does one that only has its code or passkey still to come.
   const nameGuess = limiter(
     5,
     15,
@@ -260,6 +267,10 @@ export function createApp(): express.Express {
       `${ipKeyGenerator(req.ip ?? '')}|${String((req.body as { username?: unknown } | undefined)?.username ?? '')
         .trim()
         .toLowerCase()}`,
+    {
+      skipSuccessfulRequests: true,
+      requestWasSuccessful: (_req, res) => res.statusCode < 400 || !!res.locals['right'],
+    },
   );
   // Signed-in steps count per person, so a household behind one address doesn't share them.
   const ownGuess = limiter(30, 15, (req) => (req.ctx ? `member:${req.ctx.memberId}` : ipKeyGenerator(req.ip ?? '')));
@@ -325,15 +336,14 @@ export function createApp(): express.Express {
       ),
     ),
   );
-  api.post('/sign-in/password', guess, small, nameGuess, async (req, res) =>
-    enter(
-      res,
-      await auth.signInWithPassword(
-        parse(z.strictObject({ username: z.string().max(100), password, code }), req.body),
-        agentOf(req),
-      ),
-    ),
-  );
+  api.post('/sign-in/password', guess, small, nameGuess, async (req, res) => {
+    const input = parse(z.strictObject({ username: z.string().max(100), password, code }), req.body);
+    const session = await auth.signInWithPassword(input, agentOf(req)).catch((error: unknown) => {
+      res.locals['right'] = error instanceof AppError && ['CODE_REQUIRED', 'PASSKEY_REQUIRED'].includes(error.code);
+      throw error;
+    });
+    enter(res, session);
+  });
   api.post('/sign-in/passkey/options', guess, async (_req, res) => {
     res.json(await auth.passkeySignInOptions());
   });

@@ -106,8 +106,10 @@ context)`, where the context ties it to its row. Files have a key each. Tokens a
   of RSA or elliptic curves alone where a hybrid is available.
 - **Step-up:** an action or route that makes a credential, shows an ID number, or changes roles or backups
   needs `reauth: true` or `recent` (confirmed within 5 minutes).
-- Changing a password ends every other session and MCP connection. Ending a person's access ends all of
-  their credentials in one transaction.
+- Changing a password ends every other session and MCP connection, and an unused invitation. Ending a person's access ends
+  all of their credentials in one transaction.
+- Sessions end through `endSessions` (`auth/service.ts`), which takes the notifications of their devices with them, and
+  approved devices through `endDevices`, which takes the kids' sessions. Never set their `revoked_at` elsewhere.
 - Sign-in answers a wrong password and an unknown name the same, in the same time.
 - Uploads are identified by their bytes (`sniff`), JPEG, PNG and WebP are re-encoded without metadata (`prepareUpload`; HEIC can't be),
   and only safe types are shown inline.

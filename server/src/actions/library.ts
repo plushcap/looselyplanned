@@ -46,6 +46,7 @@ import {
   ownFolder,
   type Chip,
 } from '../services/links.ts';
+import { notify } from '../services/notify.ts';
 import { adultsWhoSee, whoSeesHidden } from '../services/readers.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import {
@@ -821,6 +822,27 @@ const getMember = async (mid: string) =>
   (() => {
     throw notFound('person');
   })();
+/**
+ * An invitation, which can replace how someone signs in, is sent to this address. So only they change it, or whoever makes
+ * invitations; an adult too for a Kid, who can't be invited. Never an agent. Someone else changing it is logged and told.
+ */
+async function changeEmail(ctx: Ctx, m: { id: string; role: string }, email: string | null): Promise<void> {
+  const was = await db().selectFrom('memberProfiles').select('email').where('memberId', '=', m.id).executeTakeFirst();
+  if ((was?.email ?? null) === email) return;
+  if (ctx.agent) throw forbidden('An email address is changed in the app, not by an agent.');
+  if (m.id === ctx.memberId) return;
+  if (m.role !== 'kid' && ctx.access.settings !== 'all')
+    throw forbidden('Each person changes their own email address, or the Owner does.');
+  await audit('member.email_changed', ctx, { memberId: m.id });
+  await elevate('system', () =>
+    notify([m.id], {
+      kind: 'system',
+      title: `${ctx.memberName} changed your email address`,
+      body: 'Invitations to sign in are sent to it. If you didn’t expect that, talk to them.',
+      link: `/family/${m.id}`,
+    }),
+  );
+}
 const seesProfile = (ctx: Ctx, memberId: string): void => {
   if (
     ctx.access.family !== 'all' &&
@@ -908,7 +930,8 @@ export const family = {
     run: async (ctx, { id: mid, name: newName, tint, ...i }) => {
       requireWriteScope(ctx, 'family');
       if (ctx.access.family !== 'all' && !(mid === ctx.memberId && ctx.access.family === 'own')) throw forbidden();
-      await getMember(mid);
+      const m = await getMember(mid);
+      if (i.email !== undefined) await changeEmail(ctx, m, i.email);
       const shown = given({ name: newName, tint }),
         set = given(i);
       if (Object.keys(shown).length) await db().updateTable('members').set(shown).where('id', '=', mid).execute();
