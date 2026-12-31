@@ -2,7 +2,7 @@ import { describeRepeat, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { MCP_BLOCKED_KEYS, openGoes, openRequest } from '../core/action.ts';
 import { notFound } from '../core/errors.ts';
-import { db } from '../db/db.ts';
+import { db, elevate } from '../db/db.ts';
 import { isPrivateFolder } from './folders.ts';
 import { hiddenTasks } from './planning.ts';
 
@@ -121,9 +121,31 @@ async function namesOf(ids: string[]): Promise<Map<string, Name>> {
   return new Map(rows.map(({ id, ...n }) => [id, n]));
 }
 
-/** The one thing a request is about has to be there, for the agent too: nobody is asked about nothing. */
-export async function assertNamed({ id }: Record<string, unknown>): Promise<void> {
-  if (isId(id) && !(await namesOf([id])).size) throw notFound('item');
+/** What a request names has to be there, for the agent too: nobody is asked about nothing. */
+export async function assertNamed(input: Record<string, unknown>): Promise<void> {
+  const ids = idsIn(input),
+    there = await namesOf(ids);
+  if (ids.some((id) => !there.has(id.toLowerCase()))) throw notFound('item');
+}
+const EVERY_TABLE = Object.keys(NAMED)
+  .map((table) => `select '${table}' as name from ${table} x, asked where x.id = asked.id`)
+  .join(' union ');
+/**
+ * Keep what a call names, and what would go with it, as it is until the transaction ends: no change to it, and nothing
+ * new that belongs to it. Held in one order, so that two of these never wait for each other.
+ */
+export async function holdNamed(input: Record<string, unknown>, gone: string[] = []): Promise<void> {
+  const ids = [...idsIn(input), ...gone.filter(isId)];
+  if (!ids.length) return;
+  await elevate('system', async () => {
+    const { rows } = await sql<{
+      name: string;
+    }>`with asked as materialized (select unnest(${ids}::uuid[]) as id) ${sql.raw(EVERY_TABLE)} order by name`.execute(
+      db(),
+    );
+    for (const { name } of rows)
+      await sql`select from ${sql.table(name)} where id = any(${ids}::uuid[]) order by id for update`.execute(db());
+  });
 }
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -163,7 +185,7 @@ async function anyPrivate(ids: string[]): Promise<boolean> {
     union all select false, null, x.id from folders x join asked using (id)`.execute(db());
   if (rows.some((r) => r.yes)) return true;
   if ((await hiddenTasks([...ids, ...rows.flatMap((r) => r.work ?? [])])).size) return true;
-  for (const { folder } of rows) if (await isPrivateFolder(folder)) return true;
+  for (const folder of new Set(rows.map((r) => r.folder))) if (await isPrivateFolder(folder)) return true;
   return false;
 }
 /** Text someone else wrote, on one line, with nothing in it that hides or turns round what is beside it. */

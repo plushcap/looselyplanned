@@ -5,7 +5,7 @@ ALTER TABLE approvals DROP COLUMN summary, ADD COLUMN does text NOT NULL DEFAULT
   ADD COLUMN same_as text,
   -- The input with the size of each file in place of the file, for one that has any: a list never opens those.
   ADD COLUMN outline_sealed text,
-  -- What would be removed, one by one: whoever decides reads it, and it has to be the same when it is done.
+  -- What would be removed, one by one, for whoever decides to read, and a digest of what else has to be the same.
   ADD COLUMN gone_sealed text;
 UPDATE approvals p SET does = x.summary FROM agent_activity x WHERE x.id = p.agent_activity_id;
 -- One still waiting didn't say why, or all it would remove: the agent asks again.

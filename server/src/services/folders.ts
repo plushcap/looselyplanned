@@ -132,14 +132,10 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
   const { inside, linkedElsewhere } = await filesIn(o);
   if (!inside.length) return;
   const now = new Date();
-  if (files === 'delete')
-    await db()
-      .updateTable('documents')
-      .set({ deletedAt: now })
-      .where('folderId', 'in', inside)
-      .where('deletedAt', 'is', null)
-      .$if(linkedElsewhere.length > 0, (q) => q.where('id', 'not in', linkedElsewhere))
-      .execute();
+  if (files === 'delete') {
+    const go = await filesToGo(inside, linkedElsewhere);
+    if (go.length) await db().updateTable('documents').set({ deletedAt: now }).where('id', 'in', go).execute();
+  }
   await elevate('system', async () => {
     // The innermost empty folders first, then the ones that leaves empty.
     if (files === 'delete')
@@ -166,26 +162,25 @@ export async function settleFiles(o: Owner, files: 'keep' | 'delete'): Promise<v
       .execute();
   });
 }
+/** The files in these folders that go with their item: what a request names, and what is deleted. */
+const filesToGo = async (inside: string[], linkedElsewhere: string[]): Promise<string[]> =>
+  (
+    await db()
+      .selectFrom('documents')
+      .select('id')
+      .where('folderId', 'in', inside)
+      .where('deletedAt', 'is', null)
+      .$if(linkedElsewhere.length > 0, (q) => q.where('id', 'not in', linkedElsewhere))
+      .execute()
+  ).map((d) => d.id);
 /** For an agent that asks to delete an item with its files: each file that would go, of those its person sees. */
 export const dropsFiles =
   (type: Owner['type']) =>
   async (_ctx: unknown, i: { id: string; files: 'keep' | 'delete' }): Promise<Asks | null> => {
     if (i.files === 'keep') return null;
     const { inside, linkedElsewhere } = await filesIn({ type, id: i.id });
-    if (!inside.length) return null;
-    const go = await db()
-      .selectFrom('documents')
-      .select('id')
-      .where('folderId', 'in', inside)
-      .where('deletedAt', 'is', null)
-      .$if(linkedElsewhere.length > 0, (q) => q.where('id', 'not in', linkedElsewhere))
-      .execute();
-    return go.length
-      ? drops(
-          'Deletes the files in its folder too.',
-          go.map((d) => d.id),
-        )
-      : null;
+    const go = inside.length ? await filesToGo(inside, linkedElsewhere) : [];
+    return go.length ? drops('Deletes the files in its folder too.', go) : null;
   };
 /** The folders of an item, and the files in them that something else has too, so they stay. */
 const filesIn = (o: Owner) =>

@@ -110,6 +110,19 @@ const isHidden = async (categoryId: string | undefined): Promise<boolean> =>
   !!categoryId &&
   (await db().selectFrom('taskCategories').select('visibility').where('id', '=', categoryId).executeTakeFirst())
     ?.visibility === 'owner';
+/** The category a new task goes in: the one asked for, or the first. */
+export async function categoryFor(categoryId: string | undefined) {
+  const category = await db()
+    .selectFrom('taskCategories')
+    .select(['id', 'defaultPriority', 'visibility'])
+    .where('deletedAt', 'is', null)
+    .$if(!!categoryId, (q) => q.where('id', '=', categoryId!))
+    .orderBy('rank')
+    .limit(1)
+    .executeTakeFirst();
+  if (!category) throw invalid('Choose a category.');
+  return category;
+}
 const own = { ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id) };
 /** Whether what a time of a house's maintenance used or taught is written down, whoever may see the house. */
 const isFilledIn = async (t: Task): Promise<boolean> =>
@@ -189,15 +202,7 @@ export interface NewTask {
 export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}): Promise<string> {
   await assertMembers([t.assigneeId]);
   inOrder(t.startOn, t.dueOn);
-  const category = await db()
-    .selectFrom('taskCategories')
-    .select(['id', 'defaultPriority'])
-    .where('deletedAt', 'is', null)
-    .$if(!!t.categoryId, (q) => q.where('id', '=', t.categoryId!))
-    .orderBy('rank')
-    .limit(1)
-    .executeTakeFirst();
-  if (!category) throw invalid('Choose a category.');
+  const category = await categoryFor(t.categoryId);
   const row = await db()
     .insertInto('tasks')
     .values({

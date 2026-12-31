@@ -47,14 +47,13 @@ const current = new AsyncLocalStorage<{ trx: Transaction<DB>; scope: Scope; hook
 /**
  * Run `fn` in a transaction whose settings the row-level security policies read. They are
  * transaction-local, so a pooled connection never carries them to the next request. No
- * network I/O inside: it would hold the connection and its locks. `steady`: every query sees the data as the first one
- * did, and changing what someone changed since fails (40001).
+ * network I/O inside: it would hold the connection and its locks.
  */
-export async function withScope<T>(scope: Scope, fn: () => Promise<T>, steady = false): Promise<T> {
+export async function withScope<T>(scope: Scope, fn: () => Promise<T>): Promise<T> {
   const hooks: Hooks = { committed: [], rolledBack: [] };
   let result: T;
   try {
-    result = await inTransaction(scope, hooks, fn, steady);
+    result = await inTransaction(scope, hooks, fn);
   } catch (error) {
     await settle(hooks.rolledBack);
     throw error;
@@ -82,17 +81,14 @@ const hooks = (): Hooks => {
   if (!store) throw new Error('called outside withScope');
   return store.hooks;
 };
-function inTransaction<T>(scope: Scope, hooks: Hooks, fn: () => Promise<T>, steady: boolean): Promise<T> {
-  return base
-    .transaction()
-    .setIsolationLevel(steady ? 'repeatable read' : 'read committed')
-    .execute(async (trx) => {
-      // Sets the scope, and reads the person's role and access once for the policies (start_scope in the migrations).
-      await sql`select start_scope(${scope.kind}, ${scope.kind === 'auth' ? '' : scope.householdId},
+function inTransaction<T>(scope: Scope, hooks: Hooks, fn: () => Promise<T>): Promise<T> {
+  return base.transaction().execute(async (trx) => {
+    // Sets the scope, and reads the person's role and access once for the policies (start_scope in the migrations).
+    await sql`select start_scope(${scope.kind}, ${scope.kind === 'auth' ? '' : scope.householdId},
       ${scope.kind === 'member' ? scope.memberId : ''},
       ${scope.kind === 'member' && scope.agentScopes ? scope.agentScopes.join(' ') || 'nothing' : ''})`.execute(trx);
-      return current.run({ trx, scope, hooks, as: scope.kind }, fn);
-    });
+    return current.run({ trx, scope, hooks, as: scope.kind }, fn);
+  });
 }
 export const withAuth = <T>(fn: () => Promise<T>): Promise<T> => withScope({ kind: 'auth' }, fn);
 

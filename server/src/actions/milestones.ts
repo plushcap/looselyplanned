@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   action,
   asksAll,
-  drops,
+  asksOnMove,
   asksToAdd,
   asksToShare,
   byId,
@@ -35,7 +35,7 @@ import {
   workLost,
 } from '../services/planning.ts';
 import { rankAfter } from '../services/rank.ts';
-import { getTask, insertTask, placeTask, usualAssignee } from './tasks.ts';
+import { categoryFor, getTask, insertTask, placeTask, usualAssignee } from './tasks.ts';
 
 const fields = {
   name: name(),
@@ -265,16 +265,22 @@ async function assertPlace(
   if (!there) throw invalid('Choose a task of this project.');
 }
 /** Taking a work item out of a hidden task shows it to everyone with the project, and putting it in one hides it. */
-const shows = async (ctx: Ctx, wid: string, hides: () => Promise<boolean>): Promise<Asks | null> => {
-  const { taskId } = await getWork(wid),
-    was = !!taskId && (await hiddenTask(taskId)),
-    now = await hides();
-  if (now && !was)
-    return drops('Hides this work item from everyone else with the project: the task it goes to is hidden.');
-  return was && !now && asksToShare(ctx)
-    ? asksToAdd(ctx, 'Shows this work item to everyone with the project. The task it is part of is hidden.')
-    : null;
-};
+const movesWork = async (ctx: Ctx, w: { taskId: string | null }, now: boolean): Promise<Asks | null> =>
+  asksOnMove(ctx, !!w.taskId && (await hiddenTask(w.taskId)), now, {
+    hides: 'Hides this work item from everyone else with the project: the task it goes to is hidden.',
+    shows: 'Shows this work item to everyone with the project. The task it is part of is hidden.',
+  });
+/** The project's own category, while it is still one a task can be in. */
+const categoryOf = async (projectId: string): Promise<string | undefined> =>
+  (
+    await db()
+      .selectFrom('projects as p')
+      .innerJoin('taskCategories as c', 'c.id', 'p.categoryId')
+      .select('c.id')
+      .where('p.id', '=', projectId)
+      .where('c.deletedAt', 'is', null)
+      .executeTakeFirst()
+  )?.id;
 const workFields = {
   title: name(200),
   details: text(),
@@ -309,7 +315,9 @@ export const workItems = {
     effect: 'write',
     mcp: 'open',
     consent: async (ctx, i) =>
-      i.milestoneId || i.taskId !== undefined ? shows(ctx, i.id, async () => !!i.taskId && hiddenTask(i.taskId)) : null,
+      i.milestoneId || i.taskId !== undefined
+        ? movesWork(ctx, await getWork(i.id), !!i.taskId && (await hiddenTask(i.taskId)))
+        : null,
     input: z.strictObject({ id, ...z.strictObject(workFields).partial().shape, done: z.boolean().optional() }),
     run: async (_ctx, { id: wid, done, ...i }) => {
       const w = await getWork(wid);
@@ -342,22 +350,10 @@ export const workItems = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    consent: (ctx, i) =>
-      shows(
-        ctx,
-        i.id,
-        async () =>
-          (
-            await db()
-              .selectFrom('workItems as w')
-              .innerJoin('projects as p', 'p.id', 'w.projectId')
-              .innerJoin('taskCategories as c', 'c.id', 'p.categoryId')
-              .select('c.visibility')
-              .where('w.id', '=', i.id)
-              .where('c.deletedAt', 'is', null)
-              .executeTakeFirst()
-          )?.visibility === 'owner',
-      ),
+    consent: async (ctx, i) => {
+      const w = await getWork(i.id);
+      return movesWork(ctx, w, (await categoryFor(await categoryOf(w.projectId))).visibility === 'owner');
+    },
     input: z.strictObject({
       id,
       assigneeId: id.nullable().optional().describe('Defaults to whoever the project gives new tasks to.'),
@@ -370,13 +366,6 @@ export const workItems = {
       await db().selectFrom('workItems').select('id').where('id', '=', wid).forUpdate().execute();
       const w = await getWork(wid);
       if (w.doneAt) throw conflict('This work item is done already.');
-      const { categoryId } = await db()
-        .selectFrom('projects as p')
-        // The project's own category, while it is still one a task can be in.
-        .leftJoin('taskCategories as c', (j) => j.onRef('c.id', '=', 'p.categoryId').on('c.deletedAt', 'is', null))
-        .select('c.id as categoryId')
-        .where('p.id', '=', w.projectId)
-        .executeTakeFirstOrThrow();
       const from = w.taskId
         ? await db()
             .selectFrom('taskProjects')
@@ -389,7 +378,7 @@ export const workItems = {
         ...i,
         title: w.title,
         notes: w.details,
-        categoryId: categoryId ?? undefined,
+        categoryId: await categoryOf(w.projectId),
         assigneeId:
           ctx.access.tasks === 'own' || i.assigneeId === undefined
             ? await usualAssignee(ctx, [w.projectId])

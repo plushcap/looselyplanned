@@ -549,6 +549,8 @@ export const documents = {
           (i.visibility ?? d.visibility) === 'only_me' ||
           (await isPrivateFolder(i.folderId === undefined ? d.folderId : i.folderId));
       if (now && !was) return drops('Hides this file from everyone else.');
+      if (!was && i.visibility && isWider(d.visibility, i.visibility))
+        return drops('Hides this file from people who see it now.');
       if (!asksToShare(ctx)) return null;
       if (i.visibility && isWider(i.visibility, d.visibility))
         return asksPerson('Shows this file to more people than see it now.');

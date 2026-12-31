@@ -5,6 +5,7 @@ import {
   action,
   asksAll,
   asksPerson,
+  asksOnMove,
   asksToAdd,
   asksToShare,
   byId,
@@ -1186,11 +1187,10 @@ export const contacts = {
       const was = await isPrivateJob(i.id),
         { contactId } = await job(i.id),
         now = await isPrivate(contactId, i.organizationId);
-      return now && !was
-        ? drops('Hides this job from everyone else: the organization it moves to is private.')
-        : was && !now && asksToShare(ctx)
-          ? asksToAdd(ctx, 'Shows everyone this job. The organization it is at now is private.')
-          : null;
+      return asksOnMove(ctx, was, now, {
+        hides: 'Hides this job from everyone else: the organization it moves to is private.',
+        shows: 'Shows everyone this job. The organization it is at now is private.',
+      });
     },
     run: async (ctx, { id: jid, ...i }) => {
       const c = await parentOf('contactEmployment', jid, 'job');
@@ -1299,10 +1299,10 @@ export const contacts = {
       return asksAll(
         // As taking it off is a delete.
         documentId ? drops('Takes the file that is attached now off this contact.', [documentId]) : null,
-        now && !was ? drops('Hides this from everyone else: the file it gets is private.') : null,
-        was && !now && asksToShare(ctx)
-          ? asksToAdd(ctx, 'Shows this to everyone who sees the contact. The file it has now is private.')
-          : null,
+        asksOnMove(ctx, was, now, {
+          hides: 'Hides this from everyone else: the file it gets is private.',
+          shows: 'Shows this to everyone who sees the contact. The file it has now is private.',
+        }),
       );
     },
     run: async (ctx, { id: did, ...i }) => {

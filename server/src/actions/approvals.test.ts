@@ -10,7 +10,7 @@ import { db, withScope } from '../db/db.ts';
 import { decideApproval } from '../services/approvals.ts';
 import { prepareUpload } from '../services/files.ts';
 import { expireApprovals } from '../services/jobs.ts';
-import { NAMED, pointsAt } from '../services/requests.ts';
+import { NAMED, holdNamed, pointsAt } from '../services/requests.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
 
 // What an agent asks to do is put to the right person, and says all of what it would do.
@@ -225,6 +225,9 @@ describe('sharing', () => {
     expect((await run(agent, 'documents.update', { id: adults.id, visibility: 'adults', name: 'a.pdf' })).ok).toBe(
       true,
     );
+    const open = await file(owner, { visibility: 'everyone' }),
+      less = await asks(agent, 'documents.update', { id: open.id, visibility: 'adults' });
+    expect(less.reason).toBe('Hides this file from people who see it now.');
     const c = await contact(owner, 'Hidden', mine),
       inside = await file(owner, { for: { type: 'contact', id: c }, visibility: 'everyone' });
     const asked = await asks(agent, 'documents.update', { id: inside.id, folderId: null });
@@ -659,21 +662,40 @@ describe('what a request says', () => {
     await refused(run(agent, 'contacts.create', { displayName: 'a\0b' }), 400);
     expect(await run(owner, 'approvals.list')).toEqual([]);
   });
-  it('is done on one view of the data', async () => {
+  it('is held as it was while it is checked and done', async () => {
     const id = await contact(owner, 'Steady'),
-      scope = { kind: 'member', householdId: owner.householdId, memberId: owner.memberId } as const;
-    const rename = (nickname: string) => db().updateTable('contacts').set({ nickname }).where('id', '=', id).execute();
-    await expect(
-      withScope(
-        scope,
-        async () => {
-          await db().selectFrom('contacts').select('id').where('id', '=', id).execute();
-          await run(owner, 'contacts.update', { id, nickname: 'Changed meanwhile' });
-          await rename('Changed here');
-        },
-        true,
-      ),
-    ).rejects.toMatchObject({ code: '40001' });
-    expect((await run(owner, 'contacts.get', { id })).nickname).toBe('Changed meanwhile');
+      { id: categoryId } = await run(owner, 'categories.create', { name: 'Held' }),
+      scope = { kind: 'member', householdId: owner.householdId, memberId: owner.memberId } as const,
+      done: string[] = [];
+    // Neither a change to what was named, nor something new in it, gets in before the end.
+    let others: Promise<unknown>[] = [];
+    await withScope(scope, async () => {
+      await holdNamed({ id, moveTo: categoryId });
+      others = [
+        run(owner, 'contacts.update', { id, nickname: 'Later' }).then(() => done.push('contact')),
+        run(owner, 'tasks.create', { title: 'New', categoryId }).then(() => done.push('task')),
+      ];
+      await new Promise((r) => setTimeout(r, 300));
+      done.push('approved');
+    });
+    await Promise.all(others);
+    expect(done[0]).toBe('approved');
+    expect(done).toHaveLength(3);
+  });
+  it('is that a work item goes to the first category when its project has none, hidden or not', async () => {
+    const agent = await agentFor(owner),
+      { id: projectId } = await run(owner, 'projects.create', { name: 'Loose' }),
+      { id } = await run(owner, 'work_items.create', { projectId, title: 'Bolt' });
+    await system(() => db().updateTable('projects').set({ categoryId: null }).where('id', '=', projectId).execute());
+    const [first] = await run(owner, 'categories.list');
+    await system(() =>
+      db()
+        .updateTable('taskCategories')
+        .set({ visibility: 'owner', createdBy: owner.memberId })
+        .where('id', '=', first.id)
+        .execute(),
+    );
+    expect((await asks(agent, 'work_items.make_task', { id })).reason).toMatch(/^Hides this work item/);
+    await clear();
   });
 });
