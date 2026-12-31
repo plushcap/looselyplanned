@@ -264,10 +264,13 @@ export async function settleShelf(
   list: { partId: string; place?: string; quantity: number }[],
 ) {
   const key = (p: { partId: string | null; place?: string }) => `${p.partId} ${p.place ?? ''}`,
-    wanted = new Map(list.map((p) => [key(p), p])),
+    wanted = new Map<string, (typeof list)[number]>(),
     gone: string[] = [],
     changed: { id: string; quantity: number; taken: number }[] = [],
     added: { partId: string; place: string; name: string; quantity: number; taken: number }[] = [];
+  // One sent twice for a place is as many as both.
+  for (const p of list)
+    wanted.set(key(p), { ...p, quantity: Math.min(MOST, p.quantity + (wanted.get(key(p))?.quantity ?? 0)) });
   const ids = [...new Set([...list, ...were].flatMap((p) => p.partId ?? []))];
   if (!ids.length) return { gone, changed, added };
   const parts = await db()

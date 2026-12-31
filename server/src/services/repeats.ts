@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { addDays, daysBetween, keepDay, nextDate, type RepeatRule } from '@lp/shared';
+import { addDays, daysBetween, keepDay, nextDate, showsFrom, type RepeatRule } from '@lp/shared';
 import { sql, type Selectable } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { db, elevate } from '../db/db.ts';
@@ -9,6 +9,20 @@ import { releaseWork, tellReady } from './planning.ts';
 
 export type Task = Selectable<Tasks>;
 
+/**
+ * When a turn starts to show once it is due on another day: as long before that as it did. Routine maintenance that shows
+ * when its rule says still does, since a rule for a weekday has a shorter wait from some days than from others.
+ */
+export function startFor(
+  t: Pick<Task, 'routineId' | 'repeatRule' | 'dueOn' | 'startOn'>,
+  dueOn: string | null,
+): string | null {
+  if (!dueOn || !t.startOn || !t.dueOn) return null;
+  const rule = t.repeatRule as RepeatRule | null;
+  return t.routineId && rule && t.startOn === showsFrom(rule, t.dueOn)
+    ? showsFrom(rule, dueOn)
+    : addDays(dueOn, daysBetween(t.dueOn, t.startOn));
+}
 /**
  * Mark an open task done on a day, and make its next one if it repeats. Hold the task first. One that repeats by miles
  * gets its dates from its car afterwards (dateRoutines).
@@ -33,8 +47,7 @@ export async function finishTask(
   const nextId = await addTurn({
     ...t,
     repeatRule: rule,
-    // As long before it is due as this one was.
-    startOn: dueOn && t.startOn && t.dueOn ? addDays(dueOn, daysBetween(t.dueOn, t.startOn)) : null,
+    startOn: startFor(t, dueOn),
     dueOn,
     dueMiles: null,
     chosenOn: null,
@@ -121,9 +134,7 @@ export async function reopenTask(taskId: string): Promise<void> {
     repeatLeft: made.repeatLeft === null ? null : made.repeatLeft + 1,
     repeatMiles: made.repeatMiles,
     dueMiles: made.dueMiles,
-    ...(was.dueOn && made.dueOn && made.startOn
-      ? { startOn: addDays(was.dueOn, daysBetween(made.dueOn, made.startOn)) }
-      : {}),
+    ...(was.dueOn && made.dueOn && made.startOn ? { startOn: startFor(made, was.dueOn) } : {}),
     // A day someone chose was chosen under the rule there was.
     ...(was.repeatMiles === made.repeatMiles && isDeepStrictEqual(was.repeatRule, made.repeatRule)
       ? {}

@@ -5,7 +5,7 @@ import { action, byId, cents, date, dropsAny, given, id, name, page, text } from
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
-import { homes } from '../services/house.ts';
+import { homes, isWorkedOn } from '../services/house.ts';
 import { linksKept, setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
 import { assertVisible, type LinkType } from '../services/links.ts';
 import {
@@ -489,11 +489,11 @@ export const projects = {
           .execute(),
         await db()
           .selectFrom('projectPurchases as l')
-          .innerJoin('purchases as x', 'x.id', 'l.purchaseId')
-          .select(['x.id', 'x.item as name', 'x.priceCents', 'l.milestoneId', 'l.isAbout'])
-          .where('x.deletedAt', 'is', null)
+          .innerJoin('purchases as p', 'p.id', 'l.purchaseId')
+          .select(['p.id', 'p.item as name', 'p.priceCents', 'l.milestoneId', isWorkedOn.as('isAbout')])
+          .where('p.deletedAt', 'is', null)
           .where('l.projectId', '=', p.id)
-          .orderBy('x.id')
+          .orderBy('p.id')
           .execute(),
       ];
       return {

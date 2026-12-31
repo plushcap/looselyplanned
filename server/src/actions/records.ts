@@ -8,7 +8,7 @@ import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { dropRoutines } from '../services/autos.ts';
 import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
-import { homes, placeIn, routineIdsOf } from '../services/house.ts';
+import { holdPlace, homes, isWorkedOn, placeIn, routineIdsOf } from '../services/house.ts';
 import {
   linksKept,
   saveSpecs,
@@ -278,7 +278,8 @@ export const purchases = {
         projects: await db()
           .selectFrom('projectPurchases as l')
           .innerJoin('projects as x', 'x.id', 'l.projectId')
-          .select(['x.id', 'x.name', 'x.status', 'x.startedOn', 'x.targetDate', 'l.isAbout'])
+          .innerJoin('purchases as p', 'p.id', 'l.purchaseId')
+          .select(['x.id', 'x.name', 'x.status', 'x.startedOn', 'x.targetDate', isWorkedOn.as('isAbout')])
           .where('l.purchaseId', '=', p.id)
           .where('x.deletedAt', 'is', null)
           .orderBy('x.startedOn', 'desc')
@@ -324,6 +325,7 @@ export const purchases = {
     input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape, links: purchaseLinks }),
     consent: (ctx, i) => dropsAny(ctx, [linksKept('purchaseId', i.id, i.links)]),
     run: async (_ctx, { id: pid, links, ...i }) => {
+      await holdPlace(i);
       await getPurchase(pid, true);
       await checkCategory(i.categoryId);
       const set = { ...given(i), ...(await placeIn(pid, i)) };

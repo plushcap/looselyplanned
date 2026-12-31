@@ -1,4 +1,5 @@
 import { addDays } from '@lp/shared';
+import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
@@ -154,12 +155,14 @@ describe('rooms and paint', () => {
       tap = (await run(owner, 'tasks.create', { title: 'Fix the tap', links: [{ type: 'room', id: r }] })).id,
       { id: p } = await run(owner, 'projects.create', { name: 'New counters', links: [{ type: 'room', id: r }] });
     await file('Plan', { type: 'room', id: r });
-    expect(names(await run(owner, 'documents.of_item', { for: { type: 'room', id: r } }))).toEqual(['Plan']);
-    expect((await get(id)).rooms[0].files).toBe(1);
+    const { id: quote } = await file('Quote', { type: 'project', id: p });
+    await run(owner, 'documents.link', { id: quote, to: { type: 'room', id: r } });
+    expect(names(await run(owner, 'documents.of_item', { for: { type: 'room', id: r } }))).toEqual(['Plan', 'Quote']);
+    expect((await get(id)).rooms[0].files).toBe(2);
     await run(owner, 'house.delete_room', { id: r });
     expect(await run(owner, 'purchases.get', { id: fridge })).toMatchObject({ home: { id }, room: null });
     expect((await run(owner, 'tasks.get', { id: taskId })).links).toMatchObject([{ type: 'purchase', id }]);
-    expect(names(await run(owner, 'documents.of_item', { for: { type: 'purchase', id } }))).toEqual(['Plan']);
+    expect(names(await run(owner, 'documents.of_item', { for: { type: 'purchase', id } }))).toEqual(['Plan', 'Quote']);
     expect((await get(id)).tasks).toMatchObject([{ id: tap }]);
     expect((await get(id)).projects).toMatchObject([{ id: p, spentCents: 0 }]);
   });
@@ -406,6 +409,73 @@ describe('routine maintenance', () => {
     await refused(run(owner, 'tasks.reopen', { id: j.taskId }), 400);
     await run(owner, 'tasks.reopen', { id: again.taskId });
   });
+  it('opened again forgets what was used and learned, one since deleted included', async () => {
+    const id = await home(),
+      [a, b] = [await supply(id), await supply(id, { name: 'Acme MERV 13' })],
+      j = await routine(id);
+    await run(owner, 'house.log_routine', { id: j.id, notes: 'Old', supplies: [{ partId: a, quantity: 2 }] });
+    await run(owner, 'house.delete_supply', { id: a });
+    await run(owner, 'tasks.reopen', { id: j.taskId });
+    // Sent twice, it is as many as both.
+    const one = { partId: b, quantity: 1 };
+    await run(owner, 'house.log_routine', { id: j.id, supplies: [one, one] });
+    expect((await routineOf(id, j.id)).times).toMatchObject([{ notes: '', parts: [{ partId: b, quantity: 2 }] }]);
+    expect(await onHand(id, b)).toBe(1);
+  });
+  it('is marked done once, though two people log the same time', async () => {
+    const id = await home(),
+      f = await supply(id),
+      { id: j, taskId } = await routine(id),
+      log = (who: Ctx) => run(who, 'house.log_routine', { id: j, taskId, supplies: [{ partId: f, quantity: 1 }] });
+    const both = await Promise.allSettled([log(owner), log(adult)]);
+    expect(both.map((x) => x.status).toSorted()).toEqual(['fulfilled', 'rejected']);
+    expect((await routineOf(id, j)).times).toHaveLength(1);
+    expect(await onHand(id, f)).toBe(2);
+  });
+  it('corrected to today is never at a time still to come, nor before it was last done', async () => {
+    const id = await home(),
+      j = await routine(id, { repeat: every(1), lastDoneOn: on(-10) });
+    await refused(run(owner, 'house.log_routine', { id: j.id, doneOn: on(-11) }), 400);
+    const next = await run(owner, 'house.log_routine', { id: j.id, doneOn: on(-1) });
+    await run(owner, 'house.update_done', { taskId: j.taskId, doneOn: now });
+    const at = await as(owner, () =>
+      db()
+        .selectFrom('tasks')
+        .select(sql<boolean>`completed_at <= now()`.as('past'))
+        .where('id', '=', j.taskId)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(at.past).toBe(true);
+    await run(owner, 'tasks.complete', { id: next.nextId });
+    await run(owner, 'tasks.reopen', { id: next.nextId });
+    await run(owner, 'tasks.reopen', { id: j.taskId });
+  });
+  it('for a weekday always shows half its wait before it is due', async () => {
+    const id = await home(),
+      repeat = { unit: 'week', every: 2, weekday: 1 },
+      saturday = [0, 1, 2, 3, 4, 5, 6].map(on).find((d) => new Date(`${d}T00:00:00Z`).getUTCDay() === 6)!,
+      j = await routine(id, { repeat, repeatAnchor: 'due', dueOn: saturday });
+    const { nextId, nextDueOn } = await run(owner, 'house.log_routine', { id: j.id });
+    expect(await run(owner, 'tasks.get', { id: nextId })).toMatchObject({
+      dueOn: nextDueOn,
+      startOn: addDays(nextDueOn, -7),
+    });
+  });
+  it('comes round as often as whoever may change the house says', async () => {
+    const id = await home(),
+      j = await routine(id, { assigneeId: kid.memberId });
+    await refused(run(kid, 'tasks.update', { id: j.taskId, repeat: null }), 403);
+    await run(adult, 'tasks.update', { id: j.taskId, repeat: every(30) });
+    // To end it, or to open again a time that was filled in, an agent asks.
+    const agent = await agentFor(owner);
+    expect((await run(agent, 'tasks.update', { id: j.taskId, repeat: null })).status).toBe('pending_approval');
+    expect((await run(agent, 'tasks.update', { id: j.taskId, repeatTimes: 1 })).status).toBe('pending_approval');
+    await run(agent, 'tasks.update', { id: j.taskId, repeat: every(60) });
+    await run(agent, 'tasks.complete', { id: j.taskId });
+    await run(agent, 'tasks.reopen', { id: j.taskId });
+    await run(agent, 'house.log_routine', { id: j.id, notes: 'Tight' });
+    expect((await run(agent, 'tasks.reopen', { id: j.taskId })).status).toBe('pending_approval');
+  });
   it('is one open task, though two log it at once', async () => {
     const id = await home(),
       j = await routine(id);
@@ -510,6 +580,16 @@ describe('projects for a house', () => {
     await run(owner, 'projects.unlink', { id: p, to: { type: 'room', id: r } });
     await run(owner, 'projects.delete', { id: p });
     expect((await get(id)).projects).toEqual([]);
+  });
+  it('don’t count the price of what becomes a house only later', async () => {
+    const id = await home({ categoryId: null, priceCents: 40_000_000 }),
+      { id: p } = await run(owner, 'projects.create', { name: 'Porch', links: [{ type: 'purchase', id }] });
+    const spent = async () => (await run(owner, 'projects.get', { id: p })).spentCents;
+    expect(await spent()).toBe(40_000_000);
+    await run(owner, 'purchases.update', { id, categoryId: property });
+    expect(await spent()).toBe(0);
+    expect((await get(id)).projects).toMatchObject([{ id: p, spentCents: 0 }]);
+    expect((await run(owner, 'purchases.get', { id })).projects).toMatchObject([{ id: p, isAbout: true }]);
   });
   it('and other tasks on a room are the house’s too', async () => {
     const id = await home(),

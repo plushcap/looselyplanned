@@ -1,11 +1,11 @@
-import { addDays, byDue, daysBetween, houseDue, nextDate, type HouseDue, type RepeatRule } from '@lp/shared';
+import { byDue, houseDue, nextDate, type HouseDue, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { holdHome, isLastTurn, turnsOf } from './autos.ts';
 import { needsOf, settleShelf } from './parts.ts';
-import { finishTask, reopenTask, type Task } from './repeats.ts';
+import { finishTask, reopenTask, startFor, type Task } from './repeats.ts';
 
 /**
  * Whether the purchase `p` is a house: one in a category for property, or that keeps what only a house does since it was.
@@ -14,6 +14,8 @@ import { finishTask, reopenTask, type Task } from './repeats.ts';
 export const isHome = sql<boolean>`(p.home_id is null and (exists (select 1 from purchase_categories c where c.id = p.category_id and c.kind = 'property' and c.deleted_at is null)
   or exists (select 1 from rooms r where r.home_id = p.id) or exists (select 1 from routines r where r.purchase_id = p.id)
   or exists (select 1 from part_kinds k where k.purchase_id = p.id) or exists (select 1 from purchases x where x.home_id = p.id and x.deleted_at is null)))`;
+/** Whether the link `l` of a project to the purchase `p` is to what the work is on, whose price isn't spent there. A house always is. */
+export const isWorkedOn = sql<boolean>`(l.is_about or ${isHome})`;
 export const homes = (ids?: string[]) =>
   db()
     .selectFrom('purchases as p')
@@ -230,12 +232,19 @@ async function setTaskParts(homeId: string, taskId: string, list: NonNullable<Do
       .execute();
 }
 /**
- * Say when a turn was done, by whom, and what was learned. One done on another day than today is put at that day's noon.
- * It stays between the turns before and after it.
+ * Say when a turn was done, by whom, and what was learned. One done on another day than today is put at that day's noon,
+ * or at this moment while that is still to come. It stays between the turns before and after it.
  */
 async function writeDone(t: Task, i: Done, was: string): Promise<void> {
   if (i.doneOn && i.doneOn !== was) {
     if (i.doneOn > (await today())) throw invalid('Choose a day that has come.');
+    const since = await db()
+      .selectFrom('routines')
+      .select('sinceOn')
+      .where('id', '=', t.routineId)
+      .where('sinceDone', '=', true)
+      .executeTakeFirst();
+    if (since && i.doneOn < since.sinceOn) throw invalid('It was last done after that day, as said when it was added.');
     const beside = await db()
       .selectFrom('tasks as t')
       .select([
@@ -251,7 +260,7 @@ async function writeDone(t: Task, i: Done, was: string): Promise<void> {
       .execute();
     if (beside.some(({ on, before }) => on === i.doneOn || on > i.doneOn! === before))
       throw invalid('That is before or on another day it was done. Correct that one first.');
-    await sql`update tasks set completed_at = (${i.doneOn}::date + time '12:00') at time zone (select time_zone from households limit 1)
+    await sql`update tasks set completed_at = least(now(), (${i.doneOn}::date + time '12:00') at time zone (select time_zone from households limit 1))
       where id = ${t.id}`.execute(db());
   }
   const set = {
@@ -290,7 +299,7 @@ export const correctTurn = (homeId: string, t: Task, i: Done): Promise<void> =>
     const rule = next?.repeatRule as RepeatRule | null | undefined;
     if (!next || !rule || next.repeatAnchor !== 'done' || next.dueOn !== nextDate(rule, was)) return;
     const dueOn = nextDate(rule, i.doneOn),
-      startOn = next.startOn && addDays(dueOn, daysBetween(next.dueOn, next.startOn));
+      startOn = startFor(next, dueOn);
     await db().updateTable('tasks').set({ dueOn, startOn }).where('id', '=', next.id).execute();
   });
 /** A done turn is opened again: what it used goes back on the count, and the turn it made goes. Hold the house first. */
@@ -298,15 +307,26 @@ export const reopenTurn = (homeId: string, t: Task): Promise<void> =>
   elevate('system', async () => {
     if (!(await isLastTurn(t))) throw invalid('This was done again since. The next one is on your list.');
     await setTaskParts(homeId, t.id, []);
+    // The next time it is done starts empty: one since deleted, and the notes, go too.
+    await db().deleteFrom('taskParts').where('taskId', '=', t.id).execute();
+    await db().updateTable('tasks').set({ doneNotes: '' }).where('id', '=', t.id).execute();
     await reopenTask(t.id);
   });
 
+/** Hold the house a purchase is going in. Before the purchase itself, as whoever deletes the house does. */
+export async function holdPlace(i: { homeId?: string | null | undefined; roomId?: string | null | undefined }) {
+  const homeId = i.roomId
+    ? (await db().selectFrom('rooms').select('homeId').where('id', '=', i.roomId).executeTakeFirst())?.homeId
+    : i.homeId;
+  if (homeId) await holdHome(homeId);
+}
 /** Where a purchase is: in a house, and in one of its rooms. A room says which house, and another house empties the room. */
 export async function placeIn(
   purchaseId: string | null,
   i: { homeId?: string | null | undefined; roomId?: string | null | undefined },
 ): Promise<{ homeId?: string | null; roomId?: string | null }> {
   if (i.homeId === undefined && i.roomId === undefined) return {};
+  await holdPlace(i);
   let homeId = i.homeId;
   if (i.roomId) {
     const room = await db().selectFrom('rooms').select('homeId').where('id', '=', i.roomId).executeTakeFirst();

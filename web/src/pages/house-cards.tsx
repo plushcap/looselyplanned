@@ -335,7 +335,7 @@ export function DoneForm({
           await act('house.update_done', { taskId: time.taskId, ...changed(time, input), supplies });
           return;
         }
-        const { nextDueOn } = await act('house.log_routine', { id: r.id, ...input, supplies });
+        const { nextDueOn } = await act('house.log_routine', { id: r.id, taskId: r.taskId, ...input, supplies });
         toast(nextDueOn ? `Done. The next one is due ${fullDate(nextDueOn)}` : 'Done');
       }}
     />

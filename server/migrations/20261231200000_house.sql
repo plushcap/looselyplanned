@@ -144,6 +144,7 @@ CREATE TABLE task_parts (
   -- How many came off the count: fewer than were used, when it had run out.
   taken integer NOT NULL DEFAULT 0 CHECK (taken >= 0),
   UNIQUE (household_id, id), UNIQUE (task_id, part_id, place),
+  FOREIGN KEY (household_id, owner_id) REFERENCES purchases (household_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, task_id) REFERENCES tasks (household_id, id) ON DELETE CASCADE,
   FOREIGN KEY (household_id, owner_id, part_id) REFERENCES parts (household_id, owner_id, id) ON DELETE SET NULL (part_id)
 );

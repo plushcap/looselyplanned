@@ -9,6 +9,11 @@ describe('a house’s routine maintenance', () => {
     expect(showsFrom(null, '2026-06-30')).toBe('2026-06-16');
     expect(showsFrom(every(10), '2026-06-30')).toBe('2026-06-25');
     expect(showsFrom(every(1), '2026-06-30')).toBe('2026-06-30');
+    // From a Saturday the second Monday on is 9 days, and from a Monday 14.
+    const mondays = { unit: 'week' as const, every: 2, weekday: 1 };
+    expect(showsFrom(mondays, '2026-06-27')).toBe('2026-06-23');
+    expect(showsFrom(mondays, '2026-06-29')).toBe('2026-06-22');
+    expect(showsFrom({ unit: 'year', every: 365 }, '9999-12-31')).toBe('9999-12-17');
   });
   it('is on track, then soon, then late', () => {
     const at = (today: string, startOn: string | null = null) =>

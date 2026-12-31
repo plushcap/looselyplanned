@@ -311,6 +311,13 @@ export const house = {
           on conflict do nothing`.execute(db());
         await sql`insert into project_purchases (project_id, purchase_id, is_about) select project_id, ${homeId}::uuid, true from project_rooms where room_id = ${i.id}::uuid
           on conflict do nothing`.execute(db());
+        // Those in the house's own folder are there already.
+        await sql`with recursive f as (select id from folders where purchase_id = ${homeId}::uuid
+            union all select c.id from folders c join f on c.parent_id = f.id)
+          insert into document_links (document_id, purchase_id) select l.document_id, ${homeId}::uuid
+            from document_links l join documents d on d.id = l.document_id
+            where l.room_id = ${i.id}::uuid and (d.folder_id is null or d.folder_id not in (select id from f))
+          on conflict do nothing`.execute(db());
       });
       await db().deleteFrom('rooms').where('id', '=', i.id).execute();
     },
@@ -441,13 +448,20 @@ export const house = {
     summary:
       'Mark routine maintenance done, whoever’s task it is, with what was used and what to know next time. What was used comes off the count, and the next one is due. An agent needs to be allowed to change tasks too',
     effect: 'write',
-    input: z.strictObject({ id, ...some(doneFields) }),
+    input: z.strictObject({
+      id,
+      taskId: id
+        .optional()
+        .describe('The task it is at, from house.get. Send it so that a time already marked done isn’t marked twice.'),
+      ...some(doneFields),
+    }),
     consent: alsoTasks,
-    run: async (ctx, { id: routineId, ...i }) => {
+    run: async (ctx, { id: routineId, taskId: at, ...i }) => {
       requireTasks(ctx);
       await assertMembers([i.memberId]);
       const homeId = await holdHomeOf('routines', routineId, 'routine maintenance');
       const [taskId] = await turnsOf([routineId]);
+      if (at && at !== taskId) throw invalid('This was marked done already. Open it again to see when, and by whom.');
       const t = await elevate('system', () => getTask(taskId!, true));
       if (t.completedAt) throw invalid('This was done, and doesn’t come back.');
       return { taskId: t.id, ...(await finishTurn(ctx, homeId, t, i)) };

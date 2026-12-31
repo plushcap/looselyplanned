@@ -362,8 +362,11 @@ function RepeatEditor({
     </div>
   );
 }
-/** A car's routine maintenance on its task: how often, how to do it and what it takes. The rest is on the car's page. */
-function OfCar({ t }: { t: ActionOutput<'tasks.get'> }) {
+/**
+ * Routine maintenance on its task, for whoever doesn't set how often here: a car's, with how to do it and what it takes, which
+ * is set on the car's page, or a house's that this person can't change.
+ */
+function OfRoutine({ t }: { t: ActionOutput<'tasks.get'> }) {
   const r = t.routine;
   return (
     <div className="stack">
@@ -371,7 +374,7 @@ function OfCar({ t }: { t: ActionOutput<'tasks.get'> }) {
         <Repeat aria-hidden />
         Routine maintenance
       </h3>
-      <p>{repeatsText(t) ?? `Once, at ${mi(t.dueMiles ?? 0)}`}</p>
+      <p>{repeatsText(t) ?? (t.dueMiles === null ? 'Doesn’t come round again' : `Once, at ${mi(t.dueMiles)}`)}</p>
       {r && (
         <>
           <Suspense>
@@ -411,9 +414,11 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
     readOnly = me.access.tasks === 'view',
     repeats = repeatsText(t),
     // A car's routine maintenance: when it is due is worked out from the car.
-    ofCar = !!t.routineId && !t.house,
+    ofCar = !!t.routine,
+    // How often routine maintenance comes round goes with the car or the house, and only a house's is set here.
+    setsRepeat = !t.routineId || (!!t.house && me.access.purchases === 'all'),
     // Routine maintenance goes with the car's or the house's area too.
-    keeps = !t.currentTurn || (t.house ? me.access.purchases : me.access.autos) === 'all';
+    keeps = !t.currentTurn || (t.house ? me.access.purchases : t.routine ? me.access.autos : 'none') === 'all';
   const move = (by: -1 | 1) =>
     void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
   return (
@@ -522,7 +527,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
           </div>
           <hr className="hr" />
           <div className="task-more">
-            {ofCar ? <OfCar t={t} /> : <RepeatEditor t={t} save={save} />}
+            {setsRepeat ? <RepeatEditor t={t} save={save} /> : <OfRoutine t={t} />}
             <hr className="hr" />
             <TaskPlan t={t} readOnly={readOnly} />
             <hr className="hr" />

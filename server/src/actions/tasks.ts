@@ -96,6 +96,17 @@ const own = {
   consent: async (ctx: Ctx, i: { id: string }) =>
     ctx.access.agent === 'asks' && !(await isOwn(ctx, i.id)) && (await hiddenTask(i.id)) ? ('person' as const) : null,
 };
+/** What a house's own routine maintenance would lose, which a person is asked about: its end, or what a time was written to have used. */
+const losesOnHouse = async (taskId: string, what: 'ends' | 'record'): Promise<boolean> => {
+  // Whether or not this person may see the house.
+  const { rows } = await elevate('system', () =>
+    sql`select 1 from tasks t join routines r on r.id = t.routine_id where t.id = ${taskId} and r.purchase_id is not null
+    and ${what === 'ends' ? sql`t.completed_at is null` : sql`(t.done_notes <> '' or exists (select 1 from task_parts p where p.task_id = t.id))`}`.execute(
+      db(),
+    ),
+  );
+  return rows.length > 0;
+};
 const waitRef = z.strictObject({ type: z.enum(['task', 'milestone']), id });
 const inOrder = (startOn: string | null | undefined, dueOn: string | null | undefined): void => {
   if (startOn && dueOn && startOn > dueOn) throw invalid('A task can’t start after it is due.');
@@ -451,15 +462,27 @@ export const tasks = {
     consent: async (ctx, i) =>
       asksToShare(ctx) && i.categoryId && (await hiddenTask(i.id)) && !(await isHidden(i.categoryId))
         ? 'person'
-        : own.consent(ctx, i),
+        : ((await own.consent(ctx, i)) ??
+          (ctx.settings.agentsAskBeforeDelete &&
+          (i.repeat === null || i.repeatUntil || typeof i.repeatTimes === 'number') &&
+          (await losesOnHouse(i.id, 'ends'))
+            ? 'drops'
+            : null)),
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
       if (i.categoryId) await lockRoutineCategories();
       const { of, t: was } = await holdTask(taskId),
         car = of?.autoId;
       if (of && i.categoryId && (await isCurrentTurn(was))) await assertShowsRoutines(i.categoryId);
       if (of && i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
+      const comesRound = [repeat, repeatTimes, i.repeatAnchor, i.repeatUntil].some((x) => x !== undefined);
+      if (of?.homeId && comesRound) {
+        // To end it is to delete it, and how often it comes round is the house's.
+        if (ctx.access.purchases !== 'all')
+          throw forbidden('This is a house’s routine maintenance. Someone who can change purchases sets how often.');
+        requireWriteScope(ctx, 'purchases');
+      }
       if (car) {
-        if ([repeat, repeatTimes, i.repeatAnchor, i.repeatUntil, i.startOn].some((x) => x !== undefined))
+        if (comesRound || i.startOn !== undefined)
           throw invalid('How often this comes round is set on the car’s page.');
         if (i.dueOn && i.dueOn !== was.dueOn && (was.repeatMiles || was.dueMiles))
           throw invalid('This is due by mileage. Change that on the car’s page.');
@@ -555,6 +578,9 @@ export const tasks = {
     effect: 'write',
     mcp: 'open',
     ...own,
+    consent: async (ctx, i) =>
+      (await own.consent(ctx, i)) ??
+      (ctx.settings.agentsAskBeforeDelete && (await losesOnHouse(i.id, 'record')) ? 'drops' : null),
     input: byId,
     run: async (_ctx, i) => {
       const { of, t } = await holdTask(i.id, true);

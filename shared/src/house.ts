@@ -1,12 +1,18 @@
 import type { RoutineState } from './autos.ts';
 import { addDays, daysBetween } from './dates.ts';
-import { nextDate, type RepeatRule } from './repeat.ts';
+import { daysAhead, type RepeatRule } from './repeat.ts';
 
 /** How many days before it is due a house's routine maintenance shows in Tasks, at most. */
 const NOTICE = 14;
 /** The day it starts to show. What comes round often isn't due again the moment it is done: half its wait is quiet. */
 export const showsFrom = (repeat: RepeatRule | null, dueOn: string): string =>
-  addDays(dueOn, -(repeat ? Math.min(NOTICE, Math.floor(daysBetween(dueOn, nextDate(repeat, dueOn)) / 2)) : NOTICE));
+  addDays(
+    dueOn,
+    // A month is at least two notices long.
+    repeat?.unit === 'day' || repeat?.unit === 'week'
+      ? -Math.min(NOTICE, Math.floor(daysAhead(repeat, dueOn) / 2))
+      : -NOTICE,
+  );
 export interface HouseDue {
   state: RoutineState;
   daysLeft: number | null;
