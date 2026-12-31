@@ -12,6 +12,8 @@ import {
   checkPrivate,
   isHidden,
   narrower,
+  onlyOnce,
+  twinsOf,
   noteFields,
   noteTargets,
   num,
@@ -338,8 +340,10 @@ async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: str
       .orderBy('id')
       .executeTakeFirst());
   if (there) {
-    const set = changes(there, fields);
+    const set = changes(there, fields),
+      twins = await twinsOf('healthTests', there.id);
     await change('healthTests', there.id, mine ? set : { ...set, importKey: d.importKey });
+    await onlyOnce('healthTests', there.id, twins);
     return { id: there.id, status: Object.keys(set).length || !mine ? 'updated' : 'unchanged' };
   }
   checkPrivate(ctx, memberId, visibility);
@@ -348,6 +352,7 @@ async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: str
     .values({ ...given(fields), ...(visibility ? { visibility } : {}), memberId, importKey: d.importKey } as never)
     .returning('id')
     .executeTakeFirstOrThrow();
+  await onlyOnce('healthTests', made.id);
   return { id: made.id, status: 'created' };
 }
 

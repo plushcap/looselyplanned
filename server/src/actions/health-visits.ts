@@ -103,6 +103,8 @@ async function visitOf(visitId: string) {
  * named without the reason. Moving the day moves the open task, or makes a new one when the writer can't reach it;
  * clearing the day drops it. Someone who can't change tasks gets none.
  */
+/** What its own person's follow-up is called. Anyone else's says whose it is. */
+const OWN_FOLLOW_UP = 'Book a follow-up visit';
 async function followUpTask(
   ctx: Ctx,
   v: { id: string; memberId: string; followUpOn: string | null | undefined; taskId: string | null; visibility: string },
@@ -147,7 +149,7 @@ async function followUpTask(
   const assigneeId = toPerson ? v.memberId : ctx.memberId;
   const taskId = await insertTask(
     {
-      title: assigneeId === v.memberId ? 'Book a follow-up visit' : `Book a follow-up visit for ${who.name}`,
+      title: assigneeId === v.memberId ? OWN_FOLLOW_UP : `${OWN_FOLLOW_UP} for ${who.name}`,
       dueOn: v.followUpOn,
       assigneeId,
     },
@@ -179,6 +181,11 @@ async function settleFollowUp(
     (await elevate('system', async () => {
       const went = await takeTask(ctx, taskId, await whoSeesHidden('health', v));
       if (went) await db().updateTable('healthVisits').set({ taskId: null }).where('id', '=', v.id).execute();
+      // Someone else's now, it says whose visit it is for.
+      else
+        await sql`update tasks t set title = t.title || ' for ' || m.name from members m
+          where t.id = ${taskId} and m.id = ${v.memberId} and t.assignee_id <> m.id and t.title = ${OWN_FOLLOW_UP}
+            and t.completed_at is null`.execute(db());
       return went;
     }));
   // The visit as saved has the day the task was for.

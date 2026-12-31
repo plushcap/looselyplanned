@@ -307,6 +307,17 @@ describe('importing from Coralbase', () => {
     });
     expect((await importAs(owner)).added).toEqual({ healthNotes: 1 });
     expect((await notes())[0]!.visibility).toBe('adults');
+    // On a draw that was deleted it has no place, and whoever runs this is told.
+    await system(async () => {
+      await db().deleteFrom('healthNotes').where('id', '=', note!.id).execute();
+      await db().deleteFrom('healthImportedRecords').where('recordId', '=', note!.id).execute();
+      await db().updateTable('healthTests').set({ deletedAt: new Date() }).where('id', '=', u(50)).execute();
+    });
+    const r = await importAs(owner);
+    expect(r.added).toEqual({});
+    expect(r.kept['healthNotes']).toBeUndefined();
+    expect(r.problems).toContain(`Note ${note!.id} belongs to a record that can't take it here: left out.`);
+    await system(() => db().updateTable('healthTests').set({ deletedAt: null }).where('id', '=', u(50)).execute());
     await system(() =>
       db().updateTable('healthTests').set({ visibility: 'person_and_adults' }).where('id', '=', u(50)).execute(),
     );
