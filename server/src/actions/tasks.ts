@@ -2,7 +2,21 @@ import { PRIORITIES, previewDates, repeatRule, showsFrom, type RepeatRule } from
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import {
+  action,
+  asksAll,
+  asksPerson,
+  asksToShare,
+  byId,
+  date,
+  drops,
+  given,
+  id,
+  like,
+  name,
+  page,
+  text,
+} from '../core/action.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
@@ -12,7 +26,6 @@ import {
   holdRoutineOf,
   isCurrentTurn,
   isLastTurn,
-  lockRoutineCategories,
   logTick,
   moveDue,
   untick,
@@ -21,6 +34,7 @@ import {
   assertMembers,
   assertVisible,
   chipsFor,
+  isPrivateLink,
   linkRef,
   linkTask,
   unlinkTask,
@@ -34,13 +48,17 @@ import {
   hiddenTask,
   lockRanks,
   lockWaits,
+  mayLoseWork,
   releaseWork,
+  workGoes,
+  workLost,
   tasksOnHold,
   waitsOf,
+  lockRoutineCategories,
 } from '../services/planning.ts';
 import { DONE_SINCE, reopenTurn } from '../services/house.ts';
 import { usesParts } from '../services/parts.ts';
-import { finishTask, reopenTask, type Task } from '../services/repeats.ts';
+import { finishTask, losesNext, nextTurn, reopenTask, type Task } from '../services/repeats.ts';
 
 const fields = {
   title: name(200),
@@ -92,12 +110,20 @@ const isHidden = async (categoryId: string | undefined): Promise<boolean> =>
   !!categoryId &&
   (await db().selectFrom('taskCategories').select('visibility').where('id', '=', categoryId).executeTakeFirst())
     ?.visibility === 'owner';
-// A hidden task can't be put to the adults to approve: they would read what it hides.
-const own = {
-  ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id),
-  consent: async (ctx: Ctx, i: { id: string }) =>
-    ctx.access.agent === 'asks' && !(await isOwn(ctx, i.id)) && (await hiddenTask(i.id)) ? ('person' as const) : null,
-};
+/** The category a new task goes in: the one asked for, or the first. */
+export async function categoryFor(categoryId: string | undefined) {
+  const category = await db()
+    .selectFrom('taskCategories')
+    .select(['id', 'defaultPriority', 'visibility'])
+    .where('deletedAt', 'is', null)
+    .$if(!!categoryId, (q) => q.where('id', '=', categoryId!))
+    .orderBy('rank')
+    .limit(1)
+    .executeTakeFirst();
+  if (!category) throw invalid('Choose a category.');
+  return category;
+}
+const own = { ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id) };
 /** Whether what a time of a house's maintenance used or taught is written down, whoever may see the house. */
 const isFilledIn = async (t: Task): Promise<boolean> =>
   !!t.routineId &&
@@ -176,15 +202,7 @@ export interface NewTask {
 export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}): Promise<string> {
   await assertMembers([t.assigneeId]);
   inOrder(t.startOn, t.dueOn);
-  const category = await db()
-    .selectFrom('taskCategories')
-    .select(['id', 'defaultPriority'])
-    .where('deletedAt', 'is', null)
-    .$if(!!t.categoryId, (q) => q.where('id', '=', t.categoryId!))
-    .orderBy('rank')
-    .limit(1)
-    .executeTakeFirst();
-  if (!category) throw invalid('Choose a category.');
+  const category = await categoryFor(t.categoryId);
   const row = await db()
     .insertInto('tasks')
     .values({
@@ -263,9 +281,12 @@ async function takeTask(
     others = have.filter((m) => !sees.includes(m)),
     heir = have.find((m) => sees.includes(m)),
     own = task.createdBy === person && others.includes(person),
+    // Its work items would go with it, which takes someone who can change projects.
+    keepsWork = !(await mayLoseWork(ctx, taskId)),
     // Only others have it: they keep it where nobody else could take its place, and where an agent asks, whose deletes
     // wait for its person. What it was for just no longer names it.
-    left = !task.completedAt && (own || (!heir && others.length > 0 && (!!ctx.agent || !mayHaveTask(ctx)))),
+    left =
+      !task.completedAt && (own || (!heir && others.length > 0 && (keepsWork || !!ctx.agent || !mayHaveTask(ctx)))),
     stays = !!task.completedAt || left;
   await db()
     .deleteFrom('notifications')
@@ -532,10 +553,6 @@ export const tasks = {
       .partial()
       .required({ title: true }),
     ownOnly: (ctx, i) => !i.assigneeId || i.assigneeId === ctx.memberId,
-    consent: async (ctx, i) =>
-      ctx.access.agent === 'asks' && i.assigneeId && i.assigneeId !== ctx.memberId && (await isHidden(i.categoryId))
-        ? 'person'
-        : null,
     run: async (ctx, i) => {
       const milestone = i.milestoneId ? await getMilestone(i.milestoneId) : null;
       const assigneeId =
@@ -569,14 +586,37 @@ export const tasks = {
     input: z.strictObject({ id, ...z.strictObject(fields).partial().shape }),
     ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) && (!i.assigneeId || i.assigneeId === ctx.memberId),
     consent: async (ctx, i) => {
-      const t = setsPace(i) ? await getTask(i.id) : null,
-        house = !!t && (await isOfHouse(t));
+      const t = await getTask(i.id),
+        house = setsPace(i) && (await isOfHouse(t));
       // Before anyone is asked to approve what would then be refused.
       if (house) requireHouse(ctx, 'sets how often');
-      if (asksToShare(ctx) && i.categoryId && (await hiddenTask(i.id)) && !(await isHidden(i.categoryId)))
-        return 'person';
+      const hidden = !!(i.categoryId || i.assigneeId !== undefined) && (await hiddenTask(i.id)),
+        toHidden = await isHidden(i.categoryId ?? undefined),
+        sharing = hidden && asksToShare(ctx);
       const ends = i.repeat === null || !!i.repeatUntil || typeof i.repeatTimes === 'number';
-      return (await own.consent(ctx, i)) ?? (house && !t.completedAt && ends ? 'drops' : null);
+      return asksAll(
+        // One that is private besides stays hidden wherever it goes.
+        sharing && i.categoryId && !t.private && !toHidden
+          ? asksPerson(
+              'Takes this task out of the hidden category it is in, so others may see it and any work items in it.',
+            )
+          : null,
+        // Whoever a hidden task is for sees it.
+        sharing && i.assigneeId && ![t.createdBy, t.assigneeId, ctx.memberId].includes(i.assigneeId)
+          ? asksPerson('Shows this hidden task, with any work items in it, to the person it is given to.')
+          : null,
+        toHidden && !hidden
+          ? drops('Hides this task, with any work items in it, from everyone else: the category it goes to is hidden.')
+          : null,
+        hidden &&
+          (t.private || toHidden || !i.categoryId) &&
+          i.assigneeId !== undefined &&
+          t.assigneeId &&
+          ![t.createdBy, i.assigneeId].includes(t.assigneeId)
+          ? drops('Hides this task, with any work items in it, from the person who has it now.')
+          : null,
+        house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null,
+      );
     },
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
       if (i.categoryId) await lockRoutineCategories();
@@ -629,7 +669,7 @@ export const tasks = {
       const t = await getTask(i.id);
       // Before anyone is asked to approve what would then be refused.
       if ((await isOfHouse(t)) && (!t.completedAt || (await isCurrentTurn(t)))) requireHouse(ctx, 'deletes it');
-      return own.consent(ctx, i);
+      return workGoes(await workLost(ctx, i.id));
     },
     input: byId,
     run: async (ctx, i) => {
@@ -643,6 +683,7 @@ export const tasks = {
         await deleteRoutine(of.routineId);
         if (!t.completedAt) return;
       }
+      await workLost(ctx, i.id);
       await releaseWork(i.id);
       await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
@@ -691,12 +732,21 @@ export const tasks = {
       const t = await getTask(i.id);
       if (t.completedAt && (await isOfHouse(t)) && !(await elevate('system', () => isLastTurn(t))))
         throw invalid(DONE_SINCE);
-      return (await own.consent(ctx, i)) ?? ((await isFilledIn(t)) ? 'drops' : null);
+      const next = t.completedAt ? await nextTurn(t.id) : null;
+      return asksAll(
+        (await isFilledIn(t)) ? drops('Clears what was written down about this time it was done.') : null,
+        next && (await losesNext(t, next))
+          ? drops('Deletes the next task it made, which was changed since.', [next.id])
+          : null,
+        next ? workGoes(await workLost(ctx, next.id)) : null,
+      );
     },
     input: byId,
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       const { of, t } = await holdTask(i.id, true);
       if (!t.completedAt) return;
+      const next = await nextTurn(t.id);
+      if (next) await workLost(ctx, next.id);
       if (of?.autoId) await untick(t, of.autoId);
       else if (of?.homeId) await reopenTurn(of.homeId, t);
       else await reopenTask(t.id);
@@ -757,7 +807,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
+    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) || isPrivateLink(i.to),
     input: z.strictObject({ id, to: linkRef }),
     run: async (_ctx, i) => {
       await getTask(i.id);
@@ -769,12 +819,14 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
+    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) || isPrivateLink(i.to),
+    consent: async (ctx, i) => (i.to.type === 'project' ? workGoes(await workLost(ctx, i.id, i.to.id)) : null),
     input: z.strictObject({ id, to: linkRef }),
-    run: async (_ctx, i) => {
+    run: async (ctx, i) => {
       await getTask(i.id);
       if (i.to.type === 'project') {
         await assertVisible(i.to);
+        await workLost(ctx, i.id, i.to.id);
         await releaseWork(i.id, i.to.id);
       }
       if (i.to.type === 'auto' || i.to.type === 'purchase') {

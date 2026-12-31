@@ -291,7 +291,7 @@ function Shell({ me }: { me: SignedIn }) {
     rest = items.filter((n) => !tabs.includes(n));
   const notices = useAction('notifications.list', { limit: 1 }).data,
     unread = notices?.unread ?? 0,
-    waiting = useAction('approvals.list', {}).data?.length ?? 0,
+    waiting = notices?.waiting ?? 0,
     dot = unread + waiting,
     installable = !['installed', 'none'].includes(useInstall());
   useOpenedNotice();

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { LAST_DAY, addDays, daysBetween, keepDay, nextDate, showsFrom, type RepeatRule } from '@lp/shared';
-import { sql, type Selectable } from 'kysely';
+import { sql, type RawBuilder, type Selectable } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { db, elevate } from '../db/db.ts';
 import type { Tasks } from '../db/schema.generated.ts';
@@ -99,6 +99,47 @@ export async function addTurn(t: Task): Promise<string | null> {
     );
   });
   return next.id;
+}
+
+/** The turn that finishing this one made, while nobody finished that. */
+export const nextTurn = (taskId: string) =>
+  db()
+    .selectFrom('tasks')
+    .selectAll()
+    .where('previousId', '=', taskId)
+    .where('completedAt', 'is', null)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+const differ = (a: RawBuilder<unknown>, b: RawBuilder<unknown>) =>
+  sql`exists ((${a} except ${b}) union all (${b} except ${a}))`;
+/** Whether opening a done task again would delete something people put on the next one, which goes, since. */
+export async function losesNext(t: Task, next: Task): Promise<boolean> {
+  // What was changed on routine maintenance is kept, by `reopenTask`.
+  if (!next.routineId && next.updatedAt.getTime() !== next.createdAt.getTime()) return true;
+  return elevate('system', async () => {
+    const { project: _p, ...others } = TASK_LINKS;
+    // Put on it, taken off or moved: it no longer has what it was made with, by `nextOf`.
+    const changed = [
+      sql`exists (select 1 from work_items where task_id = ${next.id})`,
+      sql`exists (select 1 from task_waits where task_id = ${next.id} or on_task_id = ${next.id})`,
+      differ(
+        sql`select project_id from task_projects where task_id = ${next.id}`,
+        sql`select project_id from task_projects where task_id = ${t.id}`,
+      ),
+      // It was put in no milestone if that was complete by then. One that was reopened since says no more when.
+      sql`exists (select 1 from task_projects n join task_projects l using (project_id)
+        left join milestones m on m.id = l.milestone_id where n.task_id = ${next.id} and l.task_id = ${t.id}
+          and n.milestone_id is distinct from l.milestone_id
+          and (n.milestone_id is not null or m.completed_at is null
+            or m.completed_at > (select created_at from tasks where id = ${next.id})))`,
+      ...Object.values(others).map(({ table, column }) => {
+        const of = (id: string) => sql`select ${sql.ref(column)} from ${sql.table(table)} where task_id = ${id}`;
+        return differ(of(next.id), of(t.id));
+      }),
+    ];
+    const { rows } = await sql<{ yes: boolean }>`select ${sql.join(changed, sql` or `)} as yes`.execute(db());
+    return rows[0]!.yes;
+  });
 }
 
 /**

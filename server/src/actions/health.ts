@@ -25,7 +25,21 @@ import {
 } from '@lp/shared';
 import { sql, type ExpressionBuilder, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import {
+  action,
+  asksPerson,
+  asksToShare,
+  drops,
+  byId,
+  date,
+  given,
+  id,
+  like,
+  name,
+  page,
+  text,
+  type Asks,
+} from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
@@ -145,12 +159,19 @@ export async function recordOf(t: Record_, rid: string): Promise<Stored> {
 /** Making a private record seen by others is its person's to decide, as it is everywhere. */
 export const shares =
   (t: Record_) =>
-  async (ctx: Ctx, i: { id?: string | undefined; visibility?: Visibility | undefined }): Promise<'person' | null> => {
-    if (!asksToShare(ctx) || !i.id || !i.visibility || i.visibility === 'only_me') return null;
-    const was = await recordOf(t, i.id);
-    // What the adults keep from someone is theirs to show, not an agent's.
-    const shown = was.visibility === 'adults' && i.visibility !== 'adults' && was.memberId !== ctx.memberId;
-    return was.visibility === 'only_me' || shown ? 'person' : null;
+  async (
+    ctx: Ctx,
+    i: Targets & { id?: string | undefined; visibility?: Visibility | undefined; records?: FileRecord[] | undefined },
+  ): Promise<Asks | null> => {
+    if (!i.id) return null;
+    const was = await recordOf(t, i.id),
+      // What it is put on may hide it too.
+      to = await (i.records ? privateWithAll(i.records, i.visibility, was) : privateWith(i, i.visibility, was));
+    if (!to) return null;
+    if (isWider(was.visibility, to)) return drops('Hides this record, with what is on it, from people who see it now.');
+    if (!asksToShare(ctx)) return null;
+    // Any wider than it is, whoever's it is: what the adults keep from someone is theirs to show, not an agent's.
+    return isWider(to, was.visibility) ? asksPerson('Shows this record to more people than see it now.') : null;
   };
 export const ownRecord =
   (t: Record_) =>
@@ -1166,6 +1187,8 @@ export async function twinsOf(t: Record_, rid: string): Promise<string[]> {
 /** The visibility of the two that fewer people see. */
 const NARROW: Visibility[] = ['only_me', 'adults', 'person_and_adults', 'everyone'];
 export const narrower = (a: Visibility, b: Visibility): Visibility => (NARROW.indexOf(a) <= NARROW.indexOf(b) ? a : b);
+/** Whether one lets more people see something than the other. */
+export const isWider = (to: Visibility, from: Visibility): boolean => narrower(to, from) !== to;
 /** Kept from someone: for its person alone, or for the adults. */
 export const isHidden = (v: string | undefined): v is 'only_me' | 'adults' => v === 'only_me' || v === 'adults';
 
@@ -1500,6 +1523,15 @@ export const health = {
     mcp: 'open',
     input: byId,
     ownOnly: ownRecord('healthTests'),
+    consent: async (_ctx, i) => {
+      const results = await db().selectFrom('healthResults').select('id').where('testId', '=', i.id).execute();
+      return results.length
+        ? drops(
+            'Deletes every result of it too.',
+            results.map((r) => r.id),
+          )
+        : null;
+    },
     run: (_ctx, i) => softDelete('healthTests', i.id),
   }),
   'health.save_result': action({

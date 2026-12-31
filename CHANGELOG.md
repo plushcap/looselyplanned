@@ -5,6 +5,21 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- When an assistant asks for your approval, the request now says what it is about by name, everything it would change,
+  each thing it would remove from a list, and why you are asked. It is read afresh each time you look, and names nothing
+  you can't see yourself. If it would delete or show something else by the time you approve, nothing happens and the
+  assistant has to ask again.
+- An assistant now also asks before it gives a hidden task to someone else or takes it from whoever has it, lets more
+  people see a health record or a file, hides a contact, file, task, work item, health record or category from people
+  who see it, replaces or removes a contact's or a car's photo, swaps a file on a contact, reopens a task whose next
+  turn someone has changed since, or takes back work on a car that such a turn came from.
+- What a Teen's assistant asks about something private goes to the Teen, never to the adults. A change to something
+  shared that involves something private is refused, since nobody could be asked about it: the Teen makes it in the app.
+- A request to delete something with its files, or a lab test with its results, names each of them.
+- Requests still waiting when you update expire: the assistant asks again, with the new details.
+- An assistant can have 20 requests waiting and make 60 an hour, and asking for the same thing twice makes one request.
+  Disconnecting it, or turning it off, ends what it was waiting for.
+- Work items that would go for good with a hidden task take someone who can change projects.
 - What is private shows less of itself. Adding a doctor, an optimal range or an imported record for someone no longer
   fails because of a private one they have, and merging two doctors keeps what each person sees apart. So a doctor can be
   in someone's care team twice, once for them alone.

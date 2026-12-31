@@ -1,6 +1,11 @@
 import type { AccessLevel, Area, HouseholdSettings, Role } from '@lp/shared';
 import { forbidden } from './errors.ts';
 
+/** What an agent's request would remove, one by one, and a digest of what else has to be the same when it is done. */
+export interface Goes {
+  gone: string[];
+  same: string;
+}
 /** Who is acting: a person, or that person's agent on one MCP client. Never more than the person may do. */
 export interface Ctx {
   householdId: string;
@@ -12,7 +17,7 @@ export interface Ctx {
   session?: { id: string; reauthenticatedAt: Date | null };
   agent?: { id: string; name: string; clientId: string; clientName: string; scopes: string[] };
   /** Who approved exactly this call. */
-  approved?: { memberId: string; adult: boolean };
+  approved?: { memberId: string; adult: boolean; reason: string; goes?: Goes };
 }
 /** The areas a person can grant a client, one by one. */
 export const SCOPE_AREAS = [

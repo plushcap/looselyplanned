@@ -12,7 +12,7 @@ import {
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksToShare, byId, given, id, name, page, timeZone } from '../core/action.ts';
+import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, timeZone } from '../core/action.ts';
 import { SCOPE_AREAS, isAdult, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
@@ -20,7 +20,9 @@ import { endAccess, recentlyReauthenticated } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
-import { assertNoRoutines, lockRoutineCategories } from '../services/autos.ts';
+import { assertNoRoutines } from '../services/autos.ts';
+import { lockRoutineCategories } from '../services/planning.ts';
+import { describeRequests, expireRequests } from '../services/requests.ts';
 import { hashEndpoint } from '../services/push.ts';
 import { ensureFolder } from '../services/folders.ts';
 import { audit } from '../services/audit.ts';
@@ -101,6 +103,17 @@ const endHealthAccess = (memberId: string) =>
       .execute(),
   );
 
+/** The requests this person can answer: their own agent's, and for an adult those put to the adults. */
+const waitingFor = (ctx: Ctx) =>
+  db()
+    .selectFrom('approvals as p')
+    .where('p.status', '=', 'pending')
+    .where('p.expiresAt', '>', new Date())
+    .where((eb) =>
+      isAdult(ctx)
+        ? eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)])
+        : eb('p.audience', '=', 'person'),
+    );
 export const settings = {
   'categories.list': action({
     summary: 'List task categories in order',
@@ -161,10 +174,27 @@ export const settings = {
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(categoryFields).partial().shape }),
     // Opening a hidden category shows everyone what is in it.
-    consent: async (ctx, i) =>
-      asksToShare(ctx) && i.visibility === 'everyone' && (await getCategory(i.id)).visibility === 'owner'
-        ? 'person'
-        : null,
+    consent: async (ctx, i) => {
+      if (!i.visibility || (await getCategory(i.id)).visibility === i.visibility) return null;
+      if (i.visibility === 'owner')
+        return drops('Hides this category, with the tasks in it and their work items, from everyone else.');
+      return asksToShare(ctx)
+        ? asksPerson(
+            'Shows everyone this category, with the tasks in it and their work items. They are hidden now.',
+            // Of whoever they are: only that they are the same tasks is kept.
+            (
+              await elevate('system', () =>
+                db()
+                  .selectFrom('tasks')
+                  .select('id')
+                  .where('categoryId', '=', i.id)
+                  .where('deletedAt', 'is', null)
+                  .execute(),
+              )
+            ).map((t) => t.id),
+          )
+        : null;
+    },
     run: async (ctx, { id: cid, ...i }) => {
       mayEditCategories(ctx);
       if (i.visibility === 'owner') await lockRoutineCategories();
@@ -215,6 +245,12 @@ export const settings = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, moveTo: id }),
+    consent: async (_ctx, i) =>
+      (await getCategory(i.moveTo)).visibility === 'owner'
+        ? drops(
+            'Hides the tasks in it, with their work items, from everyone else: the category they move to is hidden.',
+          )
+        : null,
     run: async (ctx, i) => {
       mayEditCategories(ctx);
       await lockRoutineCategories();
@@ -244,7 +280,19 @@ export const settings = {
     effect: 'read',
     mcp: 'open',
     input: z.strictObject(page),
-    run: async (_ctx, i) => ({
+    run: async (ctx, i) => ({
+      /** How many requests of agents wait for this person. What they ask is in approvals.list, which opens each one. */
+      ...(ctx.agent
+        ? {}
+        : {
+            waiting: Number(
+              (
+                await waitingFor(ctx)
+                  .select((eb) => eb.fn.countAll<number>().as('n'))
+                  .executeTakeFirstOrThrow()
+              ).n,
+            ),
+          }),
       unread: Number(
         (
           await db()
@@ -606,6 +654,7 @@ export const settings = {
         .values(i)
         .onConflict((oc) => oc.column('memberId').doUpdateSet({ name: i.name, enabled: i.enabled }))
         .execute();
+      if (!i.enabled) await elevate('system', expireRequests);
       await audit('agent.saved', ctx, { memberId: i.memberId, enabled: i.enabled });
     },
   }),
@@ -654,6 +703,8 @@ export const settings = {
           .executeTakeFirst())
       )
         throw notFound('connection');
+      // What it asked for can't be done any more, so nobody is left with it to answer.
+      await elevate('system', expireRequests);
       await audit('client.disconnected', ctx, { clientId: i.id });
     },
   }),
@@ -756,8 +807,6 @@ export const settings = {
           'x.action',
           'x.summary',
           'x.outcome',
-          'x.targetType',
-          'x.targetId',
           'a.name as agentName',
           'm.name as memberName',
           'c.clientName',
@@ -774,29 +823,31 @@ export const settings = {
     effect: 'read',
     mcp: 'app_only',
     input: z.strictObject({}),
-    run: (ctx) =>
-      db()
-        .selectFrom('approvals as p')
+    run: async (ctx) => {
+      const asked = await waitingFor(ctx)
         .innerJoin('members as m', 'm.id', 'p.forMemberId')
         .leftJoin('agents as a', 'a.memberId', 'm.id')
         .select([
           'p.id',
           'p.operation',
-          'p.summary',
-          'p.audience',
+          'p.does',
+          'p.reason',
+          'p.goneSealed',
+          'p.agentActivityId',
           'p.createdAt',
           'p.expiresAt',
           'm.name as memberName',
           'a.name as agentName',
         ])
-        .where('p.status', '=', 'pending')
-        .where('p.expiresAt', '>', new Date())
-        .$if(!isAdult(ctx), (q) => q.where('p.audience', '=', 'person'))
-        .$if(isAdult(ctx), (q) =>
-          q.where((eb) => eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)])),
-        )
+        .select((eb) => eb.fn.coalesce('p.outlineSealed', 'p.inputSealed').as('sealed'))
         .orderBy('p.createdAt')
-        .execute(),
+        .execute();
+      const details = await describeRequests(asked);
+      return asked.map(({ sealed: _s, goneSealed: _g, agentActivityId: _a, ...p }, n) => ({
+        ...p,
+        details: details[n]!,
+      }));
+    },
   }),
   'audit.list': action({
     summary: 'The security log',

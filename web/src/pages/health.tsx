@@ -1536,7 +1536,7 @@ export function UploadForm({
         const file = v['file'] as File;
         const q = new URLSearchParams({
           memberId,
-          name: file.name.slice(0, 200),
+          name: file.name.slice(0, 200).toWellFormed(),
           documentType: String(v['documentType']),
         });
         if (v['datedOn']) q.set('datedOn', String(v['datedOn']));

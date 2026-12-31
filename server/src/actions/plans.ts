@@ -7,7 +7,7 @@ import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { homes, isWorkedOn } from '../services/house.ts';
 import { linksKept, setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
-import { assertVisible, type LinkType } from '../services/links.ts';
+import { assertVisible, isPrivateContact, isPrivateLink, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
   hiddenTasks,
@@ -18,7 +18,7 @@ import {
   rollUp,
   type Roll,
 } from '../services/planning.ts';
-import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { dropsFiles, findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import { milestonesOf, spending } from './milestones.ts';
 import { endRanks, listTasks, usualAssignee } from './tasks.ts';
 
@@ -637,9 +637,10 @@ export const projects = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
-    run: async (_ctx, i) => {
+    consent: dropsFiles('project'),
+    run: async (ctx, i) => {
       await getProject(i.id);
-      await settleFiles({ type: 'project', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'project', id: i.id }, i.files);
       // Nothing waits for a milestone that is gone, whoever's task it was.
       await elevate('system', () =>
         sql`delete from task_waits w using milestones m where m.id = w.on_milestone_id and m.project_id = ${i.id}`.execute(
@@ -671,6 +672,7 @@ export const projects = {
       milestoneId: id.nullable().optional().describe('Of a purchase: the milestone its price counts in.'),
       about,
     }),
+    ownOnly: (_ctx, i) => isPrivateLink(i.to),
     run: async (_ctx, i) => {
       await getProject(i.id);
       await linkProject(i.id, i.to, i.milestoneId, i.about);
@@ -683,6 +685,7 @@ export const projects = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: projectLink }),
+    ownOnly: (_ctx, i) => isPrivateLink(i.to),
     run: async (_ctx, i) => {
       const { table, column } = PROJECT_LINKS[i.to.type];
       await sql`delete from ${sql.table(table)} where project_id = ${i.id} and ${sql.ref(column)} = ${i.to.id}`.execute(
@@ -896,10 +899,11 @@ export const trips = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
+    consent: dropsFiles('trip'),
     run: async (ctx, i) => {
       if (ctx.role === 'kid') throw forbidden('Kids can change trips but not delete them.');
       await getTrip(i.id);
-      await settleFiles({ type: 'trip', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'trip', id: i.id }, i.files);
       for (const t of ['taskTrips', 'tripContacts', 'projectTrips'] as const)
         await db().deleteFrom(t).where('tripId', '=', i.id).execute();
       await db().updateTable('trips').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
@@ -1031,6 +1035,7 @@ export const trips = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
+    ownOnly: (_ctx, i) => isPrivateContact(i.contactId),
     run: async (_ctx, i) => {
       await getTrip(i.id);
       await assertVisible({ type: 'contact', id: i.contactId });
@@ -1048,6 +1053,7 @@ export const trips = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
+    ownOnly: (_ctx, i) => isPrivateContact(i.contactId),
     run: async (_ctx, i) => {
       await db().deleteFrom('tripContacts').where('tripId', '=', i.id).where('contactId', '=', i.contactId).execute();
     },

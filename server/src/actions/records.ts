@@ -7,7 +7,7 @@ import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { dropRoutines } from '../services/autos.ts';
-import { findFolder, renameFolder, settleFiles } from '../services/folders.ts';
+import { dropsFiles, findFolder, renameFolder, settleFiles } from '../services/folders.ts';
 import { holdPlace, homes, placeIn, routineIdsOf } from '../services/house.ts';
 import {
   linksKept,
@@ -352,7 +352,7 @@ export const purchases = {
     input: z.strictObject({ id, files }),
     consent: async (ctx, i) => {
       if ((await routineIdsOf(i.id)).length) requireWriteScope(ctx, 'tasks');
-      return null;
+      return dropsFiles('purchase')(ctx, i);
     },
     run: async (ctx, i) => {
       await getPurchase(i.id, true);
@@ -360,7 +360,7 @@ export const purchases = {
       if (routines.length) requireWriteScope(ctx, 'tasks');
       await dropRoutines(routines);
       await db().updateTable('purchases').set({ homeId: null, roomId: null }).where('homeId', '=', i.id).execute();
-      await settleFiles({ type: 'purchase', id: i.id }, i.files);
+      await settleFiles(ctx, { type: 'purchase', id: i.id }, i.files);
       for (const t of ['taskPurchases', 'projectPurchases'] as const)
         await db().deleteFrom(t).where('purchaseId', '=', i.id).execute();
       await db().deleteFrom('rooms').where('homeId', '=', i.id).execute();

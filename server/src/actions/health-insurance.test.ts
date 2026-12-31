@@ -153,7 +153,7 @@ describe('an agent', () => {
     const id = await add(owner),
       front = await snap(owner, id),
       agent = await agentFor(owner),
-      approved = { ...agent, approved: { memberId: owner.memberId, adult: true } };
+      approved = { ...agent, approved: { memberId: owner.memberId, adult: true, reason: '' } };
     const seen = await cardOf(agent, id);
     expect(seen).toMatchObject({ insurer: 'Example Mutual', primaryCareCents: 2500, hasMemberNumber: true });
     for (const [a, i] of [

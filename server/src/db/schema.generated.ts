@@ -73,14 +73,18 @@ export interface Approvals {
   createdAt: Generated<Timestamp>;
   decidedAt: Timestamp | null;
   decidedBy: string | null;
+  does: Generated<string>;
   expiresAt: Timestamp;
   forMemberId: string;
+  goneSealed: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   inputSealed: string;
   operation: string;
+  outlineSealed: string | null;
+  reason: Generated<string>;
+  sameAs: string | null;
   status: Generated<string>;
-  summary: Generated<Json>;
 }
 
 export interface ApprovedDevices {

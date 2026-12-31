@@ -198,7 +198,7 @@ export function uploadFile(
   file: File,
   o: { kind?: string; for?: OwnerRef; folderId?: string; identityDocumentId?: string },
 ): Promise<{ id: string }> {
-  const q = new URLSearchParams({ name: file.name.slice(0, 200) });
+  const q = new URLSearchParams({ name: file.name.slice(0, 200).toWellFormed() });
   if (o.kind) q.set('kind', o.kind);
   if (o.for) {
     q.set('forType', o.for.type);

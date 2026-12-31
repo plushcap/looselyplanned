@@ -17,7 +17,7 @@ import { conflict, invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { needsOf } from './parts.ts';
 import { releaseWork } from './planning.ts';
-import { finishTask, reopenTask, type Task } from './repeats.ts';
+import { finishTask, losesNext, nextTurn, reopenTask, type Task } from './repeats.ts';
 
 /** What a photo is called where it is shown: another photo has another name, and neither says where it is kept. */
 export const photoVersion = (key: string | null): string | null =>
@@ -267,13 +267,6 @@ export const holdRoutineOf = (
     // The routine may have been deleted while this waited.
     return (await find()) ?? null;
   });
-/**
- * Whoever may see a car or a house sees what is due on it, so a routine's task is never in a category that hides it. Take this
- * before anything else that a change of either side holds, so neither slips past the other.
- */
-export const lockRoutineCategories = async (): Promise<void> => {
-  await sql`select pg_advisory_xact_lock(hashtext('lp-routine-categories'))`.execute(db());
-};
 const SHARED =
   'Everyone who can see a car or a house sees its routine maintenance, so it can’t go in a category that hides its tasks.';
 export async function assertShowsRoutines(categoryId: string): Promise<void> {
@@ -420,12 +413,9 @@ export const isLastTurn = async (t: Pick<Task, 'id' | 'routineId' | 'completedAt
     )
     .limit(1)
     .executeTakeFirst());
-/**
- * Work was taken back from these routines, or all of its routines, before its rows go: a task it finished opens again,
- * unless it was done again since. Call dateRoutines after it.
- */
-export async function undoRoutines(serviceId: string, but: string[] = []): Promise<void> {
-  await elevate('system', async () => {
+/** The tasks this work finished that open again without it, but of the routines it keeps: none that was done since. */
+const finishedBy = (serviceId: string, but: string[]): Promise<string[]> =>
+  elevate('system', async () => {
     const lines = await db()
       .selectFrom('autoServiceRoutines as w')
       .leftJoin('tasks as t', (j) =>
@@ -435,9 +425,30 @@ export async function undoRoutines(serviceId: string, but: string[] = []): Promi
       .where('w.serviceId', '=', serviceId)
       .where('w.routineId', 'is not', null)
       .execute();
+    const open: string[] = [];
     for (const { routineId, id, of, completedAt } of lines)
       if (id && of === routineId && !but.includes(of!) && (await isLastTurn({ id, routineId, completedAt })))
-        await reopenTask(id);
+        open.push(id);
+    return open;
+  });
+/** The next tasks of routines that go when this work is taken back from them, and that someone put something on. */
+export const turnsLost = (serviceId: string, but: string[] = []): Promise<string[]> =>
+  elevate('system', async () => {
+    const lost: string[] = [];
+    for (const id of await finishedBy(serviceId, but)) {
+      const t = await db().selectFrom('tasks').selectAll().where('id', '=', id).executeTakeFirstOrThrow(),
+        next = await nextTurn(id);
+      if (next && (await losesNext(t, next))) lost.push(next.id);
+    }
+    return lost;
+  });
+/**
+ * Work was taken back from these routines, or all of its routines, before its rows go: a task it finished opens again,
+ * unless it was done again since. Call dateRoutines after it.
+ */
+export async function undoRoutines(serviceId: string, but: string[] = []): Promise<void> {
+  await elevate('system', async () => {
+    for (const id of await finishedBy(serviceId, but)) await reopenTask(id);
   });
 }
 /**

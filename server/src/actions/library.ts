@@ -3,7 +3,20 @@ import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/s
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { recentlyReauthenticated } from '../auth/service.ts';
-import { action, asksToShare, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import {
+  action,
+  asksPerson,
+  asksToShare,
+  byId,
+  date,
+  drops,
+  given,
+  id,
+  like,
+  name,
+  page,
+  text,
+} from '../core/action.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
@@ -18,16 +31,28 @@ import {
   findFolder,
   assertRoomBelow,
   healthPersonOf,
+  getDocument,
+  isPrivateFile,
   isPrivateFolder,
   renameFolder,
 } from '../services/folders.ts';
-import { OWNER_TYPES, assertVisible, homeOf, isPart, linkTask, ownFolder, type Chip } from '../services/links.ts';
+import {
+  OWNER_TYPES,
+  assertVisible,
+  homeOf,
+  isPart,
+  isPrivateLink,
+  linkTask,
+  ownFolder,
+  type Chip,
+} from '../services/links.ts';
 import { adultsWhoSee, whoSeesHidden } from '../services/readers.ts';
 import { changeable as changeableContact } from './contacts.ts';
 import {
   addHealthDocument,
   refileHealthFile,
   isHidden,
+  isWider,
   refuseCardPhoto,
   requireHealthChange,
   softDelete,
@@ -47,16 +72,6 @@ const getFolder = async (fid: string) =>
   (() => {
     throw notFound('folder');
   })();
-const getDocument = async (did: string) =>
-  (await db()
-    .selectFrom('documents')
-    .selectAll()
-    .where('id', '=', did)
-    .where('deletedAt', 'is', null)
-    .executeTakeFirst()) ??
-  (() => {
-    throw notFound('document');
-  })();
 /** What was done with an ID, for the security log. The Owner reads that, so of one that is only its person's it says no more. */
 const auditId = (
   event: string,
@@ -64,11 +79,6 @@ const auditId = (
   d: { id: string; visibility: string },
   detail: Record<string, unknown> = {},
 ): Promise<void> => audit(event, ctx, d.visibility === 'only_me' ? {} : { identityDocumentId: d.id, ...detail });
-/** One person's alone: marked so, or in the folder of a private contact. */
-const isPrivate = async (did: string): Promise<boolean> => {
-  const d = await getDocument(did);
-  return d.visibility === 'only_me' || isPrivateFolder(d.folderId);
-};
 /** The task to renew an ID, linked to its holder. It names the ID, so it is no more open than the ID is. */
 async function renewalTask(
   d: {
@@ -107,6 +117,21 @@ async function hideWhatNamesIt(ctx: Ctx, d: Parameters<typeof renewalTask>[0]): 
     return lost && !kept;
   });
   if (none && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId);
+}
+async function notToHealth(folderId: string | null | undefined): Promise<void> {
+  if (folderId && (await healthPersonOf(folderId)))
+    throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
+}
+/** Only whoever added a file keeps it from others, however it is done. */
+async function mayHide(
+  ctx: Ctx,
+  d: { createdBy: string | null },
+  i: { visibility?: string | undefined; folderId?: string | null | undefined },
+): Promise<void> {
+  if (d.createdBy === ctx.memberId) return;
+  if (i.visibility === 'only_me') throw forbidden('Only the person who added this file can make it private.');
+  if (i.folderId && (await isPrivateFolder(i.folderId)))
+    throw forbidden('Only the person who added this file can move it to a private folder.');
 }
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
@@ -393,9 +418,7 @@ export const documents = {
     ownOnly: async (_ctx, i) =>
       i.visibility === 'only_me' ||
       (await isPrivateFolder(i.folderId ?? null)) ||
-      (i.for?.type === 'contact' &&
-        (await db().selectFrom('contacts').select('visibility').where('id', '=', i.for.id).executeTakeFirst())
-          ?.visibility === 'only_me'),
+      (!!i.for && (await isPrivateLink(i.for))),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: addDocument,
   }),
@@ -457,7 +480,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: owner }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: async (_ctx, i) => (await isPrivateFile(i.id)) || isPrivateLink(i.to),
     run: async (ctx, i) => {
       const d = await linkable(ctx, i.id, i.to),
         own = ownFolder(i.to);
@@ -484,7 +507,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, from: owner }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     run: async (ctx, i) => {
       // Taking a file off a contact is a delete there, which waits for a person's approval.
       if (ctx.agent && i.from.type === 'contact')
@@ -531,15 +554,26 @@ export const documents = {
       expiresOn: date.nullable().optional(),
       visibility: visibility.optional(),
     }),
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     // Moving a file out of a private folder shares it as much as changing who sees it.
-    consent: async (ctx, i) =>
-      asksToShare(ctx) &&
-      ((i.visibility && i.visibility !== 'only_me') ||
-        (i.folderId !== undefined && (await getDocument(i.id)).visibility !== 'only_me')) &&
-      (await isPrivate(i.id))
-        ? 'person'
-        : null,
+    consent: async (ctx, i) => {
+      if (!i.visibility && i.folderId === undefined) return null;
+      const d = await getDocument(i.id);
+      // Before anyone is asked to approve what would then be refused.
+      await mayHide(ctx, d, i);
+      if (!d.healthDocumentId) await notToHealth(i.folderId);
+      const was = await isPrivateFile(d.id),
+        now =
+          (i.visibility ?? d.visibility) === 'only_me' ||
+          (await isPrivateFolder(i.folderId === undefined ? d.folderId : i.folderId));
+      if (now && !was) return drops('Hides this file from everyone else.');
+      if (!was && i.visibility && isWider(d.visibility, i.visibility))
+        return drops('Hides this file from people who see it now.');
+      if (!asksToShare(ctx)) return null;
+      if (i.visibility && isWider(i.visibility, d.visibility))
+        return asksPerson('Shows this file to more people than see it now.');
+      return was && !now ? asksPerson('Moves this file out of a private folder, so others can see it.') : null;
+    },
     run: async (ctx, { id: did, ...i }) => {
       const d = await getDocument(did);
       if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
@@ -551,12 +585,8 @@ export const documents = {
         await refileHealthFile(d.healthDocumentId, { name: i.name, folderId: i.folderId });
         return;
       }
-      if (i.folderId && (await healthPersonOf(i.folderId)))
-        throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
-      if (i.visibility === 'only_me' && d.createdBy !== ctx.memberId)
-        throw forbidden('Only the person who added this file can make it private.');
-      if (i.folderId && d.createdBy !== ctx.memberId && (await isPrivateFolder(i.folderId)))
-        throw forbidden('Only the person who added this file can move it to a private folder.');
+      await notToHealth(i.folderId);
+      await mayHide(ctx, d, i);
       if (i.folderId && (await getFolder(i.folderId)).root)
         throw invalid('Open an item, or one of your own folders, to add a file there.');
       const set = given(i);
@@ -569,7 +599,7 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: (_ctx, i) => isPrivate(i.id),
+    ownOnly: (_ctx, i) => isPrivateFile(i.id),
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');
@@ -589,6 +619,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ name: name(200), parentId: id.optional() }),
+    ownOnly: (_ctx, i) => isPrivateFolder(i.parentId ?? null),
     run: async (ctx, i) => {
       if (i.parentId && (await getFolder(i.parentId)).root && (await getFolder(i.parentId)).root !== 'family')
         throw invalid('Folders here are made automatically.');
@@ -607,6 +638,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(200) }),
+    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
     run: async (ctx, i) => {
       if (isAutomatic(await getFolder(i.id)))
         throw invalid('This folder is named after its item. Rename the item instead.');
@@ -620,6 +652,7 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
+    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
     run: async (ctx, i) => {
       const folder = await getFolder(i.id);
       if (isAutomatic(folder)) throw invalid('This folder belongs to an item.');
