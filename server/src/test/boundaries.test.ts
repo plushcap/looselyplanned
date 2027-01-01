@@ -277,7 +277,7 @@ describe('a connection given one area, to read', () => {
     const method = await run(owner, 'contacts.add_method', { contactId: c.id, kind: 'phone', value: '555 0100' });
     const address = await run(owner, 'contacts.add_address', { contactId: c.id, city: 'Folly Beach' });
     const job = await run(owner, 'contacts.add_job', { contactId: c.id, organizationId: org.id });
-    const note = await run(owner, 'contacts.add_note', { contactId: c.id, body: 'Met at the market' });
+    const note = await run(owner, 'notes.save', { contactId: c.id, body: 'Met at the market' });
     const doc = await run(owner, 'contacts.attach_document', {
       contactId: c.id,
       kind: 'other',
@@ -303,9 +303,8 @@ describe('a connection given one area, to read', () => {
       'contacts.add_job': { contactId: c.id, organizationId: org.id },
       'contacts.update_job': { id: job.id, jobTitle: 'x' },
       'contacts.remove_job': { id: job.id },
-      'contacts.add_note': { contactId: c.id, body: 'x' },
-      'contacts.update_note': { id: note.id, body: 'x' },
-      'contacts.remove_note': { id: note.id },
+      'notes.save': { contactId: c.id, body: 'x' },
+      'notes.delete': { id: note.id },
       'contacts.attach_document': { contactId: c.id, kind: 'other', sourceUrl: 'https://example.com/x' },
       'contacts.update_document': { id: doc.id, title: 'x' },
       'contacts.detach_document': { id: doc.id },

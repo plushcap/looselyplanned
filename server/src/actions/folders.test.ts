@@ -80,7 +80,7 @@ describe('folders in an item', () => {
 });
 
 describe('files that can be shown on an item too', () => {
-  it('leave out its own, those on it already and health files', async () => {
+  it('leave out its own, and those on it already', async () => {
     const of = await purchase('Boiler'),
       inside = await folder(owner, 'Papers', { for: of });
     await upload(owner, 'boiler home.pdf', { for: of });
@@ -91,7 +91,7 @@ describe('files that can be shown on an item too', () => {
     const found = async (more: object) =>
       (await run(owner, 'documents.search', { search: 'boiler', ...more })).files.map((f: any) => f.name);
     expect(await found({})).toHaveLength(5);
-    expect(await found({ notOn: of })).toEqual(['boiler loose.pdf']);
+    expect(await found({ notOn: of })).toEqual(['boiler burn.pdf', 'boiler loose.pdf']);
   });
 });
 
@@ -101,13 +101,7 @@ describe('moving files', () => {
       [a, b] = [await upload(owner, 'a.pdf'), await upload(owner, 'b.pdf')];
     await run(owner, 'documents.move', { ids: [a, b, a], folderId: to });
     expect(await names(owner, { folderId: to })).toEqual(['a.pdf', 'b.pdf']);
-    const labs = (
-      await run(owner, 'health.upload_document', { name: 'l.pdf', documentType: 'lab_report', contentBase64: PDF })
-    ).id;
-    const scan = (await run(owner, 'documents.search', { search: 'l.pdf' })).files[0].id;
-    expect(labs).toBeTruthy();
-    await refused(run(owner, 'documents.move', { ids: [a, scan], folderId: null }), 400);
-    await refused(run(owner, 'documents.move', { ids: [a, scan], folderId: to }), 400);
+    await refused(run(owner, 'documents.move', { ids: [a, crypto.randomUUID()], folderId: null }), 404);
     await refused(run(owner, 'documents.move', { ids: [a], folderId: await section('trips') }), 400);
     expect(await names(owner, { folderId: to })).toEqual(['a.pdf', 'b.pdf']);
     await run(owner, 'documents.move', { ids: [a, b], folderId: null });

@@ -170,7 +170,7 @@ function same(column: string, stored: unknown, sent: unknown): boolean {
 /** The fields sent that differ from the row. */
 const changes = (row: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(given(sent)).filter(([k, v]) => !same(k, row[k], v)));
-type Upsertable = 'healthBiomarkers' | 'healthTests' | 'healthResults' | 'healthNotes';
+type Upsertable = 'healthBiomarkers' | 'healthTests' | 'healthResults' | 'notes';
 /** Writes the changes. The policies leave out, without a word, a row the caller sees but may not change. */
 async function change(t: Upsertable, rid: string, set: Record<string, unknown>): Promise<'updated' | 'unchanged'> {
   if (!Object.keys(set).length) return 'unchanged';
@@ -358,7 +358,7 @@ async function importNote(memberId: string, n: z.output<typeof noteRow>): Promis
   const { importKey: k, ...fields } = n;
   const there = theOne(
     await db()
-      .selectFrom('healthNotes')
+      .selectFrom('notes')
       .selectAll()
       .where('memberId', '=', memberId)
       .where('importKey', '=', k)
@@ -366,9 +366,9 @@ async function importNote(memberId: string, n: z.output<typeof noteRow>): Promis
       .executeTakeFirst(),
   );
   if (!there && (await wasDeleted(memberId, 'note', k))) throw deleted();
-  if (there) return change('healthNotes', there.id, changes(there, fields));
+  if (there) return change('notes', there.id, changes(there, fields));
   await db()
-    .insertInto('healthNotes')
+    .insertInto('notes')
     .values({ ...given(fields), memberId, importKey: k } as never)
     .execute();
   return 'created';

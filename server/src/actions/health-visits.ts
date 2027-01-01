@@ -307,7 +307,7 @@ export const healthVisits = {
           .orderBy('eye', 'desc')
           .execute(),
         db()
-          .selectFrom('healthNotes')
+          .selectFrom('notes')
           .select(['id', 'notedOn', 'noteType', 'title', 'body', 'status'])
           .where('visitId', '=', v.id)
           .where('deletedAt', 'is', null)
@@ -416,7 +416,7 @@ export const healthVisits = {
       const answers = i.answers ?? [];
       const questions = answers.length
         ? await db()
-            .selectFrom('healthNotes')
+            .selectFrom('notes')
             .select(['id', 'title', 'body'])
             .where(
               'id',
@@ -433,7 +433,7 @@ export const healthVisits = {
         if (!q) throw notFound('question');
         await saveRecord(
           ctx,
-          'healthNotes',
+          'notes',
           { memberId: v.memberId },
           {
             notedOn: v.visitOn,
@@ -444,7 +444,7 @@ export const healthVisits = {
             visitId: v.id,
           },
         );
-        await db().updateTable('healthNotes').set({ status: 'answered' }).where('id', '=', q.id).execute();
+        await db().updateTable('notes').set({ status: 'answered' }).where('id', '=', q.id).execute();
       }
       await followUpTask(ctx, { ...(await recordOfVisit(v.id)), followUpOn: i.followUpOn });
       return { id: v.id };
@@ -484,7 +484,7 @@ export const healthVisits = {
           .limit(200)
           .execute(),
         db()
-          .selectFrom('healthNotes')
+          .selectFrom('notes')
           .select(['id', 'notedOn', 'noteType', 'title', 'body'])
           .where('memberId', '=', v.memberId)
           .where('deletedAt', 'is', null)

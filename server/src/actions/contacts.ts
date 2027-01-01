@@ -199,13 +199,6 @@ const jobFields = {
   sourceUrl: url,
   notes: text(1000),
 };
-const noteFields = {
-  notedOn: date,
-  noteType: z.enum(['general', 'interaction', 'gift-idea', 'follow-up', 'other']),
-  body: z.string().trim().min(1).max(10_000),
-  followUpOn: date.nullable(),
-  status: z.enum(['open', 'closed']).describe('For a follow-up.'),
-};
 const documentFields = {
   documentId: id.nullable().describe('A file in Documents.'),
   kind: z.enum(['business-card', 'correspondence', 'document', 'other']),
@@ -243,7 +236,7 @@ const ONE_ONLY = new Set(['birthday', 'anniversary', 'death']);
 // ── Access ───────────────────────────────────────────────────────────────────────────
 
 type Contact = Awaited<ReturnType<typeof visible.contact>>;
-const visible = {
+export const visible = {
   contact: async (cid: string) =>
     (await db()
       .selectFrom('contacts')
@@ -404,7 +397,7 @@ async function relationshipsOf(cid: string) {
 // ── Actions ──────────────────────────────────────────────────────────────────────────
 
 /** Add, change and remove for a table of rows on one contact. */
-type ChildTable = 'contactMethods' | 'contactNotes' | 'contactEmployment' | 'contactDocuments';
+type ChildTable = 'contactMethods' | 'contactEmployment' | 'contactDocuments';
 const parentOf = async (table: ChildTable, rowId: string, what: string) => {
   const row = await db().selectFrom(table).select('contactId').where('id', '=', rowId).executeTakeFirst();
   if (!row) throw notFound(what);
@@ -634,9 +627,21 @@ export const contacts = {
               .execute()
           : [],
         db()
-          .selectFrom('contactNotes')
-          .selectAll()
+          .selectFrom('notes')
+          .select([
+            'id',
+            'contactId',
+            'notedOn',
+            'noteType',
+            'title',
+            'body',
+            'followUpOn',
+            'status',
+            'createdAt',
+            'createdBy',
+          ])
           .where('contactId', '=', c.id)
+          .where('deletedAt', 'is', null)
           .orderBy('notedOn', 'desc')
           .orderBy('createdAt', 'desc')
           .execute(),
@@ -1089,52 +1094,6 @@ export const contacts = {
     run: async (_ctx, i) => {
       await parentOf('contactEmployment', i.id, 'job');
       await db().deleteFrom('contactEmployment').where('id', '=', i.id).execute();
-    },
-  }),
-
-  // ── Notes log ──
-  'contacts.add_note': action({
-    summary: 'Add a dated note to a contact’s log: a conversation, a gift idea, a follow-up',
-    area: 'shared_contacts',
-    effect: 'write',
-    mcp: 'open',
-    input: z.strictObject({
-      contactId: id,
-      ...z.strictObject(noteFields).partial().required({ body: true }).shape,
-    }),
-
-    run: async (ctx, { contactId, ...i }) => {
-      await changeable(ctx, contactId);
-      return db()
-        .insertInto('contactNotes')
-        .values({ ...given(i), contactId, body: i.body, notedOn: i.notedOn ?? (await today()) })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-    },
-  }),
-  'contacts.update_note': action({
-    summary: 'Change a note, or close a follow-up',
-    area: 'shared_contacts',
-    effect: 'write',
-    mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(noteFields).partial().shape }),
-
-    run: async (_ctx, { id: nid, ...i }) => {
-      await parentOf('contactNotes', nid, 'note');
-      const set = given(i);
-      if (Object.keys(set).length) await db().updateTable('contactNotes').set(set).where('id', '=', nid).execute();
-    },
-  }),
-  'contacts.remove_note': action({
-    summary: 'Remove a note',
-    area: 'shared_contacts',
-    effect: 'delete',
-    mcp: 'open',
-    input: byId,
-
-    run: async (_ctx, i) => {
-      await parentOf('contactNotes', i.id, 'note');
-      await db().deleteFrom('contactNotes').where('id', '=', i.id).execute();
     },
   }),
 
@@ -1748,7 +1707,7 @@ async function mergeContacts(keep: Contact, loser: Contact) {
     await sql`update contact_addresses set is_primary = false where contact_id = ${from}
       and exists (select 1 from contact_addresses k where k.contact_id = ${to} and k.is_primary)`.execute(q);
     await q.updateTable('contactAddresses').set({ contactId: to }).where('contactId', '=', from).execute();
-    await q.updateTable('contactNotes').set({ contactId: to }).where('contactId', '=', from).execute();
+    await q.updateTable('notes').set({ contactId: to }).where('contactId', '=', from).execute();
     // A job at the other contact itself would make someone their own employer.
     await q
       .deleteFrom('contactEmployment')

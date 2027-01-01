@@ -136,7 +136,7 @@ const TARGET = {
   health_biomarker_target: 'healthBiomarkerTargets',
   health_medication_course: 'healthMedicationCourses',
   health_vision_prescription: 'healthVisionPrescriptions',
-  health_note: 'healthNotes',
+  health_note: 'notes',
 } as const;
 
 /** The lists everyone shares, which hold nothing of anyone's. */
@@ -280,7 +280,7 @@ export async function importCoralbaseHealth(
   // Catalogues, then each person's records, in the order their references need.
   const testsById = new Map(data.health_test.map((x) => [x['id'] as string, x]));
   // What an earlier import brought and someone has since deleted stays deleted, so each id is remembered.
-  const already = (t: (typeof TARGET)[keyof typeof TARGET] | 'healthDocuments', rid: string) =>
+  const already = (t: (typeof TARGET)[keyof typeof TARGET] | 'documents', rid: string) =>
     elevate('system', async () => {
       const there = !!(await db().selectFrom(t).select('id').where('id', '=', rid).executeTakeFirst());
       if (SHARED.has(t)) return there;
@@ -344,8 +344,8 @@ export async function importCoralbaseHealth(
 
   // Documents, with their files sealed as any other, in each person's Health folder.
   for (const row of data.health_document) {
-    if (await already('healthDocuments', row['id'] as string)) {
-      count('healthDocuments', false);
+    if (await already('documents', row['id'] as string)) {
+      count('documents', false);
       continue;
     }
     const record = columns(row, RENAME.health_document!, people);
@@ -376,7 +376,7 @@ export async function importCoralbaseHealth(
       records,
     );
     await remember(row['id'] as string);
-    count('healthDocuments', true);
+    count('documents', true);
   }
   return report;
 }

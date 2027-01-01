@@ -273,7 +273,7 @@ describe('importing notes', () => {
       updated: 1,
       unchanged: 1,
     });
-    const listed = await run(owner, 'health.list_notes', {});
+    const listed = await run(owner, 'notes.list', {});
     expect(JSON.stringify(listed)).toContain('Ran 6 km');
   });
   it('reads text that looks like a time as text', async () => {

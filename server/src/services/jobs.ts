@@ -248,34 +248,20 @@ export async function retention(householdId: string): Promise<void> {
       )
       .execute(),
   );
-  // A health file goes with its record, whatever became of its documents row.
-  await andFiles('health files', async () =>
-    (
-      await db()
-        .deleteFrom('documents')
-        .where('healthDocumentId', 'in', (eb) =>
-          eb.selectFrom('healthDocuments').select('id').where('deletedAt', '<', old),
-        )
-        .returning('storageKey')
-        .execute()
-    ).map((d) => d.storageKey),
-  );
   // An import never brings back what was deleted, so the keys it knows them by outlast the records.
   // Together, so none goes whose key wasn't kept.
   await alone(householdId, 'imported health records', async () => {
     await sql`insert into health_deleted_import_keys (member_id, kind, import_key)
       select member_id, 'test', import_key from health_tests where deleted_at < ${old} and import_key is not null
-      union all select member_id, 'note', import_key from health_notes
+      union all select member_id, 'note', import_key from notes
         where deleted_at < ${old} and import_key is not null
       union all select r.member_id, 'result', r.import_key from health_results r
         join health_tests t on t.id = r.test_id where t.deleted_at < ${old} and r.import_key is not null`.execute(db());
-    for (const t of ['healthNotes', 'healthTests'] as const)
-      await db().deleteFrom(t).where('deletedAt', '<', old).execute();
+    for (const t of ['notes', 'healthTests'] as const) await db().deleteFrom(t).where('deletedAt', '<', old).execute();
   });
   for (const t of [
     'identityDocuments',
-    'healthInsurance',
-    'healthDocuments',
+    'insurancePlans',
     'tasks',
     'projects',
     'trips',

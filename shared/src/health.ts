@@ -228,6 +228,14 @@ export const NOTE_TYPES = {
   reminder: 'Reminder',
   other: 'Other',
 } as const;
+/** What a note on a contact is. */
+export const CONTACT_NOTE_TYPES = {
+  general: 'General',
+  interaction: 'Interaction',
+  gift_idea: 'Gift idea',
+  follow_up: 'Follow-up',
+  other: 'Other',
+} as const;
 export const NOTE_STATUSES = {
   open: 'Open',
   answered: 'Answered',

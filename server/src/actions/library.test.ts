@@ -1,8 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { addDocument } from './library.ts';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
+import { prepareUpload } from '../services/files.ts';
+import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
 
 // A file lives in one folder and may show on other items too: projects, trips, purchases, contacts and people.
 let owner: Ctx;
@@ -55,11 +57,24 @@ describe('a file on several items', () => {
     await run(owner, 'documents.unlink', { id: receipt, from: { type: 'contact', id: contact } });
     expect((await run(owner, 'contacts.get', { id: contact })).documents).toEqual([]);
   });
-  it('never links an ID scan, and leaves health files to Health', async () => {
+  it('links a health file to what else it is for, and never an ID scan', async () => {
     const health = (
-      await run(owner, 'health.upload_document', { name: 'labs.pdf', documentType: 'lab_report', contentBase64: PDF })
+      await run(owner, 'health.upload_document', { name: 'shots.pdf', documentType: 'other', contentBase64: PDF })
     ).id;
-    await refused(run(owner, 'documents.link', { id: health, to: { type: 'trip', id: trip } }), 400);
+    await run(owner, 'documents.link', { id: health, to: { type: 'trip', id: trip } });
+    expect(ids(await run(owner, 'documents.of_item', { for: { type: 'trip', id: trip } }))).toContain(health);
+    // A client without Healthcare doesn't see it there either.
+    const agent = await agentFor(owner, ['documents:read', 'trips:read']);
+    expect(ids(await run(agent, 'documents.of_item', { for: { type: 'trip', id: trip } }))).not.toContain(health);
+    const d = await run(owner, 'ids.create', { memberId: owner.memberId, type: 'passport' });
+    const scan = await as(owner, async () =>
+      addDocument(
+        owner,
+        { name: 'p.pdf', kind: 'id', identityDocumentId: d.id },
+        await prepareUpload(owner, Buffer.from(PDF, 'base64')),
+      ),
+    );
+    await refused(run(owner, 'documents.link', { id: scan.id, to: { type: 'trip', id: trip } }), 400);
   });
   it('keeps people’s files from agents', async () => {
     const agent = await agentFor(owner);

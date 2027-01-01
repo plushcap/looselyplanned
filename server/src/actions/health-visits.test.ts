@@ -21,7 +21,7 @@ beforeAll(async () => {
 describe('a visit', () => {
   it('goes from planned to done, keeping the answers to open questions as notes on it', async () => {
     const q = (
-      await run(adult, 'health.save_note', {
+      await run(adult, 'notes.save', {
         notedOn: '2026-04-01',
         noteType: 'question_for_doctor',
         body: 'Should I keep taking fish oil?',
@@ -53,7 +53,7 @@ describe('a visit', () => {
     expect(done.noteList.map((n: any) => [n.noteType, n.body])).toEqual([
       ['answer_from_doctor', 'Yes, at the same dose.'],
     ]);
-    const asked = await run(adult, 'health.list_notes', { noteType: 'question_for_doctor' });
+    const asked = await run(adult, 'notes.list', { noteType: 'question_for_doctor' });
     expect(asked.find((n: any) => n.id === q).status).toBe('answered');
   });
 
@@ -261,7 +261,7 @@ describe('an agent given Healthcare', () => {
     const contactId = (await run(owner, 'contacts.create', { displayName: 'Dr. Reyes', kind: 'person' })).id;
     const v = (await run(agent, 'health.save_visit', { memberId, visitOn: '2026-09-10', contactId })).id;
     const draw = (await run(agent, 'health.save_test', { memberId, collectedOn: '2026-09-10', visitId: v })).id;
-    await run(agent, 'health.save_note', { memberId, notedOn: '2026-09-10', body: 'Growing well', visitId: v });
+    await run(agent, 'notes.save', { memberId, notedOn: '2026-09-10', body: 'Growing well', visitId: v });
     await run(agent, 'health.save_condition', { memberId, name: 'Hay fever' });
     const file = await run(agent, 'health.upload_document', {
       memberId,

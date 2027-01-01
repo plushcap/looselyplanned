@@ -33,6 +33,7 @@ export const ID_TYPES = {
   drivers_license: "Driver's license",
   social_security: 'Social Security',
   state_id: 'State ID',
+  health_insurance: 'Insurance card',
   other: 'Other ID',
 } as const;
 export type IdType = keyof typeof ID_TYPES;

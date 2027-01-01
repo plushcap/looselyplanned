@@ -15,7 +15,7 @@ export const PROVIDER_COLUMNS = [
   ['health_medication_courses', 'prescriber_id'],
   ['health_vision_prescriptions', 'provider_id'],
   ['health_conditions', 'provider_id'],
-  ['health_notes', 'provider_id'],
+  ['notes', 'provider_id'],
 ] as const;
 
 /**
@@ -96,7 +96,7 @@ export async function mergeProviders(fromContactId: string, to: { id: string; di
 }
 
 /**
- * Hold a contact until this transaction ends, so it can't be deleted, merged or made private while someone makes it their
+ * Hold a contact until this transaction ends, so it can't be deleted or merged while someone makes it their
  * doctor, nor the other way around. Whoever comes second sees what the first did. Both kinds of caller go through here.
  */
 export async function holdContacts(contactIds: string[], to: 'use' | 'change'): Promise<void> {

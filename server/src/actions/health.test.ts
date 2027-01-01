@@ -206,12 +206,9 @@ describe('notes and documents', () => {
   it('are about one record at most, and only the same person’s', async () => {
     const theirs = (await run(adult, 'health.save_test', { collectedOn: '2026-06-01' })).id;
     const ours = (await run(owner, 'health.save_test', { collectedOn: '2026-06-02' })).id;
-    await refused(
-      run(owner, 'health.save_note', { notedOn: '2026-06-02', body: 'x', testId: ours, biomarkerId: ldl }),
-      400,
-    );
-    await refused(run(owner, 'health.save_note', { notedOn: '2026-06-02', body: 'x', testId: theirs }), 400);
-    await run(owner, 'health.save_note', {
+    await refused(run(owner, 'notes.save', { notedOn: '2026-06-02', body: 'x', testId: ours, biomarkerId: ldl }), 400);
+    await refused(run(owner, 'notes.save', { notedOn: '2026-06-02', body: 'x', testId: theirs }), 400);
+    await run(owner, 'notes.save', {
       notedOn: '2026-06-02',
       noteType: 'question_for_doctor',
       body: 'Ask about the LDL',
@@ -219,9 +216,9 @@ describe('notes and documents', () => {
     });
     expect((await run(owner, 'health.summary')).questions.map((q: any) => q.body)).toEqual(['Ask about the LDL']);
     // Moving a note to another record lets go of the first.
-    const moved = (await run(owner, 'health.save_note', { notedOn: '2026-06-02', body: 'y', testId: ours })).id;
-    await run(owner, 'health.save_note', { id: moved, biomarkerId: ldl });
-    const n = (await run(owner, 'health.list_notes')).find((x: any) => x.id === moved);
+    const moved = (await run(owner, 'notes.save', { notedOn: '2026-06-02', body: 'y', testId: ours })).id;
+    await run(owner, 'notes.save', { id: moved, biomarkerId: ldl });
+    const n = (await run(owner, 'notes.list')).find((x: any) => x.id === moved);
     expect([n.testId, n.biomarkerId]).toEqual([null, ldl]);
   });
   it('keep their file sealed', async () => {
@@ -321,7 +318,7 @@ describe('notes and documents', () => {
     await refused(run(owner, 'health.get_test', { id: t }), 404);
     await withScope({ kind: 'system', householdId: owner.householdId }, () =>
       db()
-        .updateTable('healthDocuments')
+        .updateTable('documents')
         .set({ deletedAt: new Date(0) })
         .where('id', '=', d.id)
         .execute(),
@@ -335,7 +332,7 @@ describe('notes and documents', () => {
     );
     await retention(owner.householdId);
     const left = await withScope({ kind: 'system', householdId: owner.householdId }, async () => [
-      await db().selectFrom('healthDocuments').select('id').where('id', '=', d.id).execute(),
+      await db().selectFrom('documents').select('id').where('id', '=', d.id).execute(),
       await db().selectFrom('healthTests').select('id').where('id', '=', t).execute(),
     ]);
     expect(left).toEqual([[], []]);
@@ -377,7 +374,7 @@ describe('health files in Documents', () => {
     expect([listed.documentType, listed.folderId]).toEqual(['other', dentist]);
     expect((await run(adult, 'health.download_document', { id: f.id })).contentBase64).toBe(PDF);
   });
-  it('keeps a health file in its person’s folder, and changes it as Health would', async () => {
+  it('makes a file a health file by the folder it is in, and an ordinary one again', async () => {
     const mine = (await folderOf(owner, owner.memberId)).id;
     const sub = (await run(owner, 'documents.create_folder', { name: 'Eyes', parentId: mine })).id;
     const f = await run(owner, 'health.upload_document', {
@@ -388,15 +385,24 @@ describe('health files in Documents', () => {
     await run(owner, 'documents.update', { id: f.id, name: 'Eye exam.pdf', folderId: sub });
     const moved = (await run(owner, 'health.list_documents')).find((x: any) => x.id === f.id);
     expect([moved.name, moved.folderId, moved.documentType]).toEqual(['Eye exam.pdf', sub, 'eye_exam']);
-    await refused(run(owner, 'documents.update', { id: f.id, folderId: null }), 400);
-    await refused(
-      run(owner, 'documents.update', { id: f.id, folderId: (await folderOf(owner, adult.memberId)).id }),
-      400,
-    );
+    const draw = (await run(owner, 'health.save_test', { collectedOn: '2026-06-09' })).id;
+    await run(owner, 'health.update_document', { id: f.id, records: [{ type: 'test', id: draw }] });
+    const theirs = async (who: Ctx) =>
+      (await run(who, 'health.list_documents', { memberId: who.memberId })).find((x: any) => x.id === f.id);
+    // Someone else's now, and about none of the first one's records.
+    await run(owner, 'documents.update', { id: f.id, folderId: (await folderOf(owner, adult.memberId)).id });
+    expect(await theirs(owner)).toBeUndefined();
+    expect(await theirs(adult)).toMatchObject({ documentType: 'eye_exam', records: [] });
+    await run(owner, 'documents.move', { ids: [f.id], folderId: null });
+    expect(await theirs(adult)).toBeUndefined();
+    await refused(run(owner, 'health.download_document', { id: f.id }), 404);
+    await run(owner, 'documents.move', { ids: [f.id], folderId: sub });
+    expect(await theirs(owner)).toMatchObject({ name: 'Eye exam.pdf', documentType: 'other' });
     await refused(run(owner, 'health.update_document', { id: f.id, folderId: (await healthRoot(owner)).id }), 400);
-    // A file from elsewhere is added to Health, never moved in.
-    const plain = await run(owner, 'documents.upload', { name: 'manual.pdf', contentBase64: PDF });
-    await refused(run(owner, 'documents.update', { id: plain.id, folderId: sub }), 400);
+    await refused(run(owner, 'documents.update', { id: f.id, kind: 'receipt' }), 400);
+    const agent = await agentFor(owner),
+      plain = await run(owner, 'documents.upload', { name: 'manual.pdf', contentBase64: PDF });
+    await refused(run(agent, 'documents.update', { id: plain.id, folderId: sub }));
     // Deleting it in Documents deletes it from Health.
     await run(owner, 'documents.delete', { id: f.id });
     expect((await run(owner, 'health.list_documents')).map((x: any) => x.id)).not.toContain(f.id);
@@ -438,15 +444,12 @@ describe('health files in Documents', () => {
       { storageKey, key } = await as(owner, () => store(Buffer.from(PDF, 'base64')));
     await withScope({ kind: 'system', householdId: owner.householdId }, async () => {
       await db()
-        .insertInto('healthDocuments')
-        .values({ id, memberId: owner.memberId, documentType: 'other' })
-        .execute();
-      await db()
         .insertInto('documents')
         .values({
           id,
           folderId: folder,
-          healthDocumentId: id,
+          healthMemberId: owner.memberId,
+          documentType: 'other',
           name: 'moved.pdf',
           kind: 'health',
           mime: 'application/pdf',

@@ -2,10 +2,10 @@ import sharp from 'sharp';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { setCardPhoto } from './health-insurance.ts';
-import { readHealthDocument } from './health.ts';
 import { readDocument } from './library.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
+import { db } from '../db/db.ts';
 import { ownerClient } from '../db/migrate.ts';
 import { prepareUpload } from '../services/files.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
@@ -42,7 +42,7 @@ const snap = async (who: Ctx, id: string, side: 'front' | 'back' = 'front') => {
 };
 const cardOf = async (who: Ctx, id: string, memberId?: string) =>
   (await run(who, 'health.list_insurance', memberId ? { memberId } : {})).find((c: any) => c.id === id);
-const opens = (who: Ctx, did: string) => as(who, () => readHealthDocument(who, did));
+const opens = (who: Ctx, did: string) => as(who, () => readDocument(who, did));
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
@@ -63,11 +63,69 @@ describe('an insurance card', () => {
     await refused(run(owner, 'health.save_insurance', { planName: 'No insurer' }), 400);
   });
 
+  it('shares what it says of the plan with everyone on it, until it has a plan of its own', async () => {
+    const mine = await add(owner),
+      { planId } = await cardOf(owner, mine);
+    const hers = (await run(adult, 'health.save_insurance', { planId, memberNumber: 'MEMBERNUM-0043' })).id;
+    expect(await cardOf(adult, hers)).toMatchObject({
+      insurer: CARD.insurer,
+      memberNumber: 'MEMBERNUM-0043',
+      memberName: null,
+      alsoOn: [{ id: owner.memberId }],
+    });
+    await run(adult, 'health.save_insurance', { id: hers, specialistCents: 4000, memberName: 'KIT EXAMPLE' });
+    expect(await cardOf(owner, mine)).toMatchObject({ specialistCents: 4000, memberName: CARD.memberName });
+    await run(adult, 'health.save_insurance', { id: hers, planId: null, specialistCents: 5000 });
+    expect(await cardOf(adult, hers)).toMatchObject({ insurer: CARD.insurer, specialistCents: 5000, alsoOn: [] });
+    expect(await cardOf(owner, mine)).toMatchObject({ specialistCents: 4000, alsoOn: [] });
+    const plans = async () => (await run(owner, 'health.list_insurance_plans')).map((p: any) => p.id);
+    const own = (await cardOf(adult, hers)).planId;
+    await run(adult, 'health.save_insurance', { id: hers, planId });
+    expect(await plans()).not.toContain(own);
+    await run(owner, 'health.delete_insurance', { id: mine });
+    expect(await plans()).toContain(planId);
+    await run(owner, 'ids.delete', { id: hers });
+    expect(await plans()).not.toContain(planId);
+    await refused(run(owner, 'health.save_insurance', { planId }), 404);
+  });
+
+  it('is one of the person’s IDs', async () => {
+    const id = await add(kid, { expiresOn: '2027-12-31' });
+    const listed = (await run(owner, 'family.list_ids', { memberId: kid.memberId })).find((d: any) => d.id === id);
+    expect(listed).toMatchObject({
+      type: 'health_insurance',
+      label: 'Example Mutual insurance card',
+      hasNumber: true,
+      expiresOn: '2027-12-31',
+    });
+    await refused(run(owner, 'ids.update', { id, expiresOn: null }), 400);
+    await refused(run(owner, 'ids.create', { memberId: kid.memberId, type: 'health_insurance' }), 400);
+    const fresh = { ...owner, reauthenticatedAt: new Date() };
+    expect(await run(fresh, 'ids.reveal', { id })).toEqual({ value: CARD.memberNumber });
+  });
+
+  it('is there for a client given Family or Healthcare, and no other', async () => {
+    const id = await add(owner);
+    const family = await agentFor(owner, ['family:read']),
+      healthcare = await agentFor(owner, ['health:read', 'health:write']),
+      files = await agentFor(owner, ['documents:read', 'documents:write']);
+    expect((await run(family, 'family.list_ids')).some((d: any) => d.id === id)).toBe(true);
+    expect(await cardOf(healthcare, id)).toMatchObject({ insurer: CARD.insurer });
+    const seen = (who: Ctx) =>
+      as(who, async () => [
+        await db().selectFrom('identityDocuments').select('type').execute(),
+        await db().selectFrom('insurancePlans').select('id').execute(),
+      ]);
+    expect(await seen(files)).toEqual([[], []]);
+    const [ids] = await seen(healthcare);
+    expect(new Set(ids!.map((r: any) => r.type))).toEqual(new Set(['health_insurance']));
+  });
+
   it('is stored with its member number sealed', async () => {
     await add(owner);
     const c = ownerClient();
     await c.connect();
-    const { rows } = await c.query<{ row: string }>('select to_jsonb(h)::text as row from health_insurance h');
+    const { rows } = await c.query<{ row: string }>('select to_jsonb(h)::text as row from identity_documents h');
     await c.end();
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.map((r) => r.row).join('')).not.toContain('MEMBERNUM');
@@ -84,7 +142,7 @@ describe('an insurance card', () => {
     const listed = (await run(owner, 'health.list_documents')).map((d: any) => d.id);
     expect(listed).not.toContain(second);
     expect(listed).not.toContain(back);
-    await run(owner, 'health.delete_document', { id: back });
+    await run(owner, 'documents.delete', { id: back });
     expect(await cardOf(owner, id)).toMatchObject({ frontDocumentId: second, backDocumentId: null });
     await run(owner, 'health.delete_insurance', { id });
     expect(await cardOf(owner, id)).toBeUndefined();
@@ -98,7 +156,7 @@ describe('an insurance card', () => {
       const [gone, added] = await Promise.allSettled([
         run(owner, 'health.delete_insurance', { id }),
         snap(owner, id),
-        run(owner, 'health.delete_document', { id: first }),
+        run(owner, 'documents.delete', { id: first }),
       ]);
       expect(gone.status).toBe('fulfilled');
       if (added.status === 'fulfilled') await refused(opens(owner, added.value), 404);
@@ -137,8 +195,9 @@ describe('an agent', () => {
       ['documents.download', { id: front }],
       ['health.update_document', { id: front, name: 'x' }],
       ['health.delete_document', { id: front }],
+      ['documents.delete', { id: front }],
     ] as const)
-      await refused(run(approved, a, i));
+      await expect(run(approved, a, i), a).rejects.toThrow();
     await refused(as(owner, () => readDocument(agent, front)));
     await run(agent, 'health.save_insurance', { id, planName: 'Bronze Plan' });
     expect(await cardOf(owner, id)).toMatchObject({ memberNumber: CARD.memberNumber, planName: 'Bronze Plan' });

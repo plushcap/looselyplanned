@@ -249,8 +249,8 @@ describe('importing from Coralbase', () => {
       healthResults: 1,
       healthMedicationCourses: 2,
       healthVisionPrescriptions: 1,
-      healthNotes: 1,
-      healthDocuments: 1,
+      notes: 1,
+      documents: 1,
     });
     expect(r.contactsMade).toBe(3);
     expect(r.problems).toEqual([`The file for document ${u(102)} isn't in the export: skipped.`]);
@@ -284,26 +284,26 @@ describe('importing from Coralbase', () => {
   });
   it('never brings back what was deleted, for good too', async () => {
     const system = <T>(fn: () => Promise<T>) => withScope({ kind: 'system', householdId: owner.householdId }, fn);
-    const notes = () => system(() => db().selectFrom('healthNotes').select(['id']).execute());
+    const notes = () => system(() => db().selectFrom('notes').select(['id']).execute());
     const [note] = await notes();
-    await system(() => db().deleteFrom('healthNotes').where('id', '=', note!.id).execute());
+    await system(() => db().deleteFrom('notes').where('id', '=', note!.id).execute());
     expect((await importAs(owner)).added).toEqual({});
     expect(await notes()).toEqual([]);
     // One that never came yet does.
     await system(async () => {
       await db().deleteFrom('healthImportedRecords').where('recordId', '=', note!.id).execute();
     });
-    expect((await importAs(owner)).added).toEqual({ healthNotes: 1 });
+    expect((await importAs(owner)).added).toEqual({ notes: 1 });
     expect(await notes()).toHaveLength(1);
     // On a draw that was deleted it has no place, and whoever runs this is told.
     await system(async () => {
-      await db().deleteFrom('healthNotes').where('id', '=', note!.id).execute();
+      await db().deleteFrom('notes').where('id', '=', note!.id).execute();
       await db().deleteFrom('healthImportedRecords').where('recordId', '=', note!.id).execute();
       await db().updateTable('healthTests').set({ deletedAt: new Date() }).where('id', '=', u(50)).execute();
     });
     const r = await importAs(owner);
     expect(r.added).toEqual({});
-    expect(r.kept['healthNotes']).toBeUndefined();
+    expect(r.kept['notes']).toBeUndefined();
     expect(r.problems).toContain(`Note ${note!.id} belongs to a record that can't take it here: left out.`);
     await system(() => db().updateTable('healthTests').set({ deletedAt: null }).where('id', '=', u(50)).execute());
   });

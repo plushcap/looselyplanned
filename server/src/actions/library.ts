@@ -37,7 +37,8 @@ import {
 } from '../services/links.ts';
 import { notify } from '../services/notify.ts';
 import { changeable as changeableContact } from './contacts.ts';
-import { addHealthDocument, refileHealthFile, refuseCardPhoto, softDelete } from './health.ts';
+import { cardNumberContext, deleteCard } from './health-insurance.ts';
+import { addHealthDocument, dropFileRecords } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
 
@@ -77,10 +78,10 @@ async function renewalTask(
   return taskId;
 }
 type Doc = Awaited<ReturnType<typeof getDocument>>;
-/** An ID scan is changed on its ID, and an agent changes a health file in Health. */
+/** An ID scan is changed on its ID, and an agent changes a health file in Health, where its client was given that. */
 function mayChange(ctx: Ctx, d: Doc): void {
   if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
-  if (d.healthDocumentId && ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
+  if (d.healthMemberId && ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
 }
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
@@ -118,11 +119,10 @@ const withLinks = async <T extends { id: string }>(files: T[]): Promise<(T & { l
   const links = await linksOf(files.map((f) => f.id));
   return files.map((f) => ({ ...f, links: links.get(f.id) ?? [] }));
 };
-/** A file a person may link to an item: one of their Documents, never an ID scan or a health file. */
+/** A file a person may link to an item: one of their Documents, never an ID scan. */
 async function linkable(ctx: Ctx, did: string, to: z.infer<typeof owner>) {
   const d = await getDocument(did);
   if (d.kind === 'id') throw invalid('An ID scan stays with its ID.');
-  if (d.healthDocumentId) throw invalid('Link a health file to health records, on its Healthcare page.');
   await seesFilesOf(ctx, to);
   if (to.type === 'contact') await changeableContact(ctx, to.id);
   return d;
@@ -189,17 +189,36 @@ type Destination = Awaited<ReturnType<typeof destination>>;
 /** Whether a file may go there. Asked before a person is, too, so nobody approves what is then refused. */
 function mayMove(ctx: Ctx, d: Doc, to: Destination): void {
   mayChange(ctx, d);
-  if (d.healthDocumentId) {
-    if (!to.folderId) throw invalid('A health file stays in its person’s Health folder.');
-    return;
-  }
-  if (to.healthPerson) throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
+  if ((d.healthMemberId ?? null) === to.healthPerson) return;
+  if (ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
+  requireAccess(ctx, 'health', 'change');
 }
-/** Put a file in another folder, or in none. Every way of moving one comes through here. */
+/**
+ * Put a file in another folder, or in none. Every way of moving one comes through here. A file in a person's Health folder
+ * is about their health, so moving it there, or out, makes it theirs or an ordinary file again.
+ */
 async function moveDocument(ctx: Ctx, d: Doc, to: Destination): Promise<void> {
   mayMove(ctx, d, to);
-  if (d.healthDocumentId) return refileHealthFile(d.healthDocumentId, { folderId: to.folderId! });
-  await db().updateTable('documents').set({ folderId: to.folderId }).where('id', '=', d.id).execute();
+  const same = (d.healthMemberId ?? null) === to.healthPerson;
+  // The draws and visits it was about were the other person's, or nobody's now.
+  if (!same && d.healthMemberId) await dropFileRecords(d.id);
+  await db()
+    .updateTable('documents')
+    .set({
+      folderId: to.folderId,
+      ...(same
+        ? {}
+        : to.healthPerson
+          ? {
+              healthMemberId: to.healthPerson,
+              documentType: d.documentType ?? 'other',
+              kind: 'health',
+              expiresOn: null,
+            }
+          : { healthMemberId: null, documentType: null, kind: 'other' }),
+    })
+    .where('id', '=', d.id)
+    .execute();
 }
 /** Folders next to each other: the ones people made in their order, then the ones the app keeps. */
 type Beside = { id: string; name: string; root: string | null; position: number | null } & Record<string, unknown>;
@@ -301,7 +320,8 @@ export async function addDocument(
   if (i.folderId && i.for) throw invalid(ONE_PLACE);
   if (i.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
-    await getId(i.identityDocumentId!);
+    if ((await getId(i.identityDocumentId!)).type === 'health_insurance')
+      throw invalid('Add a photo of each side of an insurance card on the card.');
   } else requireAccess(ctx, 'documents', 'change');
   const healthPerson = i.identityDocumentId ? null : await mayAdd(ctx, i),
     folderId = i.for ? await ensureFolder(await homeOf(i.for)) : (i.folderId ?? null);
@@ -349,11 +369,11 @@ export async function readDocument(
   const d = await getDocument(documentId);
   if (d.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
-    // A scan shows the whole number, so it asks again who you are, as showing the number does.
-    if (!recentlyReauthenticated(ctx)) throw reauthRequired();
+    // A scan shows the whole number, so it asks again who you are, as showing the number does. An insurance card is there
+    // to be shown at a front desk, and shows its number without.
+    if (!d.cardSide && !recentlyReauthenticated(ctx)) throw reauthRequired();
     await auditId('id.scan_opened', ctx, d.identityDocumentId!, { documentId });
   }
-  if (d.healthDocumentId) await refuseCardPhoto(ctx, d.healthDocumentId);
   return {
     name: d.name,
     mime: d.mime,
@@ -457,7 +477,7 @@ export const documents = {
           .where('deletedAt', 'is', null)
           .where('identityDocumentId', 'is', null)
           .where('name', 'ilike', like(i.search))
-          .$if(!!of, (q) => q.where('healthDocumentId', 'is', null).where(sql<boolean>`(${of!.shown}) is not true`))
+          .$if(!!of, (q) => q.where(sql<boolean>`(${of!.shown}) is not true`))
           .orderBy('createdAt', 'desc')
           .limit(i.limit)
           .offset(i.offset)
@@ -701,14 +721,12 @@ export const documents = {
       const to = folderId === undefined ? undefined : await destination(folderId);
       const d = await getDocument(did);
       mayChange(ctx, d);
-      if (d.healthDocumentId) {
-        if (i.kind || i.expiresOn !== undefined) throw invalid('Change what a health file is on its Healthcare page.');
-        if (i.name) await refileHealthFile(d.healthDocumentId, { name: i.name });
-      } else {
-        const set = given(i);
-        if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
-      }
+      // What a health file is, is said on its Healthcare page. Moved out of it as well, it is a file like any other.
+      if ((to ? to.healthPerson : d.healthMemberId) && (i.kind || i.expiresOn !== undefined))
+        throw invalid('Change what a health file is on its Healthcare page.');
       if (to) await moveDocument(ctx, d, to);
+      const set = given(i);
+      if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
     },
   }),
   'documents.move': action({
@@ -741,12 +759,7 @@ export const documents = {
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');
-      if (d.healthDocumentId) {
-        if (ctx.agent) throw forbidden('An agent deletes health files with health.delete_document.');
-        await softDelete('healthDocuments', d.healthDocumentId);
-        await audit('document.deleted', ctx, { documentId: i.id });
-        return;
-      }
+      if (d.healthMemberId && ctx.agent) throw forbidden('An agent deletes health files with health.delete_document.');
       await db().updateTable('documents').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
       await audit('document.deleted', ctx, { documentId: i.id });
     },
@@ -847,6 +860,8 @@ export const documents = {
 
 // ── Family and IDs ───────────────────────────────────────────────────────────────────
 const s = text(200).optional();
+/** Every ID but an insurance card, which has a form and actions of its own. */
+type FormId = Exclude<IdType, 'health_insurance'>;
 /** What each ID's form holds besides its number and dates. Sealed as one. */
 export const ID_FIELDS = {
   passport: z.strictObject({
@@ -869,8 +884,8 @@ export const ID_FIELDS = {
   social_security: z.strictObject({ nameOnCard: s }),
   state_id: z.strictObject({ state: s, realId: z.boolean().optional() }),
   other: z.strictObject({ label: s, issuer: s }),
-} satisfies Record<IdType, z.ZodObject>;
-const idType = z.enum(Object.keys(ID_TYPES) as [IdType, ...IdType[]]);
+} satisfies Record<FormId, z.ZodObject>;
+const idType = z.enum(Object.keys(ID_FIELDS) as [FormId, ...FormId[]]);
 const idFields = {
   number: text(40).nullable(),
   fields: z.record(z.string(), z.unknown()),
@@ -902,7 +917,7 @@ const ctxOf = {
   fields: (i: string) => `identity_documents.fields:${i}`,
 };
 const sealFields = (type: string, iid: string, fields: unknown): string => {
-  const parsed = ID_FIELDS[type as IdType].safeParse(fields);
+  const parsed = ID_FIELDS[type as FormId].safeParse(fields);
   if (!parsed.success)
     throw invalid(
       `Check ${parsed.error.issues[0]!.path.join('.') || 'the details'}: ${parsed.error.issues[0]!.message}`,
@@ -922,6 +937,7 @@ export async function listIds(ctx: Ctx, memberId?: string) {
   const rows = await db()
     .selectFrom('identityDocuments as i')
     .innerJoin('members as m', 'm.id', 'i.memberId')
+    .leftJoin('insurancePlans as p', 'p.id', 'i.planId')
     .leftJoin('tasks as t', (j) =>
       j.onRef('t.id', '=', 'i.renewalTaskId').on('t.deletedAt', 'is', null).on('t.completedAt', 'is', null),
     )
@@ -935,7 +951,7 @@ export async function listIds(ctx: Ctx, memberId?: string) {
       'i.numberSealed',
       'i.fieldsSealed',
       'i.numberLast4',
-
+      'p.insurer',
       't.id as renewalTaskId',
       'i.remindMonthsBefore',
     ])
@@ -945,28 +961,30 @@ export async function listIds(ctx: Ctx, memberId?: string) {
     .orderBy('m.name')
     .orderBy('i.type')
     .execute();
-  return rows.map(({ numberLast4, numberSealed, fieldsSealed, issuedOn, renewalTaskId, remindMonthsBefore, ...r }) => {
-    const label = ID_TYPES[r.type as IdType];
-    if (ctx.agent)
-      return r.type === 'social_security'
-        ? { type: r.type, label, memberId: r.memberId, holder: r.holder }
-        : { ...r, label };
-    // Two 'Other' IDs are told apart by the name they were given.
-    const named =
-      r.type === 'other' && fieldsSealed
-        ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(r.id)).toString()) as { label?: string }).label
-        : undefined;
-    return {
-      ...r,
-      label: named || label,
-      hasNumber: !!numberSealed,
-      issuedOn,
-      renewalTaskId,
-      remindMonthsBefore,
-      last4: numberLast4,
-      daysLeft: r.expiresOn ? daysBetween(now, r.expiresOn) : null,
-    };
-  });
+  return rows.map(
+    ({ numberLast4, numberSealed, fieldsSealed, issuedOn, renewalTaskId, remindMonthsBefore, insurer, ...r }) => {
+      const label = insurer ? `${insurer} ${ID_TYPES.health_insurance.toLowerCase()}` : ID_TYPES[r.type as IdType];
+      if (ctx.agent)
+        return r.type === 'social_security'
+          ? { type: r.type, label, memberId: r.memberId, holder: r.holder }
+          : { ...r, label };
+      // Two 'Other' IDs are told apart by the name they were given.
+      const named =
+        r.type === 'other' && fieldsSealed
+          ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(r.id)).toString()) as { label?: string }).label
+          : undefined;
+      return {
+        ...r,
+        label: named || label,
+        hasNumber: !!numberSealed,
+        issuedOn,
+        renewalTaskId,
+        remindMonthsBefore,
+        last4: numberLast4,
+        daysLeft: r.expiresOn ? daysBetween(now, r.expiresOn) : null,
+      };
+    },
+  );
 }
 const profileFields = {
   name: name(60),
@@ -1204,6 +1222,7 @@ export const family = {
     input: z.strictObject({ id, ...z.strictObject(idFields).partial().shape }),
     run: async (ctx, { id: iid, number, fields, ...i }) => {
       const d = await holdId(iid);
+      if (d.type === 'health_insurance') throw invalid('Change an insurance card on the card.');
       if (d.type === 'social_security' && i.expiresOn) throw invalid('A Social Security card doesn’t expire.');
       const set = {
         ...given(i),
@@ -1221,7 +1240,11 @@ export const family = {
     mcp: 'app_only',
     input: byId,
     run: async (ctx, i) => {
-      await getId(i.id);
+      if ((await getId(i.id)).type === 'health_insurance') {
+        await deleteCard(i.id);
+        await auditId('id.deleted', ctx, i.id);
+        return;
+      }
       await db()
         .updateTable('documents')
         .set({ deletedAt: new Date() })
@@ -1242,7 +1265,12 @@ export const family = {
       const d = await getId(i.id);
       if (!d.numberSealed) throw notFound('number');
       await auditId('id.revealed', ctx, d.id, { type: d.type });
-      return { value: openSealed(d.numberSealed, ctxOf.number(d.id)).toString() };
+      return {
+        value: openSealed(
+          d.numberSealed,
+          d.type === 'health_insurance' ? cardNumberContext(d.id) : ctxOf.number(d.id),
+        ).toString(),
+      };
     },
   }),
 };

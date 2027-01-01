@@ -118,7 +118,7 @@ describe('a request', () => {
     );
     // Joins, logs and settings: no tool takes the id of one.
     const UNNAMED = new Set(
-      `agent_activity agents approvals audit_log auto_routine_specs auto_service_parts auto_service_routines contact_tags date_wishes document_links files_to_reseal health_deleted_import_keys health_device_connections health_document_links health_exercises health_imported_records health_loinc health_readings health_workout_exercises health_workouts journal_declined journal_entries journal_reviews journals mcp_clients milestone_members part_stores project_autos project_contacts project_members project_purchases project_rooms project_trips push_subscriptions routine_parts task_autos task_contacts task_parts task_people task_projects task_purchases task_ranks task_rooms task_trips task_waits trip_contacts trip_members web_link_items`.split(
+      `agent_activity agents approvals audit_log auto_routine_specs auto_service_parts auto_service_routines contact_tags date_wishes document_links files_to_reseal health_deleted_import_keys health_device_connections health_exercises health_imported_records health_loinc health_readings health_workout_exercises health_workouts journal_declined journal_entries journal_reviews journals mcp_clients milestone_members part_stores project_autos project_contacts project_members project_purchases project_rooms project_trips push_subscriptions routine_parts task_autos task_contacts task_parts task_people task_projects task_purchases task_ranks task_rooms task_trips task_waits trip_contacts trip_members web_link_items`.split(
         /\s+/,
       ),
     );

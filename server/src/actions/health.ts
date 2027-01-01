@@ -23,7 +23,7 @@ import {
   sameUnit,
   type Range,
 } from '@lp/shared';
-import { sql, type ExpressionBuilder, type RawBuilder } from 'kysely';
+import { sql, type ExpressionBuilder, type Insertable, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import { action, drops, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
@@ -32,7 +32,7 @@ import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { DB } from '../db/schema.generated.ts';
 import { load, prepareUpload, store, type Upload } from '../services/files.ts';
-import { ensureFolder, healthPersonOf, holdFolders } from '../services/folders.ts';
+import { ensureFolder, getDocument, healthPersonOf, holdFolders } from '../services/folders.ts';
 import { insertContact, slugify } from './contacts.ts';
 import { holdContacts, providersInUse } from '../services/providers.ts';
 
@@ -81,32 +81,26 @@ export type Record_ =
   | 'healthMedicationCourses'
   | 'healthVisionPrescriptions'
   | 'healthConditions'
-  | 'healthNotes'
-  | 'healthDocuments'
+  | 'notes'
   | 'healthVisits'
-  | 'healthCareTeam'
-  | 'healthInsurance';
+  | 'healthCareTeam';
 const TABLE: Record<Record_, string> = {
   healthTests: 'health_tests',
   healthBiomarkerTargets: 'health_biomarker_targets',
   healthMedicationCourses: 'health_medication_courses',
   healthVisionPrescriptions: 'health_vision_prescriptions',
   healthConditions: 'health_conditions',
-  healthNotes: 'health_notes',
-  healthDocuments: 'health_documents',
+  notes: 'notes',
   healthVisits: 'health_visits',
   healthCareTeam: 'health_care_team',
-  healthInsurance: 'health_insurance',
 };
 const SOFT = new Set<Record_>([
   'healthTests',
   'healthMedicationCourses',
   'healthVisionPrescriptions',
   'healthConditions',
-  'healthNotes',
-  'healthDocuments',
+  'notes',
   'healthVisits',
-  'healthInsurance',
 ]);
 /** A record as it is now: whose it is. */
 export interface Stored {
@@ -116,52 +110,16 @@ export interface Stored {
 export async function recordOf(t: Record_, rid: string): Promise<Stored> {
   const row = (
     await sql<Stored>`select member_id as "memberId" from ${sql.table(TABLE[t])}
-      where id = ${rid}${SOFT.has(t) ? sql` and deleted_at is null` : sql``}`.execute(db())
+      where id = ${rid} and member_id is not null${SOFT.has(t) ? sql` and deleted_at is null` : sql``}`.execute(db())
   ).rows[0];
   if (!row) throw notFound('record');
   return row;
 }
 export async function softDelete(t: Record_, rid: string): Promise<void> {
   await recordOf(t, rid);
-  // An insurance card is held before its photo, in the order adding one takes them, so the two never wait on each other.
-  if (t === 'healthDocuments')
-    await db()
-      .selectFrom('healthInsurance')
-      .select('id')
-      .where((eb) => eb.or([eb('frontDocumentId', '=', rid), eb('backDocumentId', '=', rid)]))
-      .forUpdate()
-      .execute();
   // The policies leave out, without a word, a record the caller sees but may not change.
   const done = await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
   if (!done.numAffectedRows) throw notFound('record');
-  // A health file goes from Documents with its record.
-  if (t === 'healthDocuments') {
-    await db()
-      .updateTable('documents')
-      .set({ deletedAt: new Date() })
-      .where('healthDocumentId', '=', rid)
-      .where('deletedAt', 'is', null)
-      .execute();
-    // An insurance card lets go of a photo that is gone.
-    for (const side of ['frontDocumentId', 'backDocumentId'] as const)
-      await db()
-        .updateTable('healthInsurance')
-        .set({ [side]: null })
-        .where(side, '=', rid)
-        .execute();
-  }
-}
-/** Whether a health file is the photo of an insurance card. */
-const isCardPhoto = async (did: string): Promise<boolean> =>
-  !!(await db()
-    .selectFrom('healthInsurance')
-    .select('id')
-    .where((eb) => eb.or([eb('frontDocumentId', '=', did), eb('backDocumentId', '=', did)]))
-    .executeTakeFirst());
-/** The photo shows the member number, so an agent never opens or changes it, whichever way it asks. */
-export async function refuseCardPhoto(ctx: Ctx, did: string): Promise<void> {
-  if (ctx.agent && (await isCardPhoto(did)))
-    throw forbidden('Agents can never open or change the photos of an insurance card.');
 }
 
 /** A provider's name beside a record, as far as the caller sees providers. */
@@ -640,9 +598,9 @@ async function checkFileRecords(memberId: string, records: FileRecord[]): Promis
 /** The records of a file, leaving out deleted ones. */
 async function storedFileRecords(did: string): Promise<FileRecord[]> {
   const rows = await db()
-    .selectFrom('healthDocumentLinks')
+    .selectFrom('documentLinks')
     .select(['testId', 'visitId', 'medicationCourseId', 'visionPrescriptionId'])
-    .where('healthDocumentId', '=', did)
+    .where('documentId', '=', did)
     .execute();
   const records = rows.flatMap((row) =>
     (Object.keys(FILE_RECORD) as FileRecordType[])
@@ -654,22 +612,37 @@ async function storedFileRecords(did: string): Promise<FileRecord[]> {
     if (await recordOf(HANGS_ON[FILE_RECORD[r.type]], r.id).then(Boolean, () => false)) live.push(r);
   return live;
 }
+/** A file about nobody's health any more is about none of their records. */
+export const dropFileRecords = (did: string): Promise<unknown> =>
+  db()
+    .deleteFrom('documentLinks')
+    .where('documentId', '=', did)
+    .where((eb) => eb.or(HANGS_ON_COLUMNS.map((c) => eb(c, 'is not', null))))
+    .execute();
 /** Link a file to these records, besides any it has. */
-async function linkFileRecords(did: string, memberId: string, records: FileRecord[]): Promise<void> {
+async function linkFileRecords(did: string, records: FileRecord[]): Promise<void> {
   if (!records.length) return;
   await db()
-    .insertInto('healthDocumentLinks')
-    .values(records.map((r) => ({ healthDocumentId: did, memberId, [FILE_RECORD[r.type]]: r.id })))
+    .insertInto('documentLinks')
+    .values(records.map((r) => ({ documentId: did, [FILE_RECORD[r.type]]: r.id })))
     .onConflict((oc) => oc.doNothing())
     .execute();
 }
 
+type Given<T> = { [K in keyof T]?: T[K] | undefined };
+/** What Health keeps of a file. */
+type FileAbout = Given<
+  Pick<
+    Insertable<DB['documents']>,
+    'datedOn' | 'title' | 'panelName' | 'sourceDocument' | 'isPrimary' | 'notes' | 'createdAt'
+  >
+>;
 /**
  * Every health file is stored this way: re-encoded, under a key of its own, in Documents, in the person's Health folder
- * or one of theirs below it. Its Health row comes first, since the file shows and changes by that row's rules.
+ * or one of theirs below it. Naming the person makes it theirs: it shows and changes by Health's rules.
  */
 export async function insertHealthFile(
-  values: Record<string, unknown> & { memberId: string },
+  values: FileAbout & { memberId: string; documentType: string },
   file: Upload & { name: string; folderId?: string | undefined },
   documentId: string = randomUUID(),
   records: FileRecord[] = [],
@@ -680,16 +653,14 @@ export async function insertHealthFile(
     throw invalid('Choose a folder in this person’s Health folder.');
   const { bytes, mime } = file;
   const { storageKey, key: fileKey } = await store(bytes);
-  await db()
-    .insertInto('healthDocuments')
-    .values({ ...values, id: documentId } as never)
-    .execute();
+  const { memberId, ...about } = values;
   await db()
     .insertInto('documents')
     .values({
+      ...about,
       id: documentId,
       folderId,
-      healthDocumentId: documentId,
+      healthMemberId: memberId,
       name: file.name,
       kind: 'health',
       mime,
@@ -698,7 +669,7 @@ export async function insertHealthFile(
       keySealed: seal(fileKey, `documents.key:${documentId}`),
     })
     .execute();
-  await linkFileRecords(documentId, values.memberId, records);
+  await linkFileRecords(documentId, records);
   return { id: documentId };
 }
 /** The web app's upload, health.upload_document and an upload to a Health folder in Documents alike. */
@@ -711,7 +682,18 @@ export async function addHealthDocument(
   const memberId = await personOf(ctx, i.memberId);
   const records = await checkFileRecords(memberId, i.records ?? []);
   const { memberId: _m, name: fileName, folderId, records: _r, ...meta } = i;
-  return insertHealthFile({ ...given(meta), memberId }, { ...file, name: fileName, folderId }, undefined, records);
+  return insertHealthFile(
+    { ...given(meta), documentType: i.documentType, memberId },
+    { ...file, name: fileName, folderId },
+    undefined,
+    records,
+  );
+}
+/** A health file, as far as the caller sees it. An insurance card's photo isn't one: it is its card's. */
+export async function healthFileOf(did: string) {
+  const d = await getDocument(did);
+  if (!d.healthMemberId) throw notFound('document');
+  return { ...d, memberId: d.healthMemberId };
 }
 /** A file as Health's rules let the caller see it; larger than maxBytes is refused before it is read. */
 export async function readHealthDocument(
@@ -720,16 +702,7 @@ export async function readHealthDocument(
   maxBytes = Infinity,
 ): Promise<{ name: string; mime: string; bytes: Buffer }> {
   requireAccess(ctx, 'health', 'some');
-  await refuseCardPhoto(ctx, documentId);
-  const d = await db()
-    .selectFrom('healthDocuments as h')
-    .innerJoin('documents as f', 'f.healthDocumentId', 'h.id')
-    .select(['f.id', 'f.name', 'f.mime', 'f.sizeBytes', 'f.storageKey', 'f.keySealed'])
-    .where('h.id', '=', documentId)
-    .where('h.deletedAt', 'is', null)
-    .where('f.deletedAt', 'is', null)
-    .executeTakeFirst();
-  if (!d) throw notFound('document');
+  const d = await healthFileOf(documentId);
   if (d.sizeBytes > maxBytes) throw invalid('That file is too large to read this way. Open it in the app.');
   return {
     name: d.name,
@@ -737,31 +710,13 @@ export async function readHealthDocument(
     bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)),
   };
 }
-/** Rename a health file, or move it within its person's Health folder. The caller may change its record. */
-export async function refileHealthFile(
-  did: string,
-  to: { name?: string | undefined; folderId?: string | undefined },
-): Promise<void> {
-  if (to.folderId) await holdFolders();
-  const { memberId } = await recordOf('healthDocuments', did);
-  if (to.folderId && (await healthPersonOf(to.folderId)) !== memberId)
-    throw invalid('A health file stays in its person’s Health folder.');
-  const moved = await db()
-    .updateTable('documents')
-    .set(given(to))
-    .where('healthDocumentId', '=', did)
-    .where('deletedAt', 'is', null)
-    .executeTakeFirst();
-  if (!moved.numUpdatedRows) throw notFound('document');
-}
 /** A person's health files as Health shows them: what Health knows of each, and the file's name, type and size. */
 export const healthFiles = () =>
   db()
-    .selectFrom('healthDocuments as h')
-    .innerJoin('documents as f', 'f.healthDocumentId', 'h.id')
+    .selectFrom('documents as h')
     .select([
       'h.id',
-      'h.memberId',
+      'h.healthMemberId as memberId',
       'h.documentType',
       'h.datedOn',
       'h.title',
@@ -769,15 +724,14 @@ export const healthFiles = () =>
       'h.sourceDocument',
       'h.isPrimary',
       'h.notes',
-      'f.name',
-      'f.mime',
-      'f.sizeBytes',
-      'f.folderId',
-
+      'h.name',
+      'h.mime',
+      'h.sizeBytes',
+      'h.folderId',
       'h.createdAt',
     ])
-    .where('h.deletedAt', 'is', null)
-    .where('f.deletedAt', 'is', null);
+    .where('h.healthMemberId', 'is not', null)
+    .where('h.deletedAt', 'is', null);
 /** Files linked to one record, for healthFiles().where(...). */
 const LINK_COLUMN = {
   testId: 'test_id',
@@ -786,7 +740,7 @@ const LINK_COLUMN = {
   visionPrescriptionId: 'vision_prescription_id',
 } as const satisfies Record<HangsOnColumn, string>;
 export const filesOn = (column: HangsOnColumn, rid: string) =>
-  sql<boolean>`h.id in (select l.health_document_id from health_document_links l where ${sql.ref(`l.${LINK_COLUMN[column]}`)} = ${rid})`;
+  sql<boolean>`h.id in (select l.document_id from document_links l where ${sql.ref(`l.${LINK_COLUMN[column]}`)} = ${rid})`;
 /** A record as a list of files names it. A vaccine is a course, shown on a page of its own. */
 type NamedRecord = FileRecord & { on: string | null; label: string | null; vaccine: boolean };
 /** Each file with the records it is about that this person sees, named so a list can show them. */
@@ -802,15 +756,15 @@ export async function withFileRecords<T extends { id: string }>(
     label: string | null;
     vaccine: boolean;
   }>`
-    select l.health_document_id as "documentId", 'test' as type, x.id, x.collected_on::text as "on", x.name as label, false as vaccine
-      from health_document_links l join health_tests x on x.id = l.test_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
-    union all select l.health_document_id, 'visit', x.id, x.visit_on::text, coalesce(x.reason, x.kind), false
-      from health_document_links l join health_visits x on x.id = l.visit_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
-    union all select l.health_document_id, 'course', x.id, x.started_on::text, m.name, m.kind is not distinct from 'vaccine'
-      from health_document_links l join health_medication_courses x on x.id = l.medication_course_id
-      left join health_medications m on m.id = x.medication_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
-    union all select l.health_document_id, 'vision', x.id, x.examined_on::text, x.eye, false
-      from health_document_links l join health_vision_prescriptions x on x.id = l.vision_prescription_id where x.deleted_at is null and l.health_document_id in (${sql.join(ids)})
+    select l.document_id as "documentId", 'test' as type, x.id, x.collected_on::text as "on", x.name as label, false as vaccine
+      from document_links l join health_tests x on x.id = l.test_id where x.deleted_at is null and l.document_id in (${sql.join(ids)})
+    union all select l.document_id, 'visit', x.id, x.visit_on::text, coalesce(x.reason, x.kind), false
+      from document_links l join health_visits x on x.id = l.visit_id where x.deleted_at is null and l.document_id in (${sql.join(ids)})
+    union all select l.document_id, 'course', x.id, x.started_on::text, m.name, m.kind is not distinct from 'vaccine'
+      from document_links l join health_medication_courses x on x.id = l.medication_course_id
+      left join health_medications m on m.id = x.medication_id where x.deleted_at is null and l.document_id in (${sql.join(ids)})
+    union all select l.document_id, 'vision', x.id, x.examined_on::text, x.eye, false
+      from document_links l join health_vision_prescriptions x on x.id = l.vision_prescription_id where x.deleted_at is null and l.document_id in (${sql.join(ids)})
     order by 4, 2`.execute(db());
   const by = new Map<string, NamedRecord[]>();
   for (const { documentId, ...r } of rows) by.set(documentId, [...(by.get(documentId) ?? []), r]);
@@ -1154,7 +1108,6 @@ export const health = {
           't.name',
           't.sourceType',
           't.fasting',
-
           providerName('t.performingLabId').as('performingLab'),
           providerName('t.orderingProviderId').as('orderingProvider'),
           eb
@@ -1163,8 +1116,8 @@ export const health = {
             .whereRef('r.testId', '=', 't.id')
             .as('results'),
           eb
-            .selectFrom('healthDocumentLinks as l')
-            .innerJoin('healthDocuments as d', 'd.id', 'l.healthDocumentId')
+            .selectFrom('documentLinks as l')
+            .innerJoin('documents as d', 'd.id', 'l.documentId')
             .select(eb.fn.countAll<string>().as('n'))
             .whereRef('l.testId', '=', 't.id')
             .where('d.deletedAt', 'is', null)
@@ -1211,7 +1164,7 @@ export const health = {
           .execute(),
         healthFiles().where(filesOn('testId', t.id)).execute().then(withFileRecords),
         db()
-          .selectFrom('healthNotes')
+          .selectFrom('notes')
           .select(['id', 'notedOn', 'noteType', 'title', 'body', 'status'])
           .where('testId', '=', t.id)
           .where('deletedAt', 'is', null)
@@ -1505,7 +1458,7 @@ export const health = {
         .orderBy('c.startedOn')
         .execute();
       const notesOf = await db()
-        .selectFrom('healthNotes')
+        .selectFrom('notes')
         .select(['id', 'notedOn', 'noteType', 'title', 'body', 'status'])
         .where('memberId', '=', memberId)
         .where('deletedAt', 'is', null)
@@ -2112,60 +2065,6 @@ export const health = {
     run: (_ctx, i) => softDelete('healthConditions', i.id),
   }),
 
-  // ── Notes ──
-  'health.list_notes': action({
-    summary:
-      'A person’s health notes, newest first. Questions for the doctor that are still open make the next visit’s list',
-    area: 'health',
-    effect: 'read',
-    mcp: 'open',
-    input: z.strictObject({
-      ...person,
-      noteType: noteFields.noteType,
-      status: noteFields.status,
-      ...page,
-    }),
-    run: async (ctx, i) => {
-      const memberId = await personOf(ctx, i.memberId);
-      let q = db()
-        .selectFrom('healthNotes')
-        .selectAll()
-        .where('memberId', '=', memberId)
-        .where('deletedAt', 'is', null);
-      if (i.noteType) q = q.where('noteType', '=', i.noteType);
-      if (i.status) q = q.where('status', '=', i.status);
-      return q.orderBy('notedOn', 'desc').orderBy('id', 'desc').limit(i.limit).offset(i.offset).execute();
-    },
-  }),
-  'health.save_note': action({
-    summary:
-      'Write a health note, or change one. It may be about one record: a marker, draw, result, medication, course, eye prescription or provider',
-    area: 'health',
-    effect: 'write',
-    mcp: 'open',
-    input: z.strictObject({ id: id.optional(), ...person, ...partial(noteFields) }),
-
-    run: async (ctx, { id: nid, memberId, ...v }) => {
-      const named = (Object.keys(noteTargets) as (keyof typeof noteTargets)[]).filter((k) => v[k]);
-      if (named.length > 1) throw invalid('A note is about one record at most.');
-      if (!nid && (!v.notedOn || !v.body)) throw invalid('Give the day the note is about, and the note.');
-      const set: typeof v = { ...v };
-      // Pointing it at one record lets go of any other.
-      if (named.length) for (const k of Object.keys(noteTargets) as (keyof typeof noteTargets)[]) set[k] ??= null;
-      await hangsOn(v);
-      return saveRecord(ctx, 'healthNotes', { id: nid, memberId }, set);
-    },
-  }),
-  'health.delete_note': action({
-    summary: 'Delete a health note',
-    area: 'health',
-    effect: 'delete',
-    mcp: 'open',
-    input: byId,
-
-    run: (_ctx, i) => softDelete('healthNotes', i.id),
-  }),
-
   // ── Documents ──
   'health.list_documents': action({
     summary: 'The reports and scans behind a person’s records, newest first',
@@ -2175,29 +2074,14 @@ export const health = {
     input: z.strictObject({ ...person, ...page }),
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
-      return (
-        healthFiles()
-          .where('h.memberId', '=', memberId)
-          // An insurance card shows its own photos.
-          .where((eb) =>
-            eb.not(
-              eb.exists(
-                eb
-                  .selectFrom('healthInsurance as c')
-                  .select('c.id')
-                  .where((w) =>
-                    w.or([w('c.frontDocumentId', '=', w.ref('h.id')), w('c.backDocumentId', '=', w.ref('h.id'))]),
-                  ),
-              ),
-            ),
-          )
-          .orderBy(sql`h.dated_on desc nulls last`)
-          .orderBy('h.createdAt', 'desc')
-          .limit(i.limit)
-          .offset(i.offset)
-          .execute()
-          .then(withFileRecords)
-      );
+      return healthFiles()
+        .where('h.healthMemberId', '=', memberId)
+        .orderBy(sql`h.dated_on desc nulls last`)
+        .orderBy('h.createdAt', 'desc')
+        .limit(i.limit)
+        .offset(i.offset)
+        .execute()
+        .then(withFileRecords);
     },
   }),
   'health.list_file_records': action({
@@ -2252,17 +2136,14 @@ export const health = {
       ...partial(docMeta),
     }),
 
-    run: async (ctx, { id: did, name: fileName, folderId, records, ...v }) => {
-      const { memberId } = await recordOf('healthDocuments', did);
-      await refuseCardPhoto(ctx, did);
-      if ((v.documentType || records) && (await isCardPhoto(did)))
-        throw invalid('This is the photo of an insurance card. What it is follows the card.');
-      const chosen = records && (await checkFileRecords(memberId, records));
+    run: async (_ctx, { id: did, name: fileName, folderId, records, ...v }) => {
       if (folderId) await holdFolders();
-      const set = given(v);
-      // The record before its file, as deleting it does.
-      await saveRecord(ctx, 'healthDocuments', { id: did }, set);
-      if (fileName || folderId) await refileHealthFile(did, { name: fileName, folderId });
+      const { memberId } = await healthFileOf(did);
+      const chosen = records && (await checkFileRecords(memberId, records));
+      if (folderId && (await healthPersonOf(folderId)) !== memberId)
+        throw invalid('Choose a folder in this person’s Health folder.');
+      const set = given({ ...v, name: fileName, folderId });
+      if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
       if (chosen) {
         // The list given is the whole list: what it leaves out lets go.
         const keep = await storedFileRecords(did);
@@ -2270,11 +2151,11 @@ export const health = {
         const wanted = new Set(chosen.map(key));
         for (const r of keep.filter((x) => !wanted.has(key(x))))
           await db()
-            .deleteFrom('healthDocumentLinks')
-            .where('healthDocumentId', '=', did)
+            .deleteFrom('documentLinks')
+            .where('documentId', '=', did)
             .where(FILE_RECORD[r.type], '=', r.id)
             .execute();
-        await linkFileRecords(did, memberId, chosen);
+        await linkFileRecords(did, chosen);
       }
     },
   }),
@@ -2285,9 +2166,9 @@ export const health = {
     mcp: 'open',
     input: byId,
 
-    run: async (ctx, i) => {
-      await refuseCardPhoto(ctx, i.id);
-      await softDelete('healthDocuments', i.id);
+    run: async (_ctx, i) => {
+      await healthFileOf(i.id);
+      await db().updateTable('documents').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
   }),
 };
@@ -2307,7 +2188,7 @@ export const conditionsOf = (memberId: string) =>
 /** The questions the person means to ask at a visit and hasn't had answered. */
 export const openQuestions = (memberId: string, order: 'oldest' | 'newest' = 'oldest', limit = 100) =>
   db()
-    .selectFrom('healthNotes')
+    .selectFrom('notes')
     .select(['id', 'notedOn', 'title', 'body', 'followUpOn'])
     .where('memberId', '=', memberId)
     .where('deletedAt', 'is', null)
