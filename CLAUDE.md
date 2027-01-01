@@ -198,30 +198,49 @@ For all work: code, tests, settings, CI, scripts and documents.
    open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did.
    Where it publishes, releases or touches real data, make that a dry run or a local one, unless the person asked for
    the real one. CI skips a draft: start its workflow by hand on the branch, or run its commands locally.
-3. **Commit, then run the three review commands** on the branch, in this order. A work-in-progress commit will do.
-   Fix what each confirms, or say why not. After any fix, here or in step 4, repeat steps 1 and 2 for what it changed,
-   and commit before the next review. They compare with `origin/main` and `origin/HEAD`, which a cloud session may not
-   have: first run `git fetch origin main:refs/remotes/origin/main && git remote set-head origin main`
-   (and `git fetch --unshallow` in a shallow clone).
-   1. **`/simplify origin/main...HEAD`**: reuse, simplification, efficiency, and whether the change sits at the right
-      level. First, because it edits: the others should read the code that will merge. Name the range, here and in the
-      next: without it, this one reads from the branch's upstream, which after a push is the branch itself.
-   2. **`/code-review medium --include-nits origin/main...HEAD`** (or `high`, for access, sign-in, secrets or
-      migrations): bugs, and broken rules of this file, which `low` skips and which can count as nits.
-   3. **`/security-review`**: vulnerabilities the change adds. It leaves out denial of service, rate limits, theoretical
-      races, tests and Markdown: those stay with `/code-review` and the agent.
-4. **Then have an independent agent review it adversarially**: give it the diff and the claims to disprove, not your
-   reasoning. It should try to break the change by running it, not only read it, within step 2's limits on what may run
-   for real. Ask it to look at what `/security-review` leaves out, too.
-5. If a fix that no later review read changes what the code does or what a document asks for, repeat steps 3 and 4, and
-   tell the agent what it changed. If the third round, the first included, still needs one, stop and ask the person.
-6. Report what was verified, how, and what wasn't, what each review found or that it couldn't be run, and any fix made
-   after the last review.
+3. **Commit, then run the reviews that the change's size calls for**, in step 4's order. A work-in-progress commit will do.
+   - **Small** is under about 100 changed lines of code (added plus removed), not counting tests, documents and generated
+     files, and no migration. It gets one code review. Documents alone are small, whatever their length.
+   - **Everything else**, a feature, a fix or a refactor alike, gets Simplify, the code review and the tester.
+   - **Sensitive** code of any size gets the security review as well: access (keeping households apart, row-level
+     security policies, `elevate`, roles and what is private, who may call a route or an action, an MCP client's areas,
+     step-up, approvals, and what agents can reach, do or see), sign-in, secrets or uploads.
+
+   Fix what each review confirms, or say why not. After any fix, repeat steps 1 and 2 for what it changed, and commit
+   before the next review. The commands compare with `origin/main` and `origin/HEAD`, which a cloud session may not have:
+   first run `git fetch origin main:refs/remotes/origin/main && git remote set-head origin main` (and
+   `git fetch --unshallow` in a shallow clone).
+4. The reviews, in this order:
+   1. **`/simplify origin/main...HEAD`**, once: reuse, simplification, efficiency, and whether the change sits at the
+      right level. First, because it edits: the others should read the code that will merge. It doesn't look for bugs.
+      Name the range, here and in the next: without it, this one reads from the branch's upstream, which after a push
+      is the branch itself.
+   2. **`/code-review medium --include-nits origin/main...HEAD`** (or `high`, for sensitive code and migrations): bugs,
+      and broken rules of this file, which `low` skips and which can count as nits.
+   3. **`/security-review`**, once: vulnerabilities the change adds. After the code review, so that its one run reads
+      nearly final code. It leaves out denial of service, rate limits, theoretical races, tests and Markdown: those stay
+      with the code review and the tester.
+   4. **The tester, an independent agent, reviews it adversarially**: give it the diff and the claims to disprove, not
+      your reasoning. It should try to break the change by running it, not only read it, within step 2's limits on what
+      may run for real. Last, so that it also checks the fixes for what the others found. Ask it to look for
+      vulnerabilities, and at what `/security-review` leaves out, too.
+5. **Repeat only the code review and the tester, and only on the fixes**, when a fix that no later review read changes
+   what the code does. Each reads from the commit it last read (`<that commit>...HEAD`), and the tester is told what
+   changed. If the third round, the first included, still needs one, stop and ask the person. A small change gets no
+   repeat: check its fixes by step 2. But fixes to sensitive code get a second code review, and fixes that take it past
+   small make it everything else. A merge conflict settled by hand is a fix.
+6. Report what was verified, how, and what wasn't, what each review found, which the change didn't call for or couldn't
+   be run, and any fix made after the last review.
 
 ## Pull requests
 
 - Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
   CI runs when it is marked ready, which is after the reviews above.
+- **Bring in `main`, or the branch below in a stack, before the first review or after the last**: in between, a repeat
+  review would read that too. Once the reviews have started, merge and never rebase (GitHub's "Rebase stack" is one): a
+  rebase replaces the commits that a repeat starts from. Then repeat steps 1 and 2 above, as the two may not work together.
+- In a stack, review only the branch's own change: give the commands `origin/<the branch below>...HEAD`.
+  `/security-review` takes no range, so there it reads the branches below as well.
 - The tree cites no issue or pull request numbers, and no requirement codes: say what the change does and why.
   `scripts/check-issue-refs.mjs` fails on one.
 - A change people will notice gets an entry under Unreleased in [CHANGELOG.md](./CHANGELOG.md).
