@@ -145,6 +145,28 @@ describe('a link', () => {
     );
     await refused(add(a), 409);
     await refused(run(owner, 'links.put_on', { id: await add(await make('trip')), on: a }), 409);
+    // Nor does another link come to say the same there by being put on it.
+    const [c, d] = [await make('project'), await make('trip')],
+      twin = await add(d, { url, title: 'Twin' });
+    await add(c, { url, title: 'One' });
+    await run(owner, 'links.update', { id: twin, title: 'One' });
+    await refused(run(owner, 'links.put_on', { id: twin, on: c }), 409);
+  });
+  it('comes with two new things at once, whatever order each names them in', async () => {
+    const a = await make('project'),
+      webLinks = [];
+    for (let i = 0; i < 20; i++) {
+      webLinks.push({ url: page(), title: '' });
+      await add(a, webLinks.at(-1));
+    }
+    for (let i = 0; i < 4; i++) {
+      const [one, other] = await Promise.all([
+        run(owner, 'projects.create', { name: 'One way', webLinks }),
+        run(adult, 'purchases.create', { item: 'The other', links: webLinks.toReversed() }),
+      ]);
+      expect(await linksOf({ type: 'project', id: one.id })).toHaveLength(20);
+      expect(await linksOf({ type: 'purchase', id: other.id })).toHaveLength(20);
+    }
   });
   it('added while it is changed or taken off is still the page that was added', async () => {
     const [a, b] = [await make('project'), await make('trip')];

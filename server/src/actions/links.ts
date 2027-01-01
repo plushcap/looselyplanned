@@ -58,13 +58,12 @@ export const links = {
     input: z.strictObject({ id, on: linkPlace }),
     consent: async (ctx, i) => {
       await mayLink(ctx, i.on);
-      await getLink(i.id);
-      await mayAdd(i.on);
+      await mayAdd(i.on, await getLink(i.id), i.id);
       return null;
     },
     run: async (ctx, i) => {
       await mayLink(ctx, i.on);
-      await mayAdd(i.on);
+      await mayAdd(i.on, await getLink(i.id), i.id);
       await putOn(i.id, i.on);
     },
   }),

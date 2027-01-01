@@ -115,16 +115,17 @@ export async function linkIsOn(linkId: string): Promise<Chip[]> {
 /** Nobody puts it on anything else, changes it or takes it off until the transaction ends. */
 const holdLink = (linkId: string): Promise<unknown> =>
   elevate('system', () => db().selectFrom('webLinks').select('id').where('id', '=', linkId).forUpdate().execute());
-/** Refuses what has as many links as it can, or this page with this title already. */
-export async function mayAdd(to: Place, page?: Page): Promise<void> {
+/** Refuses what has as many links as it can, or this page with this title already, other than as `linkId`. */
+export async function mayAdd(to: Place, page: Page, linkId?: string): Promise<void> {
   const rows = await db()
     .selectFrom('webLinkItems as i')
     .innerJoin('webLinks as l', 'l.id', 'i.linkId')
-    .select(['l.title', 'l.url'])
+    .select(['l.id', 'l.title', 'l.url'])
     .where(`i.${COLUMN[to.type]}`, '=', to.id)
     .execute();
-  if (page && rows.some((l) => l.url === page.url && l.title === page.title))
-    throw conflict('That link is already here.');
+  // There already, it has nothing to add.
+  if (rows.some((l) => l.id === linkId)) return;
+  if (rows.some((l) => l.url === page.url && l.title === page.title)) throw conflict('That link is already here.');
   if (rows.length >= MOST) throw conflict(`That has ${MOST} links already. Take one off first.`);
 }
 /** Put a link they see on something. */
@@ -161,7 +162,18 @@ export async function addLink(to: Place, { title, url: page }: Page): Promise<{ 
 }
 /** Those a new item comes with. */
 export async function addLinks(to: Place, pages: Page[] | undefined): Promise<void> {
-  for (const p of pages ?? []) await addLink(to, p);
+  if (!pages?.length) return;
+  // Those saved already are held in one order, so two people adding the same ones at once wait in turn.
+  await elevate('system', () =>
+    db()
+      .selectFrom('webLinks')
+      .select('id')
+      .where('url', 'in', [...new Set(pages.map((p) => p.url))])
+      .orderBy('id')
+      .forUpdate()
+      .execute(),
+  );
+  for (const p of pages) await addLink(to, p);
 }
 
 /** What joins a link to each thing it is on that this person may change, held as it is. */
