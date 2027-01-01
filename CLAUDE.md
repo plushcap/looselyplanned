@@ -198,25 +198,37 @@ For all work: code, tests, settings, CI, scripts and documents.
    open it in light and dark, at the three widths above. For CI, deployment or a script, run it and read what it did.
    Where it publishes, releases or touches real data, make that a dry run or a local one, unless the person asked for
    the real one. CI skips a draft: start its workflow by hand on the branch, or run its commands locally.
-3. **Commit, then run the three review commands** on the branch, in this order. A work-in-progress commit will do.
-   Fix what each confirms, or say why not. After any fix, here or in step 4, repeat steps 1 and 2 for what it changed,
-   and commit before the next review. They compare with `origin/main` and `origin/HEAD`, which a cloud session may not
-   have: first run `git fetch origin main:refs/remotes/origin/main && git remote set-head origin main`
-   (and `git fetch --unshallow` in a shallow clone).
-   1. **`/simplify origin/main...HEAD`**: reuse, simplification, efficiency, and whether the change sits at the right
-      level. First, because it edits: the others should read the code that will merge. Name the range, here and in the
-      next: without it, this one reads from the branch's upstream, which after a push is the branch itself.
+3. **Commit, then run the reviews the change calls for**, in the order of step 4. A work-in-progress commit will do.
+   - **Small** (up to about 100 changed lines, generated files aside, and no migration), or documents only: the code
+     review, once. Add the security review if it touches what that review is for.
+   - **A feature** (it adds something a person or an agent can do): all four, the security review only where it applies.
+   - **Anything else**, such as a larger fix or refactor: the code review and the independent tester, and the security
+     review where it applies.
+
+   Fix what each review confirms, or say why not. After any fix, repeat steps 1 and 2 for what it changed, and commit
+   before the next review. The commands compare with `origin/main` and `origin/HEAD`, which a cloud session may not have:
+   first run `git fetch origin main:refs/remotes/origin/main && git remote set-head origin main` (and
+   `git fetch --unshallow` in a shallow clone).
+4. The reviews, in this order:
+   1. **`/simplify origin/main...HEAD`**, once: reuse, simplification, efficiency, and whether the change sits at the
+      right level. First, because it edits: the others should read the code that will merge. It doesn't look for bugs.
+      Name the range, here and in the next: without it, this one reads from the branch's upstream, which after a push
+      is the branch itself.
    2. **`/code-review medium --include-nits origin/main...HEAD`** (or `high`, for access, sign-in, secrets or
       migrations): bugs, and broken rules of this file, which `low` skips and which can count as nits.
-   3. **`/security-review`**: vulnerabilities the change adds. It leaves out denial of service, rate limits, theoretical
-      races, tests and Markdown: those stay with `/code-review` and the agent.
-4. **Then have an independent agent review it adversarially**: give it the diff and the claims to disprove, not your
-   reasoning. It should try to break the change by running it, not only read it, within step 2's limits on what may run
-   for real. Ask it to look at what `/security-review` leaves out, too.
-5. If a fix that no later review read changes what the code does or what a document asks for, repeat steps 3 and 4, and
-   tell the agent what it changed. If the third round, the first included, still needs one, stop and ask the person.
-6. Report what was verified, how, and what wasn't, what each review found or that it couldn't be run, and any fix made
-   after the last review.
+   3. **`/security-review`**, once, and only when the change touches access, sign-in, secrets or uploads:
+      vulnerabilities the change adds. After the code review, so that its one run reads nearly final code. It leaves out
+      denial of service, rate limits, theoretical races, tests and Markdown.
+   4. **An independent agent, the tester, reviews it adversarially**: give it the diff and the claims to disprove, not
+      your reasoning. It should try to break the change by running it, not only read it, within step 2's limits on what
+      may run for real. Last, so that it also checks the fixes for what the others found. Ask it to look for
+      vulnerabilities, and at what `/security-review` leaves out, too.
+5. **Repeat only the code review and the tester, and only on the fixes.** When a fix that no later review read changes
+   what the code does or what a document asks for, run both again on the commits since the last one reviewed
+   (`<that commit>...HEAD`), and tell the tester what changed. A small change gets no repeat: check its fixes yourself by
+   step 2. If the third round, the first included, still needs one, stop and ask the person.
+6. Report what was verified, how, and what wasn't, what each review found, which were left out and why, or that one
+   couldn't be run, and any fix made after the last review.
 
 ## Pull requests
 
