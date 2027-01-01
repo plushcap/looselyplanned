@@ -199,11 +199,12 @@ For all work: code, tests, settings, CI, scripts and documents.
    Where it publishes, releases or touches real data, make that a dry run or a local one, unless the person asked for
    the real one. CI skips a draft: start its workflow by hand on the branch, or run its commands locally.
 3. **Commit, then run the reviews that the change's size calls for**, in step 4's order. A work-in-progress commit will do.
-   - **Small** is under about 100 changed lines of code, not counting tests, documents and generated files, and no
-     migration. It gets one code review. Documents alone are small, whatever their length.
+   - **Small** is under about 100 changed lines of code (added plus removed), not counting tests, documents and generated
+     files, and no migration. It gets one code review. Documents alone are small, whatever their length.
    - **Everything else**, a feature, a fix or a refactor alike, gets Simplify, the code review and the tester.
-   - **Sensitive** code of any size gets the security review as well: access (roles, policies, `elevate`, approvals, what
-     agents can reach or see), sign-in, secrets or uploads.
+   - **Sensitive** code of any size gets the security review as well: access (keeping households apart, row-level
+     security policies, `elevate`, roles and what is private, who may call a route or an action, an MCP client's areas,
+     approvals, and what agents can see), sign-in, secrets or uploads.
 
    Fix what each review confirms, or say why not. After any fix, repeat steps 1 and 2 for what it changed, and commit
    before the next review. The commands compare with `origin/main` and `origin/HEAD`, which a cloud session may not have:
@@ -225,7 +226,8 @@ For all work: code, tests, settings, CI, scripts and documents.
       vulnerabilities, and at what `/security-review` leaves out, too.
 5. **Repeat only the code review and the tester, and only on the fixes**, when a fix that no later review read changes
    what the code does. Each reads from the commit it last read (`<that commit>...HEAD`), and the tester is told what
-   changed. Merge `main` before the first round or after the last, or a repeat reads that too. If the third round, the
+   changed. Merge `main` before the first round or after the last, or a repeat reads that too, and run
+   steps 1 and 2 again after merging it. If the third round, the
    first included, still needs one, stop and ask the person. A small change gets no repeat: check its fixes by step 2.
    But fixes to sensitive code get a second code review, and fixes that take it past small make it everything else.
 6. Report what was verified, how, and what wasn't, what each review found, which the change didn't call for or couldn't
@@ -235,6 +237,8 @@ For all work: code, tests, settings, CI, scripts and documents.
 
 - Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
   CI runs when it is marked ready, which is after the reviews above.
+- Once the reviews have started, bring in `main`, or the branch below in a stack, with a merge and never a rebase: a rebase
+  replaces the commits that a repeat review starts from. GitHub's "Rebase stack" is a rebase too.
 - The tree cites no issue or pull request numbers, and no requirement codes: say what the change does and why.
   `scripts/check-issue-refs.mjs` fails on one.
 - A change people will notice gets an entry under Unreleased in [CHANGELOG.md](./CHANGELOG.md).
