@@ -24,6 +24,8 @@ async function changeable(ctx: Ctx, nid: string) {
     .executeTakeFirst();
   if (!n) throw notFound('note');
   requireAccess(ctx, areaOf(n), 'change');
+  // One on a contact that is deleted went with it.
+  if (n.contactId) await changeableContact(ctx, n.contactId);
   return n;
 }
 /** What a note says it is has to be something a note on that can be. */

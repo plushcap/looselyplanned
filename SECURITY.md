@@ -14,7 +14,7 @@ request reads who its person is once, as its transaction starts: a change to the
 **Who sees what.** Everyone in a household sees and changes everything in it, people's health, IDs and documents included:
 invite only people you would show all of it to. A journal is the exception. It is its person's alone until they open it to
 the household, and a tag or number in it marked Just me stays theirs even then. The Owner looks after the settings,
-backups and who is in the household, and sees no more of anyone's journal than others do.
+backups, the purchase categories and who is in the household, and sees no more of anyone's journal than others do.
 
 **Signing in.** Passkeys, or a password with an authenticator app. Everyone must have a second factor: someone who joins
 reaches nothing until they set one up. Passwords are hashed with Argon2id and a secret pepper. Sensitive steps,

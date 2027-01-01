@@ -1676,7 +1676,7 @@ async function assertEmployer(contactId: string, organizationId: string) {
   if (org.kind !== 'organization') throw invalid('An employer must be a contact whose kind is organization.');
 }
 async function assertDocument(documentId: string | null | undefined) {
-  if (documentId) await getDocument(documentId);
+  if (documentId && (await getDocument(documentId)).identityDocumentId) throw invalid('An ID scan stays with its ID.');
 }
 async function relationshipParent(rid: string) {
   return visible.contact((await relationship(rid)).fromContactId);

@@ -102,6 +102,50 @@ describe('an insurance card', () => {
     expect(on.people).toEqual([{ id: teen.memberId, name: 'Tee' }]);
   });
 
+  it('lets a plan go when the only other card on it is of somebody who has left', async () => {
+    const gone = await addMember(owner, 'Gil'),
+      mine = await add(owner),
+      { planId } = await cardOf(owner, mine),
+      plan = () =>
+        as(owner, () =>
+          db().selectFrom('insurancePlans').select('deletedAt').where('id', '=', planId).executeTakeFirst(),
+        );
+    await run(gone, 'health.save_insurance', { planId });
+    await run(owner, 'members.remove', { id: gone.memberId });
+    expect((await plan())?.deletedAt).toBeNull();
+    await run(owner, 'health.delete_insurance', { id: mine });
+    expect((await plan())?.deletedAt ?? 'gone').not.toBeNull();
+  });
+
+  it('lets two cards swap plans at the same time', async () => {
+    const [a, b, c, d] = [await add(owner), await add(adult), await add(teen), await add(kid)];
+    const one = (await cardOf(owner, a)).planId,
+      two = (await cardOf(adult, b)).planId;
+    // Somebody stays on each, so neither goes.
+    await run(teen, 'health.save_insurance', { id: c, planId: one });
+    await run(kid, 'health.save_insurance', { id: d, planId: two });
+    for (let i = 0; i < 6; i++)
+      await Promise.all([
+        run(owner, 'health.save_insurance', { id: a, planId: i % 2 ? one : two }),
+        run(adult, 'health.save_insurance', { id: b, planId: i % 2 ? two : one }),
+      ]);
+    expect([(await cardOf(owner, a)).planId, (await cardOf(adult, b)).planId]).toEqual([one, two]);
+  });
+
+  it('never shows an agent what is printed before or after the member number', async () => {
+    const id = await add(owner, { memberPrefix: 'PREFIX-XQ', memberSuffix: 'SUFFIX-XQ' }),
+      seen = await cardOf(await agentFor(owner), id);
+    expect(seen).toMatchObject({ insurer: CARD.insurer, hasMemberNumber: true });
+    expect(JSON.stringify(seen)).not.toMatch(/-XQ/);
+    expect(await cardOf(owner, id)).toMatchObject({ memberPrefix: 'PREFIX-XQ', memberSuffix: 'SUFFIX-XQ' });
+  });
+
+  it('keeps its photo to itself: it can’t be put on a contact', async () => {
+    const documentId = await snap(owner, await add(owner)),
+      contactId = (await run(owner, 'contacts.create', { displayName: 'Dr. Wren' })).id;
+    await refused(run(owner, 'contacts.attach_document', { contactId, kind: 'other', documentId }), 400);
+  });
+
   it('asks before an agent takes the last card off a plan, saying which card and plan', async () => {
     const own = await add(teen),
       to = (await cardOf(owner, await add(owner))).planId,

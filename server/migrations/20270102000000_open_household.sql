@@ -12,9 +12,15 @@ DROP TRIGGER guard_category_visibility ON task_categories;
 DROP FUNCTION settle_import_key(), settle_accession(), keep_folder_private(), guard_trip_delete(), guard_category_visibility();
 
 -- Two imported under one key, for different people to see: the first keeps the key, and the other stays as it is.
+-- Its results let go of theirs too, so that importing that day again adds to the one that kept it.
+UPDATE health_results r SET import_key = NULL FROM health_tests t WHERE r.test_id = t.id AND r.import_key IS NOT NULL AND t.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM health_tests o
+    WHERE o.household_id = t.household_id AND o.member_id = t.member_id AND o.import_key = t.import_key AND o.deleted_at IS NULL AND o.id < t.id);
 UPDATE health_tests t SET import_key = NULL WHERE deleted_at IS NULL AND EXISTS (SELECT 1 FROM health_tests o
   WHERE o.household_id = t.household_id AND o.member_id = t.member_id AND o.import_key = t.import_key AND o.deleted_at IS NULL AND o.id < t.id);
-UPDATE health_tests t SET accession_number = NULL WHERE deleted_at IS NULL AND EXISTS (SELECT 1 FROM health_tests o
+-- A number two draws have stays on the first, and in the notes of the other.
+UPDATE health_tests t SET accession_number = NULL,
+    notes = left(concat_ws(E'\n\n', 'Accession number: ' || accession_number, nullif(notes, '')), 10000) WHERE deleted_at IS NULL AND EXISTS (SELECT 1 FROM health_tests o
   WHERE o.household_id = t.household_id AND o.member_id = t.member_id AND o.accession_number = t.accession_number AND o.deleted_at IS NULL AND o.id < t.id);
 UPDATE health_notes t SET import_key = NULL WHERE deleted_at IS NULL AND EXISTS (SELECT 1 FROM health_notes o
   WHERE o.household_id = t.household_id AND o.member_id = t.member_id AND o.import_key = t.import_key AND o.deleted_at IS NULL AND o.id < t.id);
@@ -98,8 +104,8 @@ BEGIN
       WHERE o.household_id = x.household_id AND o.key = x.key AND o.deleted_at IS NULL
         AND (o.visibility = 'everyone', x.id) > (x.visibility = 'everyone', o.id)) ORDER BY x.id LOOP
     n := 2;
-    WHILE EXISTS (SELECT 1 FROM contacts o WHERE o.household_id = c.household_id AND o.key = left(c.key, 70) || '-' || n) LOOP n := n + 1; END LOOP;
-    UPDATE contacts SET key = left(c.key, 70) || '-' || n WHERE id = c.id;
+    WHILE EXISTS (SELECT 1 FROM contacts o WHERE o.household_id = c.household_id AND o.key = rtrim(left(c.key, 70), '-') || '-' || n) LOOP n := n + 1; END LOOP;
+    UPDATE contacts SET key = rtrim(left(c.key, 70), '-') || '-' || n WHERE id = c.id;
   END LOOP;
 END $$;
 
@@ -153,6 +159,15 @@ ALTER TABLE journals DROP COLUMN visibility, ADD COLUMN is_open boolean NOT NULL
 DROP TYPE item_visibility;
 
 -- ── Two roles ────────────────────────────────────────────────────────────────────────
+-- A connection an assistant has keeps what it could reach, and gains nothing: it loses each area its person didn't have whole,
+-- and ends where that person could have no assistant. What an area opens to now is given again, knowing what it is.
+UPDATE mcp_clients c SET revoked_at = now() FROM agents a JOIN members m ON m.id = a.member_id
+    JOIN role_access r ON r.household_id = m.household_id AND r.role = m.role AND r.area = 'agent'
+  WHERE a.id = c.agent_id AND r.level = 'none' AND c.revoked_at IS NULL;
+UPDATE mcp_clients c SET scopes = ARRAY(SELECT s FROM unnest(c.scopes) WITH ORDINALITY u(s, n) WHERE NOT EXISTS (SELECT 1 FROM role_access r
+      WHERE r.household_id = m.household_id AND r.role = m.role AND r.area = split_part(s, ':', 1)
+        AND r.level <> 'all' AND NOT (r.level = 'view' AND s LIKE '%:read')) ORDER BY n)
+  FROM agents a JOIN members m ON m.id = a.member_id WHERE a.id = c.agent_id;
 DROP TABLE member_health_access, role_access;
 DROP FUNCTION is_adult(), current_member_role();
 DROP INDEX members_one_owner;

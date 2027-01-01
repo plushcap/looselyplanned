@@ -80,7 +80,8 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   asked about by name, and a field that holds ids is one `pointsAt` knows. A write that deletes something on the way asks
   as a delete does. Taking off a link, a tag or an owner isn't one: what it joined is still there. A `consent` refuses
   first what `run` would refuse, where nobody should be asked for nothing. An approval is refused once its reason, what
-  would go (`gone`) or what else must be the same (`same`, never shown) has changed.
+  would go (`gone`) or what else must be the same (`same`, never shown) has changed. One whose
+  reason is gone goes ahead: it does less than was approved.
 - An agent reaches no journal but its own person's, open or not, and never what Withings brought in.
 - Tool names use underscores (`tasks_create`): clients refuse dots.
 

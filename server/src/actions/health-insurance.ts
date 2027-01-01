@@ -86,14 +86,20 @@ async function lockPlan(planId: string) {
   if (!plan) throw notFound('insurance plan');
   return plan;
 }
-/** Whether this is the only card on its plan, which then goes with it. */
+/** The plan a card is on and the one it goes to, in one order, so two people who swap plans don't wait for each other. */
+async function lockPlans(...planIds: string[]): Promise<void> {
+  for (const p of [...new Set(planIds)].sort()) await lockPlan(p);
+}
+/** Whether this is the only card on its plan, which then goes with it. One of somebody who is gone from here doesn't count. */
 const isLast = async (planId: string, cardId: string): Promise<boolean> =>
   !(await db()
-    .selectFrom('identityDocuments')
-    .select('id')
-    .where('planId', '=', planId)
-    .where('id', '!=', cardId)
-    .where('deletedAt', 'is', null)
+    .selectFrom('identityDocuments as i')
+    .innerJoin('members as m', 'm.id', 'i.memberId')
+    .select('i.id')
+    .where('i.planId', '=', planId)
+    .where('i.id', '!=', cardId)
+    .where('i.deletedAt', 'is', null)
+    .where('m.deletedAt', 'is', null)
     .executeTakeFirst());
 /** A plan goes with the last card on it. This one has left it, or is deleted. */
 async function dropUnused(planId: string, cardId: string): Promise<void> {
@@ -154,7 +160,7 @@ async function holdersOf(planIds: string[]): Promise<(planId: string, but?: stri
 export const healthInsurance = {
   'health.list_insurance': action({
     summary:
-      'A person’s insurance cards: insurer, plan, group and pharmacy numbers, copays, deductibles, who to call, and who else is on the plan. The member number and the photos show only in the app',
+      'A person’s insurance cards: insurer, plan, group and pharmacy numbers, copays, deductibles, who to call, and who else is on the plan. The member number, with what is printed before and after it, and the photos show only in the app',
     area: 'health',
     effect: 'read',
     mcp: 'open',
@@ -170,8 +176,8 @@ export const healthInsurance = {
           'i.planId',
           'i.memberId',
           'i.nameOnCard as memberName',
-          'i.numberPrefix as memberPrefix',
-          'i.numberSuffix as memberSuffix',
+          'i.numberPrefix',
+          'i.numberSuffix',
           'i.numberSealed',
           'i.issuedOn as printedOn',
           'i.expiresOn',
@@ -197,7 +203,7 @@ export const healthInsurance = {
       const holders = await holdersOf(cards.map((c) => c.planId!));
       const photo = (cardId: string, side: CardSide) =>
         photos.find((p) => p.identityDocumentId === cardId && p.cardSide === side)?.id ?? null;
-      return cards.map(({ numberSealed, ...c }) => ({
+      return cards.map(({ numberSealed, numberPrefix, numberSuffix, ...c }) => ({
         ...c,
         hasMemberNumber: !!numberSealed,
         alsoOn: holders(c.planId!, c.id),
@@ -206,6 +212,8 @@ export const healthInsurance = {
         ...(ctx.agent
           ? {}
           : {
+              memberPrefix: numberPrefix,
+              memberSuffix: numberSuffix,
               memberNumber: numberSealed
                 ? openSealed(numberSealed, numberContext('health_insurance', c.id)).toString()
                 : null,
@@ -254,7 +262,7 @@ export const healthInsurance = {
     consent: async (_ctx, i) => {
       if (!i.id || !i.planId) return null;
       const was = await lockCard(i.id);
-      await lockPlan(i.planId);
+      await lockPlans(was.planId, i.planId);
       return i.planId !== was.planId && (await isLast(was.planId, was.id))
         ? drops('Deletes the plan the card is on now, as nobody else is on it.', [was.planId])
         : null;
@@ -268,6 +276,7 @@ export const healthInsurance = {
       const plan = given(rest);
       if (!was && !planId && !plan.insurer) throw invalid('Give the insurance company.');
       const cardId = cid ?? randomUUID();
+      if (was && planId) await lockPlans(was.planId, planId);
       let on = planId ?? was?.planId;
       // Alone on its plan, it has one of its own already.
       if (on && (planId !== null || (was && (await isLast(was.planId, was.id))))) {

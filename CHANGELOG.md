@@ -7,7 +7,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 - **Everyone in the household now sees and changes everything, but journals. Before you update, have each person look
   through what they had limited to themselves or to the adults: it opens to everyone.** That is contacts, tasks, task
-  categories, files, folders, IDs and health records. New files are open to everyone too.
+  categories, files, folders, IDs and health records. New files are open to everyone too. What entries further down say
+  about Adults, Teens, Kids and who sees what is how it was before.
 - A journal is private to its person until they open it to the household, behind the gear on its page. Every journal
   starts private after this update, one the adults could see included. Tags marked Just me stay hidden either way.
 - Adult, Teen and Kid are gone, and so are what each role may reach, PINs and the devices approved for them. One person
@@ -15,8 +16,10 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   invitation (Settings › People and agents), and everyone now needs a passkey or an authenticator app.
 - Everyone can have an assistant. It reaches what its person sees in the areas you give it, the whole family's health
   included if you give it Healthcare, but never another person's journal. Anything it asked before this update
-  expires, and it only asks its own person, about what it would delete. If an assistant reached private contacts only,
-  give it Contacts again.
+  expires, and it only asks its own person, about what it would delete. A connection an
+  assistant has now keeps the areas its person had in full, and loses the others, such as Healthcare for a Teen's: give
+  those again in Settings › MCP connections if you want it to have them. A connection of someone whose role could have
+  no assistant ends.
 - An insurance card is one of a person's IDs again, in Family and in Healthcare. Its plan, with what visits cost and the
   numbers on the back, is entered once for everyone on it. Cards that said the same of their plan share one now. A card
   can have an expiry date, with a reminder.

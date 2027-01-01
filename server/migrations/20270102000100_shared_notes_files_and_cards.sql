@@ -183,6 +183,7 @@ UPDATE documents d SET kind = 'id', identity_document_id = h.id, card_side = CAS
     health_member_id = NULL, document_type = NULL, folder_id = NULL
   FROM health_insurance h WHERE d.health_document_id IN (h.front_document_id, h.back_document_id);
 DELETE FROM document_links l USING documents d WHERE d.id = l.document_id AND d.card_side IS NOT NULL;
+DELETE FROM contact_documents c USING documents d WHERE d.id = c.document_id AND d.card_side IS NOT NULL;
 ALTER TABLE documents ENABLE TRIGGER touch;
 DROP TABLE health_insurance;
 ALTER TABLE documents DROP COLUMN health_document_id;

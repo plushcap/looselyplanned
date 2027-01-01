@@ -47,6 +47,14 @@ describe('a note', () => {
     expect((await run(owner, 'notes.list', { contactId })).map((n: any) => n.id)).toContain(id);
   });
 
+  it('can’t be changed once its contact is deleted', async () => {
+    const gone = (await run(owner, 'contacts.create', { displayName: 'Old Plumber' })).id;
+    const { id } = await run(owner, 'notes.save', { contactId: gone, body: 'Fixed the sink' });
+    await run(owner, 'contacts.delete', { id: gone });
+    await refused(run(owner, 'notes.save', { id, body: 'x' }), 404);
+    await refused(run(owner, 'notes.delete', { id }), 404);
+  });
+
   it('shows a client only those of the areas it was given, in the database too', async () => {
     const about = await run(owner, 'notes.save', { contactId, body: 'About Bo' }),
       health = await run(owner, 'notes.save', { body: 'About me' });
