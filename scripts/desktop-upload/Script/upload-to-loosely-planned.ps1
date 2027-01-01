@@ -150,7 +150,8 @@ $DefaultChoices = @'
 
 [Options]
 # Who in the household sees the files this uploads: everyone, adults, or only me.
-# It changes nothing that is uploaded already.
+# It changes nothing that is uploaded already. A newer Loosely Planned, where everyone sees every
+# document, takes only everyone.
 Who sees new files = everyone
 
 '@
@@ -846,13 +847,23 @@ function Send-File($File, [string]$Subfolder, $Sent, $Records, $Record) {
         if (-not $Preview) {
             New-Folder (Get-Library) $folder
             # The base64 is put in by hand: base64 needs no escaping, and ConvertTo-Json is slow over megabytes.
-            $about = @{ name = [string]$File.Name; visibility = $script:Choices.Visibility }
+            $about = @{ name = [string]$File.Name }
+            # Only when it limits anyone: everyone is what a file gets without it, and a newer Loosely Planned,
+            # where everyone sees every document, refuses a file that says who may.
+            $limited = $script:Choices.Visibility -ne 'everyone'
+            if ($limited) { $about.visibility = $script:Choices.Visibility }
             if ($folder) { $about.folderId = $folder.id }
             $head = (ConvertTo-Json -Compress -InputObject $about).TrimEnd('}')
             Save-Sent $Sent $hash "sending $([DateTimeOffset]::UtcNow.ToString('o')) $(Get-NameKey $folder $File.Name)"
             try { $body = Get-Answer 'documents_upload' ($head + ',"contentBase64":"' + [Convert]::ToBase64String($bytes) + '"}') }
             catch {
-                if ((Get-Kind $_) -eq 'Refused') { Save-Sent $Sent $hash $null }
+                if ((Get-Kind $_) -eq 'Refused') {
+                    Save-Sent $Sent $hash $null
+                    # The setting's doing, not the file's. Never sent without it: more people would see it than were meant to.
+                    if ($limited -and $_.Exception.Message -like '*visibility*') {
+                        Stop-As Settings "This Loosely Planned shows every document to everyone in the household, so it can't keep to 'Who sees new files' in Settings.txt. The file wasn't uploaded. If everyone may see these files, change that line to: Who sees new files = everyone"
+                    }
+                }
                 throw
             }
             $id = Get-Field $body 'id'

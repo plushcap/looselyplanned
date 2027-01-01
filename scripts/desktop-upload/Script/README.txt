@@ -78,7 +78,8 @@ Settings
      name a folder has here or in Loosely Planned (_ for a / in it), such as Contacts or Taxes\W2s. One
      renamed there later is still ignored; one moved there isn't.
    - Who sees new files: everyone in the household (as it starts), adults, or only me.
-     It changes nothing that is uploaded already.
+     It changes nothing that is uploaded already. In a newer Loosely Planned everyone sees every
+     document: with adults or only me, nothing is uploaded there until you change it to everyone.
 If a line can't be followed, or an ignored folder is neither here nor in Loosely Planned, nothing is
 uploaded until you put it right.
 
