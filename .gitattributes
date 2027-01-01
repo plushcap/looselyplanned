@@ -3,6 +3,11 @@
 # (`/bin/sh^M`) and the SQL migrations whose checksums schema_migrations holds.
 * text=auto eol=lf
 
+# What Windows itself runs or opens: cmd.exe can misread a .cmd file with LF endings.
+*.cmd text eol=crlf
+scripts/desktop-upload/Script/*.ps1 text eol=crlf
+scripts/desktop-upload/Script/*.txt text eol=crlf
+
 # Binary: never converted.
 *.png binary
 *.jpg binary

@@ -5,6 +5,9 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- Upload files from a folder on a Windows computer. Copy `scripts/desktop-upload/Script` into a folder there, and what
+  you put in that folder goes to the same folder in Documents, when you run it or every 15 minutes. It never changes or
+  deletes a file on either side, and uses a token from Settings › MCP connections. Its README.txt has the steps.
 - Wrong passwords are forgotten with time, one every two minutes, so somebody guessing at a name no longer keeps its
   person waiting. A right password doesn't count as a wrong one, even with the code still to come, unless the
   account is waiting already. Wrong codes after a right password are kept until its person signs in.
