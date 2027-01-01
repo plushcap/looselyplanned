@@ -6,12 +6,6 @@ import { fullDate } from './format.ts';
 /** A stored value's label, or the value itself when the list has none for it. */
 export const label = (o: Record<string, string>, v: string): string => o[v] ?? v;
 export const opts = (o: Record<string, string>) => Object.entries(o) as [string, string][];
-export const VISIBILITY: [string, string][] = [
-  ['person_and_adults', 'The person and the adults'],
-  ['adults', 'Adults only'],
-  ['everyone', 'Everyone with health access'],
-  ['only_me', 'Only me'],
-];
 /** A line from the back of an insurance card, "Customer service: 800-555-0100", with a link for a number or a website. */
 export function contactLine(line: string): { name: string; value: string; href: string | null } {
   // The first colon that isn't a website's own.

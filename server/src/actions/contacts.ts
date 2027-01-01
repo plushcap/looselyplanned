@@ -144,7 +144,7 @@ const contactFields = {
   nickname: optionalText(80).describe('The name they go by, which shows in place of their first name.'),
   tags: z.array(slug(40)).max(20).describe('Keys from contacts.list_tags.'),
   isFavorite: z.boolean(),
-  notes: text().describe('What this contact is, written once. A running log goes in contacts.add_note.'),
+  notes: text().describe('What this contact is, written once. A running log goes in notes.save.'),
   status: z
     .enum(['active', 'archived'])
     .describe('archived keeps a contact without listing it. Merging is contacts.merge.'),

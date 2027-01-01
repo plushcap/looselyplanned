@@ -608,7 +608,7 @@ export async function seed(page: Page, today: string) {
     (t: { key: string }) => t.key === 'spouse-of',
   ).id;
   await act(page, 'contacts.relate', { fromContactId: gran, toContactId: grandpa, typeId: spouse });
-  await act(page, 'contacts.add_note', { contactId: gran, noteType: 'gift-idea', body: 'Loves crossword books' });
+  await act(page, 'notes.save', { contactId: gran, noteType: 'gift_idea', body: 'Loves crossword books' });
   await contact({ displayName: 'A private friend', tags: ['friends'], visibility: 'only_me' });
   await act(page, 'contacts.add_date', {
     contactId: gran,
@@ -966,7 +966,7 @@ export async function seed(page: Page, today: string) {
       axis: 90,
       pdDistance: 63,
     });
-  await act(page, 'health.save_note', {
+  await act(page, 'notes.save', {
     notedOn: on(-3),
     noteType: 'question_for_doctor',
     body: 'Should the dose change now that LDL is under 90?',
@@ -1022,7 +1022,7 @@ export async function seed(page: Page, today: string) {
   ).id as string;
   await act(page, 'health.save_test', { collectedOn: on(-5), name: 'In-office panel', visitId: past });
   const asked = (
-    await act(page, 'health.save_note', {
+    await act(page, 'notes.save', {
       notedOn: on(-20),
       noteType: 'question_for_doctor',
       body: 'Is the vitamin D dose still right?',

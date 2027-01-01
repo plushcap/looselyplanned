@@ -19,14 +19,10 @@ import {
 } from '../ui.tsx';
 
 const MOST = 200;
-/** The household's open tasks by date, or a Kid's own. */
+/** The household's open tasks by date. */
 export function useOpenTasks() {
   const { access } = useMe();
-  return useAction(
-    'tasks.list',
-    { view: access.tasks === 'own' ? 'mine' : 'everyone', sort: 'due', limit: MOST },
-    access.tasks !== 'none',
-  );
+  return useAction('tasks.list', { view: 'everyone', sort: 'due', limit: MOST }, access.tasks !== 'none');
 }
 function TaskFact({ t, check }: { t: TaskLine; check?: boolean }) {
   const { today, access } = useMe(),

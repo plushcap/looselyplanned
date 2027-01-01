@@ -58,7 +58,6 @@ import {
   NotesList,
   StatusBadge,
   UploadForm,
-  VISIBILITY,
   decimal,
   doseText,
   f,
@@ -115,7 +114,7 @@ function useVisitDoctors(memberId: string): PickFrom {
     find:
       access.shared_contacts === 'none'
         ? undefined
-        : findContacts({ view: 'shared' }, (c) => {
+        : findContacts({}, (c) => {
             const doctor = doctorOf.get(c.id);
             return doctor
               ? (doctors.find((d) => d.id === doctor) ?? null)
@@ -136,7 +135,6 @@ function visitFields(doctors: PickFrom) {
     half('kind', 'Kind', { type: 'select', options: opts(VISIT_KINDS) }),
     half('providerId', 'With', { type: 'pick', pick: doctors }),
     f('reason', 'Why', { max: 500, placeholder: 'Yearly physical' }),
-    f('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
   ];
 }
 
@@ -817,7 +815,7 @@ export function Visit({ id, can }: { id: string; can: boolean }) {
       {open === 'vaccine' && (
         <VaccineForm
           memberId={v.memberId}
-          visit={{ id, on: v.visitOn, place: v.provider, visibility: v.visibility }}
+          visit={{ id, on: v.visitOn, place: v.provider }}
           onClose={() => setOpen(null)}
         />
       )}

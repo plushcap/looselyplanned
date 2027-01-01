@@ -1,9 +1,9 @@
 import type { DehydratedState } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
-import { withoutPrivate } from './offline.ts';
+import { forOffline } from './offline.ts';
 
 const kept = (queryKey: unknown[], data: unknown): unknown =>
-  withoutPrivate({
+  forOffline({
     mutations: [],
     queries: [{ queryKey, queryHash: 'x', state: { data } }],
   } as unknown as DehydratedState).queries[0]!.state.data;

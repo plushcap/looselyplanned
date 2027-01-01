@@ -234,12 +234,10 @@ const ProfileMenu = ({ me }: { me: SignedIn }) => (
           <User aria-hidden />
           Your account
         </Link>
-        {me.member.role !== 'kid' && (
-          <Link className="menu-item" to="/settings" onClick={close}>
-            <Settings aria-hidden />
-            Settings
-          </Link>
-        )}
+        <Link className="menu-item" to="/settings" onClick={close}>
+          <Settings aria-hidden />
+          Settings
+        </Link>
         <button type="button" className="menu-item" onClick={signOutHere}>
           <LogOut aria-hidden />
           Sign out
@@ -490,5 +488,5 @@ export function App() {
 }
 export const useCanEdit = (area: Area): boolean => {
   const { access } = useMe();
-  return access[area] === 'all' || access[area] === 'own';
+  return access[area] === 'all';
 };

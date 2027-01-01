@@ -731,7 +731,9 @@ export const healthFiles = () =>
       'h.createdAt',
     ])
     .where('h.healthMemberId', 'is not', null)
-    .where('h.deletedAt', 'is', null);
+    .where('h.deletedAt', 'is', null)
+    // Both are always given on a health file.
+    .$narrowType<{ memberId: string; documentType: string }>();
 /** Files linked to one record, for healthFiles().where(...). */
 const LINK_COLUMN = {
   testId: 'test_id',
@@ -1578,7 +1580,7 @@ export const health = {
           'p.key',
           'p.name',
           'p.kind',
-          // Only a contact the caller can see: another's private contact stays unnamed and unlinked.
+          // Only for a caller who sees contacts: a client without them gets no name and no link.
           'c.id as contactId',
           'c.displayName as contactName',
           'p.cliaNumber',

@@ -59,7 +59,7 @@ export function useCan() {
   const { access } = useMe();
   return {
     project: access.projects === 'all',
-    tasks: access.tasks === 'all' || (access.tasks === 'own' && access.projects === 'all'),
+    tasks: access.tasks === 'all',
     noTasks: access.tasks === 'none',
   };
 }
@@ -872,14 +872,12 @@ function TaskCard({ p, id }: { p: Project; id: string }) {
       <fieldset disabled={readOnly} className="stack">
         <div className="kv">
           <TaskDates t={t} id="k" save={(dates) => go('tasks.update', { id, ...dates })} />
-          {access.tasks !== 'own' && (
-            <div>
-              <label htmlFor="k-who" className="muted">
-                Assigned to
-              </label>
-              <AssigneeSelect id="k-who" t={t} />
-            </div>
-          )}
+          <div>
+            <label htmlFor="k-who" className="muted">
+              Assigned to
+            </label>
+            <AssigneeSelect id="k-who" t={t} />
+          </div>
           <MilestoneRows t={t} />
         </div>
         <TaskPlan

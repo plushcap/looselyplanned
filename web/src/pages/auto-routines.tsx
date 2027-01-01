@@ -41,7 +41,7 @@ import { LinkPicker, LinkedTasks } from './tasks.tsx';
 /** What it is, when it comes due and whose it is. The rest of it is on its page. */
 function RoutineForm({ c, routine: given, onClose }: { c: Car; routine?: Routine; onClose: (id?: string) => void }) {
   const act = useAct(),
-    { today, member, access } = useMe(),
+    { today, member } = useMe(),
     // As it was opened, whatever is loaded meanwhile.
     people = usePeople(),
     [was] = useState(given),
@@ -88,16 +88,12 @@ function RoutineForm({ c, routine: given, onClose }: { c: Car; routine?: Routine
           },
           { name: 'sinceOn', label: 'Last done on', type: 'date', half: true, when: again },
         ] satisfies FieldSpec[])),
-    ...(access.tasks === 'own'
-      ? []
-      : [
-          {
-            name: 'assigneeId',
-            label: 'Whose task it is',
-            type: 'select',
-            options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
-          } satisfies FieldSpec,
-        ]),
+    {
+      name: 'assigneeId',
+      label: 'Whose task it is',
+      type: 'select',
+      options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
+    },
     { name: 'steps', label: 'How to do it, a step on each line', type: 'textarea' },
     { name: 'notes', label: 'Notes', type: 'textarea' },
   ];
@@ -589,7 +585,7 @@ function LogForm({
   };
   const who = work ? (work.atShop ? SHOP : (work.memberId ?? NOBODY)) : me.member.id,
     shop = (v: Values) => v['by'] === SHOP,
-    canFile = me.access.documents === 'all' || me.access.documents === 'own';
+    canFile = me.access.documents === 'all';
   return (
     <FormDialog
       title={ticked ? 'What was done' : work ? 'Correct what was done' : `Log work on the ${c.name}`}
@@ -639,7 +635,7 @@ function LogForm({
           when: shop,
           help: 'From Contacts, or type a new name.',
           pick: {
-            find: me.access.shared_contacts === 'none' ? undefined : findContacts({ view: 'shared' }),
+            find: me.access.shared_contacts === 'none' ? undefined : findContacts(),
             add: true,
             none: 'Not said',
             current: work?.shop,

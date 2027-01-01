@@ -1,4 +1,4 @@
-import { Building2, Home, Lock, MapPin, Tag, Users } from 'lucide-react';
+import { Building2, Home, MapPin, Tag, Users } from 'lucide-react';
 import { Link } from 'react-router';
 import { useAction, useMe } from '../lib/api.ts';
 import { ago, dueIn } from '../lib/format.ts';
@@ -108,10 +108,6 @@ export function ContactsOverview() {
           </Block>
         )}
       </div>
-      <p className="row meta">
-        <Lock aria-hidden />
-        Private contacts are visible only to the person who added them.
-      </p>
     </>
   );
 }

@@ -2,17 +2,20 @@ import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { INSURANCE_KINDS } from '@lp/shared';
 import { Pencil, Plus, ShieldPlus, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { errorText, queryClient, send, useAct, useAction, useMe } from '../lib/api.ts';
+import { changed } from '../lib/changed.ts';
+import { errorText, queryClient, send, useAct, useAction } from '../lib/api.ts';
 import { fullDate, money } from '../lib/format.ts';
-import { VISIBILITY, contactLine, label, opts } from '../lib/health.ts';
+import { contactLine, label, opts } from '../lib/health.ts';
 import {
   Badge,
   Confirm,
   FormDialog,
   Loading,
+  Modal,
   Problem,
   SectionHead,
   Tile,
+  fileHref,
   toast,
   type FieldSpec,
   type Values,
@@ -25,7 +28,6 @@ const SIDES = [
   ['back', 'Back'],
 ] as const;
 const photoOf = (c: Card, side: Side) => (side === 'front' ? c.frontDocumentId : c.backDocumentId);
-const photoSrc = (id: string) => `/api/health-files/${id}?view`;
 
 type Amount = {
   [K in keyof Card]-?: K extends `${string}Cents` ? K : never;
@@ -45,6 +47,10 @@ const LIMITS: [Amount, Amount, string][] = [
   ['outOfPocketIndividualInCents', 'outOfPocketIndividualOutCents', 'Out-of-pocket max, individual'],
   ['outOfPocketFamilyInCents', 'outOfPocketFamilyOutCents', 'Out-of-pocket max, family'],
 ];
+
+const names = (people: { name: string }[]) => new Intl.ListFormat('en').format(people.map((p) => p.name));
+/** A card that has to stop sharing its plan: it gets one of its own, which starts as a copy. */
+const APART = 'apart';
 
 /** A person's insurance cards, on Healthcare's Insurance tab. */
 export function Insurance({ memberId, can }: { memberId: string; can: boolean }) {
@@ -83,6 +89,7 @@ export function Insurance({ memberId, can }: { memberId: string; can: boolean })
           onConfirm={() => act('health.delete_insurance', { id: removing.id })}
         >
           Its photos are deleted too.
+          {removing.alsoOn.length > 0 && ` The plan stays, for ${names(removing.alsoOn)}.`}
         </Confirm>
       )}
     </section>
@@ -118,6 +125,7 @@ function CardView({ c, can, onEdit, onDelete }: { c: Card; can: boolean; onEdit:
           <div>
             <h3>{c.insurer}</h3>
             <p className="meta">{[c.planName, c.groupName].filter(Boolean).join(' · ')}</p>
+            {c.alsoOn.length > 0 && <p className="meta">Also on this plan: {names(c.alsoOn)}</p>}
           </div>
         </div>
         <div className="row">
@@ -137,8 +145,8 @@ function CardView({ c, can, onEdit, onDelete }: { c: Card; can: boolean; onEdit:
       {photos.length > 0 && (
         <div className="card-photos">
           {photos.map(([side, name]) => (
-            <a key={side} href={photoSrc(photoOf(c, side)!)} target="_blank" rel="noreferrer">
-              <img src={photoSrc(photoOf(c, side)!)} alt={`${name} of the ${c.insurer} card`} />
+            <a key={side} href={fileHref(photoOf(c, side)!)} target="_blank" rel="noreferrer">
+              <img src={fileHref(photoOf(c, side)!)} alt={`${name} of the ${c.insurer} card`} />
               <span className="meta">{name}</span>
             </a>
           ))}
@@ -233,6 +241,7 @@ function CardView({ c, can, onEdit, onDelete }: { c: Card; can: boolean; onEdit:
         facts={[
           ['Claims address', c.claimsAddress && <span className="pre">{c.claimsAddress}</span>],
           ['Printed', c.printedOn && fullDate(c.printedOn)],
+          ['Expires', c.expiresOn && fullDate(c.expiresOn)],
           ['Notes', c.notes && <span className="pre">{c.notes}</span>],
         ]}
       />
@@ -249,7 +258,7 @@ const f = (name: string, text: string, more: Partial<FieldSpec> = {}): FieldSpec
 });
 const cost = (name: string, text: string, more: Partial<FieldSpec> = {}) =>
   f(name, text, { type: 'money', max: 20, ...more });
-function InsuranceForm({
+export function InsuranceForm({
   memberId,
   edit,
   onClose,
@@ -259,13 +268,48 @@ function InsuranceForm({
   onClose: () => void;
 }) {
   const act = useAct(),
-    me = useMe();
+    { data: plans, error } = useAction('health.list_insurance_plans', {});
+  if (!plans)
+    return (
+      <Modal title="Insurance card" onClose={onClose}>
+        {error ? <Problem error={error} /> : <Loading />}
+      </Modal>
+    );
+  // What is the plan's is asked only where it is this card's to say: on a new plan, or on the one it is on already.
+  const others = plans.filter((p) => p.id !== edit?.planId),
+    shared = edit?.alsoOn ?? [],
+    onPlan = (v: Values) => !v['plan'] || v['plan'] === APART,
+    plan = (fields: FieldSpec[]): FieldSpec[] => fields.map((x) => ({ ...x, when: onPlan }));
   const fields: FieldSpec[] = [
-    f('insurer', 'Insurance company', { required: true, half: false }),
-    f('kind', 'Covers', { type: 'select', options: opts(INSURANCE_KINDS) }),
-    f('planName', 'Plan'),
-    f('groupName', 'Employer or group'),
-    f('network', 'Network'),
+    ...(others.length || shared.length
+      ? [
+          f('plan', 'Plan', {
+            type: 'select',
+            half: false,
+            options: [
+              ['', edit ? `This one${shared.length ? `, with ${names(shared)}` : ''}` : 'A new plan'],
+              ...(shared.length ? [[APART, 'One of its own, starting as a copy'] as const] : []),
+              ...others.map(
+                (p) =>
+                  [
+                    p.id,
+                    `${[p.insurer, p.planName, p.groupName].filter(Boolean).join(' · ')} (${names(p.people)})`,
+                  ] as const,
+              ),
+            ],
+            help: shared.length
+              ? `What you change about the plan changes for ${names(shared)} too.`
+              : 'A plan is entered once, for everyone on it.',
+          }),
+        ]
+      : []),
+    ...plan([
+      f('insurer', 'Insurance company', { required: true, half: false }),
+      f('kind', 'Covers', { type: 'select', options: opts(INSURANCE_KINDS) }),
+      f('planName', 'Plan name'),
+      f('groupName', 'Employer or group'),
+      f('network', 'Network'),
+    ]),
     ...SIDES.flatMap(([side, name], n): FieldSpec[] => {
       const has = !!edit && !!photoOf(edit, side);
       return [
@@ -281,31 +325,30 @@ function InsuranceForm({
     f('memberPrefix', 'Prefix', { max: 20 }),
     f('memberNumber', 'Member number', { max: 60, help: 'Encrypted. Agents can never see it.' }),
     f('memberSuffix', 'Suffix', { max: 20 }),
-    f('groupNumber', 'Group number', { max: 60 }),
-    f('planCode', 'Plan code', { max: 60, help: 'Such as the BCBS number.' }),
-    f('rxGroup', 'Rx group', { section: 'Pharmacy', max: 60 }),
-    f('rxBin', 'Rx BIN', { max: 60 }),
-    f('rxPcn', 'Rx PCN', { max: 60 }),
-    ...VISIT_COSTS.map(([k, name], n) => cost(k, name, n ? {} : { section: 'What a visit costs' })),
-    ...LIMITS.flatMap(([inside, outside, name], n) => [
-      cost(inside, `${name}, in network`, n ? {} : { section: 'Each year' }),
-      cost(outside, `${name}, out of network`),
-    ]),
-    f('contactLines', 'Phone numbers and websites', {
-      section: 'Back of the card',
-      type: 'textarea',
-      half: false,
-      max: 4000,
-      placeholder: 'Customer service: 800-555-0100',
-      help: 'One on each line, with its name first.',
-    }),
-    f('claimsAddress', 'Claims address', { type: 'textarea', half: false, max: 500 }),
     f('printedOn', 'Printed on', { type: 'date' }),
-    f('visibility', 'Who sees it', {
-      type: 'select',
-      options: VISIBILITY.filter(([v]) => v !== 'only_me' || memberId === me.member.id),
-    }),
-    f('notes', 'Notes', { type: 'textarea', half: false, max: 10_000 }),
+    f('expiresOn', 'Expires', { type: 'date' }),
+    ...plan([
+      f('groupNumber', 'Group number', { section: 'The plan', max: 60 }),
+      f('planCode', 'Plan code', { max: 60, help: 'Such as the BCBS number.' }),
+      f('rxGroup', 'Rx group', { section: 'Pharmacy', max: 60 }),
+      f('rxBin', 'Rx BIN', { max: 60 }),
+      f('rxPcn', 'Rx PCN', { max: 60 }),
+      ...VISIT_COSTS.map(([k, name], n) => cost(k, name, n ? {} : { section: 'What a visit costs' })),
+      ...LIMITS.flatMap(([inside, outside, name], n) => [
+        cost(inside, `${name}, in network`, n ? {} : { section: 'Each year' }),
+        cost(outside, `${name}, out of network`),
+      ]),
+      f('contactLines', 'Phone numbers and websites', {
+        section: 'Back of the card',
+        type: 'textarea',
+        half: false,
+        max: 4000,
+        placeholder: 'Customer service: 800-555-0100',
+        help: 'One on each line, with its name first.',
+      }),
+      f('claimsAddress', 'Claims address', { type: 'textarea', half: false, max: 500 }),
+      f('notes', 'Notes', { type: 'textarea', half: false, max: 10_000 }),
+    ]),
   ];
   return (
     <FormDialog
@@ -314,10 +357,12 @@ function InsuranceForm({
       onClose={onClose}
       initial={edit ?? {}}
       fields={fields}
-      onSubmit={async ({ front, back, frontGone, backGone, ...v }: Values) => {
+      onSubmit={async ({ front, back, frontGone, backGone, plan: on, ...v }: Values) => {
         const { id } = await act('health.save_insurance', {
           ...(edit ? { id: edit.id } : { memberId }),
-          ...v,
+          ...(on ? { planId: on === APART ? null : on } : {}),
+          // The plan is others' too: only what was changed is sent, so a form left open never undoes what they did.
+          ...(edit ? changed(edit, v) : v),
         } as ActionInput<'health.save_insurance'>);
         // The card itself is saved by now: a photo that fails can be added again from Edit.
         for (const [side, file, gone] of [
@@ -331,7 +376,7 @@ function InsuranceForm({
                 `/insurance-cards/${id}/${side}?${new URLSearchParams({ name: `Insurance card ${side}${/\.\w+$/.exec(file.name)?.[0] ?? ''}`.slice(0, 200) })}`,
                 { raw: file },
               );
-            else if (gone && edit) await act('health.delete_document', { id: photoOf(edit, side)! });
+            else if (gone && edit) await act('documents.delete', { id: photoOf(edit, side)! });
           } catch (e) {
             toast(`The card is saved, but not its ${side} photo: ${errorText(e)}`, { bad: true });
           }

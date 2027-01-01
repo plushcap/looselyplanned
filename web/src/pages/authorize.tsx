@@ -12,7 +12,6 @@ interface Described {
   returnsTo: string;
   agentName: string | null;
   agentEnabled: boolean;
-  asksAnAdult: boolean;
   areas: { area: Area; mayWrite: boolean; asked: 'read' | 'write' | 'none' }[];
 }
 const KEYS = [
@@ -104,7 +103,7 @@ export default function Authorize() {
               <div>
                 {data.areas.map((a) => (
                   <div className="row between" key={a.area} style={{ minHeight: 52 }}>
-                    <label htmlFor={`a-${a.area}`}>{AREAS[a.area].label}</label>
+                    <label htmlFor={`a-${a.area}`}>{AREAS[a.area]}</label>
                     <select
                       id={`a-${a.area}`}
                       className="input slim"
@@ -122,7 +121,6 @@ export default function Authorize() {
                 <Lock aria-hidden />
                 <div className="small">
                   ID numbers, scans, birth places, Social Security records and passwords are never shown to agents.
-                  {data.asksAnAdult && ' An adult approves its changes to shared things.'}
                 </div>
               </div>
               {problem && <Problem error={new Error(problem)} />}

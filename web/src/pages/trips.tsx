@@ -222,7 +222,7 @@ function TripPage({ id }: { id: string }) {
     go = useDo(),
     nav = useNavigate(),
     can = me.access.trips === 'all',
-    mayLink = can && (me.access.shared_contacts !== 'none' || me.access.private_contacts !== 'none');
+    mayLink = can && me.access.shared_contacts !== 'none';
   const [tab, setTab] = useState<(typeof TABS)[number]>('Itinerary'),
     [open, setOpen] = useState<'edit' | 'delete' | 'plan' | 'contact' | Plan | null>(null);
   if (!t)
@@ -349,7 +349,7 @@ function TripPage({ id }: { id: string }) {
               )}
             </section>
           )}
-          {can && me.member.role !== 'kid' && (
+          {can && (
             <button type="button" className="link danger" onClick={() => setOpen('delete')}>
               <Trash2 aria-hidden />
               Delete trip

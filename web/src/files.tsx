@@ -18,7 +18,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { errorText, isAdult, uploadFile, useAct, useAction, useDo, useMe, type OwnerRef } from './lib/api.ts';
+import { errorText, uploadFile, useAct, useAction, useDo, useMe, type OwnerRef } from './lib/api.ts';
 import { fileSize, fileType, fullDate, moment } from './lib/format.ts';
 import { LinkPicker } from './pages/tasks.tsx';
 import { Chip, Confirm, FormDialog, Modal, SearchBox, Tile, fileHref, toast, useSettled } from './ui.tsx';
@@ -156,7 +156,6 @@ interface FileLine {
   mime: string;
   sizeBytes: number;
   expiresOn: string | null;
-  visibility: string;
   createdAt: string;
   addedBy: string | null;
   /** The other items it shows on. */
@@ -165,8 +164,6 @@ interface FileLine {
   linked?: boolean;
   home?: { id: string; name: string } | null;
 }
-/** Who else sees a file, where not everyone does. */
-export const WHO: Record<string, string | undefined> = { adults: 'Adults only', only_me: 'Only you' };
 export const added = (f: { createdAt: string }): string => moment(f.createdAt).split(',').slice(0, 2).join(',');
 export function EditFile({
   f,
@@ -179,8 +176,7 @@ export function EditFile({
   intro: ReactNode;
   onClose: () => void;
 }) {
-  const act = useAct(),
-    adult = isAdult(useMe());
+  const act = useAct();
   return (
     <FormDialog
       title="Edit file"
@@ -189,22 +185,12 @@ export function EditFile({
       initial={f}
       fields={[
         { name: 'name', label: 'Name', required: true, max: 200 },
-        // What a health file is, and who sees it, is changed in Healthcare.
+        // What a health file is, is changed in Healthcare.
         ...(f.kind === 'health'
           ? []
           : ([
               { name: 'kind', label: 'What it is', type: 'select', options: kindOptions(property), half: true },
               { name: 'expiresOn', label: 'Expires', type: 'date', half: true },
-              {
-                name: 'visibility',
-                label: 'Who can see it',
-                type: 'select',
-                options: [
-                  ['everyone', 'Everyone with Documents'],
-                  ...(adult ? [['adults', 'Adults only'] as const] : []),
-                  ['only_me', 'Only me'],
-                ],
-              },
             ] as const)),
       ]}
       intro={intro}
@@ -260,8 +246,6 @@ function MoveFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
 function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; here: OwnerRef }) {
   const go = useDo(),
     [open, setOpen] = useState<'edit' | 'move' | 'link' | 'delete' | null>(null);
-  // Health files are linked to health records, on their Healthcare page.
-  const linkable = canEdit && f.kind !== 'health';
   const unlink = (from: OwnerRef) => void go('documents.unlink', { id: f.id, from }, 'Link removed');
   return (
     <div>
@@ -278,7 +262,6 @@ function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; here: Ow
               added(f),
               f.expiresOn && `Expires ${fullDate(f.expiresOn)}`,
               f.kind === 'health' && 'Health record',
-              WHO[f.visibility],
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -296,7 +279,7 @@ function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; here: Ow
               <Chip
                 key={l.type + l.id}
                 link={l}
-                {...(linkable ? { onRemove: () => unlink({ type: l.type, id: l.id }) } : {})}
+                {...(canEdit ? { onRemove: () => unlink({ type: l.type, id: l.id }) } : {})}
               />
             ))}
           </span>
@@ -338,7 +321,7 @@ function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; here: Ow
                 <FolderInput aria-hidden />
                 Move to another folder
               </button>
-              {linkable && (
+              {canEdit && (
                 <button type="button" className="link" onClick={() => setOpen('link')}>
                   <Link2 aria-hidden />
                   Show on another item
@@ -380,7 +363,7 @@ export function ItemFiles({
   title?: string;
 }) {
   const { access } = useMe(),
-    can = access.documents === 'all' || access.documents === 'own',
+    can = access.documents === 'all',
     { data } = useAction('documents.of_item', { for: of }, access.documents !== 'none'),
     [kind, setKind] = useState('other');
   if (access.documents === 'none') return null;
