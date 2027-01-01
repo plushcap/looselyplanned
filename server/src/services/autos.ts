@@ -13,7 +13,7 @@ import {
 } from '@lp/shared';
 import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
-import { conflict, invalid } from '../core/errors.ts';
+import { invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { needsOf } from './parts.ts';
 import { releaseWork } from './planning.ts';

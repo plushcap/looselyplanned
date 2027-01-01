@@ -37,7 +37,6 @@ const USUAL_DAYS = 30;
 const values = z
   .array(z.strictObject({ itemId: id, value: z.number().finite().nullable().describe('null takes it off the day') }))
   .max(100);
-const own = () => true;
 
 interface Item {
   id: string;
@@ -74,7 +73,7 @@ async function itemsOf(memberId: string): Promise<Item[]> {
   return rows.map((r) => ({ ...r, steps: r.steps?.map(Number) ?? null }) as Item);
 }
 const journalOf = (memberId: string) =>
-  db().selectFrom('journals').select([]).where('memberId', '=', memberId).executeTakeFirst();
+  db().selectFrom('journals').select('isOpen').where('memberId', '=', memberId).executeTakeFirst();
 /**
  * The caller's own journal, started. Everything that writes begins here, and one at a time: a person and their assistant
  * may both be at one day, and each reads it before changing it.
@@ -439,7 +438,7 @@ export const journal = {
         started = await journalOf(memberId),
         { rows } = await sql<{ at: Date }>`select now() as at`.execute(db()),
         seenAt = rows[0]!.at.toISOString();
-      const base = { memberId, date: on, today: now, started: !!started, visibility: started?.visibility ?? null };
+      const base = { memberId, date: on, today: now, started: !!started, isOpen: started?.isOpen ?? false };
       const week = Array.from({ length: 7 }, (_, n) => addDays(on, Math.min(3, daysBetween(on, now)) - 6 + n));
       const [topics, items, entries, notes, reviews, night, workouts, declined, agent] = await Promise.all([
         topicsOf(memberId),
@@ -612,16 +611,16 @@ export const journal = {
       }
     },
   }),
-  'journal.set_visibility': action({
+  'journal.set_open': action({
     summary:
-      'Choose who sees your journal: only you, or the adults of the household too. What is marked Just me stays yours',
+      'Open your journal to everyone in the household, or keep it to yourself. What is marked Just me stays yours either way',
     area: 'health',
     effect: 'write',
     mcp: 'app_only',
-    input: z.strictObject({ visibility: z.enum(['only_me', 'person_and_adults']) }),
+    input: z.strictObject({ open: z.boolean() }),
     run: async (ctx, i) => {
       await mine(ctx);
-      await db().updateTable('journals').set(i).where('memberId', '=', ctx.memberId).execute();
+      await db().updateTable('journals').set({ isOpen: i.open }).where('memberId', '=', ctx.memberId).execute();
     },
   }),
   'journal.log': action({

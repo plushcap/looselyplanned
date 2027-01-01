@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, date, dropsAny, given, id, name, some, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { forbidden, invalid } from '../core/errors.ts';
+import { invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { deleteRoutine, holdRoutineOf, firstCategory, turnsOf } from '../services/autos.ts';
 import { findFolder, foldersOf } from '../services/folders.ts';
@@ -382,8 +382,6 @@ export const house = {
       const assigneeId = i.assigneeId === undefined ? ctx.memberId : i.assigneeId,
         sinceOn = i.lastDoneOn ?? (await today()),
         dueOn = i.dueOn ?? nextDate(repeat, sinceOn);
-      if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
-        throw forbidden('You can add tasks for yourself only.');
       if (sinceOn > (await today())) throw invalid('Choose a day that has come for when it was last done.');
       await getHome(homeId, true);
       const row = await db()

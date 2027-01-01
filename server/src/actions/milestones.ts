@@ -1,22 +1,7 @@
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import {
-  action,
-  asksAll,
-  asksPerson,
-  asksToAdd,
-  asksToShare,
-  byId,
-  cents,
-  date,
-  drops,
-  given,
-  id,
-  name,
-  text,
-  type Asks,
-} from '../core/action.ts';
+import { action, byId, cents, date, given, id, name, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { conflict, invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
@@ -25,18 +10,15 @@ import { isWorkedOn } from '../services/house.ts';
 import {
   assertInProject,
   getMilestone,
-  hiddenTask,
   lateness,
   releaseWork,
   requireTasks,
   rollUp,
   lockRanks,
   tellReady,
-  workGoes,
-  workLost,
 } from '../services/planning.ts';
 import { rankAfter } from '../services/rank.ts';
-import { categoryFor, getTask, insertTask, placeTask, usualAssignee } from './tasks.ts';
+import { getTask, insertTask, placeTask, usualAssignee } from './tasks.ts';
 
 const fields = {
   name: name(),
@@ -265,34 +247,12 @@ async function assertPlace(
     .executeTakeFirst();
   if (!there) throw invalid('Choose a task of this project.');
 }
-/** Taking a work item out of a hidden task shows it to everyone with the project, and putting it in one hides it. */
-async function movesWork(ctx: Ctx, w: { taskId: string | null }, now: Readers): Promise<Asks | null> {
-  const was = await readersOf(w.taskId),
-    beyond = (a: Readers, b: Readers) => !!b && (!a || a.some((m) => m && !b.includes(m)));
-  return asksAll(
-    beyond(was, now)
-      ? drops('Hides this work item from people with the project who see it now: the task it goes to is hidden.')
-      : null,
-    !beyond(now, was) || !asksToShare(ctx)
-      ? null
-      : now
-        ? asksPerson('Shows this work item, which is hidden, to someone else: whoever sees the task it goes to.')
-        : asksToAdd(ctx, 'Shows this work item to everyone with the project. The task it is part of is hidden.'),
-  );
-}
-/** Who reads a work item in this task: everyone with the project, or whoever made a hidden one and whoever it is for. */
-type Readers = (string | null)[] | null;
-const readersOf = async (taskId: string | null | undefined): Promise<Readers> => {
-  if (!taskId || !(await hiddenTask(taskId))) return null;
-  const t = await getTask(taskId);
-  return [t.createdBy, t.assigneeId];
-};
 const notDone = (w: { doneAt: Date | null }): void => {
   if (w.doneAt) throw conflict('This work item is done already.');
 };
 /** Whom the task made from a work item is for. */
 const assigneeOf = async (ctx: Ctx, projectId: string, sent: string | null | undefined): Promise<string | null> =>
-  ctx.access.tasks === 'own' || sent === undefined ? usualAssignee(ctx, [projectId]) : sent;
+  sent === undefined ? usualAssignee(ctx, [projectId]) : sent;
 /** The project's own category, while it is still one a task can be in. */
 const categoryOf = async (projectId: string): Promise<string | undefined> =>
   (
@@ -319,7 +279,6 @@ export const workItems = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ projectId: id, ...z.strictObject(workFields).partial().required({ title: true }).shape }),
-    // One in a hidden task shows only to who sees the task.
 
     run: async (_ctx, i) => {
       await assertVisible({ type: 'project', id: i.projectId });
@@ -337,12 +296,12 @@ export const workItems = {
 
     effect: 'write',
     mcp: 'open',
-    consent: async (ctx, i) => {
+    consent: async (_ctx, i) => {
       if (!i.milestoneId && i.taskId === undefined) return null;
       const w = await getWork(i.id);
       // Before anyone is asked to approve what would then be refused.
       await assertPlace(w.projectId, i);
-      return movesWork(ctx, w, await readersOf(i.taskId));
+      return null;
     },
     input: z.strictObject({ id, ...z.strictObject(workFields).partial().shape, done: z.boolean().optional() }),
     run: async (_ctx, { id: wid, done, ...i }) => {
@@ -378,14 +337,8 @@ export const workItems = {
     mcp: 'open',
     consent: async (ctx, i) => {
       requireTasks(ctx);
-      const w = await getWork(i.id);
-      notDone(w);
-      const { visibility } = await categoryFor(await categoryOf(w.projectId));
-      return movesWork(
-        ctx,
-        w,
-        visibility === 'owner' ? [ctx.memberId, await assigneeOf(ctx, w.projectId, i.assigneeId)] : null,
-      );
+      notDone(await getWork(i.id));
+      return null;
     },
     input: z.strictObject({
       id,
@@ -426,16 +379,6 @@ export const workItems = {
     // The task goes, as when it is deleted.
     effect: 'delete',
     mcp: 'open',
-    // Everyone with the project sees a work item, so a Teen's agent needs an adult for this even with the Teen's own task.
-    consent: async (ctx, i) =>
-      (await hiddenTask(i.id))
-        ? asksAll(
-            asksToShare(ctx)
-              ? asksToAdd(ctx, 'Shows what this hidden task says to everyone with the project, and deletes the task.')
-              : null,
-            workGoes(await workLost(ctx, i.id)),
-          )
-        : null,
     input: z.strictObject({ id, projectId: id }),
     run: async (ctx, i) => {
       const t = await getTask(i.id, true);

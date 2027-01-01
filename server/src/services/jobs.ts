@@ -1,4 +1,4 @@
-import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type Area, type IdType } from '@lp/shared';
+import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type IdType } from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { openSealed, seal } from '../core/crypto.ts';
@@ -263,15 +263,12 @@ export async function retention(householdId: string): Promise<void> {
   // An import never brings back what was deleted, so the keys it knows them by outlast the records.
   // Together, so none goes whose key wasn't kept.
   await alone(householdId, 'imported health records', async () => {
-    await sql`insert into health_deleted_import_keys (member_id, kind, import_key, visibility)
-      select member_id, 'test', import_key, visibility from health_tests where deleted_at < ${old} and import_key is not null
-      union all select member_id, 'note', import_key, visibility from health_notes
+    await sql`insert into health_deleted_import_keys (member_id, kind, import_key)
+      select member_id, 'test', import_key from health_tests where deleted_at < ${old} and import_key is not null
+      union all select member_id, 'note', import_key from health_notes
         where deleted_at < ${old} and import_key is not null
-      union all select r.member_id, 'result', r.import_key, t.visibility from health_results r
+      union all select r.member_id, 'result', r.import_key from health_results r
         join health_tests t on t.id = r.test_id where t.deleted_at < ${old} and r.import_key is not null`.execute(db());
-    // A result deleted before its draw was goes by who could see that draw at the end.
-    await sql`update health_deleted_import_keys k set visibility = t.visibility from health_tests t
-      where t.id = k.test_id and t.deleted_at < ${old}`.execute(db());
     for (const t of ['healthNotes', 'healthTests'] as const)
       await db().deleteFrom(t).where('deletedAt', '<', old).execute();
   });

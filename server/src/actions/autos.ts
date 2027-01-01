@@ -227,8 +227,6 @@ async function whoDid(i: Who, was?: Who): Promise<Who> {
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!c) throw invalid("That contact isn't here any more.");
-  // Everyone who sees the car sees who worked on it.
-  if (c.visibility !== 'everyone') throw invalid('Choose a contact the household shares, or type the shop’s name.');
   return { atShop: true, shop: c.displayName.slice(0, 120), contactId: i.contactId, memberId: null };
 }
 async function setWorkRoutines(autoId: string, serviceId: string, routineIds: string[]): Promise<void> {
@@ -655,8 +653,6 @@ export const autos = {
     run: async (ctx, { autoId, links, parts, specs, ...i }) => {
       requireTasks(ctx);
       const assigneeId = i.assigneeId === undefined ? ctx.memberId : i.assigneeId;
-      if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
-        throw forbidden('You can add tasks for yourself only.');
       if (i.sinceOn) await notAhead(i.sinceOn);
       await holdIt(autoId);
       const repeat = asRepeat({
@@ -724,11 +720,7 @@ export const autos = {
         task = given({ title, notes, assigneeId });
       if (moved || Object.keys(task).length) {
         requireTasks(ctx);
-        if (assigneeId !== undefined && assigneeId !== was.assigneeId) {
-          await assertMembers([assigneeId]);
-          if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
-            throw forbidden('You can keep tasks for yourself only.');
-        }
+        if (assigneeId !== undefined && assigneeId !== was.assigneeId) await assertMembers([assigneeId]);
         const set = { ...task, ...(moved ? { ...repeat, chosenOn: null, chosenFrom: null } : {}) };
         if (was.state !== 'done' || !moved) {
           const { numUpdatedRows } = await db()

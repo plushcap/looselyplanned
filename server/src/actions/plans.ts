@@ -2,15 +2,14 @@ import { addDays, daysBetween, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
-import { forbidden, invalid, notFound } from '../core/errors.ts';
+import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { homes, isWorkedOn } from '../services/house.ts';
 import { addLinks, linksOn, webLinks } from '../services/web-links.ts';
-import { assertVisible, isPrivateContact, isPrivateLink, type LinkType } from '../services/links.ts';
+import { assertVisible, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
-  hiddenTasks,
   lateness,
   lockRanks,
   lockWaits,
@@ -180,32 +179,6 @@ const newIds = async (n: number): Promise<string[]> =>
 /** A yearly task comes back on its due date, so a copy on other days doesn't keep the old one. */
 const onItsDay = ({ day, ...rule }: RepeatRule): RepeatRule =>
   day === undefined || rule.unit === 'year' ? rule : { ...rule, day };
-/** The IDs and visits that a project's tasks were made for, held as they are until this is done. In elevate: only their ids. */
-const holdMadeFor = (projectId: string): Promise<string[]> =>
-  elevate('system', async () => {
-    const ids: string[] = [];
-    for (const [table, column] of [
-      ['identityDocuments', 'identityDocumentId'],
-      ['healthVisits', 'healthVisitId'],
-    ] as const) {
-      const held = await db()
-        .selectFrom(table as 'identityDocuments')
-        .select('id')
-        .where('id', 'in', (eb) =>
-          eb
-            .selectFrom('taskProjects as l')
-            .innerJoin('tasks as t', 't.id', 'l.taskId')
-            .select(`t.${column}`)
-            .where('l.projectId', '=', projectId)
-            .where('t.deletedAt', 'is', null),
-        )
-        .orderBy('id')
-        .forShare()
-        .execute();
-      ids.push(...held.map((r) => r.id));
-    }
-    return ids;
-  });
 async function copyProject(
   ctx: Ctx,
   i: {
@@ -246,8 +219,6 @@ async function copyProject(
   const stones = new Map<string, string>(),
     tasks = new Map<string, string>();
   if (i.tasks) {
-    // An ID or a visit is hidden before its task is copied, or after, when the copy is hidden with it.
-    const madeFor = await holdMadeFor(was.id);
     // What is in which milestone, and what waits for what, as they are at one moment: read apart, they could make a circle.
     await lockRanks();
     await lockWaits();
@@ -293,11 +264,6 @@ async function copyProject(
       .where('t.deletedAt', 'is', null)
       // The car or the house has that already.
       .where('t.routineId', 'is', null)
-      // One made for something only since then came too late.
-      .where(
-        sql<boolean>`(num_nonnulls(t.identity_document_id, t.health_visit_id) = 0
-          or coalesce(t.identity_document_id, t.health_visit_id) = any(${madeFor}::uuid[]))`,
-      )
       .orderBy('t.id')
       .limit(MOST * 5)
       .execute();
@@ -325,17 +291,9 @@ async function copyProject(
             notes: t.notes,
             categoryId: t.categoryId,
             priority: t.priority,
-            private: t.private,
-            identityDocumentId: t.identityDocumentId,
-            healthVisitId: t.healthVisitId,
             startOn: moved(t.startOn),
             dueOn: moved(t.dueOn),
-            assigneeId:
-              ctx.access.tasks === 'own'
-                ? ctx.memberId
-                : i.people && (!t.assigneeId || here.has(t.assigneeId))
-                  ? t.assigneeId
-                  : usual,
+            assigneeId: i.people && (!t.assigneeId || here.has(t.assigneeId)) ? t.assigneeId : usual,
             repeatRule: t.repeatRule && JSON.stringify(by ? onItsDay(t.repeatRule as RepeatRule) : t.repeatRule),
             repeatAnchor: t.repeatAnchor,
             repeatUntil: moved(t.repeatUntil),
@@ -366,15 +324,11 @@ async function copyProject(
       .limit(MOST + 1)
       .execute();
     if (from.length > MOST) throw invalid(`A project with more than ${MOST} work items can’t be copied.`);
-    // Those of a hidden task go only where it goes: on their own they would show to everyone.
-    const left = [...new Set(from.flatMap((w) => (w.taskId && !tasks.has(w.taskId) ? [w.taskId] : [])))],
-      hidden = await hiddenTasks(left),
-      kept = from.filter((w) => !w.taskId || !hidden.has(w.taskId));
-    if (kept.length)
+    if (from.length)
       await db()
         .insertInto('workItems')
         .values(
-          kept.map((w) => ({
+          from.map((w) => ({
             projectId: pid,
             title: w.title,
             details: w.details,
@@ -903,7 +857,6 @@ export const trips = {
     input: z.strictObject({ id, files }),
     consent: dropsFiles('trip'),
     run: async (ctx, i) => {
-      if (ctx.role === 'kid') throw forbidden('Kids can change trips but not delete them.');
       // Before it is held, as whoever adds a file to it does.
       await lockFolders();
       await getTrip(i.id, true);

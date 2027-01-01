@@ -3,7 +3,7 @@ import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/s
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { recentlyReauthenticated } from '../auth/service.ts';
-import { action, byId, date, drops, given, id, like, name, page, text } from '../core/action.ts';
+import { action, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';

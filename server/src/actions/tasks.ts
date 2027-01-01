@@ -591,7 +591,6 @@ export const tasks = {
     run: async (_ctx, i) => {
       const { of, t } = await holdTask(i.id, true);
       if (!t.completedAt) return;
-      const next = await nextTurn(t.id);
       if (of?.autoId) await untick(t, of.autoId);
       else if (of?.homeId) await reopenTurn(of.homeId, t);
       else await reopenTask(t.id);
