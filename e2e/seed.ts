@@ -405,8 +405,13 @@ async function seedHouse(page: Page, home: string, dishwasher: string, on: (days
     id: dishwasher,
     homeId: home,
     roomId: kitchen,
-    links: [{ title: 'How to clean its filter', url: 'https://www.youtube.com/watch?v=example' }],
   });
+  const cleaning = await act(page, 'links.add', {
+    on: { type: 'purchase', id: dishwasher },
+    title: 'How to clean its filter',
+    url: 'https://www.youtube.com/watch?v=example',
+  });
+  await act(page, 'links.put_on', { id: cleaning.id, on: { type: 'purchase', id: home } });
   const large = await make('house.create_supply', {
     homeId: home,
     kind: 'Furnace filter 16 x 25 x 1',
@@ -672,6 +677,17 @@ export async function seed(page: Page, today: string) {
   ).id as string;
   await act(page, 'projects.link', { id: project, to: { type: 'contact', id: plumber } });
   await act(page, 'projects.add_budget_line', { id: project, name: 'Lumber', amountCents: 213050 });
+  const framing = await act(page, 'links.add', {
+    on: { type: 'project', id: project },
+    title: 'Framing a basement wall',
+    url: 'https://www.youtube.com/watch?v=example-framing',
+  });
+  await act(page, 'links.put_on', { id: framing.id, on: { type: 'trip', id: trip } });
+  await act(page, 'links.add', {
+    on: { type: 'project', id: project },
+    title: '',
+    url: 'https://permits.example.org/how-to-apply-for-a-residential-basement-permit',
+  });
   const kinds: { id: string; name: string }[] = await act(page, 'purchases.list_categories');
   const kept = (name: string) => kinds.find((c) => c.name === name)!.id;
   const purchase = (

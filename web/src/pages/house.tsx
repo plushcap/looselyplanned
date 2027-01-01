@@ -955,14 +955,7 @@ function OneHouse({ h, back }: { h: House; back: boolean }) {
         hint="Drop surveys, permits, plans or anything about the house"
       />
     );
-  else if (tab === 'links')
-    body = (
-      <SharedLinks
-        of={{ type: 'purchase', id: h.id, name: h.name }}
-        links={(h as never as { links: never }).links}
-        can={can}
-      />
-    );
+  else if (tab === 'links') body = <SharedLinks of={{ type: 'purchase', id: h.id }} links={h.links} can={can} />;
   else body = <Maintenance h={h} />;
   return (
     <>

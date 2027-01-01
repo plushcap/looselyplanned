@@ -48,6 +48,17 @@ const file = async (ctx: Ctx, input: object, name = 'note.pdf') => {
 const contact = async (who: Ctx, displayName: string, more: object = {}): Promise<string> =>
   (await run(who, 'contacts.create', { displayName, ...more })).id;
 const mine = { visibility: 'only_me' } as const;
+/** A part of a car, sold at these stores. */
+const store = (n: number) => ({ name: `Store ${n}`, url: `https://a.example/${n}` }),
+  part = async (stores: object[]): Promise<string> =>
+    (
+      await run(owner, 'autos.create_part', {
+        autoId: (await run(owner, 'autos.create', { name: 'Wagon' })).id,
+        kind: 'Bulb',
+        name: 'H7',
+        stores,
+      })
+    ).id;
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
@@ -93,21 +104,12 @@ describe('a request', () => {
   });
   it('says how much of a list would go', async () => {
     const agent = await agentFor(owner),
-      { id } = await run(owner, 'projects.create', {
-        name: 'Deck',
-        webLinks: [
-          { url: 'https://a.example/1', title: 'Plans' },
-          { url: 'https://a.example/2', title: 'Wood' },
-        ],
-      });
-    const asked = await asks(agent, 'projects.update', {
-      id,
-      webLinks: [{ url: 'https://a.example/1', title: 'Plans' }],
-    });
-    expect(asked.reason).toBe('Removes 1 of 2 links.');
+      id = await part([store(1), store(2)]);
+    const asked = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    expect(asked.reason).toBe('Removes 1 of 2 stores.');
     expect(asked.details[0]).toEqual(['Removes', '“https://a.example/2”']);
-    expect(Object.fromEntries(asked.details)['Web links']).toContain('https://a.example/1');
-    expect((await asks(agent, 'projects.update', { id, webLinks: [] })).details).toContainEqual(['Web links', 'none']);
+    expect(Object.fromEntries(asked.details)['Stores']).toContain('https://a.example/1');
+    expect((await asks(agent, 'autos.update_part', { id, stores: [] })).details).toContainEqual(['Stores', 'none']);
   });
   it('keeps the agent’s words from looking like ours', async () => {
     const agent = await agentFor(owner),
@@ -145,7 +147,7 @@ describe('a request', () => {
     );
     // Joins, logs and settings: no tool takes the id of one.
     const UNNAMED = new Set(
-      `agent_activity agents approvals approved_devices audit_log auto_routine_specs auto_service_parts auto_service_routines contact_tags date_wishes document_links files_to_reseal health_deleted_import_keys health_device_connections health_document_links health_exercises health_imported_records health_loinc health_readings health_workout_exercises health_workouts journal_declined journal_entries journal_reviews journals mcp_clients member_health_access milestone_members part_stores project_autos project_contacts project_members project_purchases project_rooms project_trips push_subscriptions role_access routine_parts task_autos task_contacts task_parts task_people task_projects task_purchases task_ranks task_rooms task_trips task_waits trip_contacts trip_members web_links`.split(
+      `agent_activity agents approvals approved_devices audit_log auto_routine_specs auto_service_parts auto_service_routines contact_tags date_wishes document_links files_to_reseal health_deleted_import_keys health_device_connections health_document_links health_exercises health_imported_records health_loinc health_readings health_workout_exercises health_workouts journal_declined journal_entries journal_reviews journals mcp_clients member_health_access milestone_members part_stores project_autos project_contacts project_members project_purchases project_rooms project_trips push_subscriptions role_access routine_parts task_autos task_contacts task_parts task_people task_projects task_purchases task_ranks task_rooms task_trips task_waits trip_contacts trip_members web_link_items`.split(
         /\s+/,
       ),
     );
@@ -555,19 +557,18 @@ describe('what a request says', () => {
   });
   it('has to be what it still does when it is approved', async () => {
     const agent = await agentFor(owner),
-      link = (n: number) => ({ title: `Link ${n}`, url: `https://a.example/${n}` }),
-      { id } = await run(owner, 'projects.create', { name: 'Links', webLinks: [link(1), link(2)] });
-    const asked = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
-    await run(owner, 'projects.update', { id, webLinks: [1, 2, 3, 4].map(link) });
+      id = await part([store(1), store(2)]),
+      keep = (...n: number[]) => run(owner, 'autos.update_part', { id, stores: n.map(store) });
+    const asked = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    await keep(1, 2, 3, 4);
     await refused(decideApproval(owner, asked.id, true), 409);
-    expect((await run(owner, 'projects.get', { id })).links).toHaveLength(4);
     // The same number of others isn't the same either.
-    await run(owner, 'projects.update', { id, webLinks: [link(1), link(2)] });
-    const one = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
-    await run(owner, 'projects.update', { id, webLinks: [link(1), link(5)] });
+    await keep(1, 2);
+    const one = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    await keep(1, 5);
     await refused(decideApproval(owner, one.id, true), 409);
-    await run(owner, 'projects.update', { id, webLinks: [1, 2, 3, 4].map(link) });
-    const again = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
+    await keep(1, 2, 3, 4);
+    const again = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
     expect(again.reason).toMatch(/^Removes 3 of 4/);
     expect(await decideApproval(owner, again.id, true)).toEqual({ status: 'approved' });
   });

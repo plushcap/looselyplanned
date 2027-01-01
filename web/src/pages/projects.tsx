@@ -740,7 +740,7 @@ function Project({ id }: { id: string }) {
         {tab === 'documents' ? (
           <DocumentBrowser of={{ type: 'project', id }} hint="Drop quotes, plans or photos" />
         ) : tab === 'links' ? (
-          <SharedLinks of={{ type: 'project', id, name: p.name }} links={p.links as never} can={can.project} />
+          <SharedLinks of={{ type: 'project', id }} links={p.links} can={can.project} />
         ) : tab === 'budget' ? (
           <ProjectBudget p={p} canEdit={can.project} />
         ) : (

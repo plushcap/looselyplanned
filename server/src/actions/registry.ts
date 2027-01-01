@@ -10,6 +10,7 @@ import { healthVisits } from './health-visits.ts';
 import { healthWorkouts } from './health-workouts.ts';
 import { house } from './house.ts';
 import { journal } from './journal.ts';
+import { links } from './links.ts';
 import { milestones, workItems } from './milestones.ts';
 import { overview } from './overview.ts';
 import { projects, trips } from './plans.ts';
@@ -29,6 +30,7 @@ export const actions = {
   ...purchases,
   ...autos,
   ...house,
+  ...links,
   ...contacts,
   ...documents,
   ...family,

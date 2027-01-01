@@ -1,12 +1,12 @@
 import { addDays, daysBetween, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, dropsAny, given, id, name, page, text } from '../core/action.ts';
+import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { homes, isWorkedOn } from '../services/house.ts';
-import { linksKept, setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
+import { addLinks, linksOn, webLinks } from '../services/web-links.ts';
 import { assertVisible, isPrivateContact, isPrivateLink, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
@@ -555,7 +555,7 @@ export const projects = {
         purchases,
         autos: (await projectCars([p.id])).map(({ projectId: _p, ...x }) => x),
         rooms: (await projectRooms([p.id])).map(({ projectId: _p, ...x }) => x),
-        links: (await webLinksOf('projectId', [p.id])).map(({ of: _o, ...l }) => l),
+        links: await linksOn('project', p.id),
         tasks: await allTasksOf(ctx, 'project', p.id, { limit: MOST }),
         folder: (await findFolder({ type: 'project', id: p.id })) ?? null,
       };
@@ -589,7 +589,7 @@ export const projects = {
         .executeTakeFirstOrThrow();
       await setMembers('project', row.id, ownerIds ?? [ctx.memberId]);
       for (const { about: isAbout, ...l } of links) await linkProject(row.id, l, undefined, isAbout);
-      await setWebLinks('projectId', row.id, pages);
+      await addLinks({ type: 'project', id: row.id }, pages);
       return row;
     },
   }),
@@ -599,9 +599,8 @@ export const projects = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape, webLinks: webLinks.optional() }),
-    consent: (ctx, i) => dropsAny(ctx, [linksKept('projectId', i.id, i.webLinks)]),
-    run: async (_ctx, { id: pid, ownerIds, webLinks: pages, ...i }) => {
+    input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape }),
+    run: async (_ctx, { id: pid, ownerIds, ...i }) => {
       const was = await getProject(pid, true);
       const set = {
         ...given(i),
@@ -609,7 +608,6 @@ export const projects = {
       };
       if (Object.keys(set).length) await db().updateTable('projects').set(set).where('id', '=', pid).execute();
       if (ownerIds) await setMembers('project', pid, ownerIds);
-      await setWebLinks('projectId', pid, pages);
       if (i.name || i.startedOn) await renameFolder({ type: 'project', id: pid });
     },
   }),
@@ -819,7 +817,7 @@ export const trips = {
     },
   }),
   'trips.get': action({
-    summary: 'See a trip: itinerary, packing, bookings, budget and tasks',
+    summary: 'See a trip: itinerary, packing, bookings, budget, tasks and links',
     area: 'trips',
     effect: 'read',
     mcp: 'open',
@@ -858,6 +856,7 @@ export const trips = {
         contacts,
         budgetLines: lines,
         spentCents: lines.reduce((a, l) => a + l.amountCents, 0),
+        links: await linksOn('trip', t.id),
         tasks: await allTasksOf(ctx, 'trip', t.id),
         folder: (await findFolder({ type: 'trip', id: t.id })) ?? null,
       };

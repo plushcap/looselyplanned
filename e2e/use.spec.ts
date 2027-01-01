@@ -95,8 +95,12 @@ const folderNamed = (page: Page, name: string) =>
     .getByRole('button', { name: new RegExp(`^${name}( ?\\d+)?$`) });
 test('a file goes into its project’s folder and opens again', async ({ page }) => {
   await page.goto('/projects');
-  const files = page.waitForResponse(/documents\.list/);
   await page.getByRole('link', { name: 'Finish the basement' }).click();
+  const files = page.waitForResponse(/documents\.list/);
+  await page
+    .getByRole('main')
+    .getByRole('link', { name: /^Documents/ })
+    .click();
   await files;
   await page.getByLabel('Choose files').setInputFiles({
     name: 'framing-quote.txt',
@@ -114,8 +118,12 @@ test('a file goes into its project’s folder and opens again', async ({ page })
 });
 test('a file shows on another item too, and stops when unlinked there', async ({ page }) => {
   await page.goto('/projects');
-  const files = page.waitForResponse(/documents\.list/);
   await page.getByRole('link', { name: 'Finish the basement' }).click();
+  const files = page.waitForResponse(/documents\.list/);
+  await page
+    .getByRole('main')
+    .getByRole('link', { name: /^Documents/ })
+    .click();
   await files;
   await page.getByLabel('Choose files').setInputFiles({
     name: 'tile-receipt.txt',
@@ -609,7 +617,7 @@ test('linking offers only what can be linked there', async ({ page }) => {
   await expect.poll(headings).toEqual(['Contacts']);
   await page.goto('/projects');
   await page.getByRole('link', { name: 'Finish the basement' }).click();
-  await page.getByRole('main').getByRole('button', { name: 'Link something' }).click();
+  await page.getByRole('main').getByRole('button', { name: 'Add something' }).click();
   await expect.poll(headings).toEqual(['Trips', 'Autos', 'Rooms', 'Purchases', 'Contacts']);
 });
 test('a doctor comes from Contacts, is archived and brought back, and shows on their contact', async ({ page }) => {
@@ -2094,6 +2102,44 @@ test('a house: add a room with its paint, a supply, and routine maintenance that
   await expect(page.getByRole('link', { name: 'Replace the disposal' })).toBeVisible();
   await page.goto(`${at}/projects`);
   await expect(page.getByRole('link', { name: 'Replace the disposal' })).toBeVisible();
+});
+test('one link is on several things: put there, changed for all of them, and taken off', async ({ page }) => {
+  await page.goto('/projects');
+  const project = (await act(page, 'projects.create', { name: 'Paint the fence', ownerIds: [] })) as { id: string },
+    trip = (await act(page, 'trips.create', { name: 'Fence fair', travelerIds: [] })) as { id: string },
+    car = (await act(page, 'autos.create', { name: 'Fence van' })) as { id: string },
+    dialog = page.getByRole('dialog'),
+    row = (name: string) => page.getByRole('row').filter({ hasText: name });
+  await page.goto(`/projects/${project.id}`);
+  await page.getByRole('main').getByRole('link', { name: 'Links' }).click();
+  await expect(page.getByText('No links yet')).toBeVisible();
+  await page.getByRole('button', { name: 'Add a link' }).click();
+  await dialog.getByLabel('Link').fill('youtu.be/fence-example');
+  await dialog.getByLabel('What it is').fill('Brush or spray');
+  await dialog.getByRole('button', { name: 'Add link' }).click();
+  await expect(row('Brush or spray')).toContainText('Only here');
+
+  await page.getByRole('button', { name: 'Put on something else: Brush or spray' }).click();
+  await dialog.getByLabel('Search by name').fill('Fence fair');
+  await page.getByRole('option', { name: /Fence fair/ }).click();
+  await expect(row('Brush or spray').getByRole('link', { name: 'Fence fair' })).toBeVisible();
+
+  await page.goto(`/autos/${car.id}/links`);
+  await page.getByRole('button', { name: 'Use a saved link' }).click();
+  await dialog.getByLabel('Search by title or address').fill('brush or');
+  await page.getByRole('option', { name: /Brush or spray/ }).click();
+  await expect(row('Brush or spray')).toContainText('Paint the fence');
+  await page.getByRole('button', { name: 'Edit: Brush or spray' }).click();
+  await expect(dialog).toContainText('It changes on Paint the fence and Fence fair too.');
+  await dialog.getByLabel('What it is').fill('Spray, then brush');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(row('Spray, then brush')).toBeVisible();
+  await page.getByRole('button', { name: 'Take off here: Spray, then brush' }).click();
+  await expect(page.getByText('No links yet')).toBeVisible();
+
+  await page.goto(`/trips/${trip.id}`);
+  await page.getByRole('tab', { name: 'Links' }).click();
+  await expect(row('Spray, then brush')).toContainText('Paint the fence');
 });
 test('Home Assistant gives a car its mileage', async ({ page }) => {
   let miles = '12345.6';

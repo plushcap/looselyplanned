@@ -682,19 +682,11 @@ describe('files', () => {
 });
 
 describe('a person’s agent', () => {
-  it('of a Teen asks the adults, what it would drop from a list included', async () => {
-    const { id } = await run(owner, 'projects.create', { name: 'Shed', webLinks: [{ url: 'https://a.test/' }] }),
-      asked = await run(await agentFor(teen), 'projects.update', { id, webLinks: [], status: 'done' });
-    expect(asked.status).toBe('pending_approval');
-    await refused(decideApproval(teen, asked.approvalId, true), 404);
-    await decideApproval(adult, asked.approvalId, true);
-    expect(await run(owner, 'projects.get', { id })).toMatchObject({ links: [], status: 'done' });
-  });
   it('logs maintenance, asks before it drops something from a list, and needs tasks for what changes them', async () => {
     const agent = await agentFor(owner),
       id = await home(),
       f = await supply(id),
-      j = await routine(id, { supplies: [{ kind: 'Filter 16x25x1' }], links: [{ url: 'https://a.test/' }] });
+      j = await routine(id, { supplies: [{ kind: 'Filter 16x25x1' }] });
     const done = await run(agent, 'house.log_routine', { id: j.id, supplies: [{ partId: f }] });
     expect(await onHand(id, f)).toBe(2);
     const asked = await run(agent, 'house.update_done', { taskId: done.taskId, supplies: [] });
@@ -702,8 +694,7 @@ describe('a person’s agent', () => {
     expect(await onHand(id, f)).toBe(2);
     await decideApproval(owner, asked.approvalId, true);
     expect(await onHand(id, f)).toBe(3);
-    for (const more of [{ links: [] }, { supplies: [] }])
-      expect((await run(agent, 'house.update_routine', { id: j.id, ...more })).status).toBe('pending_approval');
+    expect((await run(agent, 'house.update_routine', { id: j.id, supplies: [] })).status).toBe('pending_approval');
     await run(agent, 'house.update_routine', { id: j.id, steps: 'Slide it in' });
     expect((await run(agent, 'house.delete_room', { id: await room(id) })).status).toBe('pending_approval');
     const some = await agentFor(owner, ['purchases:write']);

@@ -19,10 +19,6 @@ export const url = z
   .max(2000)
   .transform(withScheme)
   .pipe(z.url({ protocol: /^https?$/, error: 'Use a link that starts with http:// or https://.' }));
-export const webLinks = z
-  .array(z.strictObject({ title: text(200).default(''), url }))
-  .max(30)
-  .describe('Videos and pages about it, such as on YouTube. The whole list, in order.');
 /** The most of one thing at a time. */
 const MOST = 1000;
 const count = z.number().int().min(1).max(MOST).default(1);
@@ -53,31 +49,6 @@ export const specFields = {
     .max(50),
 };
 export const lower = (s: string): string => s.trim().toLowerCase();
-
-// ── Pages and videos ─────────────────────────────────────────────────────────────────
-type About = 'routineId' | 'projectId' | 'purchaseId';
-export async function setWebLinks(
-  about: About,
-  itemId: string,
-  links: z.output<typeof webLinks> | undefined,
-): Promise<void> {
-  if (!links) return;
-  await db().deleteFrom('webLinks').where(about, '=', itemId).execute();
-  if (links.length)
-    await db()
-      .insertInto('webLinks')
-      .values(links.map((l, position) => ({ [about]: itemId, title: l.title.trim(), url: l.url, position })))
-      .execute();
-}
-export const webLinksOf = (about: About, ids: string[]) =>
-  ids.length
-    ? db()
-        .selectFrom('webLinks')
-        .select(['id', 'title', 'url', `${about} as of`])
-        .where(about, 'in', ids)
-        .orderBy('position')
-        .execute()
-    : Promise.resolve([]);
 
 // ── Parts ────────────────────────────────────────────────────────────────────────────
 /** A kind of part by its name, added if it is new. */
@@ -358,12 +329,6 @@ export async function specsOf(ownerId: string) {
   };
 }
 type Cards = z.output<typeof specFields.cards>;
-/** The links that are there, for whoever must say yes before an agent drops one. */
-export const linksKept = (about: About, itemId: string, links: { url: string }[] | undefined): WholeList => [
-  'links',
-  links?.map((l) => l.url),
-  async () => (await webLinksOf(about, [itemId])).map((l) => l.url),
-];
 /** What a save of these cards would have to name to keep, for `dropsAny`. */
 export const specsKept = (ownerId: string, cards: Cards): WholeList[] => {
   const there = (table: 'specLines' | 'specCards') => async () =>

@@ -74,6 +74,7 @@ export const NAMED: Record<string, [kind: string, ...name: string[]]> = {
     `x.month || '/' || x.day`,
     of('contacts', 'display_name', 'contact_id'),
   ],
+  web_links: ['link', 'x.title', 'x.url'],
   documents: ['file', 'x.name'],
   folders: ['folder', 'x.name'],
   identity_documents: ['ID', `replace(x.type, '_', ' ')`, whose],

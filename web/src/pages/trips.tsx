@@ -25,6 +25,7 @@ import {
 import { Budget } from './projects.tsx';
 import { useWide } from '../lib/layout.ts';
 import { CloseLink, Panes } from '../panes.tsx';
+import { SharedLinks } from '../shared-links.tsx';
 import { LinkPicker, LinkedTasks } from './tasks.tsx';
 
 const KIND = {
@@ -214,7 +215,7 @@ function Packing({ trip, can }: { trip: Trip; can: boolean }) {
     </section>
   );
 }
-const TABS = ['Itinerary', 'Packing', 'Bookings', 'Budget', 'Tasks', 'Documents'] as const;
+const TABS = ['Itinerary', 'Packing', 'Bookings', 'Budget', 'Tasks', 'Documents', 'Links'] as const;
 function TripPage({ id }: { id: string }) {
   const { data: t, error } = useAction('trips.get', { id }),
     me = useMe(),
@@ -276,7 +277,12 @@ function TripPage({ id }: { id: string }) {
           onChange={setTab}
           tabs={TABS.filter((x) => x !== 'Documents' || me.access.documents !== 'none').map((x) => ({
             id: x,
-            name: x === 'Tasks' && t.tasks.length ? `${x} · ${t.tasks.length}` : x,
+            name:
+              x === 'Tasks' && t.tasks.length
+                ? `${x} · ${t.tasks.length}`
+                : x === 'Links' && t.links.length
+                  ? `${x} · ${t.links.length}`
+                  : x,
           }))}
         >
           {tab === 'Itinerary' &&
@@ -321,6 +327,7 @@ function TripPage({ id }: { id: string }) {
           {tab === 'Budget' && budget}
           {tab === 'Tasks' && tasks}
           {tab === 'Documents' && <DocumentBrowser of={{ type: 'trip', id }} hint="Drop tickets, bookings or maps" />}
+          {tab === 'Links' && <SharedLinks of={{ type: 'trip', id }} links={t.links} can={can} />}
         </Folder>
         <div className="stack">
           {tab !== 'Budget' && budget}

@@ -20,7 +20,8 @@ import {
 import { changed } from '../lib/changed.ts';
 import { NEW, findContacts } from '../lib/choices.ts';
 import { fileSize, fullDate, money, plural, shortDate } from '../lib/format.ts';
-import { Attached, LinkFact, Shelf, State, Steps, StoreLinks, WebLinks, stepsOf } from '../kept.tsx';
+import { Attached, LinkFact, Shelf, State, Steps, StoreLinks, stepsOf } from '../kept.tsx';
+import { LinksCard } from '../shared-links.tsx';
 import { Bar, Fact } from '../panes.tsx';
 import { Choose } from '../picker.tsx';
 import {
@@ -367,7 +368,6 @@ function NeedsForm({ c, r, onClose }: { c: Car; r: Routine; onClose: () => void 
 }
 export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean }) {
   const { today } = useMe(),
-    act = useAct(),
     go = useDo(),
     nav = useNavigate(),
     [open, setOpen] = useState<'edit' | 'log' | 'delete' | 'specs' | 'parts' | null>(null),
@@ -426,10 +426,10 @@ export function RoutinePage({ c, r, can }: { c: Car; r: Routine; can: boolean })
             {steps.length ? <Steps steps={steps} /> : <p className="muted">No steps written down yet.</p>}
             {r.notes && <p className="pre">{r.notes}</p>}
           </section>
-          <WebLinks
+          <LinksCard
+            of={{ type: 'routine', id: r.id }}
             links={r.links}
             can={can}
-            save={(links) => act('autos.update_routine', { id: r.id, links })}
             example="Oil change, start to finish"
           />
         </div>

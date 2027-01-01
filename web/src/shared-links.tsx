@@ -1,40 +1,103 @@
+import type { ActionOutput, Chip as Place } from '@lp/server/api';
 import { withScheme } from '@lp/shared';
 import { CirclePlay, Link2, Pencil, Plus, Share2, X } from 'lucide-react';
 import { useState } from 'react';
-import { refresh } from './lib/api.ts';
+import { useAct, useDo, useMe, type SignedIn } from './lib/api.ts';
 import { isVideo, siteOf } from './lib/autos.ts';
-import { plural } from './lib/format.ts';
+import { linksToPutOn } from './lib/choices.ts';
+import { LinkFact } from './kept.tsx';
 import { LinkPicker } from './pages/tasks.tsx';
 import { FindWindow } from './picker.tsx';
-import { Chip, Empty, FormDialog, SectionHead, toast } from './ui.tsx';
+import { Chip, Empty, FormDialog, SectionHead } from './ui.tsx';
 
-// A prototype for the mock-up: the page is real, the actions it calls (links.*) are made up.
-type Ref = { type: 'project' | 'purchase'; id: string; name: string };
-export interface Shared {
-  id: string;
-  title: string;
-  url: string;
-  on: Ref[];
+export type WebLink = ActionOutput<'projects.get'>['links'][number];
+export type LinkPlace = { type: 'project' | 'purchase' | 'trip' | 'auto' | 'routine'; id: string };
+
+const nameOf = (l: WebLink): string => l.title || siteOf(l.url);
+const others = (l: WebLink, of: LinkPlace): Place[] => l.on.filter((x) => x.id !== of.id);
+/** Whether this person may change what a link is on, and so what it says there. */
+const mayChange = ({ access }: SignedIn, x: Place): boolean =>
+  access[
+    x.type === 'project'
+      ? 'projects'
+      : x.type === 'trip'
+        ? 'trips'
+        : x.type === 'auto' || x.autoId
+          ? 'autos'
+          : 'purchases'
+  ] === 'all';
+const names = (of: Place[]): string => new Intl.ListFormat('en').format(of.map((x) => x.name));
+
+/** Add a link, or change one wherever it is. */
+function LinkForm({
+  of,
+  edit,
+  example = 'How it’s done, start to finish',
+  onClose,
+}: {
+  of: LinkPlace;
+  edit?: WebLink | undefined;
+  example?: string | undefined;
+  onClose: () => void;
+}) {
+  const act = useAct(),
+    me = useMe(),
+    rest = edit ? others(edit, of) : [],
+    too = rest.filter((x) => mayChange(me, x)),
+    not = rest.filter((x) => !mayChange(me, x));
+  return (
+    <FormDialog
+      narrow
+      title={edit ? 'Edit link' : 'Add a link'}
+      submit={edit ? 'Save' : 'Add link'}
+      onClose={onClose}
+      initial={edit ? { title: edit.title, url: edit.url } : {}}
+      intro={
+        rest.length > 0 &&
+        [
+          too.length > 0 && `It changes on ${names(too)} too.`,
+          not.length > 0 && `It stays as it is on ${names(not)}, which you can’t change.`,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      }
+      fields={[
+        { name: 'url', label: 'Link', required: true, max: 2000, placeholder: 'https://www.youtube.com/watch?v=…' },
+        { name: 'title', label: 'What it is', max: 200, placeholder: example },
+      ]}
+      onSubmit={(v) => {
+        const link = { title: String(v['title'] ?? '').trim(), url: withScheme(String(v['url'])) };
+        return edit ? act('links.update', { id: edit.id, ...link }) : act('links.add', { on: of, ...link });
+      }}
+    />
+  );
 }
-const tell = async (name: string, body: unknown) => {
-  const r = await fetch(`/api/actions/${name}`, { method: 'POST', body: JSON.stringify(body) });
-  await refresh();
-  return r.json() as Promise<Shared[]>;
+const useTakeOff = (of: LinkPlace) => {
+  const go = useDo();
+  return (l: WebLink) => {
+    const rest = others(l, of);
+    void go(
+      'links.take_off',
+      { id: l.id, from: of },
+      rest.length ? `Taken off. It’s still on ${names(rest)}` : 'Link removed',
+    );
+  };
 };
+
 /** The Links tab of anything: videos and pages, each kept once however many things it is on. */
-export function SharedLinks({ of, links, can }: { of: Ref; links: Shared[]; can: boolean }) {
-  const [open, setOpen] = useState<'new' | 'find' | { edit: Shared } | { add: Shared } | null>(null),
-    [all, setAll] = useState<Shared[]>([]),
-    others = (l: Shared) => l.on.filter((x) => x.id !== of.id),
-    edit = open && typeof open === 'object' && 'edit' in open ? open.edit : null,
-    adding = open && typeof open === 'object' && 'add' in open ? open.add : null,
-    find = () => void tell('links.list', {}).then((x) => (setAll(x), setOpen('find')));
+export function SharedLinks({ of, links, can }: { of: LinkPlace; links: WebLink[]; can: boolean }) {
+  const go = useDo(),
+    { access } = useMe(),
+    takeOff = useTakeOff(of),
+    [open, setOpen] = useState<'new' | 'find' | { edit: WebLink } | { put: WebLink } | null>(null),
+    close = () => setOpen(null),
+    at = typeof open === 'object' ? open : null;
   return (
     <div className="stack">
       <SectionHead title="Links" sub="Videos and pages worth keeping. One link can be on several things">
         {can && (
           <span className="row wrap">
-            <button type="button" className="btn" onClick={find}>
+            <button type="button" className="btn" onClick={() => setOpen('find')}>
               <Link2 aria-hidden />
               Use a saved link
             </button>
@@ -62,8 +125,13 @@ export function SharedLinks({ of, links, can }: { of: Ref; links: Shared[]; can:
               </thead>
               <tbody>
                 {links.map((l) => {
-                  const name = l.title || siteOf(l.url),
-                    Icon = isVideo(l.url) ? CirclePlay : Link2;
+                  const Icon = isVideo(l.url) ? CirclePlay : Link2,
+                    rest = others(l, of),
+                    does = [
+                      ['Put on something else', Share2, () => setOpen({ put: l })],
+                      ['Edit', Pencil, () => setOpen({ edit: l })],
+                      ['Take off here', X, () => takeOff(l)],
+                    ] as const;
                   return (
                     <tr key={l.id}>
                       <td data-label="" className="lead">
@@ -71,16 +139,16 @@ export function SharedLinks({ of, links, can }: { of: Ref; links: Shared[]; can:
                           <Icon aria-hidden className="muted" />
                           <span>
                             <a className="title" href={l.url} target="_blank" rel="noreferrer">
-                              {name}
+                              {nameOf(l)}
                             </a>
-                            <span className="meta">{siteOf(l.url)}</span>
+                            {l.title && <span className="meta">{siteOf(l.url)}</span>}
                           </span>
                         </span>
                       </td>
                       <td data-label="Also on">
-                        {others(l).length ? (
+                        {rest.length ? (
                           <span className="chips">
-                            {others(l).map((x) => (
+                            {rest.map((x) => (
                               <Chip key={x.id} link={x} />
                             ))}
                           </span>
@@ -90,30 +158,15 @@ export function SharedLinks({ of, links, can }: { of: Ref; links: Shared[]; can:
                       </td>
                       {can && (
                         <td data-label="" className="end">
-                          <span className="row" style={{ justifyContent: 'flex-end' }}>
-                            {(
-                              [
-                                ['Put on something else', Share2, () => setOpen({ add: l })],
-                                ['Edit', Pencil, () => setOpen({ edit: l })],
-                                [
-                                  'Take off here',
-                                  X,
-                                  () =>
-                                    void tell('links.take_off', { id: l.id, from: of.id }).then(() =>
-                                      toast(
-                                        others(l).length ? `Taken off. Still on ${others(l)[0]!.name}` : 'Link removed',
-                                      ),
-                                    ),
-                                ],
-                              ] as const
-                            ).map(([what, I, go]) => (
+                          <span className="row link-does">
+                            {does.map(([what, I, does]) => (
                               <button
                                 key={what}
                                 type="button"
                                 className="icon-btn"
                                 title={what}
-                                aria-label={`${what}: ${name}`}
-                                onClick={go}
+                                aria-label={`${what}: ${nameOf(l)}`}
+                                onClick={does}
                               >
                                 <I aria-hidden />
                               </button>
@@ -135,55 +188,93 @@ export function SharedLinks({ of, links, can }: { of: Ref; links: Shared[]; can:
           </Empty>
         </div>
       )}
-      {(open === 'new' || edit) && (
-        <FormDialog
-          narrow
-          title={edit ? 'Edit link' : 'Add a link'}
-          submit={edit ? 'Save' : 'Add link'}
-          onClose={() => setOpen(null)}
-          initial={edit ?? {}}
-          intro={
-            edit &&
-            others(edit).length > 0 &&
-            `It changes on ${others(edit)
-              .map((x) => x.name)
-              .join(' and ')} too.`
-          }
-          fields={[
-            { name: 'url', label: 'Link', required: true, max: 2000, placeholder: 'https://www.youtube.com/watch?v=…' },
-            { name: 'title', label: 'What it is', max: 200, placeholder: 'How it’s done, start to finish' },
-          ]}
-          onSubmit={(v) =>
-            tell('links.save', {
-              id: edit?.id,
-              on: of,
-              title: String(v['title'] ?? '').trim(),
-              url: withScheme(String(v['url'])),
-            })
-          }
-        />
+      {(open === 'new' || (at && 'edit' in at)) && (
+        <LinkForm of={of} edit={at && 'edit' in at ? at.edit : undefined} onClose={close} />
       )}
       {open === 'find' && (
         <FindWindow
           title="Use a saved link"
-          options={all
-            .filter((l) => !l.on.some((x) => x.id === of.id))
-            .map((l) => ({
-              id: l.id,
-              name: l.title || siteOf(l.url),
-              meta: `${siteOf(l.url)} · on ${l.on.length > 1 ? plural(l.on.length, 'thing') : l.on[0]!.name}`,
-            }))}
-          onClose={() => setOpen(null)}
-          onPick={(c) => void tell('links.put_on', { id: c.id, on: of }).then(() => setOpen(null))}
+          label="Search by title or address"
+          find={linksToPutOn(of)}
+          onClose={close}
+          onPick={(c) => void go('links.put_on', { id: c.id, on: of }).then(close)}
         />
       )}
-      {adding && (
+      {at && 'put' in at && (
         <LinkPicker
-          types={['project', 'purchase']}
-          onClose={() => setOpen(null)}
-          onPick={(to) => tell('links.put_on', { id: adding.id, on: to })}
+          types={(
+            [
+              ['project', 'projects'],
+              ['trip', 'trips'],
+              ['auto', 'autos'],
+              ['purchase', 'purchases'],
+            ] as const
+          ).flatMap(([type, area]) => (access[area] === 'all' ? type : []))}
+          onClose={close}
+          onPick={({ type, id }) => go('links.put_on', { id: at.put.id, on: { type: type as LinkPlace['type'], id } })}
         />
       )}
     </div>
+  );
+}
+
+/** The links of something with no tabs of its own, such as routine maintenance. */
+export function LinksCard({
+  of,
+  links,
+  can,
+  example,
+}: {
+  of: LinkPlace;
+  links: WebLink[];
+  can: boolean;
+  example?: string;
+}) {
+  const takeOff = useTakeOff(of),
+    [open, setOpen] = useState<WebLink | 'new' | null>(null);
+  return (
+    <section className="card pad stack sm">
+      <div className="row between wrap">
+        <h2>Videos and links</h2>
+        {can && (
+          <button type="button" className="link" onClick={() => setOpen('new')}>
+            <Plus aria-hidden />
+            Add a link
+          </button>
+        )}
+      </div>
+      {links.length ? (
+        <div>
+          {links.map((l) => (
+            <LinkFact
+              key={l.id}
+              l={l}
+              end={
+                can && (
+                  <span className="row">
+                    <button type="button" className="link" aria-label={`Edit ${nameOf(l)}`} onClick={() => setOpen(l)}>
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Remove ${nameOf(l)}`}
+                      onClick={() => takeOff(l)}
+                    >
+                      <X aria-hidden />
+                    </button>
+                  </span>
+                )
+              }
+            />
+          ))}
+        </div>
+      ) : (
+        <p className="muted">Add a YouTube video or a page that shows how it’s done.</p>
+      )}
+      {open && (
+        <LinkForm of={of} edit={open === 'new' ? undefined : open} example={example} onClose={() => setOpen(null)} />
+      )}
+    </section>
   );
 }

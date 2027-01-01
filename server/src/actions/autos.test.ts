@@ -186,9 +186,9 @@ describe('routine maintenance', () => {
       specs: [line.id],
     });
     for (const url of ['javascript:alert(1)', 'data:text/html,x', '/tasks', 'not a link'])
-      await refused(run(owner, 'autos.update_routine', { id: j, links: [{ url }] }), 400);
-    await run(owner, 'autos.update_routine', { id: j, links: [{ url: ' youtu.be/abc ' }] });
-    expect((await routineOf(id, j)).links).toMatchObject([{ title: '', url: 'https://youtu.be/abc' }]);
+      await refused(run(owner, 'links.add', { on: { type: 'routine', id: j }, url }), 400);
+    await run(owner, 'links.add', { on: { type: 'routine', id: j }, url: ' youtu.be/abc ' });
+    expect((await routineOf(id, j)).links[1]).toMatchObject({ title: '', url: 'https://youtu.be/abc' });
     // A name already there is that kind, however it is typed.
     await run(owner, 'autos.update_routine', { id: j, parts: [{ kind: 'oil FILTER' }] });
     expect((await get(id)).kinds.map((k: { name: string }) => k.name)).toEqual(['Oil filter', 'Quart of oil']);
@@ -370,13 +370,11 @@ describe('work that is corrected', () => {
 describe('two people at once', () => {
   it('each replace the whole of a routine’s list, and rename and delete a car without a deadlock', async () => {
     const id = await car(),
-      j = await routine(id),
-      urls = ['a', 'b', 'c'].map((x) => `https://example.com/${x}`);
-    await Promise.all(urls.map((url) => run(owner, 'autos.update_routine', { id: j, links: [{ url }] })));
-    expect((await routineOf(id, j)).links).toHaveLength(1);
+      j = await routine(id);
     await Promise.all(
-      urls.map((_, n) => run(owner, 'autos.update_routine', { id: j, parts: [{ kind: 'Filter', quantity: n + 1 }] })),
+      [1, 2, 3].map((quantity) => run(owner, 'autos.update_routine', { id: j, parts: [{ kind: 'Filter', quantity }] })),
     );
+    expect((await routineOf(id, j)).needs).toHaveLength(1);
     const done = await Promise.allSettled([
       run(owner, 'autos.update', { id, name: 'New name' }),
       run(owner, 'autos.delete', { id }),
@@ -850,7 +848,7 @@ describe('routine maintenance as a task', () => {
     // Told at once, not once its person has approved it.
     await refused(run(agent, 'autos.delete_routine', { id: r }), 403);
     await refused(run(agent, 'autos.delete', { id }), 403);
-    await refused(run(agent, 'autos.update_routine', { id: r, name: 'X', links: [] }), 403);
+    await refused(run(agent, 'autos.update_routine', { id: r, name: 'X', parts: [] }), 403);
     const { id: work } = await run(agent, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Vacuumed' });
     await run(agent, 'autos.update_work', { id: work, routineIds: [], notes: 'Twice' });
     await refused(run(agent, 'autos.update_work', { id: work, routineIds: [r] }), 403);
@@ -1069,28 +1067,28 @@ describe('a person’s agent', () => {
   it('logs work, asks before it drops something from a list, and never chooses where mileage comes from', async () => {
     const agent = await agentFor(owner),
       id = await car(),
-      j = await routine(id, { links: [{ url: 'https://a.test/' }] });
+      j = await routine(id, { parts: [{ kind: 'Oil filter' }] });
     await run(agent, 'autos.log_work', { autoId: id, miles: 40_010, routineIds: [j] });
     await run(agent, 'autos.update_routine', {
       id: j,
-      links: [{ url: 'https://a.test/' }, { url: 'https://b.test/' }],
+      parts: [{ kind: 'Oil filter' }, { kind: 'Quart of oil' }],
     });
-    const asked = await run(agent, 'autos.update_routine', { id: j, links: [] });
+    const asked = await run(agent, 'autos.update_routine', { id: j, parts: [] });
     expect(asked.status).toBe('pending_approval');
-    expect((await routineOf(id, j)).links).toHaveLength(2);
+    expect((await routineOf(id, j)).needs).toHaveLength(2);
     await decideApproval(owner, asked.approvalId, true);
-    expect((await routineOf(id, j)).links).toEqual([]);
+    expect((await routineOf(id, j)).needs).toEqual([]);
     await saveSpecs(id, [{ name: 'Oil', lines: [{ name: 'Type' }] }]);
     expect((await saveSpecs(id, [], agent)).status).toBe('pending_approval');
-    // Two links to one page are still two.
-    const url = 'https://example.com/a',
-      twice = await routine(id, {
-        links: [
-          { url, title: 'Part one' },
-          { url, title: 'Part two' },
-        ],
+    // Two stores at one address are still two.
+    const store = { name: 'Shop', url: 'https://example.com/a' },
+      { id: twice } = await run(owner, 'autos.create_part', {
+        autoId: id,
+        kind: 'Bulb',
+        name: 'H7',
+        stores: [store, store],
       });
-    expect((await run(agent, 'autos.update_routine', { id: twice, links: [{ url }] })).status).toBe('pending_approval');
+    expect((await run(agent, 'autos.update_part', { id: twice, stores: [store] })).status).toBe('pending_approval');
     await refused(run(agent, 'autos.update', { id, haEntity: 'sensor.x' }), 403);
     await refused(run(await agentFor(owner, ['tasks:write']), 'autos.list'), 403);
     const reader = await agentFor(owner, ['autos:read']);
