@@ -11,6 +11,7 @@ import {
   linkPlace,
   mayAdd,
   mayLink,
+  mayPutOn,
   onOneThing,
   putOn,
   savedLinks,
@@ -58,12 +59,11 @@ export const links = {
     input: z.strictObject({ id, on: linkPlace }),
     consent: async (ctx, i) => {
       await mayLink(ctx, i.on);
-      await mayAdd(i.on, await getLink(i.id), i.id);
+      await mayPutOn(i.id, i.on);
       return null;
     },
     run: async (ctx, i) => {
       await mayLink(ctx, i.on);
-      await mayAdd(i.on, await getLink(i.id), i.id);
       await putOn(i.id, i.on);
     },
   }),
@@ -77,7 +77,8 @@ export const links = {
     consent: async (ctx, i) => {
       const mine = await mineOf(i.id),
         was = await getLink(i.id),
-        where = mine.length > 1 ? ` on ${mine.length} things` : '';
+        shows = (await linkIsOn(i.id, mine)).length,
+        where = shows > 1 ? ` on ${shows} things` : '';
       // The page it led to is gone from here as if it was deleted.
       if (i.url !== undefined && i.url !== was.url)
         return drops(`Replaces the page this link opens${where}.`, [was.url], mine);

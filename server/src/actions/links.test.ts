@@ -151,6 +151,8 @@ describe('a link', () => {
     await add(c, { url, title: 'One' });
     await run(owner, 'links.update', { id: twin, title: 'One' });
     await refused(run(owner, 'links.put_on', { id: twin, on: c }), 409);
+    const offered = (await run(owner, 'links.list', { notOn: c })).links.map((l: any) => l.id);
+    expect(offered).not.toContain(twin);
   });
   it('comes with two new things at once, whatever order each names them in', async () => {
     const a = await make('project'),
@@ -309,6 +311,8 @@ describe('a person’s agent', () => {
     const gone = await make('auto');
     await run(owner, 'links.put_on', { id, on: gone });
     await run(owner, 'autos.delete', { id: gone.id });
+    const alone = await run(agent, 'links.update', { id, url: 'https://fourth.example/' });
+    expect((await detail(alone))[0]).toBe('Replaces the page this link opens.');
     const last = await run(agent, 'links.take_off', { id, from: b });
     await decideApproval(owner, last.approvalId, true);
     expect(await linksOf(b)).toEqual([]);

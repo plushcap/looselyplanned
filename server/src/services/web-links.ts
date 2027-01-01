@@ -51,11 +51,11 @@ export async function mayLink(ctx: Ctx, to: Place): Promise<void> {
   if (!rows.length) throw forbidden();
 }
 
-/** What each of these links is on, of what this person sees. */
-const placesOf = (linkIds: string[]): Promise<Map<string, Chip[]>> =>
+/** What each of these links is on, of what this person sees: through any of what joins them to it, or only some. */
+const placesOf = (linkIds: string[], joins?: string[]): Promise<Map<string, Chip[]>> =>
   shownOn(
     sql`(select link_id as what, project_id, purchase_id, trip_id, auto_id, routine_id
-      from web_link_items where link_id = any(${linkIds}::uuid[]))`,
+      from web_link_items where link_id = any(${linkIds}::uuid[]) ${joins ? sql`and id = any(${joins}::uuid[])` : sql``})`,
     linkIds,
     TYPES,
   );
@@ -96,7 +96,7 @@ export async function savedLinks(i: {
       or exists (select 1 from purchases x where x.id in (i.purchase_id, r.purchase_id) and x.deleted_at is null)
       or exists (select 1 from autos x where x.id in (i.auto_id, r.auto_id) and x.deleted_at is null)))
     and (l.title || ' ' || l.url) ilike all(${words}::text[])
-    ${i.notOn ? sql`and not exists (select 1 from web_link_items i where i.link_id = l.id and i.${sql.ref(COLUMN[i.notOn.type])} = ${i.notOn.id})` : sql``}
+    ${i.notOn ? sql`and not exists (select 1 from web_link_items i join web_links o on o.id = i.link_id where o.url = l.url and o.title = l.title and i.${sql.ref(COLUMN[i.notOn.type])} = ${i.notOn.id})` : sql``}
     order by l.id desc limit ${i.limit} offset ${i.offset}`.execute(db());
   const on = await placesOf(rows.map((r) => r.id));
   return rows.map((r) => ({ ...r, on: on.get(r.id) ?? [] }));
@@ -109,8 +109,8 @@ export async function getLink(linkId: string): Promise<Page> {
   return l;
 }
 /** What they see it on. */
-export async function linkIsOn(linkId: string): Promise<Chip[]> {
-  return (await placesOf([linkId])).get(linkId) ?? [];
+export async function linkIsOn(linkId: string, joins?: string[]): Promise<Chip[]> {
+  return (await placesOf([linkId], joins)).get(linkId) ?? [];
 }
 /** Nobody puts it on anything else, changes it or takes it off until the transaction ends. */
 const holdLink = (linkId: string): Promise<unknown> =>
@@ -128,10 +128,14 @@ export async function mayAdd(to: Place, page: Page, linkId?: string): Promise<vo
   if (rows.some((l) => l.url === page.url && l.title === page.title)) throw conflict('That link is already here.');
   if (rows.length >= MOST) throw conflict(`That has ${MOST} links already. Take one off first.`);
 }
+/** Refuses a link they don't see, or that can't go there. It stays as it is until the transaction ends. */
+export async function mayPutOn(linkId: string, to: Place): Promise<void> {
+  await holdLink(linkId);
+  await mayAdd(to, await getLink(linkId), linkId);
+}
 /** Put a link they see on something. */
 export async function putOn(linkId: string, to: Place): Promise<void> {
-  await holdLink(linkId);
-  await getLink(linkId);
+  await mayPutOn(linkId, to);
   await db()
     .insertInto('webLinkItems')
     .values({ linkId, [COLUMN[to.type]]: to.id })
