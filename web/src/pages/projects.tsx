@@ -17,7 +17,8 @@ import {
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { DocumentBrowser } from '../documents-browser.tsx';
-import { WebLinks, whereFields } from '../kept.tsx';
+import { whereFields } from '../kept.tsx';
+import { SharedLinks } from '../shared-links.tsx';
 import type { House } from '../lib/house.ts';
 import { call, refresh, useAct, useAction, useDo, useMe, useActionPages } from '../lib/api.ts';
 import { fullDate, money, plural, shortDate } from '../lib/format.ts';
@@ -30,6 +31,7 @@ import {
   Confirm,
   Empty,
   Form,
+  Folder,
   FormDialog,
   GearButton,
   Loading,
@@ -301,7 +303,7 @@ function ProjectBudget({ p, canEdit }: { p: Whole; canEdit: boolean }) {
                   </>
                 }
               >
-                <Link to={{ search: `?milestone=${m.id}` }}>{m.name}</Link>
+                <Link to={`/projects/${p.id}?milestone=${m.id}`}>{m.name}</Link>
               </Fact>
             );
           })}
@@ -590,6 +592,10 @@ const VIEWS = ['outline', 'board', 'timeline'] as const;
 function Project({ id }: { id: string }) {
   const { data, error } = useAction('projects.get', { id }),
     me = useMe(),
+    { tab: given = '' } = useParams(),
+    sees = me.access.documents !== 'none',
+    tab = ['budget', 'links', ...(sees ? ['documents'] : [])].includes(given) ? given : 'plan',
+    files = useAction('documents.tree', { for: { type: 'project', id } }, sees).data?.all,
     go = useDo(),
     act = useAct(),
     nav = useNavigate(),
@@ -721,100 +727,120 @@ function Project({ id }: { id: string }) {
           </div>
         ))}
       </section>
-      <div className={`split ms-split ${view === 'outline' || open ? '' : 'full'} ${open ? 'open' : ''}`}>
-        {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- it only remembers how far down the page was */}
-        <div className="stack" onClickCapture={() => (place.current = window.scrollY)}>
-          <div className="row between wrap">
-            <Segmented
-              label="Show as"
-              value={view}
-              onChange={setView}
-              options={[
-                [
-                  'outline',
-                  <>
-                    <ListTree aria-hidden />
-                    Outline
-                  </>,
-                ],
-                [
-                  'board',
-                  <>
-                    <Columns3 aria-hidden />
-                    Board
-                  </>,
-                ],
-                [
-                  'timeline',
-                  <>
-                    <CalendarRange aria-hidden />
-                    Timeline
-                  </>,
-                ],
-              ]}
-            />
-            {can.project && (
-              <button type="button" className="btn" onClick={() => ask({ do: 'milestone', milestone: null })}>
-                <Flag aria-hidden />
-                Add milestone
-              </button>
+      <Folder
+        label="Sections"
+        value={tab}
+        tabs={[
+          ['plan', 'Plan'],
+          ['budget', 'Budget'],
+          ...(sees ? [['documents', `Documents${files ? ` (${files})` : ''}`]] : []),
+          ['links', `Links${p.links.length ? ` (${p.links.length})` : ''}`],
+        ].map(([t, name]) => ({ id: t!, name: name!, to: `/projects/${id}${t === 'plan' ? '' : `/${t}`}` }))}
+      >
+        {tab === 'documents' ? (
+          <DocumentBrowser of={{ type: 'project', id }} hint="Drop quotes, plans or photos" />
+        ) : tab === 'links' ? (
+          <SharedLinks of={{ type: 'project', id, name: p.name }} links={p.links as never} can={can.project} />
+        ) : tab === 'budget' ? (
+          <ProjectBudget p={p} canEdit={can.project} />
+        ) : (
+          <div className={`split ms-split ${view === 'outline' || open ? '' : 'full'} ${open ? 'open' : ''}`}>
+            {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- it only remembers how far down the page was */}
+            <div className="stack" onClickCapture={() => (place.current = window.scrollY)}>
+              <div className="row between wrap">
+                <Segmented
+                  label="Show as"
+                  value={view}
+                  onChange={setView}
+                  options={[
+                    [
+                      'outline',
+                      <>
+                        <ListTree aria-hidden />
+                        Outline
+                      </>,
+                    ],
+                    [
+                      'board',
+                      <>
+                        <Columns3 aria-hidden />
+                        Board
+                      </>,
+                    ],
+                    [
+                      'timeline',
+                      <>
+                        <CalendarRange aria-hidden />
+                        Timeline
+                      </>,
+                    ],
+                  ]}
+                />
+                {can.project && (
+                  <button type="button" className="btn" onClick={() => ask({ do: 'milestone', milestone: null })}>
+                    <Flag aria-hidden />
+                    Add milestone
+                  </button>
+                )}
+              </div>
+              {view === 'board' ? (
+                <Board {...shown} />
+              ) : view === 'timeline' ? (
+                <PlanTimeline {...shown} />
+              ) : (
+                <Outline {...shown} />
+              )}
+            </div>
+            {open && (
+              <div className="ms-open">
+                <OpenCard {...shown} open={open} />
+              </div>
             )}
-          </div>
-          {view === 'board' ? (
-            <Board {...shown} />
-          ) : view === 'timeline' ? (
-            <PlanTimeline {...shown} />
-          ) : (
-            <Outline {...shown} />
-          )}
-        </div>
-        {open && (
-          <div className="ms-open">
-            <OpenCard {...shown} open={open} />
+            <div className="stack ms-rest">
+              <Notes
+                value={p.notes}
+                canEdit={can.project}
+                save={(notes) => void go('projects.update', { id, notes })}
+              />
+              <section className="card pad stack">
+                <h2>Goes with</h2>
+                {links.length ? (
+                  <div className="chips">
+                    {links.map((l) => (
+                      <Chip
+                        key={l.id}
+                        link={l}
+                        {...(can.project
+                          ? { onRemove: () => void go('projects.unlink', { id, to: { type: l.type, id: l.id } }) }
+                          : {})}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted">Nothing yet.</p>
+                )}
+                {can.project && (
+                  <button type="button" className="btn soft" onClick={() => setDialog('link')}>
+                    Add something
+                  </button>
+                )}
+              </section>
+              {can.project && (
+                <div className="row wrap between">
+                  <button type="button" className="link" onClick={() => setDialog('copy')}>
+                    <Copy aria-hidden />
+                    Copy this project
+                  </button>
+                  <button type="button" className="link danger" onClick={() => setDialog('delete')}>
+                    <Trash2 aria-hidden />
+                    Delete project
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
-        <div className="stack ms-rest">
-          <ProjectBudget p={p} canEdit={can.project} />
-          <Notes value={p.notes} canEdit={can.project} save={(notes) => void go('projects.update', { id, notes })} />
-          <section className="card pad stack">
-            <h2>Linked to</h2>
-            {links.length ? (
-              <div className="chips">
-                {links.map((l) => (
-                  <Chip
-                    key={l.id}
-                    link={l}
-                    {...(can.project
-                      ? { onRemove: () => void go('projects.unlink', { id, to: { type: l.type, id: l.id } }) }
-                      : {})}
-                  />
-                ))}
-              </div>
-            ) : (
-              <p className="muted">Nothing yet.</p>
-            )}
-            {can.project && (
-              <button type="button" className="btn soft" onClick={() => setDialog('link')}>
-                Link something
-              </button>
-            )}
-          </section>
-          <WebLinks links={p.links} can={can.project} save={(webLinks) => act('projects.update', { id, webLinks })} />
-          {can.project && (
-            <div className="row wrap between">
-              <button type="button" className="link" onClick={() => setDialog('copy')}>
-                <Copy aria-hidden />
-                Copy this project
-              </button>
-              <button type="button" className="link danger" onClick={() => setDialog('delete')}>
-                <Trash2 aria-hidden />
-                Delete project
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-      <DocumentBrowser title="Documents" of={{ type: 'project', id }} hint="Drop quotes, plans or photos" />
+      </Folder>
     </>
   );
   return (
