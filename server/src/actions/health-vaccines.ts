@@ -133,7 +133,7 @@ export const healthVaccines = {
       notes,
       visibility: visibility.optional(),
     }),
-    ownOnly: ownRecord('healthMedicationCourses'),
+    
     consent: shares('healthMedicationCourses'),
     run: async (ctx, { id: vid, memberId, vaccine, organization, givenOn, ...v }) => {
       // A name sent back unchanged stays the very same vaccine and place, even where two share a name.
@@ -150,7 +150,7 @@ export const healthVaccines = {
         same = await db()
           .selectFrom('healthMedicationCourses as c')
           .innerJoin('healthMedications as m', 'm.id', 'c.medicationId')
-          .select(['c.medicationId', 'm.name as vaccine', 'c.startedOn as givenOn', 'c.visibility'])
+          .select(['c.medicationId', 'm.name as vaccine', 'c.startedOn as givenOn'])
           .select(providerName('c.prescriberId').as('organization'))
           .where('c.id', '=', vid)
           .where('c.deletedAt', 'is', null)

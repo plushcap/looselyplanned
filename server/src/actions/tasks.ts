@@ -114,7 +114,7 @@ const isHidden = async (categoryId: string | undefined): Promise<boolean> =>
 export async function categoryFor(categoryId: string | undefined) {
   const category = await db()
     .selectFrom('taskCategories')
-    .select(['id', 'defaultPriority', 'visibility'])
+    .select(['id', 'defaultPriority'])
     .where('deletedAt', 'is', null)
     .$if(!!categoryId, (q) => q.where('id', '=', categoryId!))
     .orderBy('rank')
@@ -123,7 +123,7 @@ export async function categoryFor(categoryId: string | undefined) {
   if (!category) throw invalid('Choose a category.');
   return category;
 }
-const own = { ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id) };
+const own = {  };
 /** Whether what a time of a house's maintenance used or taught is written down, whoever may see the house. */
 const isFilledIn = async (t: Task): Promise<boolean> =>
   !!t.routineId &&
@@ -552,7 +552,7 @@ export const tasks = {
       })
       .partial()
       .required({ title: true }),
-    ownOnly: (ctx, i) => !i.assigneeId || i.assigneeId === ctx.memberId,
+    
     run: async (ctx, i) => {
       const milestone = i.milestoneId ? await getMilestone(i.milestoneId) : null;
       const assigneeId =
@@ -584,7 +584,7 @@ export const tasks = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(fields).partial().shape }),
-    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) && (!i.assigneeId || i.assigneeId === ctx.memberId),
+    
     consent: async (ctx, i) => {
       const t = await getTask(i.id),
         house = setsPace(i) && (await isOfHouse(t));
@@ -807,7 +807,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) || isPrivateLink(i.to),
+    
     input: z.strictObject({ id, to: linkRef }),
     run: async (_ctx, i) => {
       await getTask(i.id);
@@ -819,7 +819,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) || isPrivateLink(i.to),
+    
     consent: async (ctx, i) => (i.to.type === 'project' ? workGoes(await workLost(ctx, i.id, i.to.id)) : null),
     input: z.strictObject({ id, to: linkRef }),
     run: async (ctx, i) => {

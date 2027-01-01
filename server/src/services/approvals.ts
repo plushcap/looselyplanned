@@ -1,12 +1,11 @@
 import type { Ctx } from '../core/context.ts';
-import { isAdult, mayHaveAgent, narrowAccess } from '../core/context.ts';
+import { narrowAccess } from '../core/context.ts';
 import { friendly, openGoes, openRequest, runAction } from '../core/action.ts';
 import { AppError, conflict, forbidden, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, withAuth, withScope } from '../db/db.ts';
 import { loadCtx } from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
-import { notify } from './notify.ts';
 
 /** The agent's context for one connected client, or null when the person, agent or client may no longer act. */
 export const agentCtx = (clientId: string): Promise<Ctx | null> =>
@@ -21,7 +20,7 @@ export const agentCtx = (clientId: string): Promise<Ctx | null> =>
       .where((eb) => eb.or([eb('c.expiresAt', 'is', null), eb('c.expiresAt', '>', new Date())]))
       .executeTakeFirst();
     const ctx = row?.enabled && (await loadCtx(row.memberId));
-    if (!row || !ctx || !mayHaveAgent(ctx)) return null;
+    if (!row || !ctx) return null;
     return {
       ...ctx,
       access: narrowAccess(ctx.access, row.scopes),
@@ -40,7 +39,7 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
       .where('id', '=', approvalId)
       .forUpdate()
       .executeTakeFirst();
-    if (!p || !(p.audience === 'adults' ? isAdult(ctx) : p.forMemberId === ctx.memberId)) throw notFound('request');
+    if (p?.forMemberId !== ctx.memberId) throw notFound('request');
     if (p.status !== 'pending' || p.expiresAt < new Date())
       throw conflict('This request has already been answered, or it expired.');
     const status = approve ? 'approved' : 'declined',
@@ -56,12 +55,6 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
       .where('id', '=', p.agentActivityId)
       .returning('clientId')
       .executeTakeFirstOrThrow();
-    if (!approve && p.forMemberId !== ctx.memberId)
-      await notify([p.forMemberId], {
-        kind: 'approval',
-        title: `${ctx.memberName} declined your agent’s request`,
-        link: '/settings/mcp',
-      });
     return { ...p, decidedAt, clientId: activity.clientId };
   });
   if (!approve) return { status: 'declined' };
@@ -74,7 +67,6 @@ export async function decideApproval(ctx: Ctx, approvalId: string, approve: bool
         ...agent,
         approved: {
           memberId: ctx.memberId,
-          adult: isAdult(ctx),
           reason: taken.reason,
           goes: openGoes(taken.goneSealed, taken.agentActivityId),
         },

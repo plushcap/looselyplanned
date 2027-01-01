@@ -74,7 +74,7 @@ async function itemsOf(memberId: string): Promise<Item[]> {
   return rows.map((r) => ({ ...r, steps: r.steps?.map(Number) ?? null }) as Item);
 }
 const journalOf = (memberId: string) =>
-  db().selectFrom('journals').select(['visibility']).where('memberId', '=', memberId).executeTakeFirst();
+  db().selectFrom('journals').select([]).where('memberId', '=', memberId).executeTakeFirst();
 /**
  * The caller's own journal, started. Everything that writes begins here, and one at a time: a person and their assistant
  * may both be at one day, and each reads it before changing it.
@@ -638,7 +638,7 @@ export const journal = {
       note: text().optional().describe('A short note for the day, in plain words'),
       onlyEmpty: z.boolean().optional().describe('Leave what the day already has as it is'),
     }),
-    ownOnly: own,
+    
     run: async (ctx, { date: d, note, onlyEmpty, ...i }) => {
       await mine(ctx);
       const on = await pastDay(d),
@@ -701,7 +701,7 @@ export const journal = {
       date: date.optional().describe('For a new note. Today if left out'),
       body: text().trim().min(1, 'Write something first.'),
     }),
-    ownOnly: own,
+    
     run: async (ctx, i) => {
       await mine(ctx);
       const saved = i.id
@@ -731,7 +731,7 @@ export const journal = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: own,
+    
     run: async (ctx, i) => {
       await mine(ctx);
       const gone = await db().deleteFrom('journalNotes').where('id', '=', i.id).returning('changes').executeTakeFirst();
@@ -802,7 +802,7 @@ export const journal = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), name: name(60) }),
-    ownOnly: own,
+    
     run: async (ctx, i) => {
       await mine(ctx);
       const saved = i.id
@@ -861,7 +861,7 @@ export const journal = {
       justMe: z.boolean().optional().describe('Only a person can lock or unlock it, in the app'),
       putAway: z.boolean().optional(),
     }),
-    ownOnly: own,
+    
     run: async (ctx, { id: itemId, kind, putAway, ...v }) => {
       if (ctx.agent && v.justMe !== undefined) throw forbidden('Only a person can lock or unlock a tag, in the app.');
       await mine(ctx);
@@ -921,7 +921,7 @@ export const journal = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id: id.describe('The one that goes'), intoId: id.describe('The one that stays') }),
-    ownOnly: own,
+    
     run: async (ctx, i) => {
       if (i.id === i.intoId) throw invalid('Choose another one to merge into.');
       await mine(ctx);
@@ -960,7 +960,7 @@ export const journal = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: own,
+    
     run: async (ctx, i) => {
       await mine(ctx);
       const item = await ownItem(ctx, i.id);

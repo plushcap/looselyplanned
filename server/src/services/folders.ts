@@ -172,7 +172,7 @@ export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'):
     // Without its contact a private folder would look like anyone's.
     const contact =
       o.type === 'contact'
-        ? await db().selectFrom('contacts').select(['ownerId', 'visibility']).where('id', '=', o.id).executeTakeFirst()
+        ? await db().selectFrom('contacts').select(['ownerId']).where('id', '=', o.id).executeTakeFirst()
         : undefined;
     await db()
       .updateTable('folders')

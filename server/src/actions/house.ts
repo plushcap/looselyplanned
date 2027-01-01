@@ -80,7 +80,7 @@ async function checkAppliance(homeId: string, applianceId: string | null | undef
     .executeTakeFirst();
   if (!there) throw invalid('That appliance isn’t in this house.');
 }
-const area = { area: 'purchases', need: 'all', mcp: 'open' } as const;
+const area = { area: 'purchases',  mcp: 'open' } as const;
 /** Before anyone is asked to approve what would then be refused. */
 const alsoTasks = (ctx: Ctx): null => {
   requireTasks(ctx);

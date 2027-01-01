@@ -163,7 +163,7 @@ async function followUpTask(
 async function recordOfVisit(id: string) {
   const v = await db()
     .selectFrom('healthVisits')
-    .select(['id', 'memberId', 'taskId', 'visibility', 'followUpOn'])
+    .select(['id', 'memberId', 'taskId',  'followUpOn'])
     .where('id', '=', id)
     .executeTakeFirst();
   if (!v) throw notFound('visit');
@@ -209,7 +209,7 @@ async function hideDoctorsWithVisit(v: { id: string; memberId: string; visibilit
     // More than one, when the visit's doctor was changed.
     const entries = await db()
       .selectFrom('healthCareTeam')
-      .select(['id', 'providerId', 'visibility', 'createdBy'])
+      .select(['id', 'providerId',  'createdBy'])
       .where('fromVisitId', '=', v.id)
       .where(sql<boolean>`privacy_rank(visibility) > privacy_rank(${v.visibility}::item_visibility)`)
       .execute();
@@ -304,7 +304,7 @@ const careTeamOf = (memberId: string, now: string, which: 'current' | 'past' | '
       't.startedOn',
       't.endedOn',
       't.notes',
-      't.visibility',
+      
       'p.name as provider',
       'p.kind as providerKind',
       // An archived contact is out of the directory, and still the doctor's.
@@ -382,7 +382,7 @@ export const healthVisits = {
           'v.providerId',
           'v.reason',
           'v.followUpOn',
-          'v.visibility',
+          
         ])
         .select(providerName('v.providerId').as('provider'))
         .where('v.memberId', '=', memberId)
@@ -463,7 +463,7 @@ export const healthVisits = {
       ...partial(visitFields),
       contactId: id.optional().describe('The doctor’s contact, in place of providerId'),
     }),
-    ownOnly: ownRecord('healthVisits'),
+    
     consent: shares('healthVisits'),
     run: async (ctx, { id: vid, memberId, contactId, ...v }) => {
       if (!vid && !v.visitOn) throw invalid('Give the day of the visit.');
@@ -479,7 +479,7 @@ export const healthVisits = {
         const stored = await db()
           .selectFrom('healthVisits as v')
           .innerJoin('healthProviders as p', 'p.id', 'v.providerId')
-          .select(['v.memberId', 'v.providerId', 'v.kind', 'v.visibility'])
+          .select(['v.memberId', 'v.providerId', 'v.kind'])
           .where('v.id', '=', saved)
           .where('p.contactId', 'is not', null)
           .where('p.deletedAt', 'is', null)
@@ -527,7 +527,7 @@ export const healthVisits = {
         .max(50)
         .optional(),
     }),
-    ownOnly: ownRecord('healthVisits'),
+    
     run: async (ctx, i) => {
       const v = await visitOf(i.id);
       if (v.status === 'cancelled') throw invalid('That visit was cancelled. Plan it again first.');
@@ -541,7 +541,7 @@ export const healthVisits = {
       const questions = answers.length
         ? await db()
             .selectFrom('healthNotes')
-            .select(['id', 'title', 'body', 'visibility'])
+            .select(['id', 'title', 'body'])
             .where(
               'id',
               'in',
@@ -583,7 +583,7 @@ export const healthVisits = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthVisits'),
+    
     run: (_ctx, i) => softDelete('healthVisits', i.id),
   }),
   'health.prep_sheet': action({
@@ -787,7 +787,7 @@ export const healthVisits = {
       ...partial(careFields),
       contactId: id.optional().describe('The doctor’s contact, in place of providerId. A shared contact only'),
     }),
-    ownOnly: ownRecord('healthCareTeam'),
+    
     consent: shares('healthCareTeam'),
     run: async (ctx, { id: tid, memberId, contactId, ...v }) => {
       if (contactId) {
@@ -816,7 +816,7 @@ export const healthVisits = {
       archived: z.boolean().default(true).describe('false brings the doctor back'),
       endedOn: date.optional().describe('The last day with this doctor. Today when left out'),
     }),
-    ownOnly: ownRecord('healthCareTeam'),
+    
     run: async (ctx, i) => {
       const rec = await db().selectFrom('healthCareTeam').select('startedOn').where('id', '=', i.id).executeTakeFirst();
       if (!rec) throw notFound('care team entry');
@@ -836,7 +836,7 @@ export const healthVisits = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthCareTeam'),
+    
     run: async (_ctx, i) => {
       await recordOf('healthCareTeam', i.id);
       await db().deleteFrom('healthCareTeam').where('id', '=', i.id).execute();
@@ -878,7 +878,7 @@ export const healthVisits = {
             't.startedOn',
             't.endedOn',
             't.notes',
-            't.visibility',
+            
           ])
           .select((eb) => eb.or([eb('t.endedOn', 'is', null), eb('t.endedOn', '>', now)]).as('current'))
           .where('t.providerId', 'in', providers)

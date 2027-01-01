@@ -277,7 +277,7 @@ export const healthDaily = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ source: z.enum(['whoop', 'hevy', 'withings']) }),
-    ownOnly: () => true,
+    
     // Asked before any request for approval is made: what an agent can't see, nobody can let it delete.
     consent: (_ctx, i) => {
       if (i.source === 'withings') throw forbidden('An agent can’t delete what Withings brought in.');

@@ -52,7 +52,7 @@ const mayEditCategories = (ctx: Ctx, creating = false): void => {
 const getCategory = async (cid: string) =>
   (await db()
     .selectFrom('taskCategories')
-    .select(['id', 'visibility', 'createdBy'])
+    .select(['id',  'createdBy'])
     .where('id', '=', cid)
     .where('deletedAt', 'is', null)
     .executeTakeFirst()) ??
@@ -140,7 +140,7 @@ export const settings = {
             'c.name',
             'c.icon',
             'c.defaultPriority',
-            'c.visibility',
+            
             (eb) =>
               eb
                 .selectFrom('tasks as t')
@@ -326,7 +326,7 @@ export const settings = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ ids: z.array(id).max(200).optional().describe('Leave out for all of them.') }),
-    ownOnly: () => true,
+    
     run: async (ctx, i) => {
       requireWriteScope(ctx, ...SCOPE_AREAS);
       await db()
@@ -481,7 +481,7 @@ export const settings = {
   'settings.update': action({
     summary: 'Change the household’s name, time zone and agent rules',
     area: 'settings',
-    need: 'all',
+    
     effect: 'write',
     mcp: 'app_only',
     reauth: true,
@@ -511,7 +511,7 @@ export const settings = {
   'settings.set_access': action({
     summary: 'Change what a role can reach',
     area: 'settings',
-    need: 'all',
+    
     effect: 'write',
     mcp: 'app_only',
     reauth: true,
@@ -539,7 +539,7 @@ export const settings = {
   'members.create': action({
     summary: 'Add someone to the household',
     area: 'settings',
-    need: 'all',
+    
     effect: 'write',
     mcp: 'app_only',
     reauth: true,
@@ -562,7 +562,7 @@ export const settings = {
   'members.set_role': action({
     summary: 'Change someone’s role',
     area: 'settings',
-    need: 'all',
+    
     effect: 'write',
     mcp: 'app_only',
     reauth: true,
@@ -646,7 +646,7 @@ export const settings = {
   'members.remove': action({
     summary: 'Remove someone from the household. Their sign-ins and agent stop at once',
     area: 'settings',
-    need: 'all',
+    
     effect: 'delete',
     mcp: 'app_only',
     reauth: true,
@@ -889,7 +889,7 @@ export const settings = {
   'audit.list': action({
     summary: 'The security log',
     area: 'settings',
-    need: 'all',
+    
     effect: 'read',
     mcp: 'app_only',
     input: z.strictObject(page),

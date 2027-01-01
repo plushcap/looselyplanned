@@ -82,7 +82,7 @@ const photosOf = (cardId: string) =>
 async function lockCard(cardId: string) {
   const card = await db()
     .selectFrom('healthInsurance')
-    .select(['memberId', 'visibility', 'frontDocumentId', 'backDocumentId'])
+    .select(['memberId',  'frontDocumentId', 'backDocumentId'])
     .where('id', '=', cardId)
     .where('deletedAt', 'is', null)
     .forUpdate()
@@ -166,7 +166,7 @@ export const healthInsurance = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...person, ...cardFields }),
-    ownOnly: ownRecord('healthInsurance'),
+    
     consent: shares('healthInsurance'),
     run: async (ctx, { id: cid, memberId, memberNumber, ...v }) => {
       if (ctx.agent && memberNumber !== undefined)
@@ -204,7 +204,7 @@ export const healthInsurance = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthInsurance'),
+    
     run: async (_ctx, i) => {
       const { frontDocumentId, backDocumentId } = await lockCard(i.id);
       for (const photo of [frontDocumentId, backDocumentId]) if (photo) await softDelete('healthDocuments', photo);

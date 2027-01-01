@@ -5,55 +5,30 @@ import { db, withScope } from '../db/db.ts';
 import { recentlyReauthenticated } from '../auth/service.ts';
 import { notify } from '../services/notify.ts';
 import { audit } from '../services/audit.ts';
-import { assertNamed, holdNamed, namesPrivate } from '../services/requests.ts';
-import { requireAccess, type Ctx, type Goes, type Need } from './context.ts';
+import { assertNamed, holdNamed } from '../services/requests.ts';
+import { requireAccess, type Ctx, type Goes } from './context.ts';
 import { hashToken, openSealed, seal } from './crypto.ts';
 import { logger } from './logger.ts';
 import { AppError, conflict, forbidden, invalid, reauthRequired } from './errors.ts';
 
 /**
- * What an agent's person must say yes to: something that is only theirs to share, or something that goes. And why, for
- * whoever decides: fixed words and counts, never what the item says.
+ * What goes with a call that an agent's person is asked about first. And why, for them to decide by: fixed words and
+ * counts, never what the item says.
  */
 export interface Asks {
-  for: 'person' | 'drops';
   why: string;
-  /** What would go, one by one: ids, or the text of what has none. Whoever decides is shown each. */
+  /** What would go, one by one: ids, or the text of what has none. Each is shown. */
   gone?: string[];
   /** What else has to be the same when it is done, such as which photo goes. Compared, and never shown. */
   same?: string[];
 }
 type Consent = Asks | null;
-export const asksPerson = (why: string, same: string[] = []): Asks => ({ for: 'person', why, same });
-export const drops = (why: string, gone: string[] = [], same: string[] = []): Asks => ({
-  for: 'drops',
-  why,
-  gone,
-  same,
-});
-/** The adults would learn of what is private from being asked about it, and a Teen doesn't answer for what is shared. */
-export const nobodyToAsk = (ctx: Ctx): AppError =>
-  forbidden(
-    `This changes something shared and involves something private, so nobody can be asked about it. ${ctx.memberName} can do it in the app.`,
-  );
-/** Something private that would then be part of something shared. Its person decides, but not a Teen through an agent. */
-export function asksToAdd(ctx: Ctx, why: string): Asks {
-  if (ctx.access.agent === 'asks') throw nobodyToAsk(ctx);
-  // Not a sharing the Owner wants asked about: still said, where it is asked about as a delete.
-  return ctx.settings.agentsAskBeforeSharing ? asksPerson(why) : drops(why);
-}
-/** What is asked of a change to who sees something shared: who can't any more, or who then can. */
-export function asksOnMove(ctx: Ctx, was: boolean, now: boolean, says: { hides: string; shows: string }): Consent {
-  if (was === now) return null;
-  if (now) return drops(says.hides);
-  return asksToShare(ctx) ? asksToAdd(ctx, says.shows) : null;
-}
-/** Everything a call is asked about, together: its person decides where any of it is theirs alone. */
+export const drops = (why: string, gone: string[] = [], same: string[] = []): Asks => ({ why, gone, same });
+/** Everything a call is asked about, together. */
 export function asksAll(...asks: Consent[]): Consent {
   const all = asks.filter((a) => a !== null);
   return all.length
     ? {
-        for: all.some((a) => a.for === 'person') ? 'person' : 'drops',
         why: all.map((a) => a.why).join(' '),
         gone: all.flatMap((a) => a.gone ?? []),
         same: all.flatMap((a) => a.same ?? []),
@@ -67,7 +42,6 @@ export function asksAll(...asks: Consent[]): Consent {
 export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown, P = unknown> {
   summary: string;
   area: Area | null;
-  need?: Need;
   effect: 'read' | 'write' | 'delete';
   mcp: 'open' | 'app_only';
   /** The person must have signed in again within 5 minutes. */
@@ -75,8 +49,6 @@ export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown, P = un
   input: I;
   /** For agents: who must approve this call first, beyond the rules every action follows. */
   consent?: (ctx: Ctx, input: z.output<I>) => Promise<Consent> | Consent;
-  /** Whether this touches only the person's own things, so a Teen's agent needs no adult. */
-  ownOnly?: (ctx: Ctx, input: z.output<I>) => Promise<boolean> | boolean;
   /** Slow work on what was sent, such as opening a picture, done before the transaction so none waits on it. */
   prepare?: (ctx: Ctx, input: z.output<I>) => Promise<P>;
   run: (ctx: Ctx, input: z.output<I>, prepared: P) => Promise<O>;
@@ -102,7 +74,6 @@ export const MCP_BLOCKED_KEYS = new Set([
   'storageKey',
   'photoKey',
   'passwordHash',
-  'pinHash',
   'tokenHash',
   'subscriptionSealed',
   'inputSealed',
@@ -154,30 +125,20 @@ async function logActivity(
   return row.id;
 }
 interface Ask extends Goes {
-  audience: 'person' | 'adults';
   why: string;
 }
-/** Who must say yes before an agent does this. Sharing something private is its person's to decide, never shown to anyone else. */
-async function approver(ctx: Ctx, a: Action, input: never): Promise<Ask | null> {
+/** What the person must say yes to before their agent does this: what deletes, where the Owner has it asked about. */
+async function asksFirst(ctx: Ctx, a: Action, input: never): Promise<Ask | null> {
   if (!ctx.agent || a.effect === 'read') return null;
-  const consent = await a.consent?.(ctx, input),
-    why = consent?.why ?? '',
-    gone = consent?.gone?.toSorted() ?? [],
-    what = { why, gone, same: consent?.same?.length ? hashToken(JSON.stringify(consent.same.toSorted())) : '' };
-  if (consent?.for === 'person') return { audience: 'person', ...what };
-  if (ctx.access.agent === 'asks' && !(await a.ownOnly?.(ctx, input))) {
-    const named = await namesPrivate(input, gone);
-    if (named === 'besides') throw nobodyToAsk(ctx);
-    return named
-      ? { ...what, audience: 'person', why: `${why} It is about something private, so only you are asked.`.trim() }
-      : { audience: 'adults', ...what };
-  }
-  return (consent || a.effect === 'delete') && ctx.settings.agentsAskBeforeDelete
-    ? { audience: 'person', ...what }
-    : null;
+  // Asked even where nothing waits for a yes: it refuses what the call would be refused.
+  const consent = await a.consent?.(ctx, input);
+  if (!(consent || a.effect === 'delete') || !ctx.settings.agentsAskBeforeDelete) return null;
+  return {
+    why: consent?.why ?? '',
+    gone: consent?.gone?.toSorted() ?? [],
+    same: consent?.same?.length ? hashToken(JSON.stringify(consent.same.toSorted())) : '',
+  };
 }
-/** Whether an agent's person is asked before something private is shared. A Teen always is, since no adult would be. */
-export const asksToShare = (ctx: Ctx): boolean => ctx.settings.agentsAskBeforeSharing || ctx.access.agent === 'asks';
 
 /** The fields of a new item with none of them required, as a change has them. */
 export const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape).partial().shape;
@@ -186,7 +147,7 @@ export const some = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape)
 export type WholeList = [what: string, sent: readonly string[] | undefined, there: () => Promise<readonly string[]>];
 /** An agent that leaves something out of a whole list deletes it, and asks as for any delete. */
 export const dropsAny = async (ctx: Ctx, lists: WholeList[]): Promise<Asks | null> => {
-  if (!ctx.settings.agentsAskBeforeDelete && ctx.access.agent !== 'asks') return null;
+  if (!ctx.settings.agentsAskBeforeDelete) return null;
   const says: string[] = [],
     gone: string[] = [];
   for (const [what, sent, there] of lists) {
@@ -233,23 +194,16 @@ export async function runAction(
   if (cantKeep(parsed.data)) throw invalid('Text can’t have a null character or half of a character in it.');
   const input = parsed.data as never;
   try {
-    if (a.area) requireAccess(ctx, a.area, a.need ?? (a.effect === 'read' ? 'some' : 'change'));
-    // An area read only, by scope: 'own' looks the same for reading and writing, so writes are checked here.
-    if (ctx.agent && a.effect !== 'read' && a.area && !ctx.agent.scopes.includes(`${a.area}:write`))
-      throw forbidden('This client may only read that.');
+    if (a.area) requireAccess(ctx, a.area, a.effect === 'read' ? 'some' : 'change');
     const prepared = await a.prepare?.(ctx, input);
     return await withScope(memberScope(ctx), async () => {
       // Checked and done with nobody changing it, or adding to it, in between.
       if (ctx.approved) await holdNamed(input, ctx.approved.goes?.gone, a.effect === 'delete');
-      const ask = await approver(ctx, a, input);
+      const ask = await asksFirst(ctx, a, input);
       if (ask && !ctx.approved) {
         await assertNamed(input);
         return requestApproval(ctx, name, a, input, ask);
       }
-      // Roles and items change while a request waits, and with them who may say yes: the agent's person always may, where
-      // nobody has to.
-      if (ctx.approved && !(ask?.audience === 'adults' ? ctx.approved.adult : ctx.approved.memberId === ctx.memberId))
-        throw conflict('Someone else has to approve this now. Have the agent ask again.');
       if (ask && !sameAsk(ask, ctx.approved!))
         throw conflict('This would do something else by now than it said. Have the agent ask again.');
       const result = await a.run(ctx, input, prepared);
@@ -324,18 +278,18 @@ async function requestApproval(
   name: string,
   a: Action,
   input: Record<string, unknown>,
-  { audience, why, gone, same }: Ask,
+  { why, gone, same }: Ask,
 ): Promise<PendingApproval> {
   const waiting = (id: string, until: Date): PendingApproval => ({
     status: 'pending_approval',
     approvalId: id,
-    message: `${audience === 'person' ? ctx.memberName : 'An adult'} has to approve this within ${timeLeft(until)}: in Loosely Planned, open Notifications (the bell at the top) and look under “Waiting for you”. Nothing has changed yet. Don't send it again.`,
+    message: `${ctx.memberName} has to approve this within ${timeLeft(until)}: in Loosely Planned, open Notifications (the bell at the top) and look under “Waiting for you”. Nothing has changed yet. Don't send it again.`,
   });
   // One at a time, so that calls sent together are counted together. A person has one agent, on however many clients.
   await sql`select pg_advisory_xact_lock(hashtext('lp-approvals'), hashtext(${ctx.memberId}))`.execute(db());
   const sent = JSON.stringify(input),
     outline = JSON.stringify(input, (k, v: unknown) => (k.endsWith('Base64') && typeof v === 'string' ? v.length : v)),
-    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, audience, why, gone, same, sent])),
+    sameAs = hashToken(JSON.stringify([ctx.memberId, ctx.agent!.clientId, name, why, gone, same, sent])),
     anHourAgo = new Date(Date.now() - 3_600_000);
   const asked = await db()
       .selectFrom('approvals')
@@ -359,7 +313,6 @@ async function requestApproval(
     .values({
       agentActivityId: activityId,
       forMemberId: ctx.memberId,
-      audience,
       operation: name,
       inputSealed: seal(sent, approvalContext(activityId)),
       outlineSealed: outline === sent ? null : seal(outline, approvalContext(activityId)),
@@ -372,18 +325,7 @@ async function requestApproval(
     })
     .returning('id')
     .executeTakeFirstOrThrow();
-  const to =
-    audience === 'person'
-      ? [ctx.memberId]
-      : (
-          await db()
-            .selectFrom('members')
-            .select('id')
-            .where('role', 'in', ['owner', 'adult'])
-            .where('deletedAt', 'is', null)
-            .execute()
-        ).map((m) => m.id);
-  await notify(to, {
+  await notify([ctx.memberId], {
     kind: 'approval',
     title: `${ctx.agent!.name} for ${ctx.memberName} is asking`,
     body: a.summary,

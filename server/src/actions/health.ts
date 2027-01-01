@@ -252,7 +252,7 @@ async function sharedContact(contactId: string) {
   await holdContacts([contactId], 'use');
   const c = await db()
     .selectFrom('contacts')
-    .select(['id', 'displayName', 'kind', 'visibility', 'status'])
+    .select(['id', 'displayName', 'kind',  'status'])
     .where('id', '=', contactId)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
@@ -881,7 +881,7 @@ export const healthFiles = () =>
       'f.mime',
       'f.sizeBytes',
       'f.folderId',
-      'h.visibility',
+      
       'h.createdAt',
     ])
     .where('h.deletedAt', 'is', null)
@@ -1434,7 +1434,7 @@ export const health = {
           't.name',
           't.sourceType',
           't.fasting',
-          't.visibility',
+          
           providerName('t.performingLabId').as('performingLab'),
           providerName('t.orderingProviderId').as('orderingProvider'),
           eb
@@ -1511,7 +1511,7 @@ export const health = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...person, ...partial(testFields) }),
-    ownOnly: ownRecord('healthTests'),
+    
     consent: shares('healthTests'),
     run: async (ctx, { id: tid, memberId, ...v }) => {
       if (!tid && !v.collectedOn) throw invalid('Give the day it was collected.');
@@ -1524,7 +1524,7 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthTests'),
+    
     consent: async (_ctx, i) => {
       const results = await db().selectFrom('healthResults').select('id').where('testId', '=', i.id).execute();
       return results.length
@@ -1542,13 +1542,7 @@ export const health = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), testId: id.optional(), ...partial(resultFields) }),
-    ownOnly: async (ctx, i) => {
-      // A change goes by the result's own draw, never by a draw the call names.
-      const testId = i.id
-        ? (await db().selectFrom('healthResults').select('testId').where('id', '=', i.id).executeTakeFirst())?.testId
-        : i.testId;
-      return !!testId && (await recordOf('healthTests', testId)).memberId === ctx.memberId;
-    },
+    
     run: async (_ctx, { id: rid, testId, value, ...v }) => {
       const values = { ...v, valueNumeric: value },
         kept = async (biomarkerId: string, there?: Parameters<typeof canonicalOf>[2]) => {
@@ -1591,10 +1585,7 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: async (ctx, i) => {
-      const r = await db().selectFrom('healthResults').select('memberId').where('id', '=', i.id).executeTakeFirst();
-      return r?.memberId === ctx.memberId;
-    },
+    
     run: async (_ctx, i) => {
       const gone = await db()
         .deleteFrom('healthResults')
@@ -1747,7 +1738,7 @@ export const health = {
           'endsOn',
           'source',
           'rationale',
-          'visibility',
+          
         ])
         .where('memberId', '=', memberId)
         .where('biomarkerId', '=', m.id)
@@ -1838,7 +1829,7 @@ export const health = {
   'health.save_biomarker': action({
     summary: 'Add a marker to the catalogue, or change one. Ranges are in its canonical unit',
     area: 'health',
-    need: 'all',
+    
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...partial(biomarkerFields) }),
@@ -1884,7 +1875,7 @@ export const health = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...person, ...partial(targetFields) }),
-    ownOnly: ownRecord('healthBiomarkerTargets'),
+    
     consent: shares('healthBiomarkerTargets'),
     run: (ctx, { id: tid, memberId, ...v }) => {
       if (!tid && (!v.biomarkerId || !v.startsOn)) throw invalid('Give the marker and the day it starts.');
@@ -1897,7 +1888,7 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthBiomarkerTargets'),
+    
     run: async (_ctx, i) => {
       await recordOf('healthBiomarkerTargets', i.id);
       await db().deleteFrom('healthBiomarkerTargets').where('id', '=', i.id).execute();
@@ -2005,7 +1996,7 @@ export const health = {
     summary:
       'Take a provider out of Healthcare. Its contact stays. One on anyone’s doctors or records can’t be deleted',
     area: 'health',
-    need: 'all',
+    
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -2114,7 +2105,7 @@ export const health = {
   'health.save_medication': action({
     summary: 'Add a medication or supplement to the catalogue, or change one',
     area: 'health',
-    need: 'all',
+    
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -2172,7 +2163,7 @@ export const health = {
   'health.save_ingredient': action({
     summary: 'Add or change one ingredient of a medication, per label serving',
     area: 'health',
-    need: 'all',
+    
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -2221,7 +2212,7 @@ export const health = {
   'health.delete_ingredient': action({
     summary: 'Remove an ingredient from a medication',
     area: 'health',
-    need: 'all',
+    
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -2242,7 +2233,7 @@ export const health = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...person, ...partial(courseFields) }),
-    ownOnly: ownRecord('healthMedicationCourses'),
+    
     consent: shares('healthMedicationCourses'),
     run: (ctx, { id: cid, memberId, ...v }) => {
       if (!cid && (!v.medicationId || !v.startedOn)) throw invalid('Give what it is and the day it started.');
@@ -2265,7 +2256,7 @@ export const health = {
       timing: opt(200),
       notes,
     }),
-    ownOnly: ownRecord('healthMedicationCourses'),
+    
     run: async (_ctx, { id: cid, startsOn, ...dose }) => {
       const c = await db()
         .selectFrom('healthMedicationCourses')
@@ -2310,7 +2301,7 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthMedicationCourses'),
+    
     run: (_ctx, i) => softDelete('healthMedicationCourses', i.id),
   }),
 
@@ -2352,7 +2343,7 @@ export const health = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...person, ...partial(visionFields) }),
-    ownOnly: ownRecord('healthVisionPrescriptions'),
+    
     consent: shares('healthVisionPrescriptions'),
     run: (ctx, { id: vid, memberId, ...v }) => {
       if (!vid && (!v.eye || !v.examinedOn)) throw invalid('Give the eye and the day of the exam.');
@@ -2365,7 +2356,7 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthVisionPrescriptions'),
+    
     run: (_ctx, i) => softDelete('healthVisionPrescriptions', i.id),
   }),
 
@@ -2395,7 +2386,7 @@ export const health = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...person, ...partial(conditionFields) }),
-    ownOnly: ownRecord('healthConditions'),
+    
     consent: shares('healthConditions'),
     run: (ctx, { id: cid, memberId, ...v }) => {
       if (!cid && !v.name) throw invalid('Give the condition’s name.');
@@ -2408,7 +2399,7 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthConditions'),
+    
     run: (_ctx, i) => softDelete('healthConditions', i.id),
   }),
 
@@ -2444,7 +2435,7 @@ export const health = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...person, ...partial(noteFields) }),
-    ownOnly: ownRecord('healthNotes'),
+    
     consent: shares('healthNotes'),
     run: async (ctx, { id: nid, memberId, ...v }) => {
       const named = (Object.keys(noteTargets) as (keyof typeof noteTargets)[]).filter((k) => v[k]);
@@ -2467,7 +2458,7 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthNotes'),
+    
     run: (_ctx, i) => softDelete('healthNotes', i.id),
   }),
 
@@ -2530,7 +2521,7 @@ export const health = {
     effect: 'write',
     mcp: 'open',
     input: healthDocumentInput.extend({ contentBase64: z.base64().max(14_000_000) }),
-    ownOnly: (ctx, i) => (i.memberId ?? ctx.memberId) === ctx.memberId,
+    
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: (ctx, { contentBase64: _c, ...i }, file) => addHealthDocument(ctx, i, file),
   }),
@@ -2556,7 +2547,7 @@ export const health = {
       folderId: id.optional().describe('Move it to another folder in the person’s Health folder in Documents'),
       ...partial(docMeta),
     }),
-    ownOnly: ownRecord('healthDocuments'),
+    
     consent: shares('healthDocuments'),
     run: async (ctx, { id: did, name: fileName, folderId, records, ...v }) => {
       const stored = await recordOf('healthDocuments', did),
@@ -2593,7 +2584,7 @@ export const health = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ownRecord('healthDocuments'),
+    
     run: async (ctx, i) => {
       await refuseCardPhoto(ctx, i.id);
       await softDelete('healthDocuments', i.id);
@@ -2617,7 +2608,7 @@ export const conditionsOf = (memberId: string) =>
 export const openQuestions = (memberId: string, order: 'oldest' | 'newest' = 'oldest', limit = 100) =>
   db()
     .selectFrom('healthNotes')
-    .select(['id', 'notedOn', 'title', 'body', 'followUpOn', 'visibility'])
+    .select(['id', 'notedOn', 'title', 'body', 'followUpOn'])
     .where('memberId', '=', memberId)
     .where('deletedAt', 'is', null)
     .where('noteType', '=', 'question_for_doctor')

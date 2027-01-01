@@ -1,84 +1,30 @@
-export const ROLES = ['owner', 'adult', 'teen', 'kid'] as const;
+/** One Owner keeps the settings, the backups and who is in the household. Everyone sees and changes the rest alike. */
+export const ROLES = ['owner', 'member'] as const;
 export type Role = (typeof ROLES)[number];
-export const ACCESS_LEVELS = ['none', 'own', 'view', 'asks', 'all'] as const;
+export const ACCESS_LEVELS = ['none', 'view', 'all'] as const;
 export type AccessLevel = (typeof ACCESS_LEVELS)[number];
 
-/** The rows of the access matrix (Settings › Roles and agents), and the levels each may hold. */
+/** What a client of an agent is granted one by one, and the settings, which only the Owner has. */
 export const AREAS = {
-  tasks: { label: 'Tasks', levels: ['all', 'view', 'own', 'none'] },
-  projects: { label: 'Projects', levels: ['all', 'view', 'none'] },
-  trips: { label: 'Trips', levels: ['all', 'view', 'none'] },
-  purchases: { label: 'Purchases', levels: ['all', 'view', 'none'] },
-  autos: { label: 'Autos', levels: ['all', 'view', 'none'] },
-  shared_contacts: { label: 'Shared contacts', levels: ['all', 'view', 'none'] },
-  private_contacts: { label: 'Private contacts', levels: ['own', 'none'] },
-  documents: { label: 'Documents', levels: ['all', 'view', 'own', 'none'] },
-  family: { label: 'Family details and IDs', levels: ['all', 'own', 'none'] },
-  health: { label: 'Fitness and Healthcare', levels: ['all', 'view', 'own', 'none'] },
-  agent: { label: 'Named agent through MCP', levels: ['all', 'asks', 'none'] },
-  settings: { label: 'Settings', levels: ['all', 'none'] },
-} as const satisfies Record<string, { label: string; levels: readonly AccessLevel[] }>;
+  tasks: 'Tasks',
+  projects: 'Projects',
+  trips: 'Trips',
+  purchases: 'Purchases',
+  autos: 'Autos',
+  shared_contacts: 'Contacts',
+  documents: 'Documents',
+  family: 'Family details and IDs',
+  health: 'Fitness and Healthcare',
+  settings: 'Settings',
+} as const;
 export type Area = keyof typeof AREAS;
 export const AREA_NAMES = Object.keys(AREAS) as Area[];
-
-export const DEFAULT_ACCESS: Record<Role, Record<Area, AccessLevel>> = {
-  owner: {
-    tasks: 'all',
-    projects: 'all',
-    trips: 'all',
-    purchases: 'all',
-    autos: 'all',
-    shared_contacts: 'all',
-    private_contacts: 'own',
-    documents: 'all',
-    family: 'all',
-    health: 'all',
-    agent: 'all',
-    settings: 'all',
-  },
-  adult: {
-    tasks: 'all',
-    projects: 'all',
-    trips: 'all',
-    purchases: 'all',
-    autos: 'all',
-    shared_contacts: 'all',
-    private_contacts: 'own',
-    documents: 'all',
-    family: 'all',
-    health: 'all',
-    agent: 'all',
-    settings: 'none',
-  },
-  teen: {
-    tasks: 'all',
-    projects: 'all',
-    trips: 'all',
-    purchases: 'view',
-    autos: 'view',
-    shared_contacts: 'all',
-    private_contacts: 'own',
-    documents: 'own',
-    family: 'own',
-    health: 'own',
-    agent: 'asks',
-    settings: 'none',
-  },
-  kid: {
-    tasks: 'own',
-    projects: 'none',
-    trips: 'all',
-    purchases: 'none',
-    autos: 'none',
-    shared_contacts: 'none',
-    private_contacts: 'none',
-    documents: 'none',
-    family: 'none',
-    health: 'none',
-    agent: 'none',
-    settings: 'none',
-  },
-};
+/** What a person reaches. access_to() in the database says the same. */
+export const accessOf = (role: Role): Record<Area, AccessLevel> =>
+  Object.fromEntries(AREA_NAMES.map((a) => [a, a === 'settings' && role !== 'owner' ? 'none' : 'all'])) as Record<
+    Area,
+    AccessLevel
+  >;
 
 export const PRIORITIES = ['high', 'medium', 'low'] as const;
 export const ID_TYPES = {
@@ -169,15 +115,11 @@ export const DEFAULT_RELATIONSHIP_TYPES = [
 ] as const;
 export interface HouseholdSettings {
   agentsAskBeforeDelete: boolean;
-  agentsAskBeforeSharing: boolean;
   agentsMayCreateCategories: boolean;
-  categoryEditors: 'owner' | 'adults' | 'teens';
 }
 export const DEFAULT_SETTINGS: HouseholdSettings = {
   agentsAskBeforeDelete: true,
-  agentsAskBeforeSharing: true,
   agentsMayCreateCategories: false,
-  categoryEditors: 'adults',
 };
 
 /** The menu's pages, in the usual order. A new page goes where it belongs here, and lands there in everyone's own order. */
