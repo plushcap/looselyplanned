@@ -115,37 +115,40 @@ export async function linkIsOn(linkId: string): Promise<Chip[]> {
 /** Nobody puts it on anything else, changes it or takes it off until the transaction ends. */
 const holdLink = (linkId: string): Promise<unknown> =>
   elevate('system', () => db().selectFrom('webLinks').select('id').where('id', '=', linkId).forUpdate().execute());
-/** Put a link they see on something. False when it is there already. */
-export async function putOn(linkId: string, to: Place): Promise<boolean> {
+/** Refuses what has as many links as it can, or this page with this title already. */
+export async function mayAdd(to: Place, page?: Page): Promise<void> {
+  const rows = await db()
+    .selectFrom('webLinkItems as i')
+    .innerJoin('webLinks as l', 'l.id', 'i.linkId')
+    .select(['l.title', 'l.url'])
+    .where(`i.${COLUMN[to.type]}`, '=', to.id)
+    .execute();
+  if (page && rows.some((l) => l.url === page.url && l.title === page.title))
+    throw conflict('That link is already here.');
+  if (rows.length >= MOST) throw conflict(`That has ${MOST} links already. Take one off first.`);
+}
+/** Put a link they see on something. */
+export async function putOn(linkId: string, to: Place): Promise<void> {
   await holdLink(linkId);
   await getLink(linkId);
-  await assertRoom(to);
-  const { numInsertedOrUpdatedRows: n } = await db()
+  await db()
     .insertInto('webLinkItems')
     .values({ linkId, [COLUMN[to.type]]: to.id })
     .onConflict((oc) => oc.doNothing())
-    .executeTakeFirst();
-  return !!n;
-}
-async function assertRoom(to: Place): Promise<void> {
-  const { n } = await db()
-    .selectFrom('webLinkItems')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
-    .where(COLUMN[to.type], '=', to.id)
-    .executeTakeFirstOrThrow();
-  if (Number(n) >= MOST) throw conflict(`That has ${MOST} links already. Take one off first.`);
+    .execute();
 }
 /** Put a page on something they may change: the one saved already, when they see the same page with the same title. */
-export async function addLink(to: Place, { title, url: page }: Page): Promise<{ id: string; added: boolean }> {
-  const saved = await db()
-    .selectFrom('webLinks')
-    .select('id')
-    .where('url', '=', page)
-    .where('title', '=', title)
-    .orderBy('id')
-    .executeTakeFirst();
-  if (saved) return { id: saved.id, added: await putOn(saved.id, to) };
-  await assertRoom(to);
+export async function addLink(to: Place, { title, url: page }: Page): Promise<{ id: string }> {
+  const saved = () => db().selectFrom('webLinks').select('id').where('url', '=', page).where('title', '=', title);
+  const had = await saved().orderBy('id').executeTakeFirst();
+  if (had) {
+    await holdLink(had.id);
+    // It may have gone, or become another page, while this waited for it.
+    if (await saved().where('id', '=', had.id).executeTakeFirst()) {
+      await putOn(had.id, to);
+      return had;
+    }
+  }
   // Nobody sees a link that is on nothing yet, so the two are written together.
   return elevate('system', async () => {
     const l = await db().insertInto('webLinks').values({ title, url: page }).returning('id').executeTakeFirstOrThrow();
@@ -153,7 +156,7 @@ export async function addLink(to: Place, { title, url: page }: Page): Promise<{ 
       .insertInto('webLinkItems')
       .values({ linkId: l.id, [COLUMN[to.type]]: to.id })
       .execute();
-    return { id: l.id, added: true };
+    return l;
   });
 }
 /** Those a new item comes with. */
@@ -179,10 +182,12 @@ export async function mineOf(linkId: string): Promise<string[]> {
 export async function changeLink(linkId: string, set: Partial<Page>): Promise<{ id: string }> {
   const mine = await mineOf(linkId),
     was = await getLink(linkId);
+  // Saved as it was, it stays the one link it is.
+  if ((set.title ?? was.title) === was.title && (set.url ?? was.url) === was.url) return { id: linkId };
   return elevate('system', async () => {
     const all = await db().selectFrom('webLinkItems').select('id').where('linkId', '=', linkId).execute();
     if (all.length === mine.length) {
-      if (Object.keys(set).length) await db().updateTable('webLinks').set(set).where('id', '=', linkId).execute();
+      await db().updateTable('webLinks').set(set).where('id', '=', linkId).execute();
       return { id: linkId };
     }
     const l = await db()
@@ -193,6 +198,14 @@ export async function changeLink(linkId: string, set: Partial<Page>): Promise<{ 
     await db().updateTable('webLinkItems').set({ linkId: l.id }).where('id', 'in', mine).execute();
     return l;
   });
+}
+/** Whether it is on one thing alone, seen or not, which stays so until the transaction ends. */
+export async function onOneThing(linkId: string): Promise<boolean> {
+  await holdLink(linkId);
+  const on = await elevate('system', () =>
+    db().selectFrom('webLinkItems').select('id').where('linkId', '=', linkId).limit(2).execute(),
+  );
+  return on.length === 1;
 }
 /** Take a link off something. One that is then on nothing is deleted. */
 export async function takeOff(linkId: string, from: Place): Promise<void> {

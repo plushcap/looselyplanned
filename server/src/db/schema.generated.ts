@@ -3,20 +3,25 @@
  * Please do not edit it manually.
  */
 
-import type { ColumnType } from 'kysely';
+import type { ColumnType } from "kysely";
 
-export type AccessLevel = 'all' | 'asks' | 'none' | 'own' | 'view';
+export type AccessLevel = "all" | "asks" | "none" | "own" | "view";
 
-export type ArrayType<T> = ArrayTypeImpl<T> extends (infer U)[] ? U[] : ArrayTypeImpl<T>;
+export type ArrayType<T> = ArrayTypeImpl<T> extends (infer U)[]
+  ? U[]
+  : ArrayTypeImpl<T>;
 
-export type ArrayTypeImpl<T> = T extends ColumnType<infer S, infer I, infer U> ? ColumnType<S[], I[], U[]> : T[];
+export type ArrayTypeImpl<T> = T extends ColumnType<infer S, infer I, infer U>
+  ? ColumnType<S[], I[], U[]>
+  : T[];
 
-export type Generated<T> =
-  T extends ColumnType<infer S, infer I, infer U> ? ColumnType<S, I | undefined, U> : ColumnType<T, T | undefined, T>;
+export type Generated<T> = T extends ColumnType<infer S, infer I, infer U>
+  ? ColumnType<S, I | undefined, U>
+  : ColumnType<T, T | undefined, T>;
 
 export type Int8 = ColumnType<number, number, number>;
 
-export type ItemVisibility = 'adults' | 'everyone' | 'only_me' | 'person_and_adults';
+export type ItemVisibility = "adults" | "everyone" | "only_me" | "person_and_adults";
 
 export type Json = JsonValue;
 
@@ -30,11 +35,11 @@ export type JsonPrimitive = boolean | number | string | null;
 
 export type JsonValue = JsonArray | JsonObject | JsonPrimitive;
 
-export type MemberRole = 'adult' | 'kid' | 'owner' | 'teen';
+export type MemberRole = "adult" | "kid" | "owner" | "teen";
 
 export type Numeric = ColumnType<string, number | string, number | string>;
 
-export type Priority = 'high' | 'low' | 'medium';
+export type Priority = "high" | "low" | "medium";
 
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 

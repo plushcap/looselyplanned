@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { action, drops, given, id, page, some, text } from '../core/action.ts';
-import { conflict, notFound } from '../core/errors.ts';
+import { notFound } from '../core/errors.ts';
 import {
   addLink,
   mineOf,
@@ -9,7 +9,9 @@ import {
   linkFields,
   linkIsOn,
   linkPlace,
+  mayAdd,
   mayLink,
+  onOneThing,
   putOn,
   savedLinks,
   takeOff,
@@ -39,13 +41,13 @@ export const links = {
     input: z.strictObject({ on: linkPlace, url: linkFields.url, title: linkFields.title.default('') }),
     consent: async (ctx, i) => {
       await mayLink(ctx, i.on);
+      await mayAdd(i.on, i);
       return null;
     },
     run: async (ctx, { on, ...l }) => {
       await mayLink(ctx, on);
-      const { id: linkId, added } = await addLink(on, l);
-      if (!added) throw conflict('That link is already here.');
-      return { id: linkId };
+      await mayAdd(on, l);
+      return addLink(on, l);
     },
   }),
   'links.put_on': action({
@@ -57,10 +59,12 @@ export const links = {
     consent: async (ctx, i) => {
       await mayLink(ctx, i.on);
       await getLink(i.id);
+      await mayAdd(i.on);
       return null;
     },
     run: async (ctx, i) => {
       await mayLink(ctx, i.on);
+      await mayAdd(i.on);
       await putOn(i.id, i.on);
     },
   }),
@@ -71,11 +75,15 @@ export const links = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(linkFields) }),
-    consent: async (_ctx, i) => {
-      const was = await getLink(i.id);
-      await mineOf(i.id);
+    consent: async (ctx, i) => {
+      const mine = await mineOf(i.id),
+        was = await getLink(i.id),
+        where = mine.length > 1 ? ` on ${mine.length} things` : '';
       // The page it led to is gone from here as if it was deleted.
-      return i.url === undefined || i.url === was.url ? null : drops('Replaces the page this link opens.', [was.url]);
+      if (i.url !== undefined && i.url !== was.url)
+        return drops(`Replaces the page this link opens${where}.`, [was.url], mine);
+      // Asked about whatever it says: where else it changes is said too.
+      return where && ctx.access.agent === 'asks' ? drops(`Changes this link${where}.`, [], mine) : null;
     },
     run: (_ctx, { id: linkId, ...set }) => changeLink(linkId, given(set)),
   }),
@@ -87,9 +95,9 @@ export const links = {
     input: z.strictObject({ id, from: linkPlace }),
     consent: async (ctx, i) => {
       await mayLink(ctx, i.from);
-      const on = await linkIsOn(i.id);
-      if (!on.some((x) => x.id === i.from.id)) throw notFound('link');
-      return on.length > 1 ? null : drops('This link shows on nothing else, so it is deleted.', [i.id]);
+      const last = await onOneThing(i.id);
+      if (!(await linkIsOn(i.id)).some((x) => x.id === i.from.id)) throw notFound('link');
+      return last ? drops('This link is on nothing else, so it is deleted.', [i.id]) : null;
     },
     run: async (ctx, i) => {
       await mayLink(ctx, i.from);

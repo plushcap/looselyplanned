@@ -134,6 +134,32 @@ describe('a link', () => {
     expect(await found({ limit: 1 })).toEqual([id]);
     expect(await found({ limit: 1, offset: 1 })).not.toEqual([id]);
   });
+  it('is there once, and fits on a thing with fewer than 100', async () => {
+    const a = await make('project'),
+      url = page();
+    await Promise.allSettled([1, 2, 3].map(() => add(a, { url })));
+    expect(await linksOf(a)).toHaveLength(1);
+    await system(() =>
+      sql`with l as (insert into web_links (title, url) select 'n' || n, 'https://a.example/n' from generate_series(1, 99) n returning id)
+        insert into web_link_items (link_id, project_id) select id, ${a.id}::uuid from l`.execute(db()),
+    );
+    await refused(add(a), 409);
+    await refused(run(owner, 'links.put_on', { id: await add(await make('trip')), on: a }), 409);
+  });
+  it('added while it is changed or taken off is still the page that was added', async () => {
+    const [a, b] = [await make('project'), await make('trip')];
+    for (let i = 0; i < 8; i++) {
+      const url = page(),
+        id = await add(a, { url });
+      const [, added] = await Promise.all([
+        i % 2 ? run(owner, 'links.take_off', { id, from: a }) : run(owner, 'links.update', { id, url: `${url}/moved` }),
+        add(b, { url }),
+      ]);
+      const got = (await linksOf(b)).find((l: any) => l.id === added);
+      // Changed after it was added, it is changed there too.
+      expect([url, ...(added === id ? [`${url}/moved`] : [])]).toContain(got.url);
+    }
+  });
   it('is one thing to two people at once', async () => {
     const [a, b, c] = [await make('project'), await make('trip'), await make('auto')];
     for (let i = 0; i < 8; i++) {
@@ -185,11 +211,16 @@ describe('who sees and changes a link', () => {
       expect(await linksOf(project)).toMatchObject([{ id, title: 'Before' }]);
       await refused(run(t, 'links.put_on', { id: own, on: project }), 403);
     }
+    // Saved as it was, it isn't another link.
+    const kept = await add(trip, { title: 'As is' });
+    await run(owner, 'links.put_on', { id: kept, on: project });
+    for (const set of [{}, { title: 'As is' }])
+      expect(await run(await again(teen), 'links.update', { id: kept, ...set })).toEqual({ id: kept });
     // What they can't see keeps it when they take it off all they do.
     await run(owner, 'links.put_on', { id, on: trip });
     await allow('teen', 'projects', 'none');
     await run(await again(teen), 'links.take_off', { id, from: trip });
-    expect(await linksOf(project)).toMatchObject([{ id }]);
+    expect((await linksOf(project)).map((l: any) => l.id)).toEqual([id, kept]);
   });
   it('is decided by the database, whatever the code asks', async () => {
     const [trip, project] = [await make('trip'), await make('project')],
@@ -231,7 +262,7 @@ describe('a person’s agent', () => {
     };
     const off = await run(agent, 'links.take_off', { id, from: a });
     expect(await detail(off)).toEqual([
-      'This link shows on nothing else, so it is deleted.',
+      'This link is on nothing else, so it is deleted.',
       expect.objectContaining({
         Removes: '“Plans · https://plans.example/1” (link)',
         From: '“Deck” (project)',
@@ -246,6 +277,12 @@ describe('a person’s agent', () => {
     expect((await detail(moved))[0]).toBe('Replaces the page this link opens.');
     await decideApproval(owner, moved.approvalId, true);
     expect(await linksOf(b)).toMatchObject([{ title: 'The plans', url: 'https://else.example/' }]);
+    // Where else it changes is said, and agreed to only as it was then.
+    await run(agent, 'links.put_on', { id, on: a });
+    const both = await run(agent, 'links.update', { id, url: 'https://third.example/' });
+    expect((await detail(both))[0]).toBe('Replaces the page this link opens on 2 things.');
+    await run(agent, 'links.take_off', { id, from: a });
+    await refused(decideApproval(owner, both.approvalId, true), 409);
     const last = await run(agent, 'links.take_off', { id, from: b });
     await decideApproval(owner, last.approvalId, true);
     expect(await stored()).not.toContain(id);
@@ -263,6 +300,11 @@ describe('a person’s agent', () => {
     expect((await linksOf(project)).map((l: any) => l.title)).toEqual(['Both', 'Only the project']);
     const reader = await agentFor(owner, ['trips:read', 'projects:read']);
     expect(await linksOf(trip, reader)).toHaveLength(1);
+    // It is still on what this client can't see, so nobody is asked about a delete.
+    const both = await add(project);
+    await run(owner, 'links.put_on', { id: both, on: trip });
+    expect(await run(agent, 'links.take_off', { id: both, from: trip })).not.toHaveProperty('approvalId');
+    expect(await stored()).toContain(both);
     await refused(run(reader, 'links.update', { id: shared, title: 'X' }), 403);
     await refused(run(reader, 'links.take_off', { id: shared, from: project }), 403);
     await refused(run(reader, 'links.put_on', { id: hidden, on: trip }), 403);
@@ -277,6 +319,14 @@ describe('a person’s agent', () => {
     expect(asked.status).toBe('pending_approval');
     await decideApproval(adult, asked.approvalId, true);
     const [{ id }] = await linksOf(trip);
+    await refused(run(agent, 'links.add', { on: trip, url: (await linksOf(trip))[0].url, title: 'Map' }), 409);
+    const other = await make('trip');
+    await run(owner, 'links.put_on', { id, on: other });
+    const named = await run(agent, 'links.update', { id, title: 'The map' });
+    expect((await run(adult, 'approvals.list')).find((x: any) => x.id === named.approvalId).reason).toContain(
+      'Changes this link on 2 things.',
+    );
+    await run(owner, 'links.take_off', { id, from: other });
     const off = await run(agent, 'links.take_off', { id, from: trip });
     await refused(decideApproval(teen, off.approvalId, true), 404);
     await decideApproval(adult, off.approvalId, true);
