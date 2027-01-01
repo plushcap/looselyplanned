@@ -84,7 +84,7 @@ const when = (v: { visitOn: string; visitTime: string | null }) =>
 const print = () => window.print();
 
 /**
- * Whom a visit can be with: the person's doctors first, then the household's others, then its other shared contacts (as
+ * Whom a visit can be with: the person's doctors first, then the household's others, then its other contacts (as
  * "c:<id>", which makes them one of the person's doctors).
  */
 function useVisitDoctors(memberId: string): PickFrom {
@@ -285,7 +285,7 @@ export function Doctors({ memberId, can }: { memberId: string; can: boolean }) {
           />
         ) : (
           <Empty icon={Stethoscope} title="No doctors yet">
-            Add their doctor, dentist and eye doctor. Each is a shared contact.
+            Add their doctor, dentist and eye doctor. Each is a contact.
           </Empty>
         )}
       </section>
@@ -896,9 +896,6 @@ function PrescriptionForm({ v, onClose }: { v: VisitFull; onClose: () => void })
   );
 }
 
-/** On the person's Family page, which the reader can't see: never to be read as none. */
-const HIDDEN = 'Not shown to you. Ask an adult.';
-
 /** What to bring to a planned visit, ready to print. */
 function PrepSheet({ id }: { id: string }) {
   const { data: p, error } = useAction('health.prep_sheet', { id });
@@ -930,7 +927,7 @@ function PrepSheet({ id }: { id: string }) {
         </div>
         <div>
           <dt>Allergies</dt>
-          <dd>{p.person.familyHidden ? HIDDEN : p.person.allergies || 'None on file'}</dd>
+          <dd>{p.person.allergies || 'None on file'}</dd>
         </div>
         <div>
           <dt>Conditions</dt>
@@ -1084,7 +1081,7 @@ function Summary({ memberId }: { memberId: string }) {
       <dl className="facts-grid">
         <div>
           <dt>Allergies</dt>
-          <dd>{s.person.familyHidden ? HIDDEN : s.person.allergies || 'None on file'}</dd>
+          <dd>{s.person.allergies || 'None on file'}</dd>
         </div>
         <div>
           <dt>Conditions</dt>
@@ -1143,7 +1140,7 @@ function EmergencyCard({ memberId }: { memberId: string }) {
       <dl className="facts">
         <div>
           <dt>Allergies</dt>
-          <dd className="strong">{c.person.familyHidden ? HIDDEN : c.person.allergies || 'None known'}</dd>
+          <dd className="strong">{c.person.allergies || 'None known'}</dd>
         </div>
         <div>
           <dt>Conditions</dt>
@@ -1159,7 +1156,7 @@ function EmergencyCard({ memberId }: { memberId: string }) {
         </div>
         <div>
           <dt>In an emergency, call</dt>
-          <dd>{c.person.familyHidden ? HIDDEN : c.person.emergencyContact || 'None on file'}</dd>
+          <dd>{c.person.emergencyContact || 'None on file'}</dd>
         </div>
       </dl>
     </article>

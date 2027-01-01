@@ -105,6 +105,15 @@ describe('an insurance card', () => {
     expect(await run(fresh, 'ids.reveal', { id })).toEqual({ value: CARD.memberNumber });
   });
 
+  it('has one open renewal task at a time', async () => {
+    const id = await add(kid, { expiresOn: '2027-12-31' }),
+      renew = () => run(owner, 'family.create_renewal_task', { id });
+    const first = (await renew()).id;
+    await refused(renew(), 409);
+    await run(owner, 'tasks.complete', { id: first });
+    expect((await renew()).id).not.toBe(first);
+  });
+
   it('is there for a client given Family or Healthcare, and no other', async () => {
     const id = await add(owner);
     const family = await agentFor(owner, ['family:read']),

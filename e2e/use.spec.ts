@@ -437,6 +437,31 @@ test('a file moves to another folder, and an old link to approvals still leads s
   await page.goto('/approvals');
   await expect(page.getByRole('heading', { name: 'Notifications', level: 1 })).toBeVisible();
 });
+test('a health file moves out of its person’s Health folder only once asked about', async ({ page }) => {
+  await page.goto('/');
+  const me = JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>,
+    { id } = await act(page, 'health.upload_document', {
+      name: 'Knee x-ray.pdf',
+      documentType: 'imaging',
+      records: [{ type: 'visit', id: me['past'] }],
+      contentBase64: Buffer.from('%PDF-1.7 knee').toString('base64'),
+    }),
+    ofVisit = async () =>
+      (await act(page, 'health.list_documents')).some((d: { id: string }) => d.id === id) as boolean;
+  await act(page, 'documents.create_folder', { name: 'Old scans' });
+  const { folderId } = (await act(page, 'documents.search', { search: 'Knee x-ray' })).files[0];
+  await page.goto(`/documents/${folderId}`);
+  await page.getByRole('button', { name: 'Knee x-ray.pdf: more' }).click();
+  await page.getByRole('button', { name: 'Move to…' }).click();
+  await page.getByRole('combobox', { name: 'Search folders' }).fill('Old scans');
+  await page.getByRole('option', { name: 'Old scans' }).click();
+  const asks = page.getByRole('dialog', { name: 'Move out of Health' });
+  await expect(asks).toBeVisible();
+  expect(await ofVisit()).toBe(true);
+  await asks.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(asks).toBeHidden();
+  await expect.poll(ofVisit).toBe(false);
+});
 test('files and folders are dragged from one folder to another, and into order', async ({ page }) => {
   await page.goto('/purchases');
   const { id } = (await act(page, 'purchases.create', { item: 'Dragged desk' })) as { id: string },
