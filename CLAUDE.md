@@ -204,7 +204,7 @@ For all work: code, tests, settings, CI, scripts and documents.
    - **Everything else**, a feature, a fix or a refactor alike, gets Simplify, the code review and the tester.
    - **Sensitive** code of any size gets the security review as well: access (keeping households apart, row-level
      security policies, `elevate`, roles and what is private, who may call a route or an action, an MCP client's areas,
-     approvals, and what agents can see), sign-in, secrets or uploads.
+     step-up, approvals, and what agents can reach, do or see), sign-in, secrets or uploads.
 
    Fix what each review confirms, or say why not. After any fix, repeat steps 1 and 2 for what it changed, and commit
    before the next review. The commands compare with `origin/main` and `origin/HEAD`, which a cloud session may not have:
@@ -226,10 +226,9 @@ For all work: code, tests, settings, CI, scripts and documents.
       vulnerabilities, and at what `/security-review` leaves out, too.
 5. **Repeat only the code review and the tester, and only on the fixes**, when a fix that no later review read changes
    what the code does. Each reads from the commit it last read (`<that commit>...HEAD`), and the tester is told what
-   changed. Merge `main` before the first round or after the last, or a repeat reads that too, and run
-   steps 1 and 2 again after merging it. If the third round, the
-   first included, still needs one, stop and ask the person. A small change gets no repeat: check its fixes by step 2.
-   But fixes to sensitive code get a second code review, and fixes that take it past small make it everything else.
+   changed. If the third round, the first included, still needs one, stop and ask the person. A small change gets no
+   repeat: check its fixes by step 2. But fixes to sensitive code get a second code review, and fixes that take it past
+   small make it everything else. A merge conflict settled by hand is a fix.
 6. Report what was verified, how, and what wasn't, what each review found, which the change didn't call for or couldn't
    be run, and any fix made after the last review.
 
@@ -237,8 +236,11 @@ For all work: code, tests, settings, CI, scripts and documents.
 
 - Branch off `main`, and never commit to it directly. One logical change in each pull request, opened as a draft:
   CI runs when it is marked ready, which is after the reviews above.
-- Once the reviews have started, bring in `main`, or the branch below in a stack, with a merge and never a rebase: a rebase
-  replaces the commits that a repeat review starts from. GitHub's "Rebase stack" is a rebase too.
+- **Bring in `main`, or the branch below in a stack, before the first review or after the last**: in between, a repeat
+  review would read that too. Once the reviews have started, merge and never rebase (GitHub's "Rebase stack" is one): a
+  rebase replaces the commits that a repeat starts from. Then repeat steps 1 and 2 above, as the two may not work together.
+- In a stack, review only the branch's own change: give the commands `origin/<the branch below>...HEAD`.
+  `/security-review` takes no range, so there it reads the branches below as well.
 - The tree cites no issue or pull request numbers, and no requirement codes: say what the change does and why.
   `scripts/check-issue-refs.mjs` fails on one.
 - A change people will notice gets an entry under Unreleased in [CHANGELOG.md](./CHANGELOG.md).
