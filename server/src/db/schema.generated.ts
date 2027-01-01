@@ -5,8 +5,6 @@
 
 import type { ColumnType } from "kysely";
 
-export type AccessLevel = "all" | "asks" | "none" | "own" | "view";
-
 export type ArrayType<T> = ArrayTypeImpl<T> extends (infer U)[]
   ? U[]
   : ArrayTypeImpl<T>;
@@ -21,8 +19,6 @@ export type Generated<T> = T extends ColumnType<infer S, infer I, infer U>
 
 export type Int8 = ColumnType<number, number, number>;
 
-export type ItemVisibility = "adults" | "everyone" | "only_me" | "person_and_adults";
-
 export type Json = JsonValue;
 
 export type JsonArray = JsonValue[];
@@ -35,7 +31,7 @@ export type JsonPrimitive = boolean | number | string | null;
 
 export type JsonValue = JsonArray | JsonObject | JsonPrimitive;
 
-export type MemberRole = "adult" | "kid" | "owner" | "teen";
+export type MemberRole = "member" | "owner";
 
 export type Numeric = ColumnType<string, number | string, number | string>;
 
@@ -69,7 +65,6 @@ export interface Agents {
 
 export interface Approvals {
   agentActivityId: string;
-  audience: string;
   createdAt: Generated<Timestamp>;
   decidedAt: Timestamp | null;
   decidedBy: string | null;
@@ -85,17 +80,6 @@ export interface Approvals {
   reason: Generated<string>;
   sameAs: string | null;
   status: Generated<string>;
-}
-
-export interface ApprovedDevices {
-  approvedBy: string;
-  createdAt: Generated<Timestamp>;
-  householdId: string;
-  id: Generated<string>;
-  label: string;
-  lastUsedAt: Timestamp | null;
-  revokedAt: Timestamp | null;
-  tokenHash: string;
 }
 
 export interface AuditLog {
@@ -293,7 +277,6 @@ export interface ContactDirectory {
   nickname: string | null;
   phone: string | null;
   tags: string[] | null;
-  visibility: string | null;
   website: string | null;
 }
 
@@ -419,7 +402,6 @@ export interface Contacts {
   middleName: string | null;
   nickname: string | null;
   notes: Generated<string>;
-  ownerId: Generated<string>;
   photoKey: string | null;
   prefix: string | null;
   source: Generated<string>;
@@ -428,7 +410,6 @@ export interface Contacts {
   suffix: string | null;
   tags: Generated<string[]>;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<string>;
 }
 
 export interface ContactTags {
@@ -451,7 +432,6 @@ export interface Credentials {
   lockedUntil: Timestamp | null;
   memberId: string;
   passwordHash: string | null;
-  pinHash: string | null;
   totpConfirmedAt: Timestamp | null;
   totpLastStep: Int8 | null;
   totpSecretSealed: string | null;
@@ -503,7 +483,6 @@ export interface Documents {
   sizeBytes: Int8;
   storageKey: string;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface FilesToReseal {
@@ -529,7 +508,6 @@ export interface Folders {
    * Its place among its neighbors once someone has ordered them. Those without one come after, by name.
    */
   position: number | null;
-  privateTo: string | null;
   projectId: string | null;
   purchaseId: string | null;
   root: string | null;
@@ -589,7 +567,6 @@ export interface HealthBiomarkerTargets {
   source: string | null;
   startsOn: string;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface HealthCareTeam {
@@ -606,7 +583,6 @@ export interface HealthCareTeam {
   role: Generated<string>;
   startedOn: string | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface HealthConditions {
@@ -624,7 +600,6 @@ export interface HealthConditions {
   resolvedOn: string | null;
   status: Generated<string>;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface HealthDeletedImportKeys {
@@ -635,7 +610,6 @@ export interface HealthDeletedImportKeys {
   kind: string;
   memberId: string;
   testId: string | null;
-  visibility: ItemVisibility;
 }
 
 export interface HealthDeviceConnections {
@@ -655,7 +629,6 @@ export interface HealthDeviceConnections {
   syncTimes: Generated<string[]>;
   tokenExpiresAt: Timestamp | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface HealthDocumentLinks {
@@ -685,7 +658,6 @@ export interface HealthDocuments {
   sourceDocument: string | null;
   title: string | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface HealthExercises {
@@ -701,7 +673,6 @@ export interface HealthExercises {
   otherMuscles: Generated<string[]>;
   source: string;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface HealthImportedRecords {
@@ -753,7 +724,6 @@ export interface HealthInsurance {
   specialistCents: Int8 | null;
   updatedAt: Generated<Timestamp>;
   urgentCareCents: Int8 | null;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface HealthLoinc {
@@ -813,7 +783,6 @@ export interface HealthMedicationCourses {
   stopReason: string | null;
   timing: string | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
   visitId: string | null;
 }
 
@@ -884,7 +853,6 @@ export interface HealthNotes {
   testId: string | null;
   title: string | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
   visionPrescriptionId: string | null;
   visitId: string | null;
 }
@@ -922,7 +890,6 @@ export interface HealthReadings {
   unit: string | null;
   updatedAt: Generated<Timestamp>;
   value: Numeric;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface HealthResults {
@@ -979,7 +946,6 @@ export interface HealthTests {
   specimenType: string | null;
   status: string | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
   visitId: string | null;
 }
 
@@ -1013,7 +979,6 @@ export interface HealthVisionPrescriptions {
   sourceDocument: string | null;
   sphere: Numeric | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
   visitId: string | null;
 }
 
@@ -1032,7 +997,6 @@ export interface HealthVisits {
   summary: Generated<string>;
   taskId: string | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
   visitOn: string;
   visitTime: string | null;
 }
@@ -1048,7 +1012,6 @@ export interface HealthWorkoutExercises {
   sets: Json;
   superset: number | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
   workoutId: string;
 }
 
@@ -1073,7 +1036,6 @@ export interface HealthWorkouts {
   strain: Numeric | null;
   title: string | null;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
   weightUnit: string | null;
   zoneSeconds: number[] | null;
 }
@@ -1103,7 +1065,6 @@ export interface IdentityDocuments {
   renewalTaskId: string | null;
   type: string;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface Invitations {
@@ -1193,9 +1154,9 @@ export interface Journals {
   createdAt: Generated<Timestamp>;
   householdId: Generated<string>;
   id: Generated<string>;
+  isOpen: Generated<boolean>;
   memberId: string;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<ItemVisibility>;
 }
 
 export interface JournalTopics {
@@ -1219,15 +1180,6 @@ export interface McpClients {
   oauthClientId: string | null;
   revokedAt: Timestamp | null;
   scopes: Generated<string[]>;
-}
-
-export interface MemberHealthAccess {
-  createdAt: Generated<Timestamp>;
-  createdBy: Generated<string | null>;
-  givenTo: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  memberId: string;
 }
 
 export interface MemberProfiles {
@@ -1526,14 +1478,6 @@ export interface RecoveryCodes {
   usedAt: Timestamp | null;
 }
 
-export interface RoleAccess {
-  area: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  level: AccessLevel;
-  role: MemberRole;
-}
-
 export interface Rooms {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -1579,7 +1523,6 @@ export interface SchemaMigrations {
 
 export interface Sessions {
   createdAt: Generated<Timestamp>;
-  deviceId: string | null;
   expiresAt: Timestamp;
   id: Generated<string>;
   lastUsedAt: Generated<Timestamp>;
@@ -1635,7 +1578,6 @@ export interface TaskCategories {
   name: string;
   rank: string;
   updatedAt: Generated<Timestamp>;
-  visibility: Generated<string>;
 }
 
 export interface TaskContacts {
@@ -1714,7 +1656,6 @@ export interface Tasks {
   notes: Generated<string>;
   previousId: string | null;
   priority: Generated<Priority>;
-  private: Generated<boolean>;
   rank: string;
   repeatAnchor: Generated<string>;
   repeatLeft: number | null;
@@ -1822,7 +1763,6 @@ export interface DB {
   agentActivity: AgentActivity;
   agents: Agents;
   approvals: Approvals;
-  approvedDevices: ApprovedDevices;
   auditLog: AuditLog;
   authChallenges: AuthChallenges;
   autoReadings: AutoReadings;
@@ -1888,7 +1828,6 @@ export interface DB {
   journals: Journals;
   journalTopics: JournalTopics;
   mcpClients: McpClients;
-  memberHealthAccess: MemberHealthAccess;
   memberProfiles: MemberProfiles;
   members: Members;
   milestoneMembers: MilestoneMembers;
@@ -1915,7 +1854,6 @@ export interface DB {
   purchases: Purchases;
   pushSubscriptions: PushSubscriptions;
   recoveryCodes: RecoveryCodes;
-  roleAccess: RoleAccess;
   rooms: Rooms;
   routineParts: RoutineParts;
   routines: Routines;
