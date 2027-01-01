@@ -842,7 +842,7 @@ function DoneForm({ v, onClose }: { v: VisitFull; onClose: () => void }) {
         f('summary', 'What the doctor said', { type: 'textarea', max: 20_000 }),
         half('followUpOn', 'Follow up by', {
           type: 'date',
-          help: 'Adds a task to book it, which only you and the person see.',
+          help: 'Adds a task to book it.',
         }),
         ...questions.map((q) => f(`a_${q.id}`, q.title ?? q.body, { type: 'textarea', max: 20_000 })),
       ]}

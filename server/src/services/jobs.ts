@@ -19,6 +19,7 @@ import { expireRequests } from './requests.ts';
 import * as hevy from './hevy.ts';
 import * as whoop from './whoop.ts';
 import * as withings from './withings.ts';
+import { lastFour, numberContext } from './ids.ts';
 
 const inSystem = <T>(householdId: string, fn: () => Promise<T>): Promise<T> =>
   withScope({ kind: 'system', householdId }, fn);
@@ -58,6 +59,31 @@ export async function resealMovedFiles(): Promise<number> {
       return n;
     });
   return done;
+}
+/**
+ * What Family shows of an insurance card's number, for cards from before they were IDs: only the server can open the number.
+ */
+export async function fillCardDigits(): Promise<void> {
+  const households = await withAuth(() => db().selectFrom('households').select('id').execute());
+  for (const h of households)
+    await inSystem(h.id, async () => {
+      const cards = await db()
+        .selectFrom('identityDocuments')
+        .select(['id', 'type', 'numberSealed'])
+        .where('type', '=', 'health_insurance')
+        .where('numberSealed', 'is not', null)
+        .where('numberLast4', 'is', null)
+        .where('deletedAt', 'is', null)
+        .execute();
+      for (const c of cards)
+        try {
+          const numberLast4 = lastFour(openSealed(c.numberSealed!, numberContext(c.type, c.id)).toString());
+          if (numberLast4)
+            await db().updateTable('identityDocuments').set({ numberLast4 }).where('id', '=', c.id).execute();
+        } catch (err) {
+          logger.error({ err, identityDocumentId: c.id }, 'A card’s number could not be opened');
+        }
+    });
 }
 
 /** Approvals that can't be given any more. */

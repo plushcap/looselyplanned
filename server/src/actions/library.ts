@@ -476,6 +476,13 @@ export const documents = {
         folders: await db()
           .selectFrom('folders')
           .select(['id', 'name'])
+          // A person's Health folder, or one below it: a file moved there becomes a health record.
+          .select(
+            sql<boolean>`exists (with recursive up as (
+              select p.parent_id, p.health_member_id from folders p where p.id = folders.id
+              union all select p.parent_id, p.health_member_id from folders p join up on p.id = up.parent_id)
+              select 1 from up where health_member_id is not null)`.as('inHealth'),
+          )
           .where('deletedAt', 'is', null)
           .where('root', 'is', null)
           .where('name', 'ilike', like(i.search))

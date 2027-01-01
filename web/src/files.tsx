@@ -210,6 +210,7 @@ export function LinkFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
     />
   );
 }
+/** To an ordinary folder. Into a person's Health folder, or out of it, a file is moved in Documents, which asks first. */
 function MoveFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
   const go = useDo(),
     [q, setQ] = useState(''),
@@ -220,7 +221,9 @@ function MoveFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
       if (ok) onClose();
     });
   const folders = [
-    ...(search ? (data?.folders ?? []).map((x) => ({ id: x.id as string | null, name: x.name })) : []),
+    ...(search
+      ? (data?.folders ?? []).filter((x) => !x.inHealth).map((x) => ({ id: x.id as string | null, name: x.name }))
+      : []),
     { id: null, name: 'Documents, in no folder' },
   ];
   return (
@@ -317,10 +320,12 @@ function FileRow({ f, canEdit, here }: { f: FileLine; canEdit: boolean; here: Ow
           onClose={() => setOpen(null)}
           intro={
             <span className="row wrap">
-              <button type="button" className="link" onClick={() => setOpen('move')}>
-                <FolderInput aria-hidden />
-                Move to another folder
-              </button>
+              {f.kind !== 'health' && (
+                <button type="button" className="link" onClick={() => setOpen('move')}>
+                  <FolderInput aria-hidden />
+                  Move to another folder
+                </button>
+              )}
               {canEdit && (
                 <button type="button" className="link" onClick={() => setOpen('link')}>
                   <Link2 aria-hidden />

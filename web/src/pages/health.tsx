@@ -1551,7 +1551,7 @@ function Documents({ memberId, can }: { memberId: string; can: boolean }) {
     <div className="stack lg">
       <SectionHead
         title="Documents"
-        sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder, and shows by Healthcare’s rules"
+        sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder"
       >
         {can && (
           <button type="button" className="btn primary" onClick={() => setOpen(true)}>

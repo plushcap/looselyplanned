@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { INSURANCE_KINDS } from '@lp/shared';
 import { z } from 'zod';
-import { action, byId, cents, date, given, id, name } from '../core/action.ts';
+import { action, byId, cents, date, drops, given, id, name } from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
@@ -86,17 +86,22 @@ async function lockPlan(planId: string) {
   if (!plan) throw notFound('insurance plan');
   return plan;
 }
-/** A plan goes with the last card on it. */
-async function dropUnused(planId: string): Promise<void> {
-  await lockPlan(planId);
-  const used = await db()
+/** Whether this is the only card on its plan, which then goes with it. */
+const isLast = async (planId: string, cardId: string): Promise<boolean> =>
+  !(await db()
     .selectFrom('identityDocuments')
     .select('id')
     .where('planId', '=', planId)
+    .where('id', '!=', cardId)
     .where('deletedAt', 'is', null)
-    .executeTakeFirst();
-  if (!used) await db().updateTable('insurancePlans').set({ deletedAt: new Date() }).where('id', '=', planId).execute();
+    .executeTakeFirst());
+/** A plan goes with the last card on it. This one has left it, or is deleted. */
+async function dropUnused(planId: string, cardId: string): Promise<void> {
+  await lockPlan(planId);
+  if (await isLast(planId, cardId))
+    await db().updateTable('insurancePlans').set({ deletedAt: new Date() }).where('id', '=', planId).execute();
 }
+
 /** Add or replace the photo of one side of a card. It is the card's scan, and shows only on it. */
 export async function setCardPhoto(
   ctx: Ctx,
@@ -123,24 +128,27 @@ export async function setCardPhoto(
 export async function deleteCard(ctx: Ctx, cardId: string): Promise<void> {
   const { planId } = await lockCard(cardId);
   await deleteId(ctx, cardId);
-  await dropUnused(planId);
+  await dropUnused(planId, cardId);
 }
-/** Who else is on each of these plans, by name. */
-async function holdersOf(planIds: string[]): Promise<Map<string, { id: string; name: string }[]>> {
+/** Whose cards are on each of these plans, by name: each person once. But one card, where it is said, doesn't count. */
+async function holdersOf(planIds: string[]): Promise<(planId: string, but?: string) => { id: string; name: string }[]> {
   const rows = planIds.length
     ? await db()
         .selectFrom('identityDocuments as i')
         .innerJoin('members as m', 'm.id', 'i.memberId')
-        .select(['i.planId', 'm.id', 'm.name'])
+        .select(['i.planId', 'i.id as cardId', 'm.id', 'm.name'])
         .where('i.planId', 'in', planIds)
         .where('i.deletedAt', 'is', null)
         .where('m.deletedAt', 'is', null)
         .orderBy('m.name')
+        .orderBy('m.id')
         .execute()
     : [];
-  const by = new Map<string, { id: string; name: string }[]>();
-  for (const r of rows) by.set(r.planId!, [...(by.get(r.planId!) ?? []), { id: r.id, name: r.name }]);
-  return by;
+  return (planId, but) => [
+    ...new Map(
+      rows.filter((r) => r.planId === planId && r.cardId !== but).map((r) => [r.id, { id: r.id, name: r.name }]),
+    ).values(),
+  ];
 }
 
 export const healthInsurance = {
@@ -192,7 +200,7 @@ export const healthInsurance = {
       return cards.map(({ numberSealed, ...c }) => ({
         ...c,
         hasMemberNumber: !!numberSealed,
-        alsoOn: (holders.get(c.planId!) ?? []).filter((h) => h.id !== memberId),
+        alsoOn: holders(c.planId!, c.id),
         frontDocumentId: photo(c.id, 'front'),
         backDocumentId: photo(c.id, 'back'),
         ...(ctx.agent
@@ -221,7 +229,8 @@ export const healthInsurance = {
         .orderBy('id')
         .execute();
       const holders = await holdersOf(plans.map((p) => p.id));
-      return plans.map((p) => ({ ...p, people: holders.get(p.id) ?? [] }));
+      // One left by somebody who is gone from here is nobody's to choose.
+      return plans.map((p) => ({ ...p, people: holders(p.id) })).filter((p) => p.people.length);
     },
   }),
   'health.save_insurance': action({
@@ -242,6 +251,14 @@ export const healthInsurance = {
       ...cardFields,
       ...planFields,
     }),
+    consent: async (_ctx, i) => {
+      if (!i.id || !i.planId) return null;
+      const was = await lockCard(i.id);
+      await lockPlan(i.planId);
+      return i.planId !== was.planId && (await isLast(was.planId, was.id))
+        ? drops('Deletes the plan the card is on now, as nobody else is on it.', [was.planId])
+        : null;
+    },
     run: async (ctx, { id: cid, memberId, planId, ...v }) => {
       const { memberName, memberPrefix, memberNumber, memberSuffix, printedOn, expiresOn, ...rest } = v;
       if (ctx.agent && memberNumber !== undefined)
@@ -252,7 +269,8 @@ export const healthInsurance = {
       if (!was && !planId && !plan.insurer) throw invalid('Give the insurance company.');
       const cardId = cid ?? randomUUID();
       let on = planId ?? was?.planId;
-      if (on && planId !== null) {
+      // Alone on its plan, it has one of its own already.
+      if (on && (planId !== null || (was && (await isLast(was.planId, was.id))))) {
         await lockPlan(on);
         if (Object.keys(plan).length) await db().updateTable('insurancePlans').set(plan).where('id', '=', on).execute();
       } else {
@@ -286,7 +304,7 @@ export const healthInsurance = {
       });
       if (was) {
         await db().updateTable('identityDocuments').set(card).where('id', '=', cardId).execute();
-        if (on !== was.planId) await dropUnused(was.planId);
+        if (on !== was.planId) await dropUnused(was.planId, cardId);
       } else
         await db()
           .insertInto('identityDocuments')
@@ -308,6 +326,10 @@ export const healthInsurance = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
+    consent: async (_ctx, i) => {
+      const { planId } = await lockCard(i.id);
+      return (await isLast(planId, i.id)) ? drops('Deletes the plan too, as nobody else is on it.', [planId]) : null;
+    },
     run: (ctx, i) => deleteCard(ctx, i.id),
   }),
 };

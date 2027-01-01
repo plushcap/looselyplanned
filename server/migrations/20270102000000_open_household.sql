@@ -79,6 +79,8 @@ BEGIN
       AND daterange(o.starts_on, o.ends_on, '[]') && daterange(t.starts_on, t.ends_on, '[]')
       ORDER BY privacy_rank(o.visibility) DESC, o.id DESC LIMIT 1;
     CONTINUE WHEN k IS NULL;
+    -- As it is now: what an earlier one left in its notes goes on with them.
+    SELECT notes INTO t.notes FROM health_biomarker_targets WHERE id = t.id;
     UPDATE health_biomarker_targets SET notes = left(concat_ws(E'\n\n', nullif(notes, ''), format('Another range from %s%s: %s to %s. %s',
       t.starts_on, coalesce(' to ' || t.ends_on, ''), coalesce(t.optimal_low::text, 'any'), coalesce(t.optimal_high::text, 'any'),
       concat_ws(' ', nullif(t.rationale, ''), nullif(t.notes, '')))), 10000) WHERE id = k;

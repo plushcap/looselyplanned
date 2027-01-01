@@ -461,6 +461,23 @@ test('a health file moves out of its person’s Health folder only once asked ab
   await asks.getByRole('button', { name: 'Move', exact: true }).click();
   await expect(asks).toBeHidden();
   await expect.poll(ofVisit).toBe(false);
+  // Back in, it asks only where there is something to lose.
+  const { folderId: old } = (await act(page, 'documents.search', { search: 'Knee x-ray' })).files[0];
+  await act(page, 'documents.update', { id, kind: 'warranty', expiresOn: '2030-01-31' });
+  await page.goto(`/documents/${old}`);
+  await page.getByRole('button', { name: 'Knee x-ray.pdf: more' }).click();
+  await page.getByRole('button', { name: 'Move to…' }).click();
+  await page.getByRole('combobox', { name: 'Search folders' }).fill('Health');
+  await page
+    .getByRole('option', { name: /Health/ })
+    .first()
+    .click();
+  const into = page.getByRole('dialog', { name: 'Move into Health' });
+  await expect(into).toContainText('the day it expires');
+  await into.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect
+    .poll(async () => (await act(page, 'documents.search', { search: 'Knee x-ray' })).files[0].kind)
+    .toBe('health');
 });
 test('files and folders are dragged from one folder to another, and into order', async ({ page }) => {
   await page.goto('/purchases');
@@ -530,7 +547,7 @@ test('a file dropped in a person’s Health folder is one of their health record
   await page.goto('/documents');
   const main = page.getByRole('main');
   await folderNamed(page, 'Health').click();
-  await main.getByRole('cell', { name: 'Alex' }).getByRole('button').click();
+  await main.getByRole('cell', { name: 'Alex' }).getByRole('button').first().click();
   await expect(page.getByRole('heading', { name: /^Alex/ })).toBeVisible();
   await page.getByRole('button', { name: 'New folder' }).click();
   await page.getByRole('dialog').getByLabel('Name').fill('Allergist');

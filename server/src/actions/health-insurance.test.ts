@@ -5,9 +5,10 @@ import { setCardPhoto } from './health-insurance.ts';
 import { readDocument } from './library.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { db } from '../db/db.ts';
+import { db, withScope } from '../db/db.ts';
 import { ownerClient } from '../db/migrate.ts';
 import { prepareUpload } from '../services/files.ts';
+import { fillCardDigits } from '../services/jobs.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
 
 // Everything on this card is made up.
@@ -31,7 +32,7 @@ const CARD = {
   contactLines: 'Customer service: 800-555-0100',
   printedOn: '2026-01-02',
 };
-let owner: Ctx, adult: Ctx, kid: Ctx, photo: Buffer;
+let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, photo: Buffer;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const add = async (who: Ctx, input: object = {}) =>
@@ -46,6 +47,7 @@ const opens = (who: Ctx, did: string) => as(who, () => readDocument(who, did));
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
+  teen = await addMember(owner, 'Tee');
   [adult, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Kit')];
   photo = await sharp({ create: { width: 8, height: 5, channels: 3, background: 'navy' } })
     .png()
@@ -87,6 +89,44 @@ describe('an insurance card', () => {
     await run(owner, 'ids.delete', { id: hers });
     expect(await plans()).not.toContain(planId);
     await refused(run(owner, 'health.save_insurance', { planId }), 404);
+  });
+
+  it('stays on the plan it has alone, and shares one with another card of the same person', async () => {
+    const one = await add(teen),
+      { planId } = await cardOf(teen, one);
+    await run(teen, 'health.save_insurance', { id: one, planId: null, planName: 'Alone' });
+    expect(await cardOf(teen, one)).toMatchObject({ planId, planName: 'Alone', alsoOn: [] });
+    const two = (await run(teen, 'health.save_insurance', { planId })).id;
+    for (const c of [one, two]) expect((await cardOf(teen, c)).alsoOn).toEqual([{ id: teen.memberId, name: 'Tee' }]);
+    const on = (await run(teen, 'health.list_insurance_plans')).find((p: any) => p.id === planId);
+    expect(on.people).toEqual([{ id: teen.memberId, name: 'Tee' }]);
+  });
+
+  it('asks before an agent takes the last card off a plan, saying which card and plan', async () => {
+    const own = await add(teen),
+      to = (await cardOf(owner, await add(owner))).planId,
+      was = (await cardOf(teen, own)).planId,
+      agent = await agentFor(owner);
+    expect(await run(agent, 'health.save_insurance', { id: own, planId: to })).toMatchObject({
+      status: 'pending_approval',
+    });
+    expect((await cardOf(teen, own)).planId).toBe(was);
+    expect(await run(agent, 'health.delete_insurance', { id: own })).toMatchObject({ status: 'pending_approval' });
+    const asked = JSON.stringify(await run(owner, 'approvals.list'));
+    expect(asked).toContain('Deletes the plan the card is on now, as nobody else is on it.');
+    expect(asked).toContain('Deletes the plan too, as nobody else is on it.');
+    expect(asked).toContain('health insurance · Example Mutual · medical · Tee');
+  });
+
+  it('shows the last digits of a card from before cards were IDs once the server has started', async () => {
+    const id = await add(kid),
+      system = { kind: 'system', householdId: owner.householdId } as const;
+    await withScope(system, () =>
+      db().updateTable('identityDocuments').set({ numberLast4: null }).where('id', '=', id).execute(),
+    );
+    await fillCardDigits();
+    const listed = (await run(owner, 'family.list_ids', { memberId: kid.memberId })).find((d: any) => d.id === id);
+    expect(listed.last4).toBe(CARD.memberNumber.slice(-4));
   });
 
   it('is one of the person’s IDs', async () => {
@@ -220,6 +260,7 @@ describe('an agent', () => {
     await run(agent, 'health.save_insurance', { id, planName: 'Bronze Plan' });
     expect(await cardOf(owner, id)).toMatchObject({ memberNumber: CARD.memberNumber, planName: 'Bronze Plan' });
     // The photos go with the card, though the agent that deletes it can't see them.
+    await run(owner, 'health.save_insurance', { planId: seen.planId });
     await run(approved, 'health.delete_insurance', { id });
     await refused(opens(owner, front), 404);
   });

@@ -211,7 +211,7 @@ function Browser({
       | { do: 'edit' | 'link'; f: DocFile }
       | { do: 'move'; files: DocFile[] }
       | { do: 'delete'; files: DocFile[] }
-      | { do: 'leave'; files: DocFile[]; to: string | null }
+      | { do: 'leave' | 'enter'; files: DocFile[]; to: string | null }
       | { do: 'library' }
       | null
     >(null),
@@ -299,6 +299,11 @@ function Browser({
     const from = list.map((f) => healthOf(f.folderId)).find((x) => x && x !== healthOf(to));
     if (from && !sure) {
       setOpen({ do: 'leave', files: list, to });
+      return;
+    }
+    // Into one, it is no longer a warranty or a manual, and has no day it expires.
+    if (!sure && healthOf(to) && list.some((f) => f.kind !== 'health' && (f.kind !== 'other' || f.expiresOn))) {
+      setOpen({ do: 'enter', files: list, to });
       return;
     }
     const ids = list.filter((f) => f.folderId !== (to ?? home)).map((f) => f.id);
@@ -964,6 +969,19 @@ function Browser({
         >
           {open.files.length === 1 ? 'It stops' : 'They stop'} being a health record of this person, and the links to
           their visits and results are removed.
+        </Confirm>
+      )}
+      {open?.do === 'enter' && (
+        <Confirm
+          title="Move into Health"
+          action="Move"
+          onClose={() => setOpen(null)}
+          onConfirm={() => move(open.files, open.to, true)}
+        >
+          {open.files.length === 1 ? 'It becomes a health record' : 'They become health records'} of this person. What
+          kind of file{' '}
+          {open.files.length === 1 ? 'it was, and the day it expires, are' : 'each was, and the day it expires, are'}{' '}
+          removed.
         </Confirm>
       )}
       {open?.do === 'delete' && (

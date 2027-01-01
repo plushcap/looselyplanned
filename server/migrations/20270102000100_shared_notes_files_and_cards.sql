@@ -174,9 +174,9 @@ INSERT INTO insurance_plans (id, household_id, kind, insurer, group_name, plan_n
     FROM health_insurance h JOIN card_plans p ON p.card_id = h.id AND p.leads;
 -- The number stays sealed to the card's id, in the same words as before.
 INSERT INTO identity_documents (id, household_id, member_id, type, plan_id, name_on_card, number_prefix, number_sealed, number_suffix, issued_on,
-    created_at, updated_at, created_by, deleted_at)
+    remind_months_before, created_at, updated_at, created_by, deleted_at)
   SELECT h.id, h.household_id, h.member_id, 'health_insurance', p.plan_id, h.member_name, h.member_prefix, h.member_number_sealed, h.member_suffix,
-    h.printed_on, h.created_at, h.updated_at, h.created_by, h.deleted_at FROM health_insurance h JOIN card_plans p ON p.card_id = h.id;
+    h.printed_on, 1, h.created_at, h.updated_at, h.created_by, h.deleted_at FROM health_insurance h JOIN card_plans p ON p.card_id = h.id;
 -- A photo of a side is the card's scan: on its card alone, in no folder.
 ALTER TABLE documents DROP CONSTRAINT documents_check, DROP CONSTRAINT documents_health_check;
 UPDATE documents d SET kind = 'id', identity_document_id = h.id, card_side = CASE WHEN d.health_document_id = h.front_document_id THEN 'front' ELSE 'back' END,

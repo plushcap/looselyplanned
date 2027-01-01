@@ -48,7 +48,9 @@ const LIMITS: [Amount, Amount, string][] = [
   ['outOfPocketFamilyInCents', 'outOfPocketFamilyOutCents', 'Out-of-pocket max, family'],
 ];
 
-const names = (people: { name: string }[]) => listed(people.map((p) => p.name));
+/** Who is on a plan: to somebody with two cards on one, the other is theirs. */
+const names = (people: { id: string; name: string }[], of?: string) =>
+  listed(people.map((p) => (p.id === of ? 'another card of theirs' : p.name)));
 /** A card that has to stop sharing its plan: it gets one of its own, which starts as a copy. */
 const APART = 'apart';
 
@@ -89,7 +91,7 @@ export function Insurance({ memberId, can }: { memberId: string; can: boolean })
           onConfirm={() => act('health.delete_insurance', { id: removing.id })}
         >
           Its photos are deleted too.
-          {removing.alsoOn.length > 0 && ` The plan stays, for ${names(removing.alsoOn)}.`}
+          {removing.alsoOn.length > 0 && ` The plan stays, for ${names(removing.alsoOn, memberId)}.`}
         </Confirm>
       )}
     </section>
@@ -125,7 +127,7 @@ function CardView({ c, can, onEdit, onDelete }: { c: Card; can: boolean; onEdit:
           <div>
             <h3>{c.insurer}</h3>
             <p className="meta">{[c.planName, c.groupName].filter(Boolean).join(' · ')}</p>
-            {c.alsoOn.length > 0 && <p className="meta">Also on this plan: {names(c.alsoOn)}</p>}
+            {c.alsoOn.length > 0 && <p className="meta">Also on this plan: {names(c.alsoOn, c.memberId)}</p>}
           </div>
         </div>
         <div className="row">
@@ -287,7 +289,7 @@ export function InsuranceForm({
             type: 'select',
             half: false,
             options: [
-              ['', edit ? `This one${shared.length ? `, with ${names(shared)}` : ''}` : 'A new plan'],
+              ['', edit ? `This one${shared.length ? `, with ${names(shared, memberId)}` : ''}` : 'A new plan'],
               ...(shared.length ? [[APART, 'One of its own, starting as a copy'] as const] : []),
               ...others.map(
                 (p) =>
@@ -298,7 +300,7 @@ export function InsuranceForm({
               ),
             ],
             help: shared.length
-              ? `What you change about the plan changes for ${names(shared)} too.`
+              ? `What you change about the plan changes for ${names(shared, memberId)} too.`
               : 'A plan is entered once, for everyone on it.',
           }),
         ]
