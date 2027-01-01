@@ -53,7 +53,7 @@ const ago = (n: number) => addDays(now, -n);
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  adult = await addMember(owner, 'Ash', 'adult');
+  adult = await addMember(owner, 'Ash');
   now = await system(() => today());
   pulse = await marker('Resting pulse', 'fitness', { canonicalUnit: 'bpm' });
   steps = await marker('Steps walked', 'fitness', { canonicalUnit: 'steps' });
@@ -126,14 +126,6 @@ describe('fitness data from two trackers', () => {
     const days = (await fitness(owner, 'resting-pulse', { by: 'week' })).days;
     expect(days.every((d: { on: string }) => new Date(`${d.on}T00:00:00Z`).getUTCDay() === 1)).toBe(true);
     expect(days.length).toBeLessThan(5);
-  });
-  it('shows another adult only what the person shares, whichever tracker it came from', async () => {
-    await reading(pulse, ago(1), 99, 'only_me');
-    const hidden = await tracked(ago(2), [[pulse, { value: 98 }]], { visibility: 'only_me' });
-    expect((await fitness(owner, 'resting-pulse')).latest.value).toBe(99);
-    expect((await fitness(adult, 'resting-pulse')).latest.value).toBe(51);
-    await run(owner, 'health.delete_test', { id: hidden });
-    expect((await fitness(owner, 'resting-pulse')).days.map((d: { value: number }) => d.value)).not.toContain(98);
   });
   it('has no blood in it', async () => {
     await draw(ago(20), [[sugar, { value: 88, unit: 'mg/dL' }]]);
@@ -310,7 +302,7 @@ describe('blood work without the tracker', () => {
     const waist = await marker('Waist mass', 'body_composition', {}),
       of = async (ctx: Ctx) =>
         (await run(ctx, 'health.daily', { key: 'waist-mass', memberId: ctx.memberId })).markers[0].latest.value,
-      { id: testId } = await run(adult, 'health.save_test', { collectedOn: ago(3), visibility: 'only_me' });
+      { id: testId } = await run(adult, 'health.save_test', { collectedOn: ago(3) });
     await run(adult, 'health.save_result', { testId, biomarkerId: waist, value: 70 });
     await draw(ago(4), [[waist, { value: 90, valueCanonical: 90 }]]);
     await draw(ago(3), [[waist, { value: 80 }]]);

@@ -40,7 +40,7 @@ afterEach(() => {
 });
 const run = (who: Ctx, name: string, input: unknown) => runAction(registry, who, name, input);
 const ctxOf = async (s: auth.NewSession) => (await auth.ctxForSession(auth.sessionCookie(s.token)))?.ctx;
-const join = async (name: string, role: 'adult' | 'teen') => (await joined(owner, name, role)).who;
+const join = async (name: string) => (await joined(owner, name)).who;
 const openSessions = (who: Ctx) =>
   withAuth(() =>
     db()
@@ -71,35 +71,24 @@ const ending = (end: () => Promise<unknown>) => async () => {
 };
 
 describe('a sign-in that is ended while it is checked', () => {
-  it('opens no session with a password, a passkey or a PIN', async () => {
-    const teen = await join('Tess', 'teen'),
-      kid = await addMember(owner, 'Kit', 'kid');
-    await auth.setKidPin(owner, kid.memberId, '402917');
-    const tablet = await auth.approveDevice(owner, 'Tablet');
-    await addPasskey(teen, 'tess');
+  it('opens no session with a password or a passkey', async () => {
+    const teen = await join('Tess');
     const withPasskey = async () =>
       auth.signInWithPasskey({
         challengeId: (await auth.passkeySignInOptions()).challengeId,
         response: { id: 'tess' } as never,
       });
-    const ways = [
-      [kid, () => auth.signInWithPin(tablet, kid.memberId, '402917')],
-      [teen, withPasskey],
-      [teen, () => auth.signInWithPassword({ username: 'tess', password: PASSWORD })],
-    ] as const;
-    for (const [who, signIn] of ways) {
+    for (const signIn of [() => auth.signInWithPassword({ username: 'tess', password: PASSWORD }), withPasskey]) {
+      if (signIn === withPasskey) await addPasskey(teen, 'tess');
       expect(await ctxOf(await signIn())).toBeTruthy();
-      between = ending(() => auth.endAccess(who.memberId, false));
+      between = ending(() => auth.endAccess(teen.memberId));
       await expect(signIn()).rejects.toMatchObject({ code: 'SIGN_IN_FAILED' });
-      expect(await openSessions(who)).toEqual([]);
-      if (who === teen) {
-        await auth.acceptInvite({ token: await inviteToken(owner, teen, true), username: 'tess', password: PASSWORD });
-        await addPasskey(teen, 'tess');
-      }
+      expect(await openSessions(teen)).toEqual([]);
+      await auth.acceptInvite({ token: await inviteToken(owner, teen, true), username: 'tess', password: PASSWORD });
     }
   });
   it('takes no wrong code into the account of a password changed meanwhile', async () => {
-    const teen = await join('Una', 'teen');
+    const teen = await join('Una');
     const { secret } = await auth.startTotp(teen);
     await auth.confirmTotp(teen, new TOTP({ secret }).generate());
     between = () => auth.changePassword(teen, 'a different long password');
@@ -109,7 +98,7 @@ describe('a sign-in that is ended while it is checked', () => {
     expect(await tries(teen)).toMatchObject({ failedAttempts: 0, wrongCodes: 0 });
   });
   it('asks for the code of an authenticator app set up meanwhile, and takes no passkey removed meanwhile', async () => {
-    const teen = await join('Ivy', 'teen');
+    const teen = await join('Ivy');
     const { secret } = await auth.startTotp(teen);
     between = () => auth.confirmTotp(teen, new TOTP({ secret }).generate());
     await expect(auth.signInWithPassword({ username: 'ivy', password: PASSWORD })).rejects.toMatchObject({
@@ -123,38 +112,21 @@ describe('a sign-in that is ended while it is checked', () => {
     );
   });
   it('confirms nobody whose session ended while they were asked', async () => {
-    const teen = await join('Wren', 'teen');
+    const teen = await join('Wren');
     between = () => auth.revokeSession(teen, teen.session!.id);
     await expect(auth.reauthWithPassword(teen, { password: PASSWORD })).rejects.toMatchObject({
       code: 'SIGN_IN_REQUIRED',
     });
   });
-  it('turns on no agent for a role that may not have one, and turns one off', async () => {
-    const adult = await join('Ozzy', 'adult');
-    const save = (who: Ctx, enabled: boolean) =>
-      run(who, 'agents.save', { memberId: adult.memberId, name: 'Bot', enabled });
-    await save(adult, true);
-    await run(owner, 'settings.set_access', { role: 'adult', area: 'agent', level: 'none' });
-    await expect(save(adult, true)).rejects.toMatchObject({ status: 403, message: 'Your role can’t have an agent.' });
-    await expect(save(owner, true)).rejects.toMatchObject({ status: 403, message: 'Their role can’t have an agent.' });
-    await save(adult, false);
-    await run(owner, 'settings.set_access', { role: 'adult', area: 'agent', level: 'all' });
-    await save(adult, true);
-    await run(owner, 'members.set_role', { id: adult.memberId, role: 'kid' });
-    await expect(save(owner, true)).rejects.toMatchObject({ message: 'Kids can’t have an agent.' });
-    await save(owner, false);
-  });
   it('waits its turn with a recovery code too, whatever ends their access', async () => {
     for (let i = 0; i < 8; i++) {
       const name = `rae${i}`,
-        teen = await join(name, 'teen'),
+        teen = await join(name),
         { secret } = await auth.startTotp(teen),
         { recoveryCodes } = await auth.confirmTotp(teen, new TOTP({ secret }).generate());
       let removed: Promise<unknown> = Promise.resolve();
       between = async () => {
-        removed = new Promise((r) => setTimeout(r, i)).then(() =>
-          run(owner, 'members.set_role', { id: teen.memberId, role: 'kid' }),
-        );
+        removed = new Promise((r) => setTimeout(r, i)).then(() => run(owner, 'members.remove', { id: teen.memberId }));
       };
       const [signedIn] = await Promise.allSettled([
         auth.signInWithPassword({ username: name, password: PASSWORD, code: recoveryCodes[0] }),
@@ -165,7 +137,7 @@ describe('a sign-in that is ended while it is checked', () => {
     }
   }, 60_000);
   it('clears the wrong tries with a passkey, and adds none while one is still to come', async () => {
-    const adult = await join('Eve', 'adult');
+    const adult = await join('Eve');
     await addPasskey(adult, 'eve');
     for (let i = 0; i < 2; i++)
       await expect(auth.signInWithPassword({ username: 'eve', password: PASSWORD })).rejects.toMatchObject({
@@ -186,7 +158,7 @@ describe('a sign-in that is ended while it is checked', () => {
     expect(await tries(adult)).toMatchObject({ failedAttempts: 0, wrongCodes: 0 });
   });
   it('takes back only the wait it began itself', async () => {
-    const adult = await join('Ada', 'adult');
+    const adult = await join('Ada');
     await addPasskey(adult, 'ada');
     const until = new Date(Date.now() + 600_000);
     between = () =>
@@ -209,10 +181,8 @@ describe('a sign-in that is ended while it is checked', () => {
 
 describe('a session that has ended', () => {
   it('finishes nothing that makes or changes a way in', async () => {
-    const adult = await join('Boris', 'adult'),
-      teen = await addMember(owner, 'Cy', 'teen'),
-      kid = await addMember(owner, 'Di', 'kid');
-    await auth.setKidPin(owner, kid.memberId, '402917');
+    const adult = await join('Boris'),
+      teen = await addMember(owner, 'Cy');
     const theirs = { ...adult, access: { ...adult.access, settings: 'all' as const } };
     const client = await registerClient({ client_name: 'Test', redirect_uris: ['https://x.test/cb'] });
     const request = {
@@ -228,15 +198,12 @@ describe('a session that has ended', () => {
       connection: () => approveRequest(theirs, request, ['tasks:read'], 'Bot'),
       token: () =>
         run(theirs, 'agents.create_token', { clientName: 'x', agentName: 'Bot', scopes: ['tasks:read'], days: 30 }),
-      pin: () => auth.setKidPin(theirs, kid.memberId, '739104'),
-      device: () => auth.approveDevice(theirs, 'Laptop'),
       invitation: () => auth.invite(theirs, teen.memberId),
       totp: () => auth.startTotp(theirs),
       'its code': () => auth.confirmTotp(theirs, '000000'),
       'no totp': () => auth.removeTotp(theirs),
       passkey: () => auth.registerPasskey(theirs, { challengeId, response: {} as never, label: 'Key' }),
-      'no passkey': () => auth.removePasskey(theirs, kid.memberId),
-      'no device': () => auth.revokeDevice(theirs, kid.memberId),
+      'no passkey': () => auth.removePasskey(theirs, teen.memberId),
       'an agent turned on': () => run(theirs, 'agents.save', { memberId: adult.memberId, name: 'Atlas' }),
       'a client’s reach': () =>
         run(theirs, 'agents.set_client_access', { id: adult.memberId, scopes: ['tasks:write'] }),
@@ -244,44 +211,31 @@ describe('a session that has ended', () => {
     await auth.revokeSession(adult, adult.session!.id);
     for (const [name, work] of Object.entries(works))
       await expect(work(), name).rejects.toMatchObject({ code: 'SIGN_IN_REQUIRED' });
-    // Signed in still, but no adult any more.
-    const again = (await ctxOf(await auth.signInWithPassword({ username: 'boris', password: PASSWORD })))!;
-    await run(owner, 'members.set_role', { id: adult.memberId, role: 'teen' });
-    for (const work of [
-      () => auth.approveDevice(again, 'Laptop'),
-      () => auth.setKidPin(again, kid.memberId, '739104'),
-      () => auth.invite({ ...again, access: theirs.access }, teen.memberId),
-    ])
-      await expect(work()).rejects.toMatchObject({ status: 403 });
   });
 });
 
 describe('an invitation used at the same moment', () => {
   it('leaves nobody signed in whose access was ended, and neither side fails for the other', async () => {
-    for (const how of ['set_role', 'remove'] as const)
-      for (let i = 0; i < 12; i++) {
-        const name = `pat${how.slice(0, 1)}${i}`,
-          who = await addMember(owner, name, 'teen');
-        // Half join for the first time, and half have a sign-in to replace.
-        if (i % 2)
-          await auth.acceptInvite({ token: await inviteToken(owner, who), username: name, password: PASSWORD });
-        const token = await inviteToken(owner, who, !!(i % 2));
-        const [accepted, ended] = await Promise.allSettled([
-          auth.acceptInvite({ token, username: name, password: PASSWORD }),
-          // Hashing the password comes first, and takes a while.
-          new Promise((r) => setTimeout(r, i * 8)).then(() =>
-            run(owner, `members.${how}`, { id: who.memberId, ...(how === 'set_role' ? { role: 'kid' } : {}) }),
-          ),
-        ]);
-        expect(ended.status).toBe('fulfilled');
-        if (accepted.status === 'rejected') expect(accepted.reason).toMatchObject({ code: 'INVITE_INVALID' });
-        expect(await openSessions(who)).toEqual([]);
-      }
+    for (let i = 0; i < 12; i++) {
+      const name = `pat${i}`,
+        who = await addMember(owner, name);
+      // Half join for the first time, and half have a sign-in to replace.
+      if (i % 2) await auth.acceptInvite({ token: await inviteToken(owner, who), username: name, password: PASSWORD });
+      const token = await inviteToken(owner, who, !!(i % 2));
+      const [accepted, ended] = await Promise.allSettled([
+        auth.acceptInvite({ token, username: name, password: PASSWORD }),
+        // Hashing the password comes first, and takes a while.
+        new Promise((r) => setTimeout(r, i * 8)).then(() => run(owner, 'members.remove', { id: who.memberId })),
+      ]);
+      expect(ended.status).toBe('fulfilled');
+      if (accepted.status === 'rejected') expect(accepted.reason).toMatchObject({ code: 'INVITE_INVALID' });
+      expect(await openSessions(who)).toEqual([]);
+    }
   }, 60_000);
   it('ends every other session, and a password change of one of those does nothing', async () => {
     for (let i = 0; i < 10; i++) {
       const name = `quin${i}`,
-        who = await join(name, 'teen'),
+        who = await join(name),
         token = await inviteToken(owner, who, true);
       const [accepted, changed] = await Promise.allSettled([
         auth.acceptInvite({ token, username: name, password: 'the recovered long password' }),

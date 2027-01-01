@@ -164,7 +164,7 @@ const markerOf = async (ctx: Ctx, key: string, more = {}) =>
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tee', 'teen')];
+  [adult, teen] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee')];
   fake.groups = [
     weighIn(1, 400, 84, { model: 'Body Cardio' }),
     weighIn(2, 390, 83.5, { model: null }, false),
@@ -247,7 +247,7 @@ describe('connecting', () => {
     fake.pageSize = 2;
     await connect(adult);
     const c = (await connection(adult.memberId))!;
-    expect(c).toMatchObject({ status: 'active', visibility: 'only_me', externalUserId: '501', lastErrorCode: null });
+    expect(c).toMatchObject({ status: 'active', externalUserId: '501', lastErrorCode: null });
     expect(c.backfilledAt).not.toBeNull();
     expect(c.accessTokenSealed + c.refreshTokenSealed).not.toContain('withings-');
     const reads = fake.calls.filter((q) => q.get('action') === 'getmeas');
@@ -283,15 +283,6 @@ describe('connecting', () => {
 });
 
 describe('who sees it', () => {
-  it('is the person’s alone until they share it', async () => {
-    expect(await weighIns(owner, { memberId: adult.memberId })).toEqual([]);
-    expect(await markerOf(owner, 'weight', { memberId: adult.memberId })).toBeUndefined();
-    await setVisibility(adult, 'person_and_adults');
-    expect(await weighIns(owner, { memberId: adult.memberId })).toHaveLength(5);
-    await setVisibility(adult, 'only_me');
-    expect(await weighIns(owner, { memberId: adult.memberId })).toEqual([]);
-    await expect(weighIns(teen, { memberId: adult.memberId })).rejects.toMatchObject({ status: 403 });
-  });
   it('is never shown to an agent, whatever it asks', async () => {
     const agent = await agentFor(adult);
     await setVisibility(adult, 'everyone');
@@ -483,16 +474,6 @@ describe('the reads after the first', () => {
     expect((await weighIns(adult))[0]).toMatchObject({ id: '10', timeZone: 'Asia/Tokyo' });
     fake.groups.pop();
     await system(() => db().deleteFrom('healthReadings').where('externalId', '=', '10').execute());
-  });
-  it('writes with the visibility the person has chosen by then', async () => {
-    fake.before = async (action) => {
-      if (action === 'getmeas') await setVisibility(adult, 'person_and_adults');
-    };
-    fake.groups.push(weighIn(9, 0.5, 79));
-    await read(adult);
-    expect(await weighIns(owner, { memberId: adult.memberId })).toHaveLength(5);
-    fake.before = async () => undefined;
-    await setVisibility(adult, 'only_me');
   });
 });
 

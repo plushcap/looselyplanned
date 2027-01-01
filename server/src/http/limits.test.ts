@@ -8,7 +8,7 @@ vi.stubEnv('NODE_ENV', 'development');
 vi.stubEnv('LOG_LEVEL', 'silent');
 const { config } = await import('../core/config.ts');
 const auth = await import('../auth/service.ts');
-const { PASSWORD, freshHousehold, joined } = await import('../test/helpers.ts');
+const { PASSWORD, addPasskey, freshHousehold, joined } = await import('../test/helpers.ts');
 const { createApp } = await import('./app.ts');
 
 let server: Server, port: number, owner: Awaited<ReturnType<typeof freshHousehold>>['owner'];
@@ -22,7 +22,7 @@ afterAll(async () => {
   await new Promise((r) => server.close(r));
 });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const join = async (name: string) => (await joined(owner, name, 'teen')).session;
+const join = async (name: string) => (await joined(owner, name)).session;
 /** Sends the body in two parts, with what `between` does in the middle of it. */
 const post = (path: string, body: unknown, s?: Awaited<ReturnType<typeof join>>, between?: () => Promise<unknown>) =>
   new Promise<{ status: number; body: string; cookies: string[] }>((done, fail) => {
@@ -62,7 +62,7 @@ it('counts wrong passwords for a name, and not right ones', async () => {
   // Of that name only.
   expect(await signIn('uma', PASSWORD)).toBe(200);
   // Right, with the code still to come: said each time, and never counted.
-  const { who } = await joined(owner, 'Zoe', 'teen');
+  const { who } = await joined(owner, 'Zoe');
   const { secret } = await auth.startTotp(who);
   await auth.confirmTotp(who, new TOTP({ secret }).generate());
   for (let i = 0; i < 7; i++)
@@ -70,6 +70,7 @@ it('counts wrong passwords for a name, and not right ones', async () => {
 });
 it('asks again who it is when the rest of a request is long in coming', async () => {
   const s = await join('Vic');
+  await addPasskey((await auth.ctxForSession(auth.sessionCookie(s.token)))!.ctx, 'vic');
   const late = (end: boolean) => async () => {
     if (end) await auth.signOut(auth.sessionCookie(s.token));
     await wait(1000);

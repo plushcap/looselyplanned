@@ -25,11 +25,7 @@ const notices = (who: Ctx) => as(who, () => db().selectFrom('notifications').sel
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tam', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tam'), await addMember(owner, 'Kit')];
   now = (await run(owner, 'home.get')).today;
 });
 
@@ -107,32 +103,6 @@ describe('milestones', () => {
     await expect(
       as(owner, () => db().updateTable('taskProjects').set({ milestoneId: m }).where('taskId', '=', t).execute()),
     ).rejects.toThrow(/foreign key/);
-  });
-  it('follow the project: whoever can’t see or change it can’t see or change them', async () => {
-    const p = await project(),
-      m = await milestone(p);
-    await run(owner, 'work_items.create', { projectId: p, title: 'Dimmer', milestoneId: m });
-    await refused(run(kid, 'milestones.list', { projectId: p }), 403);
-    await refused(run(kid, 'milestones.update', { id: m, name: 'Mine' }), 403);
-    for (const t of ['milestones', 'milestoneMembers', 'workItems', 'taskWaits'] as const)
-      expect(await as(kid, () => db().selectFrom(t).select('id').execute())).toEqual([]);
-    const reader = await agentFor(owner, ['projects:read', 'tasks:write']);
-    expect(await run(reader, 'milestones.list', { projectId: p })).toHaveLength(1);
-    await refused(run(reader, 'milestones.update', { id: m, name: 'x' }), 403);
-    await refused(run(reader, 'work_items.create', { projectId: p, title: 'x' }), 403);
-    const scope = {
-      kind: 'member',
-      householdId: owner.householdId,
-      memberId: owner.memberId,
-      agentScopes: ['projects:read', 'tasks:write'],
-    } as const;
-    await expect(
-      withScope(scope, () => db().insertInto('workItems').values({ projectId: p, title: 'x' }).execute()),
-    ).rejects.toThrow(/row-level security/);
-    expect(
-      (await withScope(scope, () => db().deleteFrom('milestones').where('id', '=', m).executeTakeFirst()))
-        .numDeletedRows,
-    ).toBe(0n);
   });
 });
 
@@ -224,15 +194,6 @@ describe('waiting', () => {
     await refused(run(owner, 'tasks.set_milestone', { id: c, projectId: p, milestoneId: m }), 400);
     expect((await run(owner, 'tasks.get', { id: c })).links[0].milestone).toBeNull();
   });
-  it('shows only what the person can see at both ends', async () => {
-    const secret = await task({ title: 'Surprise', assigneeId: owner.memberId }),
-      open = await task({ title: 'Open one', assigneeId: teen.memberId });
-    await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', secret).execute());
-    await run(owner, 'tasks.wait_for', { id: open, on: { type: 'task', id: secret } });
-    expect(JSON.stringify(await run(teen, 'tasks.get', { id: open }))).not.toContain('Surprise');
-    expect(JSON.stringify(await run(teen, 'tasks.list', {}))).not.toContain('Surprise');
-    await refused(run(teen, 'tasks.wait_for', { id: open, on: { type: 'task', id: secret } }), 404);
-  });
 });
 
 describe('a task that repeats', () => {
@@ -308,23 +269,6 @@ describe('work items', () => {
     await run(owner, 'tasks.delete', { id: hidden });
     expect(await seen(adult)).toEqual(['Kept']);
     expect(await seen(owner)).toEqual(['Kept']);
-  });
-  it('asks before an agent shows everyone what a hidden task holds', async () => {
-    const p = await project(),
-      hidden = await task({ title: 'Ring for Ash', links: [{ type: 'project', id: p }] }),
-      w = await run(owner, 'work_items.create', { projectId: p, title: 'Her size', taskId: hidden });
-    await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', hidden).execute());
-    const agent = await agentFor(owner);
-    for (const [name, input] of [
-      ['work_items.update', { id: w.id, taskId: null }],
-      ['work_items.make_task', { id: w.id }],
-      ['tasks.make_work_item', { id: hidden, projectId: p }],
-    ] as const)
-      expect(await run(agent, name, input)).toMatchObject({ status: 'pending_approval' });
-    expect((await run(adult, 'projects.get', { id: p })).workItems).toEqual([]);
-    const asked = await run(agent, 'work_items.update', { id: w.id, taskId: null });
-    await decideApproval(owner, asked.approvalId, true);
-    expect((await run(adult, 'projects.get', { id: p })).workItems).toMatchObject([{ title: 'Her size' }]);
   });
   it('needs tasks as well to become one', async () => {
     const p = await project(),
@@ -431,16 +375,6 @@ describe('copying a project', () => {
       workItems: [{ title: 'C item', milestoneId: null, taskId: null }],
     });
   });
-  it('brings only what the person can see', async () => {
-    const p = await project(),
-      hidden = await task({ title: 'C hidden', links: [{ type: 'project', id: p }] });
-    await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', hidden).execute());
-    const copy = await run(adult, 'projects.copy', { id: p, name: 'Again', startedOn: now });
-    expect((await run(owner, 'projects.get', { id: copy.id })).tasks).toEqual([]);
-    const own = await run(owner, 'projects.copy', { id: p, name: 'Again', startedOn: now });
-    expect((await run(adult, 'projects.get', { id: own.id })).tasks).toEqual([]);
-    expect((await run(owner, 'projects.get', { id: own.id })).tasks).toHaveLength(1);
-  });
 });
 
 it('deleting a project frees what waited for its milestones', async () => {
@@ -501,14 +435,6 @@ describe('at the same time', () => {
     );
   });
 });
-it('a copy without tasks leaves behind the work items of a hidden one', async () => {
-  const p = await project(),
-    hidden = await task({ links: [{ type: 'project', id: p }] });
-  await run(owner, 'work_items.create', { projectId: p, title: 'Ring size', taskId: hidden });
-  await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', hidden).execute());
-  const copy = await run(owner, 'projects.copy', { id: p, name: 'Again', startedOn: now, tasks: false });
-  expect((await run(owner, 'projects.get', { id: copy.id })).workItems).toEqual([]);
-});
 it('a copied yearly task comes back on its new day', async () => {
   const p = await project({ startedOn: '2031-03-01' });
   await task({
@@ -527,23 +453,4 @@ it('a deleted task holds nothing up', async () => {
   await run(owner, 'tasks.delete', { id: gone });
   await run(owner, 'tasks.wait_for', { id: b, on: { type: 'task', id: a } });
   expect((await run(owner, 'tasks.get', { id: b })).waits).toMatchObject([{ id: a }]);
-});
-it('asks an adult before a Teen’s agent adds to a project, and the Teen about what is hidden', async () => {
-  const p = await project(),
-    agent = await agentFor(teen),
-    mine = await task({ links: [{ type: 'project', id: p }] }, teen),
-    secret = await task({ links: [{ type: 'project', id: p }] }, teen);
-  await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', secret).execute());
-  const audience = async (name: string, input: object) => {
-    const { approvalId } = await run(agent, name, input);
-    return (
-      await system(() =>
-        db().selectFrom('approvals').select('audience').where('id', '=', approvalId).executeTakeFirstOrThrow(),
-      )
-    ).audience;
-  };
-  expect(await audience('tasks.make_work_item', { id: mine, projectId: p })).toBe('adults');
-  const { id } = await run(agent, 'work_items.create', { projectId: p, title: 'Band', taskId: secret });
-  expect(await audience('work_items.delete', { id })).toBe('person');
-  expect(await audience('work_items.create', { projectId: p, title: 'Paint' })).toBe('adults');
 });

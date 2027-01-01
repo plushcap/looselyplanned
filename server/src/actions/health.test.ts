@@ -19,11 +19,7 @@ let ldl: string, hdl: string;
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tee', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee'), await addMember(owner, 'Kit')];
   ldl = (
     await run(owner, 'health.save_biomarker', {
       key: 'ldl_c',
@@ -132,7 +128,7 @@ describe('who sees what', () => {
   beforeAll(async () => {
     mine = (await run(adult, 'health.save_test', { collectedOn: '2026-03-01' })).id;
     teens = (await run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: '2026-03-02' })).id;
-    privateOne = (await run(adult, 'health.save_test', { collectedOn: '2026-03-03', visibility: 'only_me' })).id;
+    privateOne = (await run(adult, 'health.save_test', { collectedOn: '2026-03-03' })).id;
   });
   it('shows a person’s records to them and the adults', async () => {
     expect((await run(owner, 'health.get_test', { id: mine })).id).toBe(mine);
@@ -146,10 +142,8 @@ describe('who sees what', () => {
   it('keeps "Only me" to the person, which nobody else can choose for them', async () => {
     await refused(run(owner, 'health.get_test', { id: privateOne }), 404);
     expect((await run(adult, 'health.get_test', { id: privateOne })).id).toBe(privateOne);
-    await refused(run(owner, 'health.save_test', { id: mine, visibility: 'only_me' }), 403);
-    await refused(
-      run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: '2026-03-04', visibility: 'only_me' }),
-    );
+    await refused(run(owner, 'health.save_test', { id: mine }), 403);
+    await refused(run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: '2026-03-04' }));
   });
   it('lets a Teen keep their own records, but not another’s or the catalogues', async () => {
     const own = (await run(teen, 'health.save_test', { collectedOn: '2026-04-01' })).id;
@@ -191,15 +185,12 @@ describe('who sees what', () => {
     expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
       note,
     );
-    await refused(
-      run(adult, 'health.save_note', { notedOn: '2026-03-03', body: 'x', testId: privateOne, visibility: 'adults' }),
-      400,
-    );
+    await refused(run(adult, 'health.save_note', { notedOn: '2026-03-03', body: 'x', testId: privateOne }), 400);
     // A draw made private later takes its notes and files along.
     const later = (await run(adult, 'health.save_test', { collectedOn: '2026-03-05' })).id;
     const onIt = (await run(adult, 'health.save_note', { notedOn: '2026-03-05', body: 'Was shared', testId: later }))
       .id;
-    await run(adult, 'health.save_test', { id: later, visibility: 'only_me' });
+    await run(adult, 'health.save_test', { id: later });
     expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
       onIt,
     );
@@ -212,7 +203,6 @@ describe('who sees what', () => {
         notedOn: '2026-03-08',
         body: 'For the adults',
         testId: teenDraw,
-        visibility: 'adults',
       })
     ).id;
     const adultsFile = (
@@ -221,21 +211,20 @@ describe('who sees what', () => {
         name: 'r.pdf',
         documentType: 'lab_report',
         records: [{ type: 'test', id: teenDraw }],
-        visibility: 'adults',
         contentBase64: PDF,
       })
     ).id;
-    await run(teen, 'health.save_test', { id: teenDraw, visibility: 'only_me' });
+    await run(teen, 'health.save_test', { id: teenDraw });
     const kept = (await run(owner, 'health.list_notes', { memberId: teen.memberId })).find(
       (n: any) => n.id === adultsNote,
     );
-    expect(kept).toMatchObject({ visibility: 'adults', testId: null });
+    expect(kept).toMatchObject({ testId: null });
     expect((await run(teen, 'health.list_notes', {})).map((n: any) => n.id)).not.toContain(adultsNote);
     await refused(run(teen, 'health.download_document', { id: adultsFile }), 404);
     const keptFile = (await run(owner, 'health.list_documents', { memberId: teen.memberId })).find(
       (d: any) => d.id === adultsFile,
     );
-    expect(keptFile).toMatchObject({ visibility: 'adults', records: [] });
+    expect(keptFile).toMatchObject({ records: [] });
   });
   it('lets a Teen change only the providers they added, and delete none', async () => {
     const family = (await run(owner, 'health.save_provider', { name: 'Family Practice', kind: 'clinic' })).id;
@@ -252,7 +241,7 @@ describe('who sees what', () => {
     await refused(run(owner, 'health.save_result', { id: r, testId: b, value: 61 }), 400);
   });
   it('never links a provider to a private contact, its writer’s own or another’s', async () => {
-    const hidden = (await run(adult, 'contacts.create', { displayName: 'Dr. Private', visibility: 'only_me' })).id;
+    const hidden = (await run(adult, 'contacts.create', { displayName: 'Dr. Private' })).id;
     await refused(
       run(owner, 'health.save_provider', { name: 'Dr. Private', kind: 'physician', contactId: hidden }),
       404,
@@ -403,7 +392,7 @@ describe('notes and documents', () => {
     const theirs = (await run(owner, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-07-02' })).id;
     await refused(run(owner, 'health.update_document', { id: d, records: [{ type: 'test', id: theirs }] }), 400);
     // On a private record too, it is private.
-    const mine = (await run(owner, 'health.save_test', { collectedOn: '2026-07-03', visibility: 'only_me' })).id;
+    const mine = (await run(owner, 'health.save_test', { collectedOn: '2026-07-03' })).id;
     await run(owner, 'health.update_document', {
       id: d,
       records: [
@@ -412,26 +401,7 @@ describe('notes and documents', () => {
       ],
     });
     await refused(run(adult, 'health.download_document', { id: d }), 404);
-    await refused(run(owner, 'health.update_document', { id: d, visibility: 'everyone' }), 400);
-  });
-  it('take a private record’s privacy along when it changes, whatever else they are on', async () => {
-    const shared = (await run(owner, 'health.save_test', { collectedOn: '2026-07-05' })).id;
-    const v = (await run(owner, 'health.save_visit', { visitOn: '2026-07-05' })).id;
-    const d = (
-      await run(owner, 'health.upload_document', {
-        name: 'both.pdf',
-        documentType: 'lab_report',
-        records: [
-          { type: 'test', id: shared },
-          { type: 'visit', id: v },
-        ],
-        contentBase64: PDF,
-      })
-    ).id;
-    expect((await run(adult, 'health.download_document', { id: d })).name).toBe('both.pdf');
-    await run(owner, 'health.save_visit', { id: v, visibility: 'only_me' });
-    await refused(run(adult, 'health.download_document', { id: d }), 404);
-    expect((await run(adult, 'health.get_test', { id: shared })).documents).toEqual([]);
+    await refused(run(owner, 'health.update_document', { id: d }), 400);
   });
   it('still change after a record they are about is deleted', async () => {
     const t = (await run(owner, 'health.save_test', { collectedOn: '2026-07-06' })).id;
@@ -534,7 +504,6 @@ describe('health files in Documents', () => {
       name: 'mine.pdf',
       contentBase64: PDF,
       folderId: ashes,
-      visibility: 'only_me',
     });
     expect((await run(owner, 'documents.folder', { id: ashes })).files.map((x: any) => x.id)).not.toContain(kept.id);
     expect((await run(adult, 'documents.folder', { id: ashes })).files.map((x: any) => x.id)).toContain(kept.id);
@@ -555,7 +524,7 @@ describe('health files in Documents', () => {
       run(owner, 'documents.update', { id: f.id, folderId: (await folderOf(owner, adult.memberId)).id }),
       400,
     );
-    await refused(run(owner, 'documents.update', { id: f.id, visibility: 'everyone' }), 400);
+    await refused(run(owner, 'documents.update', { id: f.id }), 400);
     await refused(run(owner, 'health.update_document', { id: f.id, folderId: (await healthRoot(owner)).id }), 400);
     // A file from elsewhere is added to Health, never moved in.
     const plain = await run(owner, 'documents.upload', { name: 'manual.pdf', contentBase64: PDF });

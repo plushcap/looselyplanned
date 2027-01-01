@@ -18,9 +18,9 @@ const categories = (): Promise<Category[]> => run(owner, 'purchases.list_categor
 const idOf = async (name: string) => (await categories()).find((c) => c.name === name)!.id;
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  adult = await addMember(owner, 'Ash', 'adult');
-  teen = await addMember(owner, 'Tam', 'teen');
-  kid = await addMember(owner, 'Kit', 'kid');
+  adult = await addMember(owner, 'Ash');
+  teen = await addMember(owner, 'Tam');
+  kid = await addMember(owner, 'Kit');
 });
 afterAll(() => pool.end());
 
@@ -139,7 +139,6 @@ describe('the list of purchases', () => {
       name: 'closing.pdf',
       contentBase64: Buffer.from('%PDF-1.7 closing').toString('base64'),
       kind: 'closing',
-      visibility: 'adults',
       for: { type: 'purchase', id: house.id },
     });
     expect((await run(teen, 'purchases.list', { categoryId: homes })).purchases[0].hasClosingPapers).toBe(true);

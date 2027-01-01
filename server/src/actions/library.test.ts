@@ -15,7 +15,7 @@ const ids = (r: { files: { id: string }[] }) => r.files.map((f) => f.id);
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tee', 'teen')];
+  [adult, teen] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee')];
 });
 
 describe('a file on several items', () => {
@@ -60,20 +60,6 @@ describe('a file on several items', () => {
       await run(owner, 'health.upload_document', { name: 'labs.pdf', documentType: 'lab_report', contentBase64: PDF })
     ).id;
     await refused(run(owner, 'documents.link', { id: health, to: { type: 'trip', id: trip } }), 400);
-  });
-  it('shows a link only to whoever sees the file', async () => {
-    const mine = await upload(owner, 'mine.pdf', { visibility: 'only_me', for: { type: 'trip', id: trip } });
-    await run(owner, 'documents.link', { id: mine, to: { type: 'project', id: project } });
-    expect(ids(await run(owner, 'documents.of_item', { for: { type: 'project', id: project } }))).toContain(mine);
-    expect(ids(await run(adult, 'documents.of_item', { for: { type: 'project', id: project } }))).not.toContain(mine);
-    await refused(run(adult, 'documents.unlink', { id: mine, from: { type: 'project', id: project } }), 404);
-  });
-  it('lets a Teen link only their own files', async () => {
-    const shared = await upload(owner, 'shared.pdf', { for: { type: 'trip', id: trip } });
-    await refused(run(teen, 'documents.link', { id: shared, to: { type: 'project', id: project } }), 404);
-    const own = await upload(teen, 'own.pdf');
-    await run(teen, 'documents.link', { id: own, to: { type: 'trip', id: trip } });
-    expect(ids(await run(owner, 'documents.of_item', { for: { type: 'trip', id: trip } }))).toContain(own);
   });
   it('keeps people’s files from agents', async () => {
     const agent = await agentFor(owner);

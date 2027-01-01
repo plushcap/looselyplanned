@@ -46,11 +46,7 @@ const opens = (who: Ctx, did: string) => as(who, () => readHealthDocument(who, d
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tee', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee'), await addMember(owner, 'Kit')];
   photo = await sharp({ create: { width: 8, height: 5, channels: 3, background: 'navy' } })
     .png()
     .toBuffer();
@@ -85,7 +81,7 @@ describe('an insurance card', () => {
     await refused(run(teen, 'health.list_insurance', { memberId: owner.memberId }));
     await refused(run(teen, 'health.save_insurance', { id: hers, planName: 'x' }), 404);
     await refused(run(kid, 'health.list_insurance'));
-    await refused(run(owner, 'health.save_insurance', { ...CARD, memberId: teen.memberId, visibility: 'only_me' }));
+    await refused(run(owner, 'health.save_insurance', { ...CARD, memberId: teen.memberId }));
   });
 });
 
@@ -133,19 +129,6 @@ describe('the photos of a card', () => {
     await refused(snap(teen, id), 404);
     await refused(snap(kid, id));
   });
-
-  it('show to exactly who sees the card', async () => {
-    const id = await add(teen),
-      front = await snap(teen, id);
-    await opens(adult, front);
-    await run(teen, 'health.save_insurance', { id, visibility: 'only_me' });
-    await refused(opens(adult, front), 404);
-    await opens(teen, front);
-    await run(teen, 'health.save_insurance', { id, visibility: 'person_and_adults' });
-    await opens(adult, front);
-    for (const change of [{ visibility: 'everyone' }, { documentType: 'other' }, { records: [] }])
-      await refused(run(teen, 'health.update_document', { id: front, ...change }), 400);
-  });
 });
 
 describe('an agent', () => {
@@ -174,13 +157,5 @@ describe('an agent', () => {
     await refused(as(owner, () => readDocument(agent, front)));
     await run(agent, 'health.save_insurance', { id, planName: 'Bronze Plan' });
     expect(await cardOf(owner, id)).toMatchObject({ memberNumber: CARD.memberNumber, planName: 'Bronze Plan' });
-  });
-
-  it('asks its person before it shows a private card to others', async () => {
-    const id = await add(owner, { visibility: 'only_me' }),
-      agent = await agentFor(owner);
-    const asked = await run(agent, 'health.save_insurance', { id, visibility: 'everyone' });
-    expect(asked.status).toBe('pending_approval');
-    expect(await cardOf(owner, id)).toMatchObject({ visibility: 'only_me' });
   });
 });

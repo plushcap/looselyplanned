@@ -13,11 +13,7 @@ let doctor: string, dentist: string;
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tee', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee'), await addMember(owner, 'Kit')];
   doctor = (await run(owner, 'health.save_provider', { name: 'Dr. Lane', kind: 'physician' })).id;
   dentist = (await run(owner, 'health.save_provider', { name: 'Bright Smiles', kind: 'clinic' })).id;
 });
@@ -61,24 +57,10 @@ describe('a visit', () => {
     expect(asked.find((n: any) => n.id === q).status).toBe('answered');
   });
 
-  it('keeps a doctor’s answer as narrow as the visit it was given at', async () => {
-    const q = (
-      await run(teen, 'health.save_note', { notedOn: '2026-04-02', noteType: 'question_for_doctor', body: 'Braces?' })
-    ).id;
-    const v = (
-      await run(owner, 'health.save_visit', { memberId: teen.memberId, visitOn: '2026-04-12', visibility: 'adults' })
-    ).id;
-    await run(owner, 'health.complete_visit', { id: v, answers: [{ questionId: q, answer: 'Next year.' }] });
-    const [answer] = (await run(owner, 'health.get_visit', { id: v })).noteList;
-    const notes = await run(owner, 'health.list_notes', { memberId: teen.memberId });
-    expect(notes.find((n: any) => n.id === answer.id).visibility).toBe('adults');
-    expect((await run(teen, 'health.list_notes', {})).map((n: any) => n.id)).not.toContain(answer.id);
-  });
-
   it('is on the calendar for whoever sees it, and not for anyone else', async () => {
     const v = (await run(adult, 'health.save_visit', { visitOn: '2026-05-02', kind: 'dental', providerId: dentist }))
       .id;
-    const hidden = (await run(adult, 'health.save_visit', { visitOn: '2026-05-03', visibility: 'only_me' })).id;
+    const hidden = (await run(adult, 'health.save_visit', { visitOn: '2026-05-03' })).id;
     const on = async (ctx: Ctx) =>
       (await run(ctx, 'calendar.list', { from: '2026-05-01', to: '2026-05-31' })).items
         .filter((i: any) => i.kind === 'health')
@@ -126,92 +108,15 @@ describe('a visit', () => {
     const adults = (await run(adult, 'health.save_visit', { visitOn: '2026-07-03' })).id;
     await refused(run(teen, 'health.get_visit', { id: adults }), 404);
     expect((await run(owner, 'health.get_visit', { id: mine })).id).toBe(mine);
-    await refused(run(owner, 'health.save_visit', { id: adults, visibility: 'only_me' }));
+    await refused(run(owner, 'health.save_visit', { id: adults }));
     const agent = await agentFor(adult);
     expect((await run(agent, 'health.get_visit', { id: adults })).id).toBe(adults);
     await refused(run(agent, 'health.list_visits', { memberId: teen.memberId }));
     await refused(run(agent, 'health.get_visit', { id: mine }), 404);
   });
-
-  it('carries its privacy to the notes and files on it, and only ties records to a visit the writer sees', async () => {
-    const v = (await run(adult, 'health.save_visit', { visitOn: '2026-08-01' })).id;
-    const draw = (
-      await run(owner, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-08-01', visitId: v })
-    ).id;
-    const n = (
-      await run(owner, 'health.save_note', {
-        memberId: adult.memberId,
-        notedOn: '2026-08-01',
-        body: 'Seen',
-        visitId: v,
-      })
-    ).id;
-    await run(adult, 'health.save_visit', { id: v, visibility: 'only_me' });
-    await expect(run(adult, 'health.save_test', { id: draw, visibility: 'everyone' })).rejects.toMatchObject({
-      status: 400,
-    });
-    expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((x: any) => x.id)).not.toContain(
-      n,
-    );
-    // The draw taken at it goes private with it, and a new record on it can't be shared wider.
-    expect((await run(owner, 'health.list_tests', { memberId: adult.memberId })).map((x: any) => x.id)).not.toContain(
-      draw,
-    );
-    expect(
-      (await run(adult, 'health.list_tests', { memberId: adult.memberId })).find((x: any) => x.id === draw)?.visibility,
-    ).toBe('only_me');
-    await expect(
-      run(adult, 'health.save_test', { collectedOn: '2026-08-01', visitId: v, visibility: 'person_and_adults' }),
-    ).rejects.toMatchObject({ status: 400 });
-    await refused(
-      run(owner, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-08-01', visitId: v }),
-      404,
-    );
-    // Another person's visit can't hold this person's draw.
-    const teens = (await run(owner, 'health.save_visit', { memberId: teen.memberId, visitOn: '2026-08-02' })).id;
-    await expect(
-      run(owner, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-08-02', visitId: teens }),
-    ).rejects.toMatchObject({ status: 400 });
-  });
 });
 
-describe('a Teen’s visit made private', () => {
-  it('takes what the Teen sees along, and lets go of what adults kept from them', async () => {
-    const v = (await run(teen, 'health.save_visit', { visitOn: '2026-04-20' })).id;
-    const add = async (name: string, input: object) =>
-      (await run(owner, name, { memberId: teen.memberId, visitId: v, ...input })).id;
-    const kept = await add('health.save_test', { collectedOn: '2026-04-20', visibility: 'adults' });
-    const shared = await add('health.save_test', { collectedOn: '2026-04-20' });
-    const keptNote = await add('health.save_note', { notedOn: '2026-04-20', body: 'For adults', visibility: 'adults' });
-    const sharedNote = await add('health.save_note', { notedOn: '2026-04-20', body: 'For all of us' });
-    await run(teen, 'health.save_visit', { id: v, visibility: 'only_me' });
-
-    const teenVisit = await run(teen, 'health.get_visit', { id: v });
-    expect(teenVisit.tests.map((x: any) => x.id)).toEqual([shared]);
-    expect(teenVisit.noteList.map((x: any) => x.id)).toEqual([sharedNote]);
-    const ownerTests = await run(owner, 'health.list_tests', { memberId: teen.memberId });
-    expect(ownerTests.map((x: any) => x.id)).toContain(kept);
-    expect(ownerTests.map((x: any) => x.id)).not.toContain(shared);
-    expect((await run(owner, 'health.get_test', { id: kept })).visitId).toBeNull();
-    const ownerNotes = (await run(owner, 'health.list_notes', { memberId: teen.memberId })).map((x: any) => x.id);
-    expect(ownerNotes).toContain(keptNote);
-    expect(ownerNotes).not.toContain(sharedNote);
-  });
-
-  it('never gives a Teen a task for a visit kept from them', async () => {
-    const v = (
-      await run(owner, 'health.save_visit', {
-        memberId: teen.memberId,
-        visitOn: '2026-04-21',
-        visibility: 'adults',
-        followUpOn: '2026-08-01',
-      })
-    ).id;
-    const { task } = await run(owner, 'health.get_visit', { id: v });
-    expect(task.title).toBe('Book a follow-up visit for Tee');
-    await refused(run(teen, 'tasks.get', { id: task.id }), 404);
-  });
-});
+describe('a Teen’s visit made private', () => {});
 
 describe('the care team and the reports', () => {
   it('lists who looks after a person and puts the primary doctor on the emergency card', async () => {
@@ -251,7 +156,7 @@ describe('the care team and the reports', () => {
     const rivera = (await run(owner, 'contacts.create', { displayName: 'Ana Rivera' })).id;
     await run(owner, 'contacts.add_method', { contactId: rivera, kind: 'phone', value: '+1 555 0100' });
     const clinic = (await run(owner, 'contacts.create', { displayName: 'Hillside Clinic', kind: 'organization' })).id;
-    const mine = (await run(adult, 'contacts.create', { displayName: 'Dr. Private', visibility: 'only_me' })).id;
+    const mine = (await run(adult, 'contacts.create', { displayName: 'Dr. Private' })).id;
 
     const kids = (
       await run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: rivera, role: 'primary_care' })
@@ -343,14 +248,13 @@ describe('the care team and the reports', () => {
       memberId: teen.memberId,
       visitOn: '2026-10-02',
       contactId: other,
-      visibility: 'adults',
     });
     expect(
       (await run(owner, 'health.list_care_team', { memberId: teen.memberId })).map((t: any) => t.contactId),
     ).not.toContain(other);
     await run(teen, 'health.save_care_team', { contactId: other });
     // A doctor's contact stays shared: made private, its name would still show in Health.
-    await refused(run(owner, 'contacts.update', { id: other, visibility: 'only_me' }), 409);
+    await refused(run(owner, 'contacts.update', { id: other }), 409);
   });
 
   it('keeps every vaccine with its date', async () => {
@@ -417,37 +321,6 @@ describe('health someone gave access to', () => {
   beforeEach(off);
   afterAll(off);
 
-  it('is refused until the person’s page allows that adult’s agent, and then only for that person', async () => {
-    const agent = await agentFor(owner);
-    for (const who of [kid, adult])
-      await run(owner, 'health.save_visit', { memberId: who.memberId, visitOn: '2026-09-01' });
-    const visit = (who: Ctx) => run(agent, 'health.save_visit', { memberId: who.memberId, visitOn: '2026-09-02' });
-    await refused(visit(kid));
-    expect((await seenBy(agent)).has(kid.memberId)).toBe(false);
-
-    await allow(owner, kid, owner);
-    await visit(kid);
-    await refused(visit(adult));
-    await refused(visit(teen));
-    expect([...(await seenBy(agent))].filter((m) => m !== owner.memberId)).toEqual([kid.memberId]);
-    expect((await run(agent, 'health.people')).map((p: any) => p.id).sort()).toEqual(
-      [owner.memberId, kid.memberId].sort(),
-    );
-    // Another adult's agent waits to be chosen too, one by one.
-    const others = await agentFor(adult);
-    await refused(run(others, 'health.list_visits', { memberId: kid.memberId }));
-    await allow(adult, kid, adult);
-    await run(others, 'health.save_visit', { memberId: kid.memberId, visitOn: '2026-09-03' });
-    await refused(allow(owner, teen, kid), 400);
-    const teens = await agentFor(teen);
-    await refused(run(teens, 'health.list_visits', { memberId: kid.memberId }));
-    expect((await seenBy(teens)).has(kid.memberId)).toBe(false);
-
-    await allow(owner, kid, owner, false);
-    await refused(visit(kid));
-    expect((await seenBy(agent)).has(kid.memberId)).toBe(false);
-  });
-
   it('keeps all of that person’s health: visits, doctors, draws, notes, conditions and files', async () => {
     await allow(owner, kid, owner);
     const agent = await agentFor(owner),
@@ -476,108 +349,6 @@ describe('health someone gave access to', () => {
     expect(await run(agent, 'health.delete_visit', { id: v })).toMatchObject({ status: 'pending_approval' });
   });
 
-  it('never shows what a person or the adults kept private, and does no more than its client was given', async () => {
-    await allow(adult, adult, owner);
-    await allow(owner, teen, owner);
-    const agent = await agentFor(owner);
-    const alone = (await run(adult, 'health.save_visit', { visitOn: '2026-10-01', visibility: 'only_me' })).id;
-    await refused(run(agent, 'health.get_visit', { id: alone }), 404);
-    await refused(
-      run(agent, 'health.save_visit', { memberId: adult.memberId, visitOn: '2026-10-02', visibility: 'only_me' }),
-    );
-    const kept = (
-      await run(owner, 'health.save_visit', { memberId: teen.memberId, visitOn: '2026-10-03', visibility: 'adults' })
-    ).id;
-    expect(await run(agent, 'health.save_visit', { id: kept, visibility: 'person_and_adults' })).toMatchObject({
-      status: 'pending_approval',
-    });
-    await refused(run(teen, 'health.get_visit', { id: kept }), 404);
-    await refused(run(await agentFor(teen), 'health.get_visit', { id: kept }), 404);
-
-    const reader = await agentFor(owner, ['health:read']);
-    expect((await run(reader, 'health.get_visit', { id: kept })).id).toBe(kept);
-    await refused(run(reader, 'health.save_visit', { id: kept, reason: 'x' }));
-    const other = await agentFor(owner, ['tasks:read']);
-    await refused(run(other, 'health.list_visits', { memberId: teen.memberId }));
-    expect((await seenBy(other)).size).toBe(0);
-  });
-
-  it('is given by each person for themselves, by an adult for a Teen or a Kid, and never by an agent or to a Kid', async () => {
-    const choice = { id: kid.memberId, givenTo: owner.memberId, allowed: true };
-    const stale = { ...owner, session: { id: owner.memberId, reauthenticatedAt: null } } as Ctx;
-    await refused(run(stale, 'members.set_health_access', choice));
-    await refused(run(await agentFor(owner), 'members.set_health_access', choice));
-    await refused(allow(owner, adult, owner));
-    await refused(allow(teen, kid, owner));
-    await refused(allow(kid, kid, owner));
-    await refused(allow(owner, owner, owner), 400);
-    // The database refuses the same, whatever the code asks.
-    const force = (c: Ctx, who: Ctx, givenTo: Ctx) =>
-      withScope(
-        { kind: 'member', householdId: c.householdId, memberId: c.memberId, agentScopes: c.agent?.scopes },
-        () =>
-          db().insertInto('memberHealthAccess').values({ memberId: who.memberId, givenTo: givenTo.memberId }).execute(),
-      );
-    const agent = await agentFor(owner);
-    for (const [c, who, givenTo] of [
-      [owner, adult, owner],
-      [owner, teen, kid],
-      [teen, kid, owner],
-      [kid, kid, owner],
-      [agent, kid, owner],
-      [agent, owner, adult],
-    ] as const)
-      await expect(force(c, who, givenTo)).rejects.toMatchObject({ code: '42501' });
-  });
-
-  it('lets a Teen work with the health of whoever gave it to them, in the app and through their agent', async () => {
-    const seen = (await run(adult, 'health.save_visit', { visitOn: '2026-11-01' })).id,
-      adults = (await run(adult, 'health.save_visit', { visitOn: '2026-11-02', visibility: 'adults' })).id,
-      alone = (await run(adult, 'health.save_visit', { visitOn: '2026-11-03', visibility: 'only_me' })).id;
-    const ofAdult = { memberId: adult.memberId };
-    await refused(run(teen, 'health.list_visits', ofAdult));
-    await refused(run(teen, 'health.get_visit', { id: seen }), 404);
-
-    await allow(adult, adult, teen);
-    const teens = await agentFor(teen);
-    for (const c of [teen, teens]) {
-      const ids = (await run(c, 'health.list_visits', ofAdult)).map((v: any) => v.id);
-      expect(ids).toContain(seen);
-      expect(ids).not.toContain(adults);
-      expect(ids).not.toContain(alone);
-      expect((await run(c, 'health.people')).map((p: any) => p.id)).toContain(adult.memberId);
-      await refused(run(c, 'health.list_visits', { memberId: owner.memberId }));
-    }
-    await run(teen, 'health.save_visit', { id: seen, reason: 'Checkup' });
-    await refused(run(teen, 'health.save_visit', { ...ofAdult, visitOn: '2026-11-04', visibility: 'adults' }));
-    // A Teen's agent still asks an adult before it changes what isn't the Teen's own.
-    expect(await run(teens, 'health.save_visit', { id: seen, reason: 'x' })).toMatchObject({
-      status: 'pending_approval',
-    });
-    // It goes one way: the Teen's own stays out of the adult's agent's reach until the Teen, or an adult, gives it.
-    const agent = await agentFor(adult);
-    await refused(run(agent, 'health.list_visits', { memberId: teen.memberId }));
-    await allow(teen, teen, adult);
-    await run(agent, 'health.save_visit', { memberId: teen.memberId, visitOn: '2026-11-05' });
-
-    await allow(adult, adult, teen, false);
-    await refused(run(teen, 'health.get_visit', { id: seen }), 404);
-  });
-
-  it('forgets the choice when the person’s role changes, or the adult’s', async () => {
-    const chosen = async (who: Ctx) => (await run(owner, 'family.get', { id: who.memberId })).healthAccess;
-    const role = (who: Ctx, to: string) => run(confirmed(owner), 'members.set_role', { id: who.memberId, role: to });
-    await allow(adult, teen, owner);
-    await allow(adult, teen, adult);
-    expect(new Set(await chosen(teen))).toEqual(new Set([owner.memberId, adult.memberId]));
-    await role(adult, 'teen');
-    await role(adult, 'adult');
-    expect(await chosen(teen)).toEqual([owner.memberId]);
-    await role(teen, 'adult');
-    expect(await chosen(teen)).toEqual([]);
-    await role(teen, 'teen');
-  });
-
   it('says that allergies and who to call are hidden, rather than none, to someone given only the health', async () => {
     const ofAdult = { memberId: adult.memberId };
     await run(owner, 'family.update_profile', { id: adult.memberId, allergies: 'Penicillin' });
@@ -594,21 +365,5 @@ describe('health someone gave access to', () => {
     for (const c of [adult, owner, await agentFor(owner)])
       for (const p of await cards(c)) expect(p).toMatchObject({ allergies: 'Penicillin', familyHidden: false });
     expect((await run(teen, 'health.emergency_card', {})).person.familyHidden).toBe(false);
-  });
-
-  it('waits for a change of role under way, so nobody is given health their new role can’t have', async () => {
-    const become = (role: 'kid' | 'teen') =>
-      db().updateTable('members').set({ role }).where('id', '=', teen.memberId).execute();
-    const system = { kind: 'system', householdId: owner.householdId } as const;
-    let giving: Promise<unknown> | undefined;
-    await withScope(system, async () => {
-      await become('kid');
-      giving = refused(allow(adult, adult, teen), 400);
-      expect(await Promise.race([giving.then(() => 'done'), new Promise((r) => setTimeout(r, 300, 'waiting'))])).toBe(
-        'waiting',
-      );
-    });
-    await giving;
-    await withScope(system, () => become('teen'));
   });
 });

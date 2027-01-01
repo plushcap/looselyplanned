@@ -24,7 +24,6 @@ const recordRun = (who: Ctx, on: string) =>
         measuredOn: on,
         startedAt: new Date(`${on}T07:00:00Z`),
         endedAt: new Date(`${on}T07:42:00Z`),
-        visibility: 'only_me',
       })
       .execute(),
   );
@@ -39,8 +38,8 @@ const idOf = async (ctx: Ctx, name: string): Promise<string> => {
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  adult = await addMember(owner, 'Ada', 'adult');
-  teen = await addMember(owner, 'Theo', 'teen');
+  adult = await addMember(owner, 'Ada');
+  teen = await addMember(owner, 'Theo');
   juno = await agentFor(owner);
   now = await as(owner, today);
 });
@@ -55,7 +54,7 @@ describe('starting', () => {
     await run(owner, 'journal.start');
     await run(owner, 'journal.start');
     const day = await run(owner, 'journal.get_day');
-    expect(day).toMatchObject({ started: true, visibility: 'only_me', reviewed: false, date: now });
+    expect(day).toMatchObject({ started: true, reviewed: false, date: now });
     expect(day.topics).toHaveLength(8);
     expect(day.week).toHaveLength(7);
     expect(day.week.at(-1).date).toBe(now);
@@ -233,7 +232,7 @@ describe('a day', () => {
     expect((await run(owner, 'journal.get_day', { date: on })).reviewed).toBe(true);
   });
   it('offers a tag for a workout a tracker recorded, and leaves a day already looked over to the person', async () => {
-    const who = await addMember(owner, 'Rio', 'adult');
+    const who = await addMember(owner, 'Rio');
     await run(who, 'journal.start');
     const tag = await idOf(who, 'Worked out'),
       [on, late, after] = [addDays(now, -2), addDays(now, -4), addDays(now, -5)];
@@ -359,12 +358,6 @@ describe('topics, tags and numbers', () => {
       ).rejects.toMatchObject({ status: 400 });
     await run(owner, 'journal.save_item', { topicId, kind: 'number', name: 'Water', steps: [0, 2, 4, 6, 8] });
   });
-  it('lets a Teen’s agent work in their own, with no adult asked', async () => {
-    await run(teen, 'journal.start');
-    const theirs = await agentFor(teen);
-    expect(await run(theirs, 'journal.log', { note: 'Practice' })).toMatchObject({ noted: true });
-    await expect(run(theirs, 'journal.get_day', { memberId: owner.memberId })).rejects.toMatchObject({ status: 403 });
-  });
 });
 
 describe('at the same time, and in any order', () => {
@@ -439,7 +432,7 @@ describe('at the same time, and in any order', () => {
 
 describe('trends', () => {
   it('take a day for a no only when the tag could have been chosen on it', async () => {
-    const who = await addMember(owner, 'Uma', 'adult');
+    const who = await addMember(owner, 'Uma');
     await run(who, 'journal.start');
     const dates = [1, 2, 3].map((n) => addDays(now, -n)),
       topicId = (await run(who, 'journal.get_day')).topics[0].id,

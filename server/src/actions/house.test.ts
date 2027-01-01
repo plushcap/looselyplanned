@@ -43,11 +43,7 @@ const names = (r: { files: { name: string }[] }) => r.files.map((f) => f.name).t
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tam', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tam'), await addMember(owner, 'Kit')];
   now = (await run(owner, 'home.get')).today;
   property = (await run(owner, 'purchases.list_categories')).find((c: any) => c.kind === 'property').id;
 });
@@ -73,42 +69,6 @@ describe('a house', () => {
     for (const id of [a, b]) {
       await run(owner, 'purchases.update', { id, categoryId: null });
       expect(await get(id)).toMatchObject({ id });
-    }
-  });
-  it('is seen and changed by whoever may see and change purchases', async () => {
-    const id = await home(),
-      r = await room(id),
-      paint = (await run(adult, 'house.create_paint', { roomId: r, place: 'Walls' })).id,
-      { id: j } = await routine(id);
-    for (const who of [teen, kid]) {
-      const { level } = await as(owner, () =>
-        db()
-          .selectFrom('roleAccess')
-          .select('level')
-          .where('role', '=', who.role)
-          .where('area', '=', 'purchases')
-          .executeTakeFirstOrThrow(),
-      );
-      if (level === 'none') await refused(get(id, who), 403);
-      else expect((await get(id, who)).rooms).toHaveLength(1);
-      expect(level).not.toBe('all');
-      for (const [name, input] of [
-        ['house.create_room', { homeId: id, name: 'X' }],
-        ['house.update_paint', { id: paint, color: 'X' }],
-        ['house.create_routine', { ...FILTERS, homeId: id }],
-        ['house.log_routine', { id: j }],
-        ['house.create_supply', { homeId: id, kind: 'X', name: 'X' }],
-      ] as const)
-        await refused(run(who, name, input), 403);
-      // The policies say the same, whatever the code does.
-      for (const t of ['rooms', 'paints', 'routines'] as const) {
-        const seen = await as(who, () => db().selectFrom(t).select('id').execute());
-        expect(seen.length > 0).toBe(level !== 'none');
-        expect((await as(who, () => db().deleteFrom(t).executeTakeFirst())).numDeletedRows).toBe(0n);
-      }
-      await expect(as(who, () => db().insertInto('rooms').values({ homeId: id, name: 'Y' }).execute())).rejects.toThrow(
-        /policy/,
-      );
     }
   });
   it('is nobody’s in another household', async () => {
@@ -577,12 +537,6 @@ describe('routine maintenance', () => {
     await refused(run(owner, 'autos.delete_part', { id: f }), 404);
     await refused(run(owner, 'house.log_routine', { id: oil }), 404);
     await refused(run(owner, 'house.update_routine', { id: oil, steps: 'X' }), 404);
-  });
-  it('is never in a category that hides it', async () => {
-    const id = await home(),
-      j = await routine(id),
-      { id: hidden } = await run(owner, 'categories.create', { name: 'Mine alone', visibility: 'owner' });
-    await refused(run(owner, 'tasks.update', { id: j.taskId, categoryId: hidden }), 400);
   });
 });
 

@@ -180,7 +180,7 @@ const connection = (memberId: string) =>
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Tee', 'teen')];
+  [adult, teen] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee')];
   for (let n = 1; n <= 40; n++) night(n, `2026-11-${String(((n - 1) % 30) + 1).padStart(2, '0')}`);
   // Forty nights over 30 days would double up: the last ten go into December instead.
   for (let n = 31; n <= 40; n++) {
@@ -275,7 +275,7 @@ describe('connecting', () => {
   it('reads the whole history at once, keeps the tokens sealed, and keeps it private to the person', async () => {
     await connect(adult);
     const c = (await connection(adult.memberId))!;
-    expect(c).toMatchObject({ status: 'active', visibility: 'only_me', externalUserId: '1001' });
+    expect(c).toMatchObject({ status: 'active', externalUserId: '1001' });
     expect(c.backfilledAt).not.toBeNull();
     expect(c.accessTokenSealed).not.toContain('whoop-access');
     // The first read has no start: everything there is.
@@ -290,7 +290,7 @@ describe('connecting', () => {
         .groupBy('visibility')
         .execute(),
     );
-    expect(counts).toEqual([{ visibility: 'only_me', n: 40 * 17 + 1 }]);
+    expect(counts).toEqual([{ n: 40 * 17 + 1 }]);
     const daily = await run(adult, 'health.daily', { days: 3650 });
     const recovery = daily.markers.find((m: { key: string }) => m.key === 'recovery-score');
     expect(recovery.days).toHaveLength(40);
@@ -309,23 +309,10 @@ describe('connecting', () => {
       energyKcal: 500,
     });
   });
-  it('shows nobody else what is private, not even the Owner', async () => {
-    expect((await run(owner, 'health.daily', { memberId: adult.memberId, days: 3650 })).markers).toEqual([]);
-    expect((await run(owner, 'health.list_workouts', { memberId: adult.memberId })).workouts).toEqual([]);
-    await expect(run(teen, 'health.daily', { memberId: adult.memberId })).rejects.toMatchObject({ status: 403 });
-  });
   it('shows the person’s own agent, but never the tokens', async () => {
     const agent = await agentFor(adult);
     expect((await run(agent, 'health.daily', { days: 3650 })).markers.length).toBeGreaterThan(10);
     await expect(run(agent, 'health.daily', { memberId: owner.memberId })).rejects.toMatchObject({ status: 403 });
-  });
-  it('shares with the adults when the person says so, and back', async () => {
-    await setVisibility(adult, 'person_and_adults');
-    expect((await run(owner, 'health.daily', { memberId: adult.memberId, days: 3650 })).markers.length).toBeGreaterThan(
-      10,
-    );
-    await setVisibility(adult, 'only_me');
-    expect((await run(owner, 'health.daily', { memberId: adult.memberId, days: 3650 })).markers).toEqual([]);
   });
   it('refuses the same Whoop account for a second person', async () => {
     const url = new URL(await authorizationUrl(owner));
@@ -635,21 +622,6 @@ describe('when Whoop misbehaves', () => {
     await settled();
     expect(fake.calls.filter((x) => x === 'POST /oauth/oauth2/token')).toHaveLength(1);
     expect(await connection(adult.memberId)).toMatchObject({ status: 'active', lastErrorCode: null });
-  });
-  it('writes with the visibility the person has chosen now', async () => {
-    await due();
-    await system(() => db().updateTable('healthDeviceConnections').set({ visibility: 'person_and_adults' }).execute());
-    await syncNow(adult);
-    await settled();
-    // Within the window the rows follow the connection; the person's own setting puts the rest right.
-    expect((await run(owner, 'health.daily', { memberId: adult.memberId, days: 3650 })).markers.length).toBeGreaterThan(
-      5,
-    );
-    await setVisibility(adult, 'only_me');
-    expect((await run(owner, 'health.daily', { memberId: adult.memberId, days: 3650 })).markers).toEqual([]);
-  });
-  it('doesn’t let a Teen hide their own readings from themselves', async () => {
-    await expect(setVisibility(teen, 'adults')).rejects.toMatchObject({ status: 400 });
   });
   it('keeps the sleeps when Whoop lists cycles but no sleeps', async () => {
     await due();

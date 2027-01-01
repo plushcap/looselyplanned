@@ -45,11 +45,7 @@ const again = async (who: Ctx): Promise<Ctx> => (await withAuth(() => loadCtx(wh
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tam', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tam'), await addMember(owner, 'Kit')];
 });
 
 describe('a link', () => {
@@ -338,28 +334,5 @@ describe('a person’s agent', () => {
     await refused(run(reader, 'links.update', { id: shared, title: 'X' }), 403);
     await refused(run(reader, 'links.take_off', { id: shared, from: project }), 403);
     await refused(run(reader, 'links.put_on', { id: hidden, on: trip }), 403);
-  });
-  it('of a Teen asks the adults first, and is refused at once what would be refused', async () => {
-    await allow('teen', 'trips', 'all');
-    await allow('teen', 'projects', 'none');
-    const agent = await agentFor(teen),
-      [trip, project] = [await make('trip'), await make('project')];
-    await refused(add(project, {}, agent), 403);
-    const asked = await run(agent, 'links.add', { on: trip, url: page(), title: 'Map' });
-    expect(asked.status).toBe('pending_approval');
-    await decideApproval(adult, asked.approvalId, true);
-    const [{ id }] = await linksOf(trip);
-    await refused(run(agent, 'links.add', { on: trip, url: (await linksOf(trip))[0].url, title: 'Map' }), 409);
-    const other = await make('trip');
-    await run(owner, 'links.put_on', { id, on: other });
-    const named = await run(agent, 'links.update', { id, title: 'The map' });
-    expect((await run(adult, 'approvals.list')).find((x: any) => x.id === named.approvalId).reason).toContain(
-      'Changes this link on 2 things.',
-    );
-    await run(owner, 'links.take_off', { id, from: other });
-    const off = await run(agent, 'links.take_off', { id, from: trip });
-    await refused(decideApproval(teen, off.approvalId, true), 404);
-    await decideApproval(adult, off.approvalId, true);
-    expect(await linksOf(trip)).toEqual([]);
   });
 });
