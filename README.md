@@ -156,8 +156,7 @@ deletes wait for your approval unless the Owner turns that off, and everything i
 
 Copy `scripts/desktop-upload/Script` into a folder of its own on a Windows computer. It copies what you put there to
 Documents, folder for folder, when you run it or every 15 minutes. It goes one way, and never changes or deletes
-anything on either side. What it uploads is private to you until you share it, unless you choose otherwise in its
-`Settings.txt`. It uses a token from **Settings › MCP connections**. Its
+anything on either side. It uses a token from **Settings › MCP connections**. Its
 [README.txt](./scripts/desktop-upload/Script/README.txt) has the steps.
 
 ## Develop
