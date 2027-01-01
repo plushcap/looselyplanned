@@ -149,9 +149,10 @@ $DefaultChoices = @'
 #   Taxes\W2s
 
 [Options]
-# Who in the household sees the files this uploads: everyone, adults, or only me.
+# Who in the household sees the files this uploads: only me, adults, or everyone.
+# With only me, they are private until you share them in Loosely Planned.
 # It changes nothing that is uploaded already.
-Who sees new files = everyone
+Who sees new files = only me
 
 '@
 
@@ -163,7 +164,7 @@ function ConvertTo-FolderPath([string]$Path) {
 # What Settings.txt says. A line it can't follow stops the run: a folder meant to be ignored
 # would be uploaded otherwise.
 function Read-Choices {
-    $choices = @{ Ignored = @(); Visibility = 'everyone' }
+    $choices = @{ Ignored = @(); Visibility = 'only_me' }
     $text = $DefaultChoices
     if ([IO.File]::Exists($ChoicesFile)) {
         # As UTF-8, or as an older Notepad saves it: read as the wrong one, a name with an accent matches nothing.

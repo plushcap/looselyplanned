@@ -77,7 +77,10 @@ Settings
    - Ignored folders: not made here, and nothing in them is uploaded. Write them from the top, with the
      name a folder has here or in Loosely Planned (_ for a / in it), such as Contacts or Taxes\W2s. One
      renamed there later is still ignored; one moved there isn't.
-   - Who sees new files: everyone in the household (as it starts), adults, or only me.
+   - Who sees new files: only me (as it starts), adults, or everyone in the household. With only me, a
+     file is private to the person the token belongs to, in any folder, until they share it in Loosely
+     Planned. A new folder that the script makes there isn't private: others who use Documents see its
+     name, but not your private files in it.
 If a line can't be followed, or an ignored folder is neither here nor in Loosely Planned, nothing is
 uploaded until you put it right.
 
