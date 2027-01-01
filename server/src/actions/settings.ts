@@ -611,7 +611,7 @@ export const settings = {
     effect: 'read',
     mcp: 'app_only',
     input: z.strictObject({}),
-    run: async (ctx) => {
+    run: async (_ctx) => {
       const asked = await waitingFor()
         .innerJoin('members as m', 'm.id', 'p.forMemberId')
         .leftJoin('agents as a', 'a.memberId', 'm.id')

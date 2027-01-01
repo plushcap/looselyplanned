@@ -284,7 +284,6 @@ export const healthDaily = {
       return null;
     },
     run: async (ctx, i) => {
-      if (ctx.access.health !== 'all' && ctx.access.health !== 'own') throw forbidden();
       const readings = await db()
         .deleteFrom('healthReadings')
         .where('memberId', '=', ctx.memberId)

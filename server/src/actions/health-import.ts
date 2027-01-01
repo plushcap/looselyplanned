@@ -1,7 +1,6 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, friendly, given } from '../core/action.ts';
-import type { Ctx } from '../core/context.ts';
 import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db } from '../db/db.ts';
@@ -9,9 +8,6 @@ import { slugify } from './contacts.ts';
 import {
   biomarkerFields,
   canonicalOf,
-  checkPrivate,
-  isHidden,
-  narrower,
   onlyOnce,
   twinsOf,
   noteFields,
@@ -23,17 +19,14 @@ import {
   settleUnitless,
   staleConversions,
   testFields,
-  visibility,
-  type Visibility,
 } from './health.ts';
 
 // Bulk imports, for a tracker's export or an agent reading a report: markers, then days (a draw with its results), then
 // notes. Every record carries the sender's own stable name for it, its import key, so sending it again changes what
 // differs and adds nothing. Each record is saved in a savepoint of its own, and one that can't be saved is answered with
-// a code and a reason while the others are kept. An import never changes who sees a record already there, and never
+// a code and a reason while the others are kept. An import never
 // brings back one that was deleted.
 
-const VISIBILITIES = visibility.options;
 const importKey = z
   .string()
   .trim()
@@ -108,7 +101,7 @@ const notParsed = (e: z.ZodError): AppError => {
   return invalid(`${issue.path.join('.') || 'The entry'}: ${issue.message}`);
 };
 const deleted = () => new AppError(409, 'DELETED', 'It was deleted, so the import doesn’t bring it back.');
-/** Whether an import key is one of a record deleted for good, as far as the caller could have seen it. */
+/** Whether an import key is one of a record deleted for good. */
 const wasDeleted = async (memberId: string, kind: 'test' | 'result' | 'note', key: string): Promise<boolean> =>
   !!(await db()
     .selectFrom('healthDeletedImportKeys')
@@ -117,25 +110,10 @@ const wasDeleted = async (memberId: string, kind: 'test' | 'result' | 'note', ke
     .where('kind', '=', kind)
     .where('importKey', '=', key)
     .executeTakeFirst());
-/**
- * The record an import key stands for, of those the caller sees. One that more people see than the sender asked is left
- * as it is, and the sender told: what they meant for fewer never goes where the others would read it.
- */
-function theOne<T extends { visibility: Visibility; deletedAt: Date | null }>(
-  rows: T[],
-  asked: Visibility | undefined,
-): T | undefined {
-  const live = rows.filter((r) => !r.deletedAt);
-  if (rows.length && !live.length) throw deleted();
-  // Of those no more people see than asked, the one for the same eyes first.
-  const open = asked ? live.filter((r) => narrower(r.visibility, asked) === r.visibility) : live,
-    fits = open.find((r) => r.visibility === asked) ?? open.find((r) => !isHidden(r.visibility)) ?? open[0];
-  if (live.length && !fits)
-    throw conflict(
-      'It is already here, seen by more people than you asked, so nothing was changed. Change who sees it first, or leave visibility out.',
-      'SEEN_BY_MORE',
-    );
-  return fits;
+/** The record an import key stands for. A deleted one is refused, where there is none beside it. */
+function theOne<T extends { deletedAt: Date | null }>(row: T | undefined): T | undefined {
+  if (row?.deletedAt) throw deleted();
+  return row;
 }
 
 /**
@@ -299,17 +277,16 @@ type Day = z.output<typeof dayRow>;
  * The day's draw: the one with its import key, else one already there for that day (by accession number, or the same
  * day, source and name) that no import has claimed, which it claims; else a new one.
  */
-async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: string; status: Status }> {
-  const { visibility, ...fields } = d.test;
+async function importTest(memberId: string, d: Day): Promise<{ id: string; status: Status }> {
+  const fields = d.test;
   const mine = theOne(
     await db()
       .selectFrom('healthTests')
       .selectAll()
       .where('memberId', '=', memberId)
       .where('importKey', '=', d.importKey)
-      .orderBy('createdAt')
-      .execute(),
-    visibility,
+      .orderBy(sql`deleted_at is not null`)
+      .executeTakeFirst(),
   );
   if (!mine && (await wasDeleted(memberId, 'test', d.importKey))) throw deleted();
   const there =
@@ -328,14 +305,6 @@ async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: str
           .where('accessionNumber', 'is', null)
           .where(sql<boolean>`name is not distinct from ${fields.name?.trim() || null}`),
       )
-      // Results asked to be seen by fewer people never go on a draw more people see.
-      .$if(!!visibility, (q) =>
-        q.where(
-          'visibility',
-          'in',
-          VISIBILITIES.filter((v) => narrower(v, visibility!) === v),
-        ),
-      )
       .orderBy('createdAt')
       .orderBy('id')
       .executeTakeFirst());
@@ -346,10 +315,9 @@ async function importTest(ctx: Ctx, memberId: string, d: Day): Promise<{ id: str
     await onlyOnce('healthTests', there.id, twins);
     return { id: there.id, status: Object.keys(set).length || !mine ? 'updated' : 'unchanged' };
   }
-  checkPrivate(ctx, memberId, visibility);
   const made = await db()
     .insertInto('healthTests')
-    .values({ ...given(fields), ...(visibility ? { visibility } : {}), memberId, importKey: d.importKey } as never)
+    .values({ ...given(fields), memberId, importKey: d.importKey } as never)
     .returning('id')
     .executeTakeFirstOrThrow();
   await onlyOnce('healthTests', made.id);
@@ -365,11 +333,6 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
     .select('t.deletedAt as testDeletedAt')
     .where('r.memberId', '=', memberId)
     .where('r.importKey', '=', k)
-    // On a draw for other eyes it is another record, and says nothing here.
-    .where(
-      sql<boolean>`least(privacy_rank(t.visibility), 3)
-        = (select least(privacy_rank(visibility), 3) from health_tests where id = ${testId})`,
-    )
     .orderBy(sql`r.test_id = ${testId}`, 'desc')
     .executeTakeFirst();
   if (there?.testDeletedAt) throw deleted();
@@ -391,31 +354,28 @@ async function importResult(memberId: string, testId: string, r: ResultRow, m: M
 
 // ── Notes ────────────────────────────────────────────────────────────────────────────
 
-async function importNote(ctx: Ctx, memberId: string, n: z.output<typeof noteRow>): Promise<Status> {
-  const { importKey: k, visibility, ...fields } = n;
+async function importNote(memberId: string, n: z.output<typeof noteRow>): Promise<Status> {
+  const { importKey: k, ...fields } = n;
   const there = theOne(
     await db()
       .selectFrom('healthNotes')
       .selectAll()
       .where('memberId', '=', memberId)
       .where('importKey', '=', k)
-      .orderBy('createdAt')
-      .execute(),
-    visibility,
+      .orderBy(sql`deleted_at is not null`)
+      .executeTakeFirst(),
   );
   if (!there && (await wasDeleted(memberId, 'note', k))) throw deleted();
   if (there) return change('healthNotes', there.id, changes(there, fields));
-  checkPrivate(ctx, memberId, visibility);
   await db()
     .insertInto('healthNotes')
-    .values({ ...given(fields), ...(visibility ? { visibility } : {}), memberId, importKey: k } as never)
+    .values({ ...given(fields), memberId, importKey: k } as never)
     .execute();
   return 'created';
 }
 
 // ── The actions ──────────────────────────────────────────────────────────────────────
 
-const own = (ctx: Ctx, i: { memberId?: string | undefined }) => (i.memberId ?? ctx.memberId) === ctx.memberId;
 const answer = (t: Tally) => ({ ...t.counts, problems: t.problems });
 
 export const healthImport = {
@@ -459,7 +419,7 @@ export const healthImport = {
       for (const [index, raw] of i.days.entries()) {
         const p = dayRow.safeParse(raw);
         const dayKey = keyOf(raw);
-        const test = p.success ? await step('import_day', () => importTest(ctx, memberId, p.data)) : notParsed(p.error);
+        const test = p.success ? await step('import_day', () => importTest(memberId, p.data)) : notParsed(p.error);
         record(tests, index, dayKey, test instanceof AppError ? test : test.status);
         days.push({ index, importKey: dayKey, testId: test instanceof AppError ? null : test.id });
         const seen = new Set<string>();
@@ -502,7 +462,7 @@ export const healthImport = {
       const t = new Tally();
       for (const [index, raw] of i.notes.entries()) {
         const p = noteRow.safeParse(raw);
-        const out = p.success ? await step('import_note', () => importNote(ctx, memberId, p.data)) : notParsed(p.error);
+        const out = p.success ? await step('import_note', () => importNote(memberId, p.data)) : notParsed(p.error);
         record(t, index, keyOf(raw), out);
       }
       return { memberId, ...answer(t) };

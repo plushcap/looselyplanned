@@ -10,15 +10,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { registry } from '../actions/registry.ts';
-import {
-  hangsOn,
-  insertHealthFile,
-  isHidden,
-  narrower,
-  type FileRecord,
-  type Targets,
-  type Visibility,
-} from '../actions/health.ts';
+import { hangsOn, insertHealthFile, type FileRecord, type Targets } from '../actions/health.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { AppError, invalid } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
@@ -77,7 +69,8 @@ const camel = (s: string): string => s.replace(/_([a-z0-9])/g, (_, c: string) =>
 function columns(row: Row, rename: Record<string, string>, people: Map<string, string>): Row {
   const out: Row = {};
   for (const [k, v] of Object.entries(row)) {
-    if (['tenant_id', 'updated_at', 'deleted_at', 'created_by', 'updated_by', 'version'].includes(k)) continue;
+    if (['tenant_id', 'updated_at', 'deleted_at', 'created_by', 'updated_by', 'version', 'visibility'].includes(k))
+      continue;
     if (v === null || v === undefined) continue;
     if (k === 'person') {
       const m = people.get(v as string);
@@ -174,7 +167,7 @@ export async function importCoralbaseHealth(
   // Inside this one transaction, so not through runAction (which opens its own): the same access check first.
   const call = async (name: string, input: unknown): Promise<{ id: string }> => {
     const a = registry[name]!;
-    if (a.area) requireAccess(ctx, a.area, a.need ?? 'change');
+    if (a.area) requireAccess(ctx, a.area, 'change');
     const parsed = a.input.parse(input);
     return (await a.run(ctx, parsed, await a.prepare?.(ctx, parsed))) as { id: string };
   };
@@ -214,8 +207,6 @@ export async function importCoralbaseHealth(
         .where('deletedAt', 'is', null)
         .executeTakeFirst();
       if (!c) throw invalid(`The mapping names a contact, ${mapped}, that isn't here.`);
-      if (c.visibility !== 'everyone')
-        throw invalid(`The mapping names a private contact, ${mapped}. Share it first: Health's doctors are shared.`);
       if (c.status === 'merged') throw invalid(`The mapping names ${mapped}, which was merged into another contact.`);
       return c.id;
     }
@@ -288,8 +279,6 @@ export async function importCoralbaseHealth(
 
   // Catalogues, then each person's records, in the order their references need.
   const testsById = new Map(data.health_test.map((x) => [x['id'] as string, x]));
-  // A record made private since the last import is hidden from whoever runs it, so whether a row is already here
-  // is asked across the household: only yes or no comes back.
   // What an earlier import brought and someone has since deleted stays deleted, so each id is remembered.
   const already = (t: (typeof TARGET)[keyof typeof TARGET] | 'healthDocuments', rid: string) =>
     elevate('system', async () => {
@@ -309,18 +298,15 @@ export async function importCoralbaseHealth(
       .onConflict((oc) => oc.columns(['householdId', 'recordId']).doNothing())
       .execute();
   const remember = (rid: string) => elevate('system', () => noted(rid));
-  /**
-   * A record as what it hangs on allows: seen by no more people than see that now, whatever the export says. Null when
-   * that was deleted, or is now another person's alone, which leaves this out too.
-   */
-  const asItsRecord = async (values: Row): Promise<Row | null> => {
-    const on = await elevate('system', () => hangsOn(values as Targets)).catch((err: unknown) => {
-      if (err instanceof AppError && err.status === 404) return 'gone' as const;
+  /** Whether what a record hangs on is still here: where that was deleted, this is left out too. */
+  const hangsOnSomething = async (values: Row): Promise<boolean> => {
+    try {
+      await hangsOn(values as Targets);
+      return true;
+    } catch (err) {
+      if (err instanceof AppError && err.status === 404) return false;
       throw err;
-    });
-    if (on === 'gone' || (on === 'only_me' && values['memberId'] !== ctx.memberId)) return null;
-    if (!on || !isHidden(on)) return values;
-    return { ...values, visibility: narrower((values['visibility'] as Visibility | undefined) ?? on, on) };
+    }
   };
   /** Not here already, and not brought in: whoever runs this is told, or they would think it was. */
   const leftOut = (what: string, row: Row) =>
@@ -341,16 +327,13 @@ export async function importCoralbaseHealth(
         count(TARGET[t], false);
         continue;
       }
-      const kept = hangs ? await asItsRecord(values) : values;
-      if (!kept) {
+      if (hangs && !(await hangsOnSomething(values))) {
         leftOut(t === 'health_note' ? 'Note' : 'Result', row);
         continue;
       }
-      // A result has no visibility of its own: its draw's decides.
-      if (t === 'health_result') delete kept['visibility'];
       const added = await db()
         .insertInto(TARGET[t])
-        .values(kept as never)
+        .values(values as never)
         .onConflict((oc) => oc.column('id').doNothing())
         .returning('id')
         .executeTakeFirst();
@@ -365,8 +348,8 @@ export async function importCoralbaseHealth(
       count('healthDocuments', false);
       continue;
     }
-    const kept = await asItsRecord(columns(row, RENAME.health_document!, people));
-    if (!kept) {
+    const record = columns(row, RENAME.health_document!, people);
+    if (!(await hangsOnSomething(record))) {
       leftOut('Document', row);
       continue;
     }
@@ -380,7 +363,7 @@ export async function importCoralbaseHealth(
       (row['source_document'] as string | null) ??
       `${(row['title'] as string | null) ?? 'Document'}${sniff(plain) === 'application/pdf' ? '.pdf' : ''}`;
     // Coralbase keeps one record on a file; here it is the file's first link.
-    const { testId, visionPrescriptionId, medicationCourseId, ...values } = kept;
+    const { testId, visionPrescriptionId, medicationCourseId, ...values } = record;
     const records: FileRecord[] = [
       ...(testId ? [{ type: 'test' as const, id: testId as string }] : []),
       ...(visionPrescriptionId ? [{ type: 'vision' as const, id: visionPrescriptionId as string }] : []),

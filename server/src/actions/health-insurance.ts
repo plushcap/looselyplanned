@@ -7,19 +7,7 @@ import { openSealed, seal } from '../core/crypto.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db } from '../db/db.ts';
 import type { Upload } from '../services/files.ts';
-import {
-  insertHealthFile,
-  keys,
-  notes,
-  opt,
-  ownRecord,
-  person,
-  personOf,
-  saveRecord,
-  shares,
-  softDelete,
-  visibility,
-} from './health.ts';
+import { insertHealthFile, keys, notes, opt, person, personOf, saveRecord, softDelete } from './health.ts';
 
 // Insurance cards: what a card says, and a photo of each side. The member number is sealed like an ID's. A person who
 // sees the card sees it whole, since it is there to be shown at a front desk. An agent gets neither number nor photos.
@@ -62,22 +50,14 @@ const cardFields = {
   claimsAddress: opt(500),
   printedOn: date.nullable().optional(),
   notes,
-  visibility: visibility.optional(),
 };
 const numberContext = (cardId: string) => `health_insurance.member_number:${cardId}`;
 export type CardSide = 'front' | 'back';
 const PHOTO = { front: 'frontDocumentId', back: 'backDocumentId' } as const;
 
-const photosOf = (cardId: string) =>
-  db()
-    .selectFrom('healthInsurance')
-    .select(['frontDocumentId', 'backDocumentId'])
-    .where('id', '=', cardId)
-    .executeTakeFirstOrThrow();
-
 /**
  * A card, held until this is done, so a photo added as another is, or as the card is deleted, never outlives its place
- * on the card. Only whoever may change the card can hold it.
+ * on the card.
  */
 async function lockCard(cardId: string) {
   const card = await db()
@@ -91,7 +71,7 @@ async function lockCard(cardId: string) {
   return card;
 }
 
-/** Add or replace the photo of one side of a card. It is a health file, seen by whoever sees the card. */
+/** Add or replace the photo of one side of a card. It is a health file. */
 export async function setCardPhoto(
   ctx: Ctx,
   cardId: string,
@@ -107,7 +87,7 @@ export async function setCardPhoto(
   const old = card[PHOTO[side]];
   if (old) await softDelete('healthDocuments', old);
   const made = await insertHealthFile(
-    { memberId: card.memberId, visibility: card.visibility, documentType: 'insurance' },
+    { memberId: card.memberId, documentType: 'insurance' },
     { ...file, name: fileName },
   );
   await db()
@@ -166,17 +146,15 @@ export const healthInsurance = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), ...person, ...cardFields }),
-
-    consent: shares('healthInsurance'),
     run: async (ctx, { id: cid, memberId, memberNumber, ...v }) => {
       if (ctx.agent && memberNumber !== undefined)
         throw forbidden('Agents can never set a member number. A person enters it in the app.');
       if (!cid && !v.insurer) throw invalid('Give the insurance company.');
       const cardId = cid ?? randomUUID();
-      const saved = await saveRecord(
+      return saveRecord(
         ctx,
         'healthInsurance',
-        { id: cid, memberId, visibility: v.visibility },
+        { id: cid, memberId },
         {
           ...v,
           ...(cid ? {} : { id: cardId }),
@@ -185,17 +163,6 @@ export const healthInsurance = {
             : { memberNumberSealed: memberNumber ? seal(memberNumber, numberContext(cardId)) : null }),
         },
       );
-      // The photos show to whoever sees the card, no more and no fewer.
-      if (cid && v.visibility) {
-        const photos = Object.values(await photosOf(cid)).filter((x) => x !== null);
-        if (photos.length)
-          await db()
-            .updateTable('healthDocuments')
-            .set({ visibility: v.visibility })
-            .where('id', 'in', photos)
-            .execute();
-      }
-      return saved;
     },
   }),
   'health.delete_insurance': action({
