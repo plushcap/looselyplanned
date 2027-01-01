@@ -12,7 +12,6 @@ import {
   setHevyFetch,
   setHevyPause,
   setSchedule,
-  setVisibility,
   settled,
   syncDue,
   syncNow,
@@ -265,12 +264,9 @@ describe('what the tab shows', () => {
 });
 
 describe('who sees it', () => {
-  it('is open to the person’s own agent, without the key', async () => {
+  it('is open to an agent given Healthcare, without the key', async () => {
     const agent = await agentFor(adult);
     expect(await list(agent)).toHaveLength(13);
-    await expect(run(agent, 'health.list_workouts', { memberId: owner.memberId })).rejects.toMatchObject({
-      status: 403,
-    });
   });
 });
 
@@ -421,14 +417,13 @@ describe('one session from Hevy and Whoop', () => {
     ];
     await sync(adult);
     expect(await tag()).toMatchObject({ offered: false, recorded: [{ sport: 'Push day', minutes: 42 }] });
-    // Another adult who may see Hevy's part and not Whoop's isn't told the day has news either.
-    await run(adult, 'journal.set_visibility', { visibility: 'person_and_adults' });
-    await setVisibility(adult, 'person_and_adults');
+    // Nor is anyone who reads the journal once it is open told the day has news.
+    await run(adult, 'journal.set_open', { open: true });
     const theirs = (await run(owner, 'journal.get_day', { memberId: adult.memberId, date: day })).topics.flatMap(
       (t: { items: unknown[] }) => t.items,
     );
     expect(theirs.find((x: { name: string }) => x.name === 'Worked out')).toMatchObject({ offered: false });
-    await setVisibility(adult, 'only_me');
+    await run(adult, 'journal.set_open', { open: false });
   });
 });
 
@@ -539,16 +534,13 @@ describe('ending it', () => {
     await sync(adult);
     expect(fake.calls.length).toBeLessThan(5);
   });
-  it('starts private again, with what an earlier connection left shared', async () => {
-    await setVisibility(adult, 'everyone');
+  it('keeps what an earlier connection left', async () => {
     await disconnect(adult);
     fake.userId = 'hevy-user-2';
     fake.workouts = [];
     await connect(adult, KEY);
     await settled();
-    expect((await myStatus(adult)).visibility).toBe('only_me');
     expect((await list(adult)).length).toBeGreaterThan(5);
-    expect(await list(owner, { memberId: adult.memberId })).toEqual([]);
   });
   it('writes nothing for a connection that ended during the read', async () => {
     await run(adult, 'health.delete_device_data', { source: 'hevy' });

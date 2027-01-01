@@ -2,13 +2,11 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { db, withScope } from '../db/db.ts';
-import { retention } from '../services/jobs.ts';
-import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
+import { addMember, freshHousehold } from '../test/helpers.ts';
 
 // Bulk imports: an import key makes a retry change nothing, each day's draw is made once, and a bad entry never takes
 // the good ones with it.
-let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
+let owner: Ctx, adult: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const testsOf = async (ctx: Ctx, memberId?: string) =>
@@ -67,7 +65,7 @@ const markers = [
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee'), await addMember(owner, 'Kit')];
+  adult = await addMember(owner, 'Ash');
   await run(owner, 'health.save_biomarker', {
     key: 'ldl_c',
     name: 'LDL Cholesterol',
@@ -98,12 +96,11 @@ describe('importing markers', () => {
     const all = await run(owner, 'health.list_biomarkers', {});
     expect(JSON.stringify(all)).toContain('stress-level');
   });
-  it('answers a bad marker with why, and keeps a Teen out', async () => {
+  it('answers a bad marker with why', async () => {
     const out = await run(owner, 'health.import_biomarkers', {
       markers: [{ importKey: 'm:1', name: 'No domain' }, 'nope'],
     });
     expect(out).toMatchObject({ failed: 2, problems: [{ index: 0, code: 'INVALID' }, { index: 1 }] });
-    await refused(run(teen, 'health.import_biomarkers', { markers: [markers[1]] }));
   });
 });
 

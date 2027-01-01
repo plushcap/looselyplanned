@@ -5,7 +5,7 @@ import type { Ctx } from '../core/context.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // A file lives in one folder and may show on other items too: projects, trips, purchases, contacts and people.
-let owner: Ctx, adult: Ctx, teen: Ctx;
+let owner: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n').toString('base64');
@@ -15,7 +15,7 @@ const ids = (r: { files: { id: string }[] }) => r.files.map((f) => f.id);
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee')];
+  await addMember(owner, 'Tee');
 });
 
 describe('a file on several items', () => {

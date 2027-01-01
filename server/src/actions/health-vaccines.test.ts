@@ -5,14 +5,14 @@ import type { Ctx } from '../core/context.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // Vaccines are recorded by name, and kept as finished courses so every other part of Health sees them.
-let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
+let owner: Ctx, adult: Ctx, kid: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const flu = { vaccine: 'Influenza', organization: 'Corner Pharmacy', givenOn: '2026-01-10' };
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee'), await addMember(owner, 'Kit')];
+  [adult, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Kit')];
 });
 
 describe('a vaccine', () => {
@@ -46,24 +46,18 @@ describe('a vaccine', () => {
     );
   });
 
-  it('keeps each place as a shared contact, and never links a private one', async () => {
+  it('keeps each place as a contact', async () => {
     const shared = (
       await run(owner, 'contacts.create', {
         kind: 'organization',
         displayName: 'Harbor Clinic',
       })
     ).id;
-    await run(owner, 'contacts.create', {
-      kind: 'organization',
-      displayName: 'Quiet Clinic',
-    });
     await run(owner, 'health.save_vaccine', { ...flu, vaccine: 'Tdap', organization: 'harbor clinic' });
-    await refused(run(owner, 'health.save_vaccine', { ...flu, organization: 'Quiet Clinic' }), 400);
     const at = (await run(owner, 'health.list_providers')).filter((p: any) => /Clinic/.test(p.name));
     expect(at.find((p: any) => p.name === 'Harbor Clinic').contactId).toBe(shared);
-    expect(at.map((p: any) => p.name)).not.toContain('Quiet Clinic');
     // A new place joins Contacts, unless the writer is an agent that may not add contacts.
-    const { contacts } = await run(owner, 'contacts.list', { view: 'shared' });
+    const { contacts } = await run(owner, 'contacts.list', {});
     expect(contacts.find((c: any) => c.displayName === 'Corner Pharmacy')).toMatchObject({
       kind: 'organization',
       tags: ['medical'],
@@ -99,15 +93,6 @@ describe('a vaccine', () => {
     expect(await find()).toMatchObject({ given: true, organization: 'Harbor Clinic', givenOn: '2026-02-01' });
     await run(adult, 'health.delete_course', { id: planned });
     expect(await find()).toBeUndefined();
-  });
-
-  it('is a Teen’s to record for themselves, from the household’s list', async () => {
-    await run(teen, 'health.save_vaccine', { ...flu, organization: 'School Nurse' });
-    expect(await run(teen, 'health.list_vaccines')).toMatchObject([{ organization: 'School Nurse' }]);
-    await refused(run(teen, 'health.save_vaccine', { ...flu, vaccine: 'Something New' }));
-    await refused(run(teen, 'health.save_vaccine', { ...flu, memberId: adult.memberId }));
-    await refused(run(teen, 'health.list_vaccines', { memberId: adult.memberId }));
-    await refused(run(kid, 'health.list_vaccines'));
   });
 
   it('shows on its visit and, as a vaccine, beside a file about it', async () => {

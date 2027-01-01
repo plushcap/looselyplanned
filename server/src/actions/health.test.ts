@@ -3,14 +3,13 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { loadCtx } from '../auth/service.ts';
-import { db, withAuth, withScope } from '../db/db.ts';
+import { db, withScope } from '../db/db.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { store } from '../services/files.ts';
 import { resealMovedFiles, retention } from '../services/jobs.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
 
-// Health: each person's records show to them and the adults, never past "Only me", and an agent sees only its person's.
+// Health: everyone in the household works with everyone's records, as does an agent given Healthcare.
 let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
@@ -124,129 +123,35 @@ describe('a draw', () => {
 });
 
 describe('who sees what', () => {
-  let mine: string, teens: string, privateOne: string;
+  let mine: string;
   beforeAll(async () => {
     mine = (await run(adult, 'health.save_test', { collectedOn: '2026-03-01' })).id;
-    teens = (await run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: '2026-03-02' })).id;
-    privateOne = (await run(adult, 'health.save_test', { collectedOn: '2026-03-03' })).id;
+    await run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: '2026-03-02' });
   });
-  it('shows a person’s records to them and the adults', async () => {
-    expect((await run(owner, 'health.get_test', { id: mine })).id).toBe(mine);
-    expect((await run(teen, 'health.get_test', { id: teens })).id).toBe(teens);
-    await refused(run(teen, 'health.get_test', { id: mine }), 404);
-    await refused(run(teen, 'health.list_tests', { memberId: adult.memberId }));
-    await refused(run(kid, 'health.list_tests'), 403);
-    expect((await run(teen, 'health.people')).map((p: any) => p.name)).toEqual(['Tee']);
-    expect((await run(owner, 'health.people')).length).toBe(4);
-  });
-  it('keeps "Only me" to the person, which nobody else can choose for them', async () => {
-    await refused(run(owner, 'health.get_test', { id: privateOne }), 404);
-    expect((await run(adult, 'health.get_test', { id: privateOne })).id).toBe(privateOne);
-    await refused(run(owner, 'health.save_test', { id: mine }), 403);
-    await refused(run(owner, 'health.save_test', { memberId: teen.memberId, collectedOn: '2026-03-04' }));
-  });
-  it('lets a Teen keep their own records, but not another’s or the catalogues', async () => {
-    const own = (await run(teen, 'health.save_test', { collectedOn: '2026-04-01' })).id;
-    await run(teen, 'health.save_result', { testId: own, biomarkerId: hdl, value: 55, unit: 'mg/dL' });
-    await refused(run(teen, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-04-01' }));
-    await refused(run(teen, 'health.save_biomarker', { name: 'Ferritin', domain: 'blood', category: 'hematology' }));
-    // A Teen adds their own dentist.
-    expect((await run(teen, 'health.save_provider', { name: 'Smile Dental', kind: 'clinic' })).key).toBe(
-      'smile-dental',
-    );
-  });
-  it('gives an agent its own person’s health and nobody else’s', async () => {
-    const agent = await agentFor(adult);
-    expect((await run(agent, 'health.list_tests')).map((t: any) => t.id)).toContain(mine);
-    await refused(run(agent, 'health.list_tests', { memberId: owner.memberId }));
-    expect((await run(agent, 'health.people')).map((p: any) => p.name)).toEqual(['Ash']);
-    // The database agrees, whatever the code asks.
-    const seen = await withScope(
-      { kind: 'member', householdId: adult.householdId, memberId: adult.memberId, agentScopes: agent.agent!.scopes },
-      () => db().selectFrom('healthTests').select('memberId').execute(),
-    );
-    expect(new Set(seen.map((r) => r.memberId))).toEqual(new Set([adult.memberId]));
+  it('shows and lets everyone change each person’s records, an agent given Healthcare too', async () => {
+    const agent = await agentFor(adult, ['health:write']);
+    for (const who of [owner, teen, kid, agent]) {
+      expect((await run(who, 'health.get_test', { id: mine })).id).toBe(mine);
+      expect((await run(who, 'health.people')).length).toBe(4);
+      await run(who, 'health.save_test', { id: mine, name: 'Annual' });
+    }
     const reader = await agentFor(adult, ['health:read']);
     await refused(run(reader, 'health.save_test', { collectedOn: '2026-05-01' }));
-  });
-  it('keeps what hangs on a private draw as private as the draw', async () => {
-    const note = (
-      await run(adult, 'health.save_note', { notedOn: '2026-03-03', body: 'Mine alone', testId: privateOne })
-    ).id;
-    const doc = (
-      await run(adult, 'health.upload_document', {
-        name: 'private.pdf',
-        documentType: 'lab_report',
-        records: [{ type: 'test', id: privateOne }],
-        contentBase64: PDF,
-      })
-    ).id;
-    await refused(run(owner, 'health.download_document', { id: doc }), 404);
-    expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
-      note,
-    );
-    await refused(run(adult, 'health.save_note', { notedOn: '2026-03-03', body: 'x', testId: privateOne }), 400);
-    // A draw made private later takes its notes and files along.
-    const later = (await run(adult, 'health.save_test', { collectedOn: '2026-03-05' })).id;
-    const onIt = (await run(adult, 'health.save_note', { notedOn: '2026-03-05', body: 'Was shared', testId: later }))
-      .id;
-    await run(adult, 'health.save_test', { id: later });
-    expect((await run(owner, 'health.list_notes', { memberId: adult.memberId })).map((n: any) => n.id)).not.toContain(
-      onIt,
-    );
-    // The notes and files adults kept from a Teen let go of it instead: they stay the adults', and the Teen never
-    // sees them.
-    const teenDraw = (await run(teen, 'health.save_test', { collectedOn: '2026-03-08' })).id;
-    const adultsNote = (
-      await run(owner, 'health.save_note', {
-        memberId: teen.memberId,
-        notedOn: '2026-03-08',
-        body: 'For the adults',
-        testId: teenDraw,
-      })
-    ).id;
-    const adultsFile = (
-      await run(owner, 'health.upload_document', {
-        memberId: teen.memberId,
-        name: 'r.pdf',
-        documentType: 'lab_report',
-        records: [{ type: 'test', id: teenDraw }],
-        contentBase64: PDF,
-      })
-    ).id;
-    await run(teen, 'health.save_test', { id: teenDraw });
-    const kept = (await run(owner, 'health.list_notes', { memberId: teen.memberId })).find(
-      (n: any) => n.id === adultsNote,
-    );
-    expect(kept).toMatchObject({ testId: null });
-    expect((await run(teen, 'health.list_notes', {})).map((n: any) => n.id)).not.toContain(adultsNote);
-    await refused(run(teen, 'health.download_document', { id: adultsFile }), 404);
-    const keptFile = (await run(owner, 'health.list_documents', { memberId: teen.memberId })).find(
-      (d: any) => d.id === adultsFile,
-    );
-    expect(keptFile).toMatchObject({ records: [] });
-  });
-  it('lets a Teen change only the providers they added, and delete none', async () => {
-    const family = (await run(owner, 'health.save_provider', { name: 'Family Practice', kind: 'clinic' })).id;
-    await refused(run(teen, 'health.save_provider', { id: family, name: 'Renamed' }));
-    await refused(run(teen, 'health.delete_provider', { id: family }));
-    const own = (await run(teen, 'health.save_provider', { name: 'Braces Co', kind: 'clinic' })).id;
-    await run(teen, 'health.save_provider', { id: own, notes: 'Every six weeks' });
-    await refused(run(teen, 'health.delete_provider', { id: own }));
+    const none = await agentFor(adult, ['tasks:read']);
+    await refused(run(none, 'health.list_tests'));
+    // The database agrees, whatever the code asks.
+    const seen = (scopes: string[]) =>
+      withScope({ kind: 'member', householdId: adult.householdId, memberId: adult.memberId, agentScopes: scopes }, () =>
+        db().selectFrom('healthTests').select('memberId').execute(),
+      );
+    expect(await seen(none.agent!.scopes)).toEqual([]);
+    expect(new Set((await seen(reader.agent!.scopes)).map((r) => r.memberId)).size).toBeGreaterThan(1);
   });
   it('keeps a result on its draw', async () => {
     const a = (await run(owner, 'health.save_test', { collectedOn: '2026-03-06' })).id;
     const b = (await run(owner, 'health.save_test', { collectedOn: '2026-03-07' })).id;
     const r = (await run(owner, 'health.save_result', { testId: a, biomarkerId: hdl, value: 60 })).id;
     await refused(run(owner, 'health.save_result', { id: r, testId: b, value: 61 }), 400);
-  });
-  it('never links a provider to a private contact, its writer’s own or another’s', async () => {
-    const hidden = (await run(adult, 'contacts.create', { displayName: 'Dr. Private' })).id;
-    await refused(
-      run(owner, 'health.save_provider', { name: 'Dr. Private', kind: 'physician', contactId: hidden }),
-      404,
-    );
-    await refused(run(adult, 'health.save_provider', { kind: 'physician', contactId: hidden }), 400);
   });
 });
 
@@ -319,7 +224,7 @@ describe('notes and documents', () => {
     const n = (await run(owner, 'health.list_notes')).find((x: any) => x.id === moved);
     expect([n.testId, n.biomarkerId]).toEqual([null, ldl]);
   });
-  it('keep their file sealed, and show it to whoever sees the record', async () => {
+  it('keep their file sealed', async () => {
     const t = (await run(owner, 'health.save_test', { collectedOn: '2026-06-03' })).id;
     const d = await run(owner, 'health.upload_document', {
       name: 'labs.pdf',
@@ -329,13 +234,11 @@ describe('notes and documents', () => {
       contentBase64: PDF,
     });
     expect((await run(adult, 'health.download_document', { id: d.id })).contentBase64).toBe(PDF);
-    await refused(run(teen, 'health.download_document', { id: d.id }), 404);
     expect((await run(owner, 'health.get_test', { id: t })).documents.map((x: any) => x.name)).toEqual(['labs.pdf']);
-    // In Documents, in the person's Health folder, and seen there by Health's rules.
+    // In Documents, in the person's Health folder.
     const [found] = (await run(owner, 'documents.search', { search: 'labs' })).files;
     expect([found.id, found.kind]).toEqual([d.id, 'health']);
     expect((await run(owner, 'documents.folder', { id: found.folderId })).folder.healthMemberId).toBe(owner.memberId);
-    expect((await run(teen, 'documents.search', { search: 'labs' })).files).toEqual([]);
     // A record of the wrong kind is no record at all.
     await refused(
       run(owner, 'health.upload_document', {
@@ -391,17 +294,6 @@ describe('notes and documents', () => {
     expect(await names(t2)).toEqual([d]);
     const theirs = (await run(owner, 'health.save_test', { memberId: adult.memberId, collectedOn: '2026-07-02' })).id;
     await refused(run(owner, 'health.update_document', { id: d, records: [{ type: 'test', id: theirs }] }), 400);
-    // On a private record too, it is private.
-    const mine = (await run(owner, 'health.save_test', { collectedOn: '2026-07-03' })).id;
-    await run(owner, 'health.update_document', {
-      id: d,
-      records: [
-        { type: 'test', id: t2 },
-        { type: 'test', id: mine },
-      ],
-    });
-    await refused(run(adult, 'health.download_document', { id: d }), 404);
-    await refused(run(owner, 'health.update_document', { id: d }), 400);
   });
   it('still change after a record they are about is deleted', async () => {
     const t = (await run(owner, 'health.save_test', { collectedOn: '2026-07-06' })).id;
@@ -457,14 +349,12 @@ describe('health files in Documents', () => {
     (await run(who, 'documents.folder', { id: (await healthRoot(who)).id })).folders.find(
       (f: any) => f.healthMemberId === memberId,
     );
-  it('keeps a folder for each person under Health, shown to whoever sees their health', async () => {
+  it('keeps a folder for each person under Health, which takes their name', async () => {
     const names = async (who: Ctx) =>
       (await run(who, 'documents.folder', { id: (await healthRoot(who)).id })).folders.map((f: any) => f.name).sort();
     expect(await names(owner)).toEqual(['Ash', 'Kit', 'Olive', 'Tee']);
-    expect(await names(teen)).toEqual(['Tee']);
-    await refused(run(kid, 'documents.folder'));
     // A person's new folder comes with them, and takes their new name.
-    await run(owner, 'members.create', { name: 'Neo', role: 'kid' });
+    await run(owner, 'members.create', { name: 'Neo' });
     expect(await names(owner)).toContain('Neo');
     await run(owner, 'family.update_profile', { id: adult.memberId, name: 'Ashley' });
     expect(await names(owner)).toContain('Ashley');
@@ -484,29 +374,8 @@ describe('health files in Documents', () => {
     const dentist = (await run(teen, 'documents.create_folder', { name: 'Dentist', parentId: tees.id })).id;
     const f = await run(teen, 'documents.upload', { name: 'x-ray.pdf', contentBase64: PDF, folderId: dentist });
     const listed = (await run(teen, 'health.list_documents')).find((x: any) => x.id === f.id);
-    expect([listed.documentType, listed.visibility, listed.folderId]).toEqual(['other', 'person_and_adults', dentist]);
+    expect([listed.documentType, listed.folderId]).toEqual(['other', dentist]);
     expect((await run(adult, 'health.download_document', { id: f.id })).contentBase64).toBe(PDF);
-    expect((await run(adult, 'documents.folder', { id: dentist })).files.map((x: any) => x.visibility)).toEqual([
-      'person_and_adults',
-    ]);
-    // Another person's Health folder is out of a Teen's sight, and so out of their reach.
-    await refused(
-      run(teen, 'documents.upload', {
-        name: 'y.pdf',
-        contentBase64: PDF,
-        folderId: (await folderOf(owner, adult.memberId)).id,
-      }),
-      404,
-    );
-    // A file kept to its person shows in their folder to nobody else.
-    const ashes = (await folderOf(adult, adult.memberId)).id;
-    const kept = await run(adult, 'documents.upload', {
-      name: 'mine.pdf',
-      contentBase64: PDF,
-      folderId: ashes,
-    });
-    expect((await run(owner, 'documents.folder', { id: ashes })).files.map((x: any) => x.id)).not.toContain(kept.id);
-    expect((await run(adult, 'documents.folder', { id: ashes })).files.map((x: any) => x.id)).toContain(kept.id);
   });
   it('keeps a health file in its person’s folder, and changes it as Health would', async () => {
     const mine = (await folderOf(owner, owner.memberId)).id;
@@ -524,7 +393,6 @@ describe('health files in Documents', () => {
       run(owner, 'documents.update', { id: f.id, folderId: (await folderOf(owner, adult.memberId)).id }),
       400,
     );
-    await refused(run(owner, 'documents.update', { id: f.id }), 400);
     await refused(run(owner, 'health.update_document', { id: f.id, folderId: (await healthRoot(owner)).id }), 400);
     // A file from elsewhere is added to Health, never moved in.
     const plain = await run(owner, 'documents.upload', { name: 'manual.pdf', contentBase64: PDF });
@@ -533,7 +401,7 @@ describe('health files in Documents', () => {
     await run(owner, 'documents.delete', { id: f.id });
     expect((await run(owner, 'health.list_documents')).map((x: any) => x.id)).not.toContain(f.id);
   });
-  it('leaves a person’s Health folder, and deletes in it, to whoever may change their health', async () => {
+  it('leaves a person’s Health folder, and deletes in it, to a client that may change health', async () => {
     const mine = (await folderOf(owner, owner.memberId)).id;
     const sub = (await run(owner, 'documents.create_folder', { name: 'Labs', parentId: mine })).id;
     const f = await run(owner, 'health.upload_document', {
@@ -541,13 +409,14 @@ describe('health files in Documents', () => {
       documentType: 'other',
       contentBase64: PDF,
     });
-    await run(owner, 'settings.set_access', { role: 'adult', area: 'health', level: 'view' });
-    const viewer = (await withAuth(() => loadCtx(adult.memberId)))!;
+    const viewer = await agentFor(adult, ['health:read', 'documents:write']);
     await refused(run(viewer, 'documents.create_folder', { name: 'x', parentId: mine }));
     await refused(run(viewer, 'documents.rename_folder', { id: sub, name: 'x' }));
-    await refused(run(viewer, 'documents.delete', { id: f.id }), 404);
+    await refused(
+      run({ ...viewer, approved: { memberId: adult.memberId, reason: '' } } as Ctx, 'documents.delete', { id: f.id }),
+      403,
+    );
     expect((await run(owner, 'health.list_documents')).map((x: any) => x.id)).toContain(f.id);
-    await run(owner, 'settings.set_access', { role: 'adult', area: 'health', level: 'all' });
     // A deleted folder takes nothing new.
     await run(owner, 'documents.delete_folder', { id: sub });
     await refused(run(owner, 'documents.update', { id: f.id, folderId: sub }), 404);

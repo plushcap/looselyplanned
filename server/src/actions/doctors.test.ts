@@ -8,7 +8,7 @@ import { PROVIDER_COLUMNS } from '../services/providers.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // A doctor, clinic or lab is a shared contact, and Health keeps only what it alone needs about one. The two never part.
-let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
+let owner: Ctx, adult: Ctx, teen: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const inUse = (p: Promise<unknown>) => expect(p).rejects.toMatchObject({ status: 409, code: 'DOCTOR_IN_USE' });
@@ -21,7 +21,7 @@ const doctorNamed = async (firstName: string, lastName: string): Promise<string>
 };
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee'), await addMember(owner, 'Kit')];
+  [adult, teen] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee')];
 });
 
 describe('a provider', () => {
@@ -41,8 +41,6 @@ describe('a provider', () => {
     });
     const found = await run(teen, 'contacts.list', { search: 'okafor' });
     expect(found.contacts.map((x: any) => [x.id, x.providerKind])).toEqual([[p.contactId, 'physician']]);
-    // Its kind in Health is Health's to show: a Kid finds no more than the rules of shared contacts let them.
-    await refused(run(kid, 'health.list_providers'));
   });
   it('that is a device has no contact, and anything else always does', async () => {
     const watch = (await run(owner, 'health.save_provider', { name: 'Smart watch', kind: 'device' })).id;

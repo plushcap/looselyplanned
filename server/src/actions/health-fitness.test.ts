@@ -31,7 +31,7 @@ const tracked = async (on: string, results: [string, object][], more: object = {
   );
   return id;
 };
-const reading = (biomarkerId: string, on: string, value: number, visibility = 'person_and_adults') =>
+const reading = (biomarkerId: string, on: string, value: number) =>
   system(() =>
     db()
       .insertInto('healthReadings')
@@ -42,7 +42,6 @@ const reading = (biomarkerId: string, on: string, value: number, visibility = 'p
         value: String(value),
         source: 'whoop',
         externalId: `t:${on}`,
-        visibility: visibility as 'only_me',
       })
       .execute(),
   );

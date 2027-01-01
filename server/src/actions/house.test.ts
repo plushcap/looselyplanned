@@ -432,10 +432,9 @@ describe('routine maintenance', () => {
       startOn: addDays(nextDueOn, -7),
     });
   });
-  it('comes round as often as whoever may change the house says', async () => {
+  it('comes round as often as the household says', async () => {
     const id = await home(),
       j = await routine(id, { assigneeId: kid.memberId });
-    await refused(run(kid, 'tasks.update', { id: j.taskId, repeat: null }), 403);
     await run(adult, 'tasks.update', { id: j.taskId, repeat: every(30) });
     // To end it, or to open again a time that was filled in, an agent asks.
     const agent = await agentFor(owner);
@@ -447,10 +446,6 @@ describe('routine maintenance', () => {
       reason: 'Ends this routine maintenance, now or later.',
       details: expect.arrayContaining([['Repeat', 'none']]),
     });
-    // Nobody is asked for what would be refused.
-    const teens = await agentFor(teen);
-    await run(owner, 'tasks.update', { id: j.taskId, assigneeId: teen.memberId });
-    await refused(run(teens, 'tasks.update', { id: j.taskId, repeat: null }), 403);
     expect((await run(agent, 'tasks.update', { id: j.taskId, repeatTimes: 1 })).status).toBe('pending_approval');
     await run(agent, 'tasks.update', { id: j.taskId, repeat: every(60) });
     await run(agent, 'tasks.complete', { id: j.taskId });
@@ -470,7 +465,6 @@ describe('routine maintenance', () => {
     const id = await home(),
       j = await routine(id, { assigneeId: teen.memberId }),
       agent = await agentFor(owner);
-    await refused(run(await agentFor(teen), 'tasks.delete', { id: j.taskId }), 403);
     await run(owner, 'house.log_routine', { id: j.id, doneOn: on(-1), notes: 'Tight' });
     await run(owner, 'house.log_routine', { id: j.id });
     await refused(run(agent, 'tasks.reopen', { id: j.taskId }), 400);

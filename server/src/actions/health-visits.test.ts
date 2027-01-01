@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
@@ -57,66 +57,44 @@ describe('a visit', () => {
     expect(asked.find((n: any) => n.id === q).status).toBe('answered');
   });
 
-  it('is on the calendar for whoever sees it, and not for anyone else', async () => {
+  it('is on everyone’s calendar', async () => {
     const v = (await run(adult, 'health.save_visit', { visitOn: '2026-05-02', kind: 'dental', providerId: dentist }))
       .id;
-    const hidden = (await run(adult, 'health.save_visit', { visitOn: '2026-05-03' })).id;
+    const other = (await run(adult, 'health.save_visit', { visitOn: '2026-05-03' })).id;
     const on = async (ctx: Ctx) =>
       (await run(ctx, 'calendar.list', { from: '2026-05-01', to: '2026-05-31' })).items
         .filter((i: any) => i.kind === 'health')
         .map((i: any) => i.id);
-    expect(await on(adult)).toEqual([v, hidden]);
-    expect(await on(owner)).toEqual([v]);
-    expect(await on(teen)).toEqual([]);
-    expect(await on(kid)).toEqual([]);
+    for (const who of [adult, owner, teen, kid]) expect(await on(who)).toEqual([v, other]);
+    expect(await on(await agentFor(adult, ['tasks:read']))).toEqual([]);
   });
 
-  it('adds a private task to book the follow-up, and moves it with the day', async () => {
+  it('adds a task to book the follow-up, and moves it with the day', async () => {
     const v = (await run(adult, 'health.save_visit', { visitOn: '2026-06-01', followUpOn: '2026-09-01' })).id;
     const { task } = await run(adult, 'health.get_visit', { id: v });
     expect(task).toMatchObject({ title: 'Book a follow-up visit', dueOn: '2026-09-01' });
     await run(adult, 'health.save_visit', { id: v, followUpOn: '2026-10-01' });
     expect((await run(adult, 'health.get_visit', { id: v })).task.dueOn).toBe('2026-10-01');
-    // Private: the owner, who sees the visit, doesn't see the task.
-    await refused(run(owner, 'tasks.get', { id: task.id }), 404);
-    // For a Kid the task is the adult's who saved it.
     const kids = (
       await run(owner, 'health.save_visit', { memberId: kid.memberId, visitOn: '2026-06-02', followUpOn: '2026-12-02' })
     ).id;
     const t = (await run(owner, 'health.get_visit', { id: kids })).task;
     expect(t.title).toBe('Book a follow-up visit for Kit');
-    expect((await run(owner, 'tasks.get', { id: t.id })).assignee.id).toBe(owner.memberId);
-    // Another adult, who can't see that task, gets one of their own when they move the day.
+    expect((await run(owner, 'tasks.get', { id: t.id })).assignee.id).toBe(kid.memberId);
+    // Whoever moves the day moves that task.
     await run(adult, 'health.save_visit', { id: kids, followUpOn: '2027-01-02' });
-    const mine = (await run(adult, 'health.get_visit', { id: kids })).task;
-    expect(mine).toMatchObject({ dueOn: '2027-01-02', title: 'Book a follow-up visit for Kit' });
-    expect(mine.id).not.toBe(t.id);
+    expect((await run(adult, 'health.get_visit', { id: kids })).task).toMatchObject({ id: t.id, dueOn: '2027-01-02' });
     // Clearing the day drops the open task.
     await run(adult, 'health.save_visit', { id: kids, followUpOn: null });
     expect((await run(adult, 'health.get_visit', { id: kids })).task).toBeNull();
-    await refused(run(adult, 'tasks.get', { id: mine.id }), 404);
+    await refused(run(adult, 'tasks.get', { id: t.id }), 404);
     // Someone who only reads tasks still completes the visit, with no task.
     const viewer = { ...adult, access: { ...adult.access, tasks: 'view' } } as Ctx;
     const w = (await run(adult, 'health.save_visit', { visitOn: '2026-06-03' })).id;
     await run(viewer, 'health.complete_visit', { id: w, followUpOn: '2026-11-03' });
     expect(await run(adult, 'health.get_visit', { id: w })).toMatchObject({ status: 'done', task: null });
   });
-
-  it('keeps a Teen to their own, an agent to its person’s, and Only me to the person', async () => {
-    const mine = (await run(teen, 'health.save_visit', { visitOn: '2026-07-01' })).id;
-    await refused(run(teen, 'health.save_visit', { memberId: adult.memberId, visitOn: '2026-07-02' }));
-    const adults = (await run(adult, 'health.save_visit', { visitOn: '2026-07-03' })).id;
-    await refused(run(teen, 'health.get_visit', { id: adults }), 404);
-    expect((await run(owner, 'health.get_visit', { id: mine })).id).toBe(mine);
-    await refused(run(owner, 'health.save_visit', { id: adults }));
-    const agent = await agentFor(adult);
-    expect((await run(agent, 'health.get_visit', { id: adults })).id).toBe(adults);
-    await refused(run(agent, 'health.list_visits', { memberId: teen.memberId }));
-    await refused(run(agent, 'health.get_visit', { id: mine }), 404);
-  });
 });
-
-describe('a Teen’s visit made private', () => {});
 
 describe('the care team and the reports', () => {
   it('lists who looks after a person and puts the primary doctor on the emergency card', async () => {
@@ -138,7 +116,6 @@ describe('the care team and the reports', () => {
     expect(card.conditions.map((c: any) => c.name)).toEqual(['Asthma']);
     const summary = await run(owner, 'health.report_summary', { memberId: kid.memberId });
     expect(summary.careTeam).toHaveLength(2);
-    await refused(run(teen, 'health.emergency_card', { memberId: kid.memberId }));
     // A doctor someone has stays, in Health and in Contacts.
     const { contactId } = (await run(owner, 'health.list_providers')).find((p: any) => p.id === doctor);
     await expect(run(owner, 'health.delete_provider', { id: doctor })).rejects.toMatchObject({ code: 'DOCTOR_IN_USE' });
@@ -156,7 +133,6 @@ describe('the care team and the reports', () => {
     const rivera = (await run(owner, 'contacts.create', { displayName: 'Ana Rivera' })).id;
     await run(owner, 'contacts.add_method', { contactId: rivera, kind: 'phone', value: '+1 555 0100' });
     const clinic = (await run(owner, 'contacts.create', { displayName: 'Hillside Clinic', kind: 'organization' })).id;
-    const mine = (await run(adult, 'contacts.create', { displayName: 'Dr. Private' })).id;
 
     const kids = (
       await run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: rivera, role: 'primary_care' })
@@ -170,13 +146,11 @@ describe('the care team and the reports', () => {
       ['ana-rivera-2', 'physician'],
       ['hillside-clinic', 'clinic'],
     ]);
-    // A private contact's name would show to everyone with Health; a provider and a contact together is unclear.
-    await refused(run(adult, 'health.save_care_team', { contactId: mine }), 400);
+    // A provider and a contact together is unclear.
     await refused(
       run(owner, 'health.save_care_team', { memberId: kid.memberId, contactId: rivera, providerId: dentist }),
       400,
     );
-    await refused(run(kid, 'health.save_care_team', { contactId: rivera }));
 
     const v = (
       await run(owner, 'health.save_visit', {
@@ -199,7 +173,6 @@ describe('the care team and the reports', () => {
     // Archived: off the current list and the emergency card, kept under past, and brought back as it was.
     await run(owner, 'health.save_care_team', { id: kids, startedOn: '2025-01-01' });
     await refused(run(owner, 'health.archive_care_team', { id: kids, endedOn: '2024-12-31' }), 400);
-    await refused(run(teen, 'health.archive_care_team', { id: kids }), 404);
     await run(owner, 'health.archive_care_team', { id: kids });
     const now = (await run(owner, 'health.list_care_team', { memberId: kid.memberId, show: 'current' })).map(
       (t: any) => t.id,
@@ -229,10 +202,6 @@ describe('the care team and the reports', () => {
     const to = await run(owner, 'health.doctor_to', { contactId: shared });
     expect(to.team.map((t: any) => t.person).sort()).toEqual(['Ash', 'Tee']);
     expect(to.visits.map((x: any) => x.visitOn)).toEqual(['2026-09-02', '2026-03-02']);
-    // A Teen sees only their own.
-    const theirs = await run(teen, 'health.doctor_to', { contactId: shared });
-    expect([theirs.team.map((t: any) => t.person), theirs.visits]).toEqual([['Tee'], []]);
-    await refused(run(kid, 'health.doctor_to', { contactId: shared }));
 
     // A shared doctor picked by their provider joins the next person's doctors too.
     const provider = (await run(owner, 'health.list_providers')).find((p: any) => p.contactId === shared).id;
@@ -242,19 +211,6 @@ describe('the care team and the reports', () => {
         .filter((t: any) => t.contactId === shared)
         .map((t: any) => t.role),
     ).toEqual(['eye_care']);
-    // An adults-only visit adds no doctor the person would see, so they can still add them themselves.
-    const other = (await run(owner, 'contacts.create', { displayName: 'Quinn Ward' })).id;
-    await run(owner, 'health.save_visit', {
-      memberId: teen.memberId,
-      visitOn: '2026-10-02',
-      contactId: other,
-    });
-    expect(
-      (await run(owner, 'health.list_care_team', { memberId: teen.memberId })).map((t: any) => t.contactId),
-    ).not.toContain(other);
-    await run(teen, 'health.save_care_team', { contactId: other });
-    // A doctor's contact stays shared: made private, its name would still show in Health.
-    await refused(run(owner, 'contacts.update', { id: other }), 409);
   });
 
   it('keeps every vaccine with its date', async () => {
@@ -298,31 +254,8 @@ describe('the care team and the reports', () => {
   });
 });
 
-describe('health someone gave access to', () => {
-  const confirmed = (who: Ctx): Ctx =>
-    ({ ...who, session: { id: '00000000-0000-7000-8000-000000000000', reauthenticatedAt: new Date() } }) as Ctx;
-  const allow = (who: Ctx, member: Ctx, givenTo: Ctx, allowed = true) =>
-    run(confirmed(who), 'members.set_health_access', { id: member.memberId, givenTo: givenTo.memberId, allowed });
-  const off = () =>
-    withScope({ kind: 'system', householdId: owner.householdId }, () =>
-      db().deleteFrom('memberHealthAccess').execute(),
-    );
-  const everything = ['healthVisits', 'healthTests', 'healthNotes', 'healthConditions', 'healthDocuments'] as const;
-  /** Whose records the policies show, whatever the code asks. */
-  const seenBy = (c: Ctx) =>
-    withScope(
-      { kind: 'member', householdId: c.householdId, memberId: c.memberId, agentScopes: c.agent?.scopes },
-      async () => {
-        const rows = [];
-        for (const t of everything) rows.push(...(await db().selectFrom(t).select('memberId').execute()));
-        return new Set(rows.map((r) => r.memberId));
-      },
-    );
-  beforeEach(off);
-  afterAll(off);
-
+describe('an agent given Healthcare', () => {
   it('keeps all of that person’s health: visits, doctors, draws, notes, conditions and files', async () => {
-    await allow(owner, kid, owner);
     const agent = await agentFor(owner),
       memberId = kid.memberId;
     const contactId = (await run(owner, 'contacts.create', { displayName: 'Dr. Reyes', kind: 'person' })).id;
@@ -349,21 +282,18 @@ describe('health someone gave access to', () => {
     expect(await run(agent, 'health.delete_visit', { id: v })).toMatchObject({ status: 'pending_approval' });
   });
 
-  it('says that allergies and who to call are hidden, rather than none, to someone given only the health', async () => {
+  it('says that allergies and who to call are hidden, rather than none, to someone not given Family', async () => {
     const ofAdult = { memberId: adult.memberId };
     await run(owner, 'family.update_profile', { id: adult.memberId, allergies: 'Penicillin' });
-    await allow(adult, adult, teen);
-    await allow(adult, adult, owner);
     const { id } = await run(adult, 'health.save_visit', { visitOn: '2026-11-20' });
     const cards = async (c: Ctx) => [
       (await run(c, 'health.emergency_card', ofAdult)).person,
       (await run(c, 'health.report_summary', ofAdult)).person,
       (await run(c, 'health.prep_sheet', { id })).person,
     ];
-    for (const c of [teen, await agentFor(teen), await agentFor(owner, ['health:read'])])
+    for (const c of [await agentFor(teen, ['health:read']), await agentFor(owner, ['health:read'])])
       for (const p of await cards(c)) expect(p).toMatchObject({ allergies: null, familyHidden: true });
-    for (const c of [adult, owner, await agentFor(owner)])
+    for (const c of [adult, teen, await agentFor(owner)])
       for (const p of await cards(c)) expect(p).toMatchObject({ allergies: 'Penicillin', familyHidden: false });
-    expect((await run(teen, 'health.emergency_card', {})).person.familyHidden).toBe(false);
   });
 });

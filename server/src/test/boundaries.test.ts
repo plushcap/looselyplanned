@@ -185,12 +185,12 @@ describe('the database, not only the code,', () => {
   it('lets an agent add a category only where the household does', async () => {
     const add = async () =>
       asAgent(await agentFor(adult, ['tasks:write']), () =>
-        db().insertInto('taskCategories').values({ name: 'Agent made', rank: 'zz' }).returning('id').execute(),
+        db().insertInto('taskCategories').values({ name: 'Agent made', rank: 'aV' }).returning('id').execute(),
       );
     await expect(add()).rejects.toThrow(/row-level security/);
-    await run(owner, 'settings.update', { agentsMayCreateCategories: true });
+    await run(owner, 'settings.update', { rules: { agentsMayCreateCategories: true } });
     expect(await add()).toHaveLength(1);
-    await run(owner, 'settings.update', { agentsMayCreateCategories: false });
+    await run(owner, 'settings.update', { rules: { agentsMayCreateCategories: false } });
   });
 });
 

@@ -13,14 +13,14 @@ interface Category {
   id: string;
   name: string;
 }
-let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
+let owner: Ctx, adult: Ctx, teen: Ctx;
 const categories = (): Promise<Category[]> => run(owner, 'purchases.list_categories');
 const idOf = async (name: string) => (await categories()).find((c) => c.name === name)!.id;
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
   adult = await addMember(owner, 'Ash');
   teen = await addMember(owner, 'Tam');
-  kid = await addMember(owner, 'Kit');
+  await addMember(owner, 'Kit');
 });
 afterAll(() => pool.end());
 
@@ -36,7 +36,7 @@ describe('purchase categories', () => {
       'Outdoor',
     ]);
   });
-  it('are read by whoever sees purchases, and changed only by the Owner', async () => {
+  it('are read by everyone, and changed only by the Owner', async () => {
     const id = await idOf('Tools');
     for (const who of [adult, teen]) {
       expect(await run(who, 'purchases.list_categories')).toHaveLength(7);
@@ -54,8 +54,6 @@ describe('purchase categories', () => {
         ),
       ).toEqual([]);
     }
-    await refused(run(kid, 'purchases.list_categories'));
-    expect(await as(kid, () => db().selectFrom('purchaseCategories').select('id').execute())).toEqual([]);
   });
   it('are added by the Owner’s agent only where the household lets agents, and never by a client that only reads', async () => {
     const agent = await agentFor(owner, ['purchases:write']);

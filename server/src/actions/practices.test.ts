@@ -2,11 +2,10 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { decideApproval } from '../services/approvals.ts';
-import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
+import { addMember, freshHousehold } from '../test/helpers.ts';
 
 // A doctor works at a practice through an ordinary job, and both sides show it: from Contacts and from Health.
-let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
+let owner: Ctx, adult: Ctx, teen: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const get = (ctx: Ctx, id: string) => run(ctx, 'contacts.get', { id });
@@ -23,7 +22,7 @@ const doctorAt = async (lastName: string, practiceId: string, specialty = ''): P
 };
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee'), await addMember(owner, 'Kit')];
+  [adult, teen] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tee')];
 });
 
 describe('a doctor’s practice', () => {
@@ -212,16 +211,11 @@ describe('a doctor’s practice', () => {
     await Promise.all([1, 2].map(() => run(owner, 'health.set_practice', { contactId: d, practiceId: practice })));
     expect((await get(owner, d)).jobs).toHaveLength(1);
   });
-  it('is an organization, and the doctor a shared person', async () => {
+  it('is an organization, and the doctor a person', async () => {
     const [practice, d] = [await place('Plain Practice'), await person('Kai', 'Plain')];
     await refused(run(owner, 'health.set_practice', { contactId: d, practiceId: await person('Not', 'Aplace') }), 400);
     await refused(run(owner, 'health.set_practice', { contactId: practice, practiceId: practice }), 400);
     await refused(run(owner, 'health.set_practice', { contactId: d, practiceId: practice, practiceName: 'Both' }), 400);
-    const hidden = await person('Only', 'Mine', { visibility: 'only_me' });
-    await refused(run(owner, 'health.set_practice', { contactId: hidden, practiceId: practice }), 400);
-    const secret = await place('My Own Place', { visibility: 'only_me' });
-    await refused(run(owner, 'health.set_practice', { contactId: d, practiceId: secret }), 400);
-    await refused(run(adult, 'health.set_practice', { contactId: d, practiceId: secret }), 404);
     // Nothing was half done.
     expect((await get(owner, d)).provider).toBeNull();
   });
@@ -252,5 +246,3 @@ describe('the doctors at a practice', () => {
     expect((await lineOf(owner, practice)).doctorCount).toBe(0);
   });
 });
-
-describe('who may set a practice', () => {});

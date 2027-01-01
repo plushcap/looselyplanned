@@ -1,12 +1,11 @@
 import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { registry } from './registry.ts';
-import { memberScope, runAction } from '../core/action.ts';
+import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
 import { decideApproval } from '../services/approvals.ts';
-import { isPrivateFile, lockFolders } from '../services/folders.ts';
-import { namesPrivate } from '../services/requests.ts';
+import { lockFolders } from '../services/folders.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // People arrange files in folders of their own, in the library and inside an item's folder.
@@ -72,17 +71,11 @@ describe('folders in an item', () => {
     expect((await run(owner, 'documents.search', { search: 'deed' })).files).toEqual([]);
     expect(await place(owner, deeds)).toBeUndefined();
   });
-  it('are never for an item someone can’t reach', async () => {
+  it('are never a person’s papers to an agent', async () => {
     const agent = await agentFor(owner);
-    for (const [who, id] of [
-      [agent, owner.memberId],
-      [teen, owner.memberId],
-    ] as const)
-      await refused(run(who, 'documents.create_folder', { name: 'x', for: { type: 'person', id } }));
+    await refused(run(agent, 'documents.create_folder', { name: 'x', for: { type: 'person', id: owner.memberId } }));
     await refused(run(agent, 'documents.tree', { for: { type: 'person', id: owner.memberId } }));
     await refused(run(agent, 'documents.list', { for: { type: 'person', id: owner.memberId } }));
-    const hidden = await run(adult, 'contacts.create', { displayName: 'Secret' });
-    await refused(run(owner, 'documents.create_folder', { name: 'x', for: { type: 'contact', id: hidden.id } }), 400);
   });
 });
 
@@ -121,8 +114,6 @@ describe('moving files', () => {
     expect(await names(owner, { place: 'loose' })).toEqual(expect.arrayContaining(['a.pdf', 'b.pdf']));
   });
 });
-
-describe('a contact made private', () => {});
 
 describe('moving folders', () => {
   it('takes what is in them, and never inside themselves', async () => {
@@ -210,7 +201,6 @@ describe('moving folders', () => {
     ])
       await refused(run(owner, 'documents.move_folder', { id, parentId }), 400);
     await run(owner, 'documents.move_folder', { id: labs, parentId: of(owner), before: null });
-    await refused(run(teen, 'documents.move_folder', { id: labs, parentId: of(owner), before: null }), 404);
   });
   it('stops at the same depth as making one does', async () => {
     let parentId = await folder(owner, 'Deep 1');
@@ -222,30 +212,27 @@ describe('moving folders', () => {
   });
 });
 
-describe('a Teen, who has only their own files', () => {
+describe('a person’s own papers', () => {
   it('sees what is filed inside their Family folder', async () => {
     const me = { type: 'person', id: teen.memberId };
     const inside = await folder(owner, 'School', { for: me });
     await upload(owner, 'report.pdf', { folderId: inside });
     await upload(owner, 'talk.pdf', { folderId: inside });
-    expect(await names(teen, { for: me })).toEqual(['report.pdf']);
-    expect(await tree(teen, me)).toMatchObject({ all: 1, folders: [{ name: 'School', files: 1 }] });
-    // Someone they didn't make a folder for keeps theirs.
-    await refused(run(teen, 'documents.move_folder', { id: inside, parentId: null }));
+    expect(await names(teen, { for: me })).toEqual(['report.pdf', 'talk.pdf']);
+    expect(await tree(teen, me)).toMatchObject({ all: 2, folders: [{ name: 'School', files: 2 }] });
   });
 });
 
 describe('deleting a folder', () => {
-  it('moves what is in it up, what is hidden included', async () => {
+  it('moves what is in it up', async () => {
     const outer = await folder(owner, 'Papers'),
       gone = await folder(owner, 'Old', { parentId: outer }),
       sub = await folder(owner, 'Sub', { parentId: gone });
     await upload(owner, 'seen.pdf', { folderId: gone });
-    await upload(adult, 'hidden.pdf', { folderId: gone });
+    await upload(adult, 'other.pdf', { folderId: gone });
     await run(owner, 'documents.delete_folder', { id: gone });
     expect(await place(owner, sub)).toMatchObject({ parentId: outer });
-    expect(await names(owner, { folderId: outer })).toEqual(['seen.pdf']);
-    expect(await names(adult, { folderId: outer })).toEqual(['hidden.pdf', 'seen.pdf']);
+    expect(await names(owner, { folderId: outer })).toEqual(['other.pdf', 'seen.pdf']);
   });
   it('puts files in no folder where only a section is above', async () => {
     const old = await folder(owner, 'Past trips', { parentId: await section('trips') });

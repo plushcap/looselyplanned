@@ -215,10 +215,10 @@ const withStamps = Object.fromEntries(
   Object.entries(EXPORT).map(([t, rows]) => [t, rows.map((r) => ({ ...stamp, ...r }))]),
 );
 
-let owner: Ctx, sam: Ctx, dir: string;
+let owner: Ctx, dir: string;
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  sam = await addMember(owner, 'Sam');
+  await addMember(owner, 'Sam');
   dir = await mkdtemp(join(tmpdir(), 'coralbase-'));
   for (const [t, rows] of Object.entries(withStamps))
     // Half the tables as the export tool answers, half as the bare list.
@@ -282,20 +282,19 @@ describe('importing from Coralbase', () => {
     expect(r.contactsMade).toBe(0);
     expect(r.kept['healthResults']).toBe(1);
   });
-  it('never brings back what was deleted, for good too, and keeps a note as private as its draw', async () => {
+  it('never brings back what was deleted, for good too', async () => {
     const system = <T>(fn: () => Promise<T>) => withScope({ kind: 'system', householdId: owner.householdId }, fn);
-    const notes = () => system(() => db().selectFrom('healthNotes').select(['id', 'visibility']).execute());
+    const notes = () => system(() => db().selectFrom('healthNotes').select(['id']).execute());
     const [note] = await notes();
     await system(() => db().deleteFrom('healthNotes').where('id', '=', note!.id).execute());
     expect((await importAs(owner)).added).toEqual({});
     expect(await notes()).toEqual([]);
-    // One that never came yet, on a draw since made private, is private too.
+    // One that never came yet does.
     await system(async () => {
       await db().deleteFrom('healthImportedRecords').where('recordId', '=', note!.id).execute();
-      await db().updateTable('healthTests').set({ visibility: 'adults' }).where('id', '=', u(50)).execute();
     });
     expect((await importAs(owner)).added).toEqual({ healthNotes: 1 });
-    expect((await notes())[0]!.visibility).toBe('adults');
+    expect(await notes()).toHaveLength(1);
     // On a draw that was deleted it has no place, and whoever runs this is told.
     await system(async () => {
       await db().deleteFrom('healthNotes').where('id', '=', note!.id).execute();
@@ -307,9 +306,6 @@ describe('importing from Coralbase', () => {
     expect(r.kept['healthNotes']).toBeUndefined();
     expect(r.problems).toContain(`Note ${note!.id} belongs to a record that can't take it here: left out.`);
     await system(() => db().updateTable('healthTests').set({ deletedAt: null }).where('id', '=', u(50)).execute());
-    await system(() =>
-      db().updateTable('healthTests').set({ visibility: 'person_and_adults' }).where('id', '=', u(50)).execute(),
-    );
   });
   it('refuses a person the mapping names who isn’t here, and keeps nothing', async () => {
     await writeFile(join(dir, 'mapping.json'), JSON.stringify({ people: { pat: 'Olive', sam: 'Nobody' } }));

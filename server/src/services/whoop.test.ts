@@ -15,7 +15,6 @@ import {
   myStatus,
   saveApp,
   setSchedule,
-  setVisibility,
   setWhoopFetch,
   setWhoopPause,
   settled,
@@ -272,7 +271,7 @@ describe('connecting', () => {
   it('refuses an agent', async () => {
     await expect(authorizationUrl(await agentFor(adult))).rejects.toMatchObject({ status: 403 });
   });
-  it('reads the whole history at once, keeps the tokens sealed, and keeps it private to the person', async () => {
+  it('reads the whole history at once, and keeps the tokens sealed', async () => {
     await connect(adult);
     const c = (await connection(adult.memberId))!;
     expect(c).toMatchObject({ status: 'active', externalUserId: '1001' });
@@ -285,9 +284,8 @@ describe('connecting', () => {
     const counts = await system(() =>
       db()
         .selectFrom('healthReadings')
-        .select(['visibility', (eb) => eb.fn.countAll<string>().as('n')])
+        .select((eb) => eb.fn.countAll<string>().as('n'))
         .where('memberId', '=', adult.memberId)
-        .groupBy('visibility')
         .execute(),
     );
     expect(counts).toEqual([{ n: 40 * 17 + 1 }]);
@@ -309,10 +307,10 @@ describe('connecting', () => {
       energyKcal: 500,
     });
   });
-  it('shows the person’s own agent, but never the tokens', async () => {
+  it('shows an agent given Healthcare, but never the tokens', async () => {
     const agent = await agentFor(adult);
     expect((await run(agent, 'health.daily', { days: 3650 })).markers.length).toBeGreaterThan(10);
-    await expect(run(agent, 'health.daily', { memberId: owner.memberId })).rejects.toMatchObject({ status: 403 });
+    expect(JSON.stringify(await run(agent, 'health.daily', { days: 3650 }))).not.toMatch(/token/i);
   });
   it('refuses the same Whoop account for a second person', async () => {
     const url = new URL(await authorizationUrl(owner));

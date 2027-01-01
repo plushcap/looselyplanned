@@ -2,16 +2,13 @@ import { addDays } from '@lp/shared';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { db, withScope } from '../db/db.ts';
-import { decideApproval } from '../services/approvals.ts';
+import { db } from '../db/db.ts';
 import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
 import { registry } from './registry.ts';
 
-let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, now: string;
+let owner: Ctx, adult: Ctx, kid: Ctx, now: string;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status: number) => expect(p).rejects.toMatchObject({ status });
-const system = <T>(fn: () => Promise<T>): Promise<T> =>
-  withScope({ kind: 'system', householdId: owner.householdId }, fn);
 const on = (n: number) => addDays(now, n);
 const project = async (more: object = {}): Promise<string> =>
   (await run(owner, 'projects.create', { name: 'Basement', startedOn: on(-10), ...more })).id;
@@ -25,7 +22,7 @@ const notices = (who: Ctx) => as(who, () => db().selectFrom('notifications').sel
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tam'), await addMember(owner, 'Kit')];
+  [adult, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Kit')];
   now = (await run(owner, 'home.get')).today;
 });
 
@@ -252,23 +249,13 @@ describe('work items', () => {
     await run(owner, 'work_items.update', { id: sub.id, done: true });
     await refused(run(owner, 'work_items.make_task', { id: sub.id }), 409);
   });
-  it('outlive their task, unless it was hidden', async () => {
+  it('outlive their task', async () => {
     const p = await project(),
-      [open, hidden] = [
-        await task({ links: [{ type: 'project', id: p }] }),
-        await task({ links: [{ type: 'project', id: p }] }),
-      ];
+      open = await task({ links: [{ type: 'project', id: p }] });
     await run(owner, 'work_items.create', { projectId: p, title: 'Kept', taskId: open });
-    await run(owner, 'work_items.create', { projectId: p, title: 'Gift for Ash', taskId: hidden });
-    await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', hidden).execute());
-    const seen = async (who: Ctx) =>
-      (await run(who, 'projects.get', { id: p })).workItems.map((w: { title: string }) => w.title);
-    expect(await seen(adult)).toEqual(['Kept']);
-    expect(await seen(owner)).toEqual(['Kept', 'Gift for Ash']);
     await run(owner, 'tasks.unlink', { id: open, to: { type: 'project', id: p } });
-    await run(owner, 'tasks.delete', { id: hidden });
-    expect(await seen(adult)).toEqual(['Kept']);
-    expect(await seen(owner)).toEqual(['Kept']);
+    await run(owner, 'tasks.delete', { id: open });
+    expect((await run(adult, 'projects.get', { id: p })).workItems).toMatchObject([{ title: 'Kept' }]);
   });
   it('needs tasks as well to become one', async () => {
     const p = await project(),
