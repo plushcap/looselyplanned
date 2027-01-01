@@ -117,5 +117,5 @@ The data that was replaced stays in a second database, which the restore names.
 A restore leaves the running server's S3 connection as it is. A new server has none: download its template, update the
 stack with it, and connect.
 
-A restore never brings back access: people removed since the backup stay removed, and everyone keeps the role, and each
-role the access, that the running server has.
+A restore never brings back access: people removed since the backup stay removed, and the Owner is who it is on the
+running server.

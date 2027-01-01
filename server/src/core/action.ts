@@ -47,7 +47,7 @@ export interface Action<I extends z.ZodObject = z.ZodObject, O = unknown, P = un
   /** The person must have signed in again within 5 minutes. */
   reauth?: boolean;
   input: I;
-  /** For agents: who must approve this call first, beyond the rules every action follows. */
+  /** For agents: what in this call their person is asked about first, where it isn't a delete already. */
   consent?: (ctx: Ctx, input: z.output<I>) => Promise<Consent> | Consent;
   /** Slow work on what was sent, such as opening a picture, done before the transaction so none waits on it. */
   prepare?: (ctx: Ctx, input: z.output<I>) => Promise<P>;

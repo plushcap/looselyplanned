@@ -14,12 +14,13 @@ the server enforces.
 - **Autos** with maintenance by miles or date, how to do it, parts and where to buy them, sizes and specs, and mileage
   read from Home Assistant
 - **House** with rooms and paint colors, routine maintenance, supplies on hand, appliances and projects
-- **Contacts**, people and organizations, shared or private: ways to reach them, addresses, jobs, households,
+- **Contacts**, people and organizations: ways to reach them, addresses, jobs, households,
   relationships, notes, birthdays and reminders
 - **Documents** that file themselves with the item they belong to
 - **Family** profiles and IDs, with encrypted numbers and renewal reminders
 - **A calendar** of everything that has a date
-- **Roles** for Owner, Adult, Teen and Kid, and an MCP server for agents
+- **Everything shared** with everyone in the household, but each person's journal until they open it, and an MCP server
+  for agents
 
 It works on phones and desktops, in light and dark, and installs as an app.
 
@@ -82,7 +83,7 @@ Database changes apply by themselves at startup, in the `migrate` service, befor
 
 ## Connect an agent
 
-Each person but a Kid can have one named agent. A client connects as that agent, limited to the areas you choose, and
+Each person can have one named agent. A client connects as that agent, limited to the areas you choose, and
 never more than you can do yourself. There are two ways to connect one, both in **Settings › MCP connections**.
 
 **With a token** (for a server on your home network). Hosted connectors can't reach a server that isn't on the internet,
