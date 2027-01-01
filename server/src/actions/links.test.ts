@@ -283,9 +283,13 @@ describe('a person’s agent', () => {
     expect((await detail(both))[0]).toBe('Replaces the page this link opens on 2 things.');
     await run(agent, 'links.take_off', { id, from: a });
     await refused(decideApproval(owner, both.approvalId, true), 409);
+    // What is deleted doesn't keep it.
+    const gone = await make('auto');
+    await run(owner, 'links.put_on', { id, on: gone });
+    await run(owner, 'autos.delete', { id: gone.id });
     const last = await run(agent, 'links.take_off', { id, from: b });
     await decideApproval(owner, last.approvalId, true);
-    expect(await stored()).not.toContain(id);
+    expect(await linksOf(b)).toEqual([]);
   });
   it('reaches only the areas its client was given', async () => {
     const [trip, project] = [await make('trip'), await make('project')],

@@ -199,13 +199,10 @@ export async function changeLink(linkId: string, set: Partial<Page>): Promise<{ 
     return l;
   });
 }
-/** Whether it is on one thing alone, seen or not, which stays so until the transaction ends. */
+/** Whether it is on one thing alone, seen or not, which stays so until the transaction ends. What is deleted doesn't count. */
 export async function onOneThing(linkId: string): Promise<boolean> {
   await holdLink(linkId);
-  const on = await elevate('system', () =>
-    db().selectFrom('webLinkItems').select('id').where('linkId', '=', linkId).limit(2).execute(),
-  );
-  return on.length === 1;
+  return (await elevate('system', () => linkIsOn(linkId))).length === 1;
 }
 /** Take a link off something. One that is then on nothing is deleted. */
 export async function takeOff(linkId: string, from: Place): Promise<void> {
