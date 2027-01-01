@@ -22,7 +22,7 @@ import {
   momentOf,
   NeedsReconnect,
   system,
-  visibilityNow,
+  stillConnected,
   type DeviceConnection,
 } from './devices.ts';
 
@@ -57,7 +57,7 @@ const withings = device({
   },
   read: (householdId, c) => readAndWrite(householdId, c),
 });
-export const { setVisibility, setSchedule, syncNow, syncDue, settled, forgetTries, halt } = withings;
+export const { setSchedule, syncNow, syncDue, settled, forgetTries, halt } = withings;
 /** Withings keeps the app in the person's list of connected apps, to remove there: ending it from here needs nothing of it. */
 export const disconnect = (ctx: Ctx): Promise<void> => withings.disconnect(ctx);
 
@@ -332,7 +332,7 @@ async function drop(
 ): Promise<number> {
   const has = readings.map((r) => `${r.externalId} ${markers.get(r.key)!.id}`);
   return system(householdId, async () => {
-    if (!(await visibilityNow(c.id))) return 0;
+    if (!(await stillConnected(c.id))) return 0;
     const { numDeletedRows } = await db()
       .deleteFrom('healthReadings')
       .where(broughtIn(c))

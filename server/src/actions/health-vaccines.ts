@@ -133,7 +133,7 @@ export const healthVaccines = {
       notes,
       visibility: visibility.optional(),
     }),
-    
+
     consent: shares('healthMedicationCourses'),
     run: async (ctx, { id: vid, memberId, vaccine, organization, givenOn, ...v }) => {
       // A name sent back unchanged stays the very same vaccine and place, even where two share a name.

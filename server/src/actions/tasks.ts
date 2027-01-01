@@ -54,7 +54,6 @@ import {
   workLost,
   tasksOnHold,
   waitsOf,
-  lockRoutineCategories,
 } from '../services/planning.ts';
 import { DONE_SINCE, reopenTurn } from '../services/house.ts';
 import { usesParts } from '../services/parts.ts';
@@ -123,7 +122,7 @@ export async function categoryFor(categoryId: string | undefined) {
   if (!category) throw invalid('Choose a category.');
   return category;
 }
-const own = {  };
+const own = {};
 /** Whether what a time of a house's maintenance used or taught is written down, whoever may see the house. */
 const isFilledIn = async (t: Task): Promise<boolean> =>
   !!t.routineId &&
@@ -552,7 +551,7 @@ export const tasks = {
       })
       .partial()
       .required({ title: true }),
-    
+
     run: async (ctx, i) => {
       const milestone = i.milestoneId ? await getMilestone(i.milestoneId) : null;
       const assigneeId =
@@ -584,7 +583,7 @@ export const tasks = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(fields).partial().shape }),
-    
+
     consent: async (ctx, i) => {
       const t = await getTask(i.id),
         house = setsPace(i) && (await isOfHouse(t));
@@ -619,7 +618,6 @@ export const tasks = {
       );
     },
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
-      if (i.categoryId) await lockRoutineCategories();
       const { of, t: was } = await holdTask(taskId),
         car = of?.autoId;
       if (of && i.categoryId && (await isCurrentTurn(was))) await assertShowsRoutines(i.categoryId);
@@ -807,7 +805,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    
+
     input: z.strictObject({ id, to: linkRef }),
     run: async (_ctx, i) => {
       await getTask(i.id);
@@ -819,7 +817,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    
+
     consent: async (ctx, i) => (i.to.type === 'project' ? workGoes(await workLost(ctx, i.id, i.to.id)) : null),
     input: z.strictObject({ id, to: linkRef }),
     run: async (ctx, i) => {

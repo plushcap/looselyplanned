@@ -159,7 +159,7 @@ CREATE TYPE member_role AS ENUM ('owner', 'member');
 ALTER TABLE members ALTER COLUMN role TYPE member_role USING CASE role::text WHEN 'owner' THEN 'owner' ELSE 'member' END::member_role;
 DROP TYPE old_member_role;
 CREATE UNIQUE INDEX members_one_owner ON members (household_id) WHERE role = 'owner' AND deleted_at IS NULL;
-UPDATE households SET settings = settings - 'categoryEditors';
+UPDATE households SET settings = settings - 'categoryEditors' - 'agentsAskBeforeSharing';
 -- A PIN is too short a key to everything the family has, now that everyone sees it. Someone who had only that is invited.
 UPDATE sessions SET revoked_at = now() WHERE method = 'pin' AND revoked_at IS NULL;
 DELETE FROM push_subscriptions WHERE session_id IN (SELECT id FROM sessions WHERE method = 'pin');

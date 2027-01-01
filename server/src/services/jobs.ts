@@ -15,7 +15,6 @@ import { discard } from './files.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
-import { adultsWhoSee } from './readers.ts';
 import { expireRequests } from './requests.ts';
 import * as hevy from './hevy.ts';
 import * as whoop from './whoop.ts';
@@ -73,69 +72,45 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, adults, readers, familyAdults, dates, ids, warranties, cars } = await inSystem(
-    householdId,
-    async () => {
-      const now = on ?? (await today());
-      const here = await db().selectFrom('members').select(['id', 'role']).where('deletedAt', 'is', null).execute();
-      const levels = await db()
-        .selectFrom('roleAccess')
-        .select(['role', 'area', 'level'])
-        .where('area', 'in', ['shared_contacts', 'private_contacts', 'family'])
-        .where('level', '!=', 'none')
-        .execute();
-      /** Who can open an area, so may be told of what is in it. */
-      const readers = (area: Area) =>
-        here.filter((m) => levels.some((l) => l.role === m.role && l.area === area)).map((m) => m.id);
-      return {
-        now,
-        here: new Set(here.map((m) => m.id)),
-        adults: here.filter((m) => m.role === 'owner' || m.role === 'adult').map((m) => m.id),
-        readers,
-        familyAdults: await adultsWhoSee('family'),
-        dates: await db()
-          .selectFrom('contactDates as d')
-          .innerJoin('contacts as c', 'c.id', 'd.contactId')
-          .selectAll('d')
-          .select(['c.displayName as contactName', 'c.ownerId'])
-          .where('c.deletedAt', 'is', null)
-          .where('c.status', '=', 'active')
-          .where('d.notify', '=', true)
-          .execute(),
-        ids: await db()
-          .selectFrom('identityDocuments as i')
-          .innerJoin('members as m', 'm.id', 'i.memberId')
-          .select(['i.id', 'i.type', 'i.memberId', 'i.expiresOn', 'i.remindMonthsBefore',  'm.name'])
-          .where('i.deletedAt', 'is', null)
-          .where('m.deletedAt', 'is', null)
-          .where('i.expiresOn', 'is not', null)
-          .where('i.remindMonthsBefore', 'is not', null)
-          .execute(),
-        warranties: await db()
-          .selectFrom('warranties as w')
-          .innerJoin('purchases as p', 'p.id', 'w.purchaseId')
-          .select(['w.id', 'p.id as purchaseId', 'p.item', 'w.name', 'w.coveredUntil'])
-          .where('p.deletedAt', 'is', null)
-          .where('w.coveredUntil', '>=', now)
-          .where('w.coveredUntil', '<=', addDays(now, 30))
-          .execute(),
-        cars: await db().selectFrom('autos').select('id').where('deletedAt', 'is', null).orderBy('id').execute(),
-      };
-    },
-  );
-  /** Who sees an ID, so may be told that it expires: the adults who have everyone's, and its holder. */
-  const idReaders = (holder: string, visibility: string): string[] => {
-    const own = visibility === 'adults' ? [] : readers('family').filter((m) => m === holder);
-    return visibility === 'only_me' ? own : [...new Set([...familyAdults, ...own])];
-  };
+  const { now, here, dates, ids, warranties, cars } = await inSystem(householdId, async () => {
+    const now = on ?? (await today());
+    const here = await db().selectFrom('members').select('id').where('deletedAt', 'is', null).execute();
+    return {
+      now,
+      here: here.map((m) => m.id),
+      dates: await db()
+        .selectFrom('contactDates as d')
+        .innerJoin('contacts as c', 'c.id', 'd.contactId')
+        .selectAll('d')
+        .select(['c.displayName as contactName', 'c.createdBy as contactBy'])
+        .where('c.deletedAt', 'is', null)
+        .where('c.status', '=', 'active')
+        .where('d.notify', '=', true)
+        .execute(),
+      ids: await db()
+        .selectFrom('identityDocuments as i')
+        .innerJoin('members as m', 'm.id', 'i.memberId')
+        .select(['i.id', 'i.type', 'i.memberId', 'i.expiresOn', 'i.remindMonthsBefore', 'm.name'])
+        .where('i.deletedAt', 'is', null)
+        .where('m.deletedAt', 'is', null)
+        .where('i.expiresOn', 'is not', null)
+        .where('i.remindMonthsBefore', 'is not', null)
+        .execute(),
+      warranties: await db()
+        .selectFrom('warranties as w')
+        .innerJoin('purchases as p', 'p.id', 'w.purchaseId')
+        .select(['w.id', 'p.id as purchaseId', 'p.item', 'w.name', 'w.coveredUntil'])
+        .where('p.deletedAt', 'is', null)
+        .where('w.coveredUntil', '>=', now)
+        .where('w.coveredUntil', '<=', addDays(now, 30))
+        .execute(),
+      cars: await db().selectFrom('autos').select('id').where('deletedAt', 'is', null).orderBy('id').execute(),
+    };
+  });
   for (const d of dates) {
-    // A private contact's dates are its owner's business alone, and nobody's once its owner has gone. A shared one's are
-    // everyone's who can open it, or only theirs who were chosen.
-    const only = d.visibility === 'only_me',
-      area = only ? 'private_contacts' : 'shared_contacts';
-    if (only && !here.has(d.ownerId)) continue;
-    const chosen = readers(area).filter((m) => d.remindMemberIds.includes(m)),
-      audience = only ? readers(area).filter((m) => m === d.ownerId) : chosen.length ? chosen : readers(area);
+    // Everyone is told, or only those who were chosen.
+    const chosen = here.filter((m) => d.remindMemberIds.includes(m)),
+      audience = chosen.length ? chosen : here;
     await alone(householdId, `date ${d.id}`, async () => {
       const next = nextOccurrence(d.month, d.day, now),
         year = next.slice(0, 4);
@@ -143,7 +118,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
       if (d.dayOfNudge && next === now)
         await notify(audience, {
           kind: 'date',
-          area,
+          area: 'shared_contacts',
           title: `Today is ${d.contactName}’s ${what}`,
           body: 'A message is ready for you to send.',
           link: '/',
@@ -152,7 +127,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
       if (d.notifyDaysBefore && daysBetween(now, next) === d.notifyDaysBefore)
         await notify(audience, {
           kind: 'date',
-          area,
+          area: 'shared_contacts',
           title: `${d.contactName}’s ${what} is in ${d.notifyDaysBefore} days`,
           link: `/contacts/${d.contactId}`,
           sourceKey: `remind:${d.id}:${year}`,
@@ -162,7 +137,6 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
           .selectFrom('taskCategories')
           .select(['id', 'defaultPriority'])
           .where('deletedAt', 'is', null)
-          .where('visibility', '=', 'everyone')
           .orderBy('rank')
           .limit(1)
           .executeTakeFirst();
@@ -180,17 +154,16 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
               .executeTakeFirst(),
           ]);
           const first = [t?.r, r?.r].filter((x): x is string => !!x).sort()[0] ?? null;
-          const assigneeId = [only ? null : d.taskAssigneeId, d.ownerId].find((m) => m && here.has(m)) ?? null;
+          const assigneeId = [d.taskAssigneeId, d.contactBy].find((m) => m && here.includes(m)) ?? null;
           const task = await db()
             .insertInto('tasks')
             .values({
               title: d.taskTitle,
-              private: only,
               categoryId: category.id,
               priority: category.defaultPriority,
               dueOn: next,
               assigneeId,
-              createdBy: d.ownerId,
+              createdBy: d.contactBy,
               rank: generateKeyBetween(null, first),
               sourceKey: `date:${d.id}:${year}`,
             })
@@ -216,7 +189,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
     const expires = i.expiresOn as unknown as string;
     if (addMonths(expires, -i.remindMonthsBefore!) <= now && expires >= addDays(now, -1))
       await alone(householdId, `ID ${i.id}`, () =>
-        notify(idReaders(i.memberId, i.visibility), {
+        notify(here, {
           kind: 'expiry',
           area: 'family',
           title: `${i.name}’s ${ID_TYPES[i.type as IdType].toLowerCase()} expires ${expires}`,
@@ -227,7 +200,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
   }
   for (const w of warranties)
     await alone(householdId, `warranty ${w.id}`, () =>
-      notify(adults, {
+      notify(here, {
         kind: 'expiry',
         area: 'purchases',
         title: `${w.item}: ${w.name} ends ${w.coveredUntil}`,

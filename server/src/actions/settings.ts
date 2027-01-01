@@ -1,35 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import {
-  ACCESS_LEVELS,
-  AREAS,
-  AREA_NAMES,
-  MENU,
-  PRIORITIES,
-  ROLES,
-  type Area,
-  type HouseholdSettings,
-} from '@lp/shared';
+import { MENU, PRIORITIES, type HouseholdSettings } from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, asksPerson, asksToShare, byId, drops, given, id, name, page, timeZone } from '../core/action.ts';
-import {
-  SCOPE_AREAS,
-  isAdult,
-  requireAgentAllowed,
-  requireAccess,
-  requireWriteScope,
-  type Ctx,
-} from '../core/context.ts';
+import { action, byId, given, id, name, page, timeZone } from '../core/action.ts';
+import { SCOPE_AREAS, requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { hashToken, newToken, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
-import { endAccess, endDevices, loadCtx, recentlyReauthenticated, stillSignedIn } from '../auth/service.ts';
+import { endAccess, recentlyReauthenticated, stillSignedIn } from '../auth/service.ts';
 import { mcpUrl } from '../core/config.ts';
 import { SCOPES } from '../mcp/oauth.ts';
 import { db, elevate, knowsZone } from '../db/db.ts';
-import { assertNoRoutines } from '../services/autos.ts';
-import { lockRoutineCategories } from '../services/planning.ts';
-import { notify } from '../services/notify.ts';
 import { describeRequests, expireRequests } from '../services/requests.ts';
 import { hashEndpoint } from '../services/push.ts';
 import { ensureFolder } from '../services/folders.ts';
@@ -39,20 +20,13 @@ import { rankAfter } from '../services/rank.ts';
 const mayEditCategories = (ctx: Ctx, creating = false): void => {
   requireAccess(ctx, 'tasks', 'change');
   requireWriteScope(ctx, 'tasks');
-  const { categoryEditors, agentsMayCreateCategories } = ctx.settings;
-  if (!(
-    ctx.role === 'owner' ||
-    (categoryEditors !== 'owner' && ctx.role === 'adult') ||
-    (categoryEditors === 'teens' && ctx.role === 'teen')
-  ))
-    throw forbidden('Your household keeps task categories to fewer people.');
-  if (ctx.agent && creating && !agentsMayCreateCategories)
+  if (ctx.agent && creating && !ctx.settings.agentsMayCreateCategories)
     throw forbidden('This household doesn’t let agents add task categories.');
 };
 const getCategory = async (cid: string) =>
   (await db()
     .selectFrom('taskCategories')
-    .select(['id',  'createdBy'])
+    .select('id')
     .where('id', '=', cid)
     .where('deletedAt', 'is', null)
     .executeTakeFirst()) ??
@@ -63,22 +37,17 @@ const categoryFields = {
   name: name(40),
   icon: z.string().regex(/^[a-z0-9-]{1,40}$/),
   defaultPriority: z.enum(PRIORITIES),
-  visibility: z
-    .enum(['everyone', 'owner'])
-    .describe("'owner' hides its tasks from everyone but who made them and who does them."),
 };
-const getAgentFor = async (ctx: Ctx, memberId: string, turnsOff = false) => {
-  if (memberId !== ctx.memberId && ctx.access.settings !== 'all') throw forbidden();
+/** Each person names their own agent, and the Owner anyone's. */
+const assertAgentOf = async (ctx: Ctx, memberId: string): Promise<void> => {
+  if (memberId !== ctx.memberId) requireAccess(ctx, 'settings', 'change');
   const m = await db()
     .selectFrom('members')
-    .select(['id', 'role'])
+    .select('id')
     .where('id', '=', memberId)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!m) throw notFound('person');
-  // One they had before they were a kid can still be turned off.
-  if (m.role === 'kid' && !turnsOff) throw invalid('Kids can’t have an agent.');
-  return m;
 };
 
 const tokenScopes = z
@@ -88,41 +57,12 @@ const tokenScopes = z
 /** How far a set of scopes reaches into one area: 0 not at all, 1 to read, 2 to change. */
 const reach = (scopes: readonly string[], area: string): number =>
   scopes.includes(`${area}:write`) ? 2 : scopes.includes(`${area}:read`) ? 1 : 0;
-/** Areas a person may hand their agent: one they can't see, or change, is refused rather than quietly dropped. */
-function grantable(ctx: Ctx, asked: readonly string[]): string[] {
-  for (const s of asked) {
-    const [area, verb] = s.split(':') as [(typeof SCOPE_AREAS)[number], string];
-    if (ctx.access[area] === 'none' || (verb === 'write' && ctx.access[area] === 'view'))
-      throw invalid(
-        `Your role can’t ${verb === 'write' ? 'change' : 'see'} ${area.replaceAll('_', ' ')}, so your agent can’t either.`,
-      );
-  }
-  return [...new Set(asked)];
-}
-
 /** The browsers' own push services. The server sends to these only, never to an address someone makes up. */
 const PUSH_HOSTS =
   /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
-/** Forget who may work with this person's health, and whose they may. */
-const endHealthAccess = (memberId: string) =>
-  elevate('system', () =>
-    db()
-      .deleteFrom('memberHealthAccess')
-      .where((eb) => eb.or([eb('memberId', '=', memberId), eb('givenTo', '=', memberId)]))
-      .execute(),
-  );
-
-/** The requests this person can answer: their own agent's, and for an adult those put to the adults. */
-const waitingFor = (ctx: Ctx) =>
-  db()
-    .selectFrom('approvals as p')
-    .where('p.status', '=', 'pending')
-    .where('p.expiresAt', '>', new Date())
-    .where((eb) =>
-      isAdult(ctx)
-        ? eb.or([eb('p.audience', '=', 'adults'), eb('p.forMemberId', '=', ctx.memberId)])
-        : eb('p.audience', '=', 'person'),
-    );
+/** The requests this person can answer: their own agent's, as the policy says. */
+const waitingFor = () =>
+  db().selectFrom('approvals as p').where('p.status', '=', 'pending').where('p.expiresAt', '>', new Date());
 export const settings = {
   'categories.list': action({
     summary: 'List task categories in order',
@@ -140,7 +80,7 @@ export const settings = {
             'c.name',
             'c.icon',
             'c.defaultPriority',
-            
+
             (eb) =>
               eb
                 .selectFrom('tasks as t')
@@ -182,46 +122,10 @@ export const settings = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(categoryFields).partial().shape }),
-    // Opening a hidden category shows everyone what is in it.
-    consent: async (ctx, i) => {
-      if (!i.visibility || (await getCategory(i.id)).visibility === i.visibility) return null;
-      if (i.visibility === 'owner')
-        return drops('Hides this category, with the tasks in it and their work items, from everyone else.');
-      return asksToShare(ctx)
-        ? asksPerson(
-            'Shows everyone this category, with the tasks in it and their work items. They are hidden now.',
-            // Of whoever they are: only that they are the same tasks is kept.
-            (
-              await elevate('system', () =>
-                db()
-                  .selectFrom('tasks')
-                  .select('id')
-                  .where('categoryId', '=', i.id)
-                  .where('deletedAt', 'is', null)
-                  .execute(),
-              )
-            ).map((t) => t.id),
-          )
-        : null;
-    },
     run: async (ctx, { id: cid, ...i }) => {
       mayEditCategories(ctx);
-      if (i.visibility === 'owner') await lockRoutineCategories();
-      const c = await getCategory(cid),
-        set = given(i);
-      if (i.visibility && i.visibility !== c.visibility && c.createdBy !== ctx.memberId) {
-        const maker =
-          c.createdBy &&
-          (await db()
-            .selectFrom('members')
-            .select('id')
-            .where('id', '=', c.createdBy)
-            .where('deletedAt', 'is', null)
-            .executeTakeFirst());
-        if (maker || ctx.role !== 'owner')
-          throw forbidden('Only the person who added this category can change who sees its tasks.');
-      }
-      if (i.visibility === 'owner' && c.visibility !== 'owner') await assertNoRoutines(cid);
+      await getCategory(cid);
+      const set = given(i);
       if (Object.keys(set).length) await db().updateTable('taskCategories').set(set).where('id', '=', cid).execute();
     },
   }),
@@ -254,30 +158,11 @@ export const settings = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, moveTo: id }),
-    consent: async (_ctx, i) =>
-      (await getCategory(i.moveTo)).visibility === 'owner'
-        ? drops(
-            'Hides the tasks in it, with their work items, from everyone else: the category they move to is hidden.',
-          )
-        : null,
     run: async (ctx, i) => {
       mayEditCategories(ctx);
-      await lockRoutineCategories();
-      const to = await db()
-        .selectFrom('taskCategories')
-        .select('visibility')
-        .where('id', '=', i.moveTo)
-        .where('deletedAt', 'is', null)
-        .executeTakeFirst();
-      if (i.id === i.moveTo || !to) throw invalid('Choose another category for its tasks.');
-      if (to.visibility === 'owner') await assertNoRoutines(i.id);
-      const { visibility } =
-        (await db().selectFrom('taskCategories').select('visibility').where('id', '=', i.id).executeTakeFirst()) ??
-        (() => {
-          throw notFound('category');
-        })();
-      if (visibility === 'owner')
-        throw conflict('Show this category to everyone first: some of its tasks may be hidden from you.');
+      await getCategory(i.id);
+      if (i.id === i.moveTo) throw invalid('Choose another category for its tasks.');
+      await getCategory(i.moveTo);
       await db().updateTable('tasks').set({ categoryId: i.moveTo }).where('categoryId', '=', i.id).execute();
       await db().updateTable('projects').set({ categoryId: i.moveTo }).where('categoryId', '=', i.id).execute();
       await db().updateTable('taskCategories').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
@@ -296,7 +181,7 @@ export const settings = {
         : {
             waiting: Number(
               (
-                await waitingFor(ctx)
+                await waitingFor()
                   .select((eb) => eb.fn.countAll<number>().as('n'))
                   .executeTakeFirstOrThrow()
               ).n,
@@ -326,7 +211,7 @@ export const settings = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ ids: z.array(id).max(200).optional().describe('Leave out for all of them.') }),
-    
+
     run: async (ctx, i) => {
       requireWriteScope(ctx, ...SCOPE_AREAS);
       await db()
@@ -436,16 +321,15 @@ export const settings = {
     },
   }),
 
-  // MCP-P4: roles, agent rules and clients belong to people, in the app.
+  // Agent rules and clients belong to people, in the app.
   'settings.get': action({
-    summary: 'Household settings, the access matrix and agents',
+    summary: 'Household settings and agents',
     area: null,
     effect: 'read',
     mcp: 'app_only',
     input: z.strictObject({}),
     run: async (ctx) => {
       const household = await db().selectFrom('households').select(['name', 'timeZone']).executeTakeFirstOrThrow();
-      const rows = await db().selectFrom('roleAccess').select(['role', 'area', 'level']).execute();
       const members = await db()
         .selectFrom('members as m')
         .leftJoin('agents as a', 'a.memberId', 'm.id')
@@ -467,21 +351,13 @@ export const settings = {
         rules: ctx.settings,
         mayEdit: ctx.access.settings === 'all',
         members,
-        matrix: AREA_NAMES.map((area) => ({
-          area,
-          label: AREAS[area].label,
-          levels: [...AREAS[area].levels],
-          byRole: Object.fromEntries(
-            ROLES.map((r) => [r, rows.find((x) => x.role === r && x.area === area)?.level ?? 'none']),
-          ) as Record<(typeof ROLES)[number], (typeof ACCESS_LEVELS)[number]>,
-        })),
       };
     },
   }),
   'settings.update': action({
     summary: 'Change the household’s name, time zone and agent rules',
     area: 'settings',
-    
+
     effect: 'write',
     mcp: 'app_only',
     reauth: true,
@@ -491,9 +367,7 @@ export const settings = {
       rules: z
         .strictObject({
           agentsAskBeforeDelete: z.boolean(),
-          agentsAskBeforeSharing: z.boolean(),
           agentsMayCreateCategories: z.boolean(),
-          categoryEditors: z.enum(['owner', 'adults', 'teens']),
         } satisfies Record<keyof HouseholdSettings, z.ZodType>)
         .partial()
         .optional(),
@@ -508,145 +382,32 @@ export const settings = {
       await audit('settings.changed', ctx, { changed: [...Object.keys(i), ...Object.keys(rules ?? {})] });
     },
   }),
-  'settings.set_access': action({
-    summary: 'Change what a role can reach',
-    area: 'settings',
-    
-    effect: 'write',
-    mcp: 'app_only',
-    reauth: true,
-    input: z.strictObject({
-      role: z.enum(['adult', 'teen', 'kid']),
-      area: z.enum(AREA_NAMES as [Area, ...Area[]]),
-      level: z.enum(ACCESS_LEVELS),
-    }),
-    run: async (ctx, i) => {
-      if (
-        !(AREAS[i.area].levels as readonly string[]).includes(i.level) ||
-        (i.area === 'settings' && i.level !== 'none') ||
-        (i.area === 'agent' && i.role === 'kid' && i.level !== 'none')
-      )
-        throw invalid('That role can’t have that access.');
-      await db()
-        .updateTable('roleAccess')
-        .set({ level: i.level })
-        .where('role', '=', i.role)
-        .where('area', '=', i.area)
-        .execute();
-      await audit('access.changed', ctx, i);
-    },
-  }),
   'members.create': action({
     summary: 'Add someone to the household',
     area: 'settings',
-    
+
     effect: 'write',
     mcp: 'app_only',
     reauth: true,
     input: z.strictObject({
       name: name(60),
-      role: z.enum(['adult', 'teen', 'kid']),
       tint: z.number().int().min(0).max(4).optional(),
     }),
     run: async (ctx, i) => {
       const m = await db()
         .insertInto('members')
-        .values({ name: i.name, role: i.role, tint: i.tint ?? 0, createdBy: ctx.memberId })
+        .values({ name: i.name, role: 'member', tint: i.tint ?? 0, createdBy: ctx.memberId })
         .returning('id')
         .executeTakeFirstOrThrow();
       await ensureFolder({ type: 'health', id: m.id });
-      await audit('member.added', ctx, { memberId: m.id, role: i.role });
+      await audit('member.added', ctx, { memberId: m.id });
       return m;
-    },
-  }),
-  'members.set_role': action({
-    summary: 'Change someone’s role',
-    area: 'settings',
-    
-    effect: 'write',
-    mcp: 'app_only',
-    reauth: true,
-    input: z.strictObject({ id, role: z.enum(['adult', 'teen', 'kid']) }),
-    run: async (ctx, i) => {
-      const was = await db()
-        .selectFrom('members')
-        .select('role')
-        .where('id', '=', i.id)
-        .where('role', '!=', 'owner')
-        .where('deletedAt', 'is', null)
-        .executeTakeFirst();
-      if (!was) throw invalid('The Owner’s role can’t change.');
-      await db().updateTable('members').set({ role: i.role }).where('id', '=', i.id).execute();
-      // Whose choice it is follows the role: what an adult chose for a Teen doesn't go on once they are an Adult.
-      if (was.role !== i.role) await endHealthAccess(i.id);
-      // Kids use a PIN on a device an adult approved, everyone else a password or passkey: neither carries over.
-      const ends = (was.role === 'kid') !== (i.role === 'kid');
-      if (ends || i.role !== 'adult')
-        await elevate('auth', async () => {
-          if (ends) await endAccess(i.id, false);
-          if (i.role !== 'adult') await endDevices('approvedBy', i.id);
-        });
-      if (ends)
-        await elevate('system', () =>
-          notify([i.id], {
-            kind: 'system',
-            title: `${ctx.memberName} changed your role`,
-            body: 'It ended the way you signed in before, and signed you out everywhere. If you didn’t expect it, talk to them.',
-            link: '/settings/account',
-          }),
-        );
-      await audit('member.role_changed', ctx, i);
-    },
-  }),
-  'members.set_health_access': action({
-    summary: 'Choose whether someone may work with a person’s health, themselves and through their agent',
-    area: 'health',
-    effect: 'write',
-    mcp: 'app_only',
-    reauth: true,
-    input: z.strictObject({ id, givenTo: id.describe('Who may work with it'), allowed: z.boolean() }),
-    run: async (ctx, { id: memberId, givenTo, allowed }) => {
-      // Locked, so a change of role or a removal at the same moment waits, and then ends what this gives.
-      const people = await elevate('system', () =>
-        db()
-          .selectFrom('members')
-          .select(['id', 'role'])
-          .where('id', 'in', [memberId, givenTo])
-          .where('householdId', '=', ctx.householdId)
-          .where('deletedAt', 'is', null)
-          .orderBy('id')
-          .forShare()
-          .execute(),
-      );
-      const whose = people.find((m) => m.id === memberId),
-        to = people.find((m) => m.id === givenTo);
-      if (!whose || !to) throw notFound('person');
-      if (memberId !== ctx.memberId) {
-        if (!isAdult(ctx) || whose.role === 'owner' || whose.role === 'adult')
-          throw forbidden('Each person chooses this for themselves, and an adult for a Teen or a Kid.');
-        if (ctx.access.health !== 'all' || ctx.access.family !== 'all') throw forbidden();
-      }
-      if (memberId === givenTo) throw invalid('That is their own health already.');
-      if (allowed && to.role === 'kid') throw invalid('A Kid has no health access.');
-      if (allowed)
-        await db()
-          .insertInto('memberHealthAccess')
-          .values({ memberId, givenTo })
-          .onConflict((oc) => oc.columns(['householdId', 'memberId', 'givenTo']).doNothing())
-          .execute();
-      else
-        await db()
-          .deleteFrom('memberHealthAccess')
-          .where('memberId', '=', memberId)
-          .where('givenTo', '=', givenTo)
-          .execute();
-      await audit('member.health_access_changed', ctx, { memberId, givenTo, allowed });
     },
   }),
   'members.remove': action({
     summary: 'Remove someone from the household. Their sign-ins and agent stop at once',
     area: 'settings',
-    
+
     effect: 'delete',
     mcp: 'app_only',
     reauth: true,
@@ -662,11 +423,7 @@ export const settings = {
           .executeTakeFirst())
       )
         throw invalid('The Owner can’t be removed.');
-      await elevate('auth', async () => {
-        await endAccess(i.id, true);
-        await endDevices('approvedBy', i.id);
-      });
-      await endHealthAccess(i.id);
+      await elevate('auth', () => endAccess(i.id));
       await audit('member.removed', ctx, { memberId: i.id });
     },
   }),
@@ -678,12 +435,8 @@ export const settings = {
     reauth: true,
     input: z.strictObject({ memberId: id, name: name(40), enabled: z.boolean().default(true) }),
     run: async (ctx, i) => {
-      const theirs = await elevate('auth', async () => {
-        await stillSignedIn(ctx);
-        return loadCtx(i.memberId);
-      });
-      await getAgentFor(ctx, i.memberId, !i.enabled);
-      if (i.enabled && theirs) requireAgentAllowed(theirs, i.memberId === ctx.memberId ? 'Your' : 'Their');
+      await elevate('auth', () => stillSignedIn(ctx));
+      await assertAgentOf(ctx, i.memberId);
       await db()
         .insertInto('agents')
         .values(i)
@@ -756,9 +509,8 @@ export const settings = {
       days: z.union([z.literal(30), z.literal(90), z.literal(365)]),
     }),
     run: async (ctx, i) => {
-      const now = await elevate('auth', () => stillSignedIn(ctx));
-      requireAgentAllowed(now);
-      const scopes = grantable(now, i.scopes);
+      await elevate('auth', () => stillSignedIn(ctx));
+      const scopes = [...new Set(i.scopes)];
       // Upserted as the person, so the policy that lets them name only their own agent decides.
       const agent = await db()
         .insertInto('agents')
@@ -766,7 +518,7 @@ export const settings = {
         .onConflict((oc) => oc.column('memberId').doUpdateSet({ name: i.agentName }))
         .returning(['id', 'enabled'])
         .executeTakeFirstOrThrow();
-      if (!agent.enabled) throw conflict('Your agent is turned off. Turn it on in Roles and agents first.');
+      if (!agent.enabled) throw conflict('Your agent is turned off. Turn it on in People and agents first.');
       const token = newToken('lppat'),
         expiresAt = new Date(Date.now() + i.days * 86_400_000);
       // Connections and tokens are credential tables: only the auth scope writes them.
@@ -800,7 +552,7 @@ export const settings = {
     mcp: 'app_only',
     input: z.strictObject({ id, scopes: tokenScopes }),
     run: async (ctx, i) => {
-      const now = await elevate('auth', () => stillSignedIn(ctx));
+      await elevate('auth', () => stillSignedIn(ctx));
       // The policy lets only the client's own person, or whoever runs settings, see and change it.
       const c = await db()
         .selectFrom('mcpClients as c')
@@ -819,7 +571,6 @@ export const settings = {
         // Only the person gives their agent more, and only having just proved it is them. Less applies at once.
         if (c.memberId !== ctx.memberId) throw forbidden('Only the agent’s own person can give it more.');
         if (!recentlyReauthenticated(ctx)) throw reauthRequired();
-        grantable(now, scopes);
       }
       await db().updateTable('mcpClients').set({ scopes }).where('id', '=', i.id).execute();
       await audit('client.access_changed', ctx, { clientId: i.id, scopes, widened: widens });
@@ -861,7 +612,7 @@ export const settings = {
     mcp: 'app_only',
     input: z.strictObject({}),
     run: async (ctx) => {
-      const asked = await waitingFor(ctx)
+      const asked = await waitingFor()
         .innerJoin('members as m', 'm.id', 'p.forMemberId')
         .leftJoin('agents as a', 'a.memberId', 'm.id')
         .select([
@@ -889,7 +640,7 @@ export const settings = {
   'audit.list': action({
     summary: 'The security log',
     area: 'settings',
-    
+
     effect: 'read',
     mcp: 'app_only',
     input: z.strictObject(page),

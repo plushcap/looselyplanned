@@ -581,7 +581,7 @@ export const documents = {
         visibility: visibility.optional(),
       })
       .refine((i) => !i.folderId || !i.for, { message: ONE_PLACE }),
-    
+
     consent: async (ctx, i) => (await mayAdd(ctx, i), null),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: addDocument,
@@ -706,7 +706,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: owner }),
-    
+
     run: async (ctx, i) => {
       const d = await linkable(ctx, i.id, i.to),
         { kept } = await filesOf(i.to);
@@ -735,7 +735,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, from: owner }),
-    
+
     run: async (ctx, i) => {
       // Taking a file off a contact is a delete there, which waits for a person's approval.
       if (ctx.agent && i.from.type === 'contact')
@@ -782,7 +782,7 @@ export const documents = {
       expiresOn: date.nullable().optional(),
       visibility: visibility.optional(),
     }),
-    
+
     // Moving a file out of a private folder shares it as much as changing who sees it.
     consent: async (ctx, i) => {
       const d = await getDocument(i.id);
@@ -825,7 +825,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ ids: z.array(id).min(1).max(100), folderId: id.nullable() }),
-    
+
     consent: async (ctx, i) => {
       // Whoever is asked is shown so many of a list by name, and has to see each.
       if (i.ids.length > 20) throw invalid('An agent moves at most 20 files at a time.');
@@ -860,7 +860,7 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');
@@ -882,7 +882,7 @@ export const documents = {
     input: z
       .strictObject({ name: name(200), parentId: id.optional(), for: owner.optional() })
       .refine((i) => !i.parentId || !i.for, { message: ONE_PLACE }),
-    
+
     consent: async (ctx, i) => (await mayAddFolder(ctx, i), null),
     run: async (ctx, i) => {
       await mayAddFolder(ctx, i);
@@ -897,7 +897,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, parentId: id.nullable(), before: id.nullable().optional() }),
-    
+
     // Out of a private contact's folder, everyone would see it.
     consent: async (ctx, i) => {
       const { was, now, held } = await folderMove(ctx, i),
@@ -945,7 +945,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(200) }),
-    
+
     consent: async (ctx, i) => (await toRename(ctx, i.id), null),
     run: async (ctx, i) => {
       await toRename(ctx, i.id);
@@ -958,7 +958,7 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     consent: async (ctx, i) => (await toDelete(ctx, i.id), null),
     run: async (ctx, i) => {
       const folder = await toDelete(ctx, i.id);
@@ -1069,7 +1069,7 @@ export async function listIds(ctx: Ctx, memberId?: string) {
       'i.numberSealed',
       'i.fieldsSealed',
       'i.numberLast4',
-      
+
       't.id as renewalTaskId',
       'i.remindMonthsBefore',
     ])
@@ -1233,7 +1233,7 @@ export const family = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(profileFields).partial().shape }),
-    
+
     // Before anyone is asked to approve what would then be refused.
     consent: async (_ctx, i) => {
       if (i.email !== undefined && (await isNewEmail(i.id, i.email))) throw forbidden(NOT_BY_AGENT);

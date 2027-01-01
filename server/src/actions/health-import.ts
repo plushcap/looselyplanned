@@ -423,7 +423,7 @@ export const healthImport = {
     summary:
       'Add or change many markers at once, each named by an import key; a marker already there with the same key becomes that import’s. Load them before the days that use them',
     area: 'health',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ markers: each(markerRow, 500) }),
@@ -444,7 +444,7 @@ export const healthImport = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ ...person, days: each(dayRow, MAX_DAYS) }),
-    
+
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
       const total = i.days.reduce<number>((n, d) => {
@@ -496,7 +496,7 @@ export const healthImport = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ ...person, notes: each(noteRow, 1000) }),
-    
+
     run: async (ctx, i) => {
       const memberId = await personOf(ctx, i.memberId);
       const t = new Tally();

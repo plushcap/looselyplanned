@@ -130,8 +130,8 @@ export const DOCUMENT_LINK_COLUMN = {
 } as const;
 /**
  * When an item goes, its files go with it, or stay in a folder of their own. 'delete' takes only
- * files this person could delete one by one: someone else's private file stays, and so does its folder,
- * and so does a file linked to another item, which still shows there. What an agent was allowed takes only the files that
+ * files whoever does it could delete one by one: a health file stays for a client without Healthcare, and so does its
+ * folder, and so does a file linked to another item, which still shows there. What an agent was allowed takes only the files that
  * its request named.
  */
 export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'): Promise<void> {
@@ -169,17 +169,9 @@ export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'):
           )
         ).numAffectedRows
       );
-    // Without its contact a private folder would look like anyone's.
-    const contact =
-      o.type === 'contact'
-        ? await db().selectFrom('contacts').select(['ownerId']).where('id', '=', o.id).executeTakeFirst()
-        : undefined;
     await db()
       .updateTable('folders')
-      .set({
-        [FOLDER_COLUMN[o.type]]: null,
-        ...(contact?.visibility === 'only_me' ? { privateTo: contact.ownerId } : {}),
-      })
+      .set({ [FOLDER_COLUMN[o.type]]: null })
       .where(FOLDER_COLUMN[o.type], '=', o.id)
       .execute();
   });
@@ -283,22 +275,6 @@ export const healthPersonOf = (id: string | null): Promise<string | null> =>
   select (select health_member_id from up where health_member_id is not null limit 1) as person`.execute(db())
           ).rows[0]?.person ?? null,
       );
-/** Whether a folder is one person's alone, itself or through one it is in. */
-export const isPrivateFolder = (id: string | null): Promise<boolean> =>
-  !id
-    ? Promise.resolve(false)
-    : elevate(
-        'system',
-        async () =>
-          (
-            await sql<{
-              yes: boolean;
-            }>`with recursive up as (select * from folders where id = ${id} union all select p.* from folders p join up on p.id = up.parent_id)
-  select exists (select 1 from up left join contacts c on c.id = up.contact_id where up.private_to is not null or c.visibility = 'only_me') as yes`.execute(
-              db(),
-            )
-          ).rows[0]!.yes,
-      );
 /** Folders go so deep and no deeper: who may see one is worked out from those above it, one by one. */
 const DEEPEST = 20;
 export async function assertRoomBelow(folderId: string, levels = 1): Promise<void> {
@@ -320,14 +296,3 @@ export const getDocument = async (did: string) =>
   (() => {
     throw notFound('document');
   })();
-/** Whether a file is one person's alone: marked so, or in the folder of a private contact. */
-export async function isPrivateFile(did: string): Promise<boolean> {
-  // One that was deleted is still on what it was put on. A health file's record says who sees it.
-  const d = await db()
-    .selectFrom('documents as d')
-    .leftJoin('healthDocuments as h', 'h.id', 'd.healthDocumentId')
-    .select((eb) => [eb.fn.coalesce('h.visibility', 'd.visibility').as('visibility'), 'd.folderId'])
-    .where('d.id', '=', did)
-    .executeTakeFirst();
-  return !!d && (d.visibility === 'only_me' || (await isPrivateFolder(d.folderId)));
-}

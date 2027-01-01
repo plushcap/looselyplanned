@@ -4,7 +4,6 @@ import { MCP_BLOCKED_KEYS, openGoes, openRequest } from '../core/action.ts';
 import { notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 import { lockFolders } from './folders.ts';
-import { lockRoutineCategories } from './planning.ts';
 
 const of = (table: string, name: string, key: string): string => `(select ${name} from ${table} where id = x.${key})`;
 const whose = of('members', 'name', 'member_id');
@@ -158,8 +157,8 @@ const KEEPERS = [
   .join(' union ');
 /**
  * Keep what a call names, and what would go with it, as it is until the transaction ends. Nothing is put in a category
- * it names, or in anything it names when it `deletes`. Held in the order the actions take: the folders, the routine
- * categories, the car or the house, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
+ * it names, or in anything it names when it `deletes`. Held in the order the actions take: the folders, the car or the
+ * house, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
  * told to try again.
  */
 export async function holdNamed(input: Record<string, unknown>, gone: string[] = [], deletes = false): Promise<void> {
@@ -179,8 +178,6 @@ export async function holdNamed(input: Record<string, unknown>, gone: string[] =
         id: string | null;
       }>`with asked as materialized (select unnest(${ids}::uuid[]) as id) ${sql.raw(KEEPERS)}`.execute(db())
     ).rows.flatMap((r) => r.id ?? []);
-    if (keepers.length || ['autos', 'purchases', 'task_categories'].some((t) => tables.has(t)))
-      await lockRoutineCategories();
     const hold = (name: string, those: string[], whole: boolean) =>
       sql`select from ${sql.table(name)} where id = any(${those}::uuid[]) order by id ${whole ? sql`for update` : sql`for no key update`}`.execute(
         db(),

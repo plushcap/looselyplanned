@@ -391,7 +391,7 @@ export async function upcomingDates(days: number, contactId?: string) {
       'd.id',
       'd.contactId',
       'c.displayName as contactName',
-      
+
       'c.tags',
       (eb) => eb('c.photoKey', 'is not', null).as('hasPhoto'),
       'd.kind',
@@ -623,7 +623,7 @@ export const contacts = {
           'c.nickname',
           'c.tags',
           'c.isFavorite',
-          
+
           'c.status',
           'c.createdAt',
           (eb) => eb('c.photoKey', 'is not', null).as('hasPhoto'),
@@ -902,7 +902,7 @@ export const contacts = {
         .max(25)
         .optional(),
     }),
-    
+
     run: async (ctx, { key, methods, phone, email, website, booking, ...i }) => {
       mayChange(ctx, { visibility: i.visibility ?? 'everyone' });
       await assertTags(i.tags);
@@ -936,7 +936,7 @@ export const contacts = {
       ...z.strictObject(contactFields).partial().shape,
       ...z.strictObject(reachFields).partial().shape,
     }),
-    
+
     // Sharing a private item needs the person's yes.
     consent: async (ctx, i) => {
       if (!i.visibility || (i.visibility === 'only_me') === (await isPrivate(i.id))) return null;
@@ -995,7 +995,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
-    
+
     consent: dropsFiles('contact'),
     run: async (ctx, i) => {
       // Before the contact is held, as a file being added for them does.
@@ -1025,7 +1025,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ keepId: id, mergeId: id.describe('The duplicate. It is marked merged, never deleted.') }),
-    
+
     // A private duplicate's details become as visible as the contact kept.
     consent: async (ctx, i) => {
       const keep = await changeable(ctx, i.keepId),
@@ -1054,7 +1054,7 @@ export const contacts = {
       id,
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
-    
+
     consent: async (_ctx, i) => {
       const { photoKey } = await visible.contact(i.id);
       return photoKey ? drops('Deletes the photo this contact has now.', [], [photoKey]) : null;
@@ -1083,7 +1083,7 @@ export const contacts = {
       contactId: id,
       ...z.strictObject(methodFields).partial().required({ kind: true, value: true }).shape,
     }),
-    
+
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       return addMethod(contactId, i);
@@ -1095,7 +1095,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(methodFields).partial().shape }),
-    
+
     run: async (ctx, { id: mid, ...i }) => {
       const c = await parentOf('contactMethods', mid, 'method');
       mayChange(ctx, c);
@@ -1122,7 +1122,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     run: async (ctx, i) => {
       mayChange(ctx, await parentOf('contactMethods', i.id, 'method'));
       await db().deleteFrom('contactMethods').where('id', '=', i.id).execute();
@@ -1144,7 +1144,7 @@ export const contacts = {
       .refine((i) => !!i.contactId !== !!i.contactHouseholdId, {
         message: 'Give a contact or a household, not both.',
       }),
-    
+
     run: async (ctx, { contactId, contactHouseholdId, ...i }) => {
       if (contactId) await changeable(ctx, contactId);
       else {
@@ -1167,7 +1167,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(addressFields).partial().shape }),
-    
+
     run: async (ctx, { id: aid, ...i }) => {
       const a = await changeableAddress(ctx, aid);
       const merged = { ...a, ...given(i) };
@@ -1191,7 +1191,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     run: async (ctx, i) => {
       await changeableAddress(ctx, i.id);
       await db().deleteFrom('contactAddresses').where('id', '=', i.id).execute();
@@ -1209,7 +1209,7 @@ export const contacts = {
       contactId: id,
       ...z.strictObject(jobFields).partial().required({ organizationId: true }).shape,
     }),
-    
+
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       await assertEmployer(contactId, i.organizationId);
@@ -1228,7 +1228,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(jobFields).partial().shape }),
-    
+
     // The household sees a job only where it sees both.
     consent: async (ctx, i) => {
       if (!i.organizationId) return null;
@@ -1256,7 +1256,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     run: async (ctx, i) => {
       mayChange(ctx, await parentOf('contactEmployment', i.id, 'job'));
       await db().deleteFrom('contactEmployment').where('id', '=', i.id).execute();
@@ -1273,7 +1273,7 @@ export const contacts = {
       contactId: id,
       ...z.strictObject(noteFields).partial().required({ body: true }).shape,
     }),
-    
+
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       return db()
@@ -1289,7 +1289,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(noteFields).partial().shape }),
-    
+
     run: async (ctx, { id: nid, ...i }) => {
       mayChange(ctx, await parentOf('contactNotes', nid, 'note'));
       const set = given(i);
@@ -1302,7 +1302,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     run: async (ctx, i) => {
       mayChange(ctx, await parentOf('contactNotes', i.id, 'note'));
       await db().deleteFrom('contactNotes').where('id', '=', i.id).execute();
@@ -1321,7 +1321,7 @@ export const contacts = {
         ...z.strictObject(documentFields).partial().required({ kind: true }).shape,
       })
       .refine((i) => !!i.documentId || !!i.sourceUrl, { message: 'Give a document or a source URL.' }),
-    
+
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       await assertDocument(i.documentId);
@@ -1338,7 +1338,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(documentFields).partial().shape }),
-    
+
     consent: async (ctx, i) => {
       const { contactId, documentId } = await attachment(i.id);
       if (i.documentId === undefined || i.documentId === documentId) return null;
@@ -1366,7 +1366,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     run: async (ctx, i) => {
       mayChange(ctx, await parentOf('contactDocuments', i.id, 'document'));
       await db().deleteFrom('contactDocuments').where('id', '=', i.id).execute();
@@ -1385,7 +1385,7 @@ export const contacts = {
       toContactId: id,
       ...z.strictObject(relationshipFields).partial().required({ typeId: true }).shape,
     }),
-    
+
     run: async (ctx, { fromContactId, toContactId, ...i }) => {
       if (fromContactId === toContactId) throw invalid('A contact can’t be related to themselves.');
       await changeable(ctx, fromContactId);
@@ -1419,7 +1419,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(relationshipFields).partial().shape }),
-    
+
     run: async (ctx, { id: rid, ...i }) => {
       mayChange(ctx, await relationshipParent(rid));
       const set = given(i);
@@ -1433,7 +1433,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     run: async (ctx, i) => {
       mayChange(ctx, await relationshipParent(i.id));
       await db().deleteFrom('contactRelationships').where('id', '=', i.id).execute();
@@ -1481,7 +1481,7 @@ export const contacts = {
   'contacts.save_household': action({
     summary: 'Add a household of contacts, or change one',
     area: 'shared_contacts',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -1512,7 +1512,7 @@ export const contacts = {
   'contacts.delete_household': action({
     summary: 'Delete a household. Its members stay, without one, and its address goes',
     area: 'shared_contacts',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -1550,7 +1550,7 @@ export const contacts = {
   'contacts.save_tag': action({
     summary: 'Add a contact tag, or change one. Its key never changes',
     area: 'shared_contacts',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -1584,7 +1584,7 @@ export const contacts = {
   'contacts.delete_tag': action({
     summary: 'Delete a contact tag and take it off every contact',
     area: 'shared_contacts',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ key: slug(40) }),
@@ -1622,7 +1622,7 @@ export const contacts = {
     summary:
       'Add a kind of relationship, or change one. Give its inverse too: "mentor-of" reads back as "mentee-of". A symmetric kind is its own inverse',
     area: 'shared_contacts',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -1654,7 +1654,7 @@ export const contacts = {
   'contacts.delete_relationship_type': action({
     summary: 'Delete a kind of relationship, and every relationship of that kind',
     area: 'shared_contacts',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ key: slug(40) }),
@@ -1679,7 +1679,7 @@ export const contacts = {
       contactId: id,
       ...z.strictObject(dateFields).partial().required({ kind: true, month: true, day: true }).shape,
     }),
-    
+
     run: async (ctx, i) => {
       const c = await changeable(ctx, i.contactId);
       await assertMembers([...(i.remindMemberIds ?? []), i.taskAssigneeId]);
@@ -1708,7 +1708,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(dateFields).partial().shape }),
-    
+
     run: async (ctx, { id: dateId, ...i }) => {
       mayChange(ctx, await ofDate(dateId));
       await assertMembers([...(i.remindMemberIds ?? []), i.taskAssigneeId]);
@@ -1722,7 +1722,7 @@ export const contacts = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    
+
     run: async (ctx, i) => {
       mayChange(ctx, await ofDate(i.id));
       await db().deleteFrom('contactDates').where('id', '=', i.id).execute();
@@ -1760,7 +1760,7 @@ export const contacts = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, message: text(1000).trim().min(1) }),
-    
+
     run: async (ctx, i) => {
       const d = await ofDate(i.id);
       mayChange(ctx, d);
@@ -1785,7 +1785,7 @@ export const contacts = {
       how: z.enum(['text', 'call', 'other']).default('other'),
       year: z.number().int().min(1900).max(2200).optional(),
     }),
-    
+
     run: async (ctx, i) => {
       const d = await ofDate(i.id);
       mayChange(ctx, d);

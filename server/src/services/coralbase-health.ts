@@ -209,7 +209,7 @@ export async function importCoralbaseHealth(
     if (mapped) {
       const c = await db()
         .selectFrom('contacts')
-        .select(['id',  'status'])
+        .select(['id', 'status'])
         .where('key', '=', mapped)
         .where('deletedAt', 'is', null)
         .executeTakeFirst();

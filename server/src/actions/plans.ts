@@ -564,7 +564,7 @@ export const projects = {
   'projects.create': action({
     summary: 'Add a project',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -596,7 +596,7 @@ export const projects = {
   'projects.update': action({
     summary: 'Change a project',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape }),
@@ -615,7 +615,7 @@ export const projects = {
     summary:
       'Copy a project with its dates moved. Everything starts not done. Spending, notes, files and other links stay behind',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -632,7 +632,7 @@ export const projects = {
   'projects.delete': action({
     summary: 'Delete a project. Its tasks stay',
     area: 'projects',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
@@ -664,7 +664,7 @@ export const projects = {
     summary:
       'Link a project to a contact, trip, purchase, car or room. A purchase’s price counts as spent, unless the work is about it',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -673,7 +673,7 @@ export const projects = {
       milestoneId: id.nullable().optional().describe('Of a purchase: the milestone its price counts in.'),
       about,
     }),
-    
+
     run: async (_ctx, i) => {
       await getProject(i.id);
       await linkProject(i.id, i.to, i.milestoneId, i.about);
@@ -682,11 +682,11 @@ export const projects = {
   'projects.unlink': action({
     summary: 'Remove a link from a project',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: projectLink }),
-    
+
     run: async (_ctx, i) => {
       const { table, column } = PROJECT_LINKS[i.to.type];
       await sql`delete from ${sql.table(table)} where project_id = ${i.id} and ${sql.ref(column)} = ${i.to.id}`.execute(
@@ -697,7 +697,7 @@ export const projects = {
   'projects.add_budget_line': action({
     summary: 'Record money spent on a project. Linked purchases count already',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(), amountCents: cents, milestoneId: id.nullable().optional() }),
@@ -714,7 +714,7 @@ export const projects = {
   'projects.update_budget_line': action({
     summary: 'Change a project budget line, or put it in a milestone',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -740,7 +740,7 @@ export const projects = {
   'projects.remove_budget_line': action({
     summary: 'Remove a project budget line',
     area: 'projects',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -865,7 +865,7 @@ export const trips = {
   'trips.create': action({
     summary: 'Add a trip',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject(tripFields).partial().required({ name: true }),
@@ -882,7 +882,7 @@ export const trips = {
   'trips.update': action({
     summary: 'Change a trip',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(tripFields).partial().shape }),
@@ -897,7 +897,7 @@ export const trips = {
   'trips.delete': action({
     summary: 'Delete a trip. Its tasks stay',
     area: 'trips',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
@@ -916,7 +916,7 @@ export const trips = {
   'trips.add_itinerary_item': action({
     summary: 'Add a plan to a day of a trip',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -935,7 +935,7 @@ export const trips = {
   'trips.update_itinerary_item': action({
     summary: 'Change an itinerary item',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(itemFields).partial().shape }),
@@ -951,7 +951,7 @@ export const trips = {
   'trips.remove_itinerary_item': action({
     summary: 'Remove an itinerary item',
     area: 'trips',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -962,7 +962,7 @@ export const trips = {
   'trips.add_packing_item': action({
     summary: 'Add something to a trip’s packing list',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ tripId: id, name: name(), memberId: id.nullable().optional() }),
@@ -978,7 +978,7 @@ export const trips = {
   'trips.set_packed': action({
     summary: 'Tick or untick a packing item',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, packed: z.boolean() }),
@@ -997,7 +997,7 @@ export const trips = {
   'trips.remove_packing_item': action({
     summary: 'Remove a packing item',
     area: 'trips',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -1008,7 +1008,7 @@ export const trips = {
   'trips.add_budget_line': action({
     summary: 'Record money spent on a trip',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(), amountCents: cents }),
@@ -1024,7 +1024,7 @@ export const trips = {
   'trips.remove_budget_line': action({
     summary: 'Remove a trip budget line',
     area: 'trips',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -1035,11 +1035,11 @@ export const trips = {
   'trips.link_contact': action({
     summary: 'Link a contact to a trip',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
-    
+
     run: async (_ctx, i) => {
       await getTrip(i.id);
       await assertVisible({ type: 'contact', id: i.contactId });
@@ -1053,11 +1053,11 @@ export const trips = {
   'trips.unlink_contact': action({
     summary: 'Unlink a contact from a trip',
     area: 'trips',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
-    
+
     run: async (_ctx, i) => {
       await db().deleteFrom('tripContacts').where('tripId', '=', i.id).where('contactId', '=', i.contactId).execute();
     },

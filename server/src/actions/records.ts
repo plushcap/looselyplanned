@@ -290,7 +290,7 @@ export const purchases = {
   'purchases.create': action({
     summary: 'Add a purchase',
     area: 'purchases',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -317,7 +317,7 @@ export const purchases = {
   'purchases.update': action({
     summary: 'Change a purchase',
     area: 'purchases',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape }),
@@ -334,7 +334,7 @@ export const purchases = {
     summary:
       'Delete a purchase. Its tasks stay. A house takes its rooms, paint, supplies and routine maintenance with it, and an agent needs to be allowed to change tasks too',
     area: 'purchases',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
@@ -361,7 +361,7 @@ export const purchases = {
     summary:
       'Save the sizes and specs of an appliance or a house: every card and line, in order. Send the ids of those that stay: any left out is deleted',
     area: 'purchases',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ purchaseId: id, ...specFields }),
@@ -374,7 +374,7 @@ export const purchases = {
   'purchases.add_warranty': action({
     summary: 'Add a warranty. Give its end date, or its length from the purchase date',
     area: 'purchases',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -396,7 +396,7 @@ export const purchases = {
   'purchases.update_warranty': action({
     summary: 'Change a warranty',
     area: 'purchases',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(warrantyFields).partial().shape }),
@@ -426,7 +426,7 @@ export const purchases = {
   'purchases.remove_warranty': action({
     summary: 'Remove a warranty',
     area: 'purchases',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -457,7 +457,7 @@ export const purchases = {
   'purchases.create_category': action({
     summary: 'Add a purchase category, last in the order',
     area: 'purchases',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject(categoryFields).partial().required({ name: true }),
@@ -478,7 +478,7 @@ export const purchases = {
   'purchases.update_category': action({
     summary: 'Rename a purchase category, or change its icon or what it holds',
     area: 'purchases',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(categoryFields).partial().shape }),
@@ -493,7 +493,7 @@ export const purchases = {
   'purchases.rank_category': action({
     summary: 'Move a purchase category to just after another, or first',
     area: 'purchases',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, after: id.nullable() }),
@@ -511,7 +511,7 @@ export const purchases = {
   'purchases.delete_category': action({
     summary: 'Delete a purchase category. Its purchases move to another, or to none',
     area: 'purchases',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, moveTo: id.nullable() }),

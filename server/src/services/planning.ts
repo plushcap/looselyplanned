@@ -1,8 +1,7 @@
 import { daysBetween } from '@lp/shared';
 import { sql } from 'kysely';
-import { drops, type Asks } from '../core/action.ts';
 import { requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
-import { forbidden, invalid, notFound } from '../core/errors.ts';
+import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
 import { notify } from './notify.ts';
 
@@ -10,8 +9,8 @@ import { notify } from './notify.ts';
 export type WaitRef = { type: 'task' | 'milestone'; id: string };
 
 /**
- * Open tasks whose project is on hold, unless another they are in is still going. A Kid can't see the project, but its
- * tasks leave their list as well, so this looks at every one. Only ever used to leave tasks out: never answer with it.
+ * Open tasks whose project is on hold, unless another they are in is still going. An agent may not see the project, but
+ * its tasks leave its list as well, so this looks at every one. Only ever used to leave tasks out: never answer with it.
  */
 export const tasksOnHold = (): Promise<string[]> =>
   elevate('system', async () => {
@@ -60,11 +59,9 @@ export async function waitsOf(taskIds: string[]): Promise<Map<string, (WaitRef &
 export const lockRanks = () => sql`select pg_advisory_xact_lock(hashtext('lp-rank'))`.execute(db());
 /** One change to waits, or to what a milestone holds, at a time: two together could close a circle neither sees. */
 export const lockWaits = () => sql`select pg_advisory_xact_lock(hashtext('lp-waits'))`.execute(db());
-/** Never why: the way back may go through a task that is hidden from whoever asks. */
 export const circle = (say = 'This can’t wait for that. Choose something else for it to wait for.') => invalid(say);
 /** Refuse, and so undo, a change that leaves a task waiting for itself. A milestone waits for every task in it. */
 export async function assertNoCircle(taskId: string, say?: string): Promise<void> {
-  // Through tasks this person can't see as well: those would never be ready either.
   const { rows } = await elevate(
     'system',
     async () =>
@@ -115,73 +112,13 @@ export function requireTasks(ctx: Ctx): void {
   requireWriteScope(ctx, 'tasks');
 }
 
-/**
- * Whoever may see a car or a house sees what is due on it, so a routine's task is never in a category that hides it. Take this
- * before anything else that a change of either side holds, so neither slips past the other.
- */
-export const lockRoutineCategories = async (): Promise<void> => {
-  await sql`select pg_advisory_xact_lock(hashtext('lp-routine-categories'))`.execute(db());
-};
-/** The tasks, of these, that show only to some: a private one to its maker and its assignee, others to the Owner. */
-export async function hiddenTasks(taskIds: string[]): Promise<Set<string>> {
-  if (!taskIds.length) return new Set();
-  const rows = await db()
-    .selectFrom('tasks as t')
-    .innerJoin('taskCategories as c', 'c.id', 't.categoryId')
-    .select('t.id')
-    .where('t.id', 'in', taskIds)
-    .where((eb) => eb.or([eb('t.private', '=', true), eb('c.visibility', '=', 'owner')]))
-    .execute();
-  return new Set(rows.map((t) => t.id));
-}
-export const hiddenTask = async (taskId: string): Promise<boolean> => (await hiddenTasks([taskId])).size > 0;
-
-/**
- * Work items that are part of a task stay in the project, in the task's milestone, when the task goes from it. All of
- * them, whoever can see them. Those of a hidden task go with it: on their own they would show to everyone.
- */
-export async function releaseWork(taskId: string, projectId?: string): Promise<void> {
-  const hidden = await hiddenTask(taskId);
-  await elevate('system', async () => {
-    const here = sql`w.task_id = ${taskId} and (${projectId ?? null}::uuid is null or w.project_id = ${projectId ?? null}::uuid)`;
-    if (hidden) await sql`delete from work_items w where ${here}`.execute(db());
-    else
-      await sql`update work_items w set milestone_id = l.milestone_id, task_id = null from task_projects l
-        where ${here} and l.task_id = w.task_id and l.project_id = w.project_id`.execute(db());
+/** Work items that are part of a task stay in the project, in the task's milestone, when the task goes from it. */
+export const releaseWork = (taskId: string, projectId?: string): Promise<void> =>
+  elevate('system', async () => {
+    await sql`update work_items w set milestone_id = l.milestone_id, task_id = null from task_projects l
+      where w.task_id = ${taskId} and (${projectId ?? null}::uuid is null or w.project_id = ${projectId ?? null}::uuid)
+        and l.task_id = w.task_id and l.project_id = w.project_id`.execute(db());
   });
-}
-
-/** The work items that go for good with a hidden task that is deleted, or taken out of this project. */
-const hiddenWork = async (taskId: string, projectId?: string): Promise<string[]> =>
-  (await hiddenTask(taskId))
-    ? elevate('system', async () => {
-        const rows = await db()
-          .selectFrom('workItems')
-          .select('id')
-          .where('taskId', '=', taskId)
-          .$if(!!projectId, (q) => q.where('projectId', '=', projectId!))
-          .execute();
-        return rows.map((w) => w.id);
-      })
-    : [];
-/** Whether this person may do that: work items are the project's, so it takes whoever may delete them there. */
-export const mayLoseWork = async (ctx: Ctx, taskId: string, projectId?: string): Promise<boolean> =>
-  ctx.access.projects === 'all' || !(await hiddenWork(taskId, projectId)).length;
-/** Which go, for someone about to do that. Refused where they may not. */
-export async function workLost(ctx: Ctx, taskId: string, projectId?: string): Promise<string[]> {
-  const work = await hiddenWork(taskId, projectId);
-  if (work.length && ctx.access.projects !== 'all')
-    throw forbidden(
-      'This hidden task has work items in a project, which would go with it. Someone who can change projects does this.',
-    );
-  return work;
-}
-
-/** What an agent's person is told of that. */
-export const workGoes = (work: string[]): Asks | null =>
-  work.length
-    ? drops(`Deletes ${work.length} work item${work.length === 1 ? '' : 's'} of this hidden task for good.`, work)
-    : null;
 
 export interface Roll {
   done: number;

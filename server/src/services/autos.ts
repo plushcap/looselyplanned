@@ -23,17 +23,16 @@ import { finishTask, losesNext, nextTurn, reopenTask, type Task } from './repeat
 export const photoVersion = (key: string | null): string | null =>
   key && createHash('sha256').update(key).digest('base64url').slice(0, 10);
 
-/** The category for new routine maintenance: the first that everyone sees. */
-export async function sharedCategory(): Promise<string> {
+/** The category for new routine maintenance: the first. */
+export async function firstCategory(): Promise<string> {
   const c = await db()
     .selectFrom('taskCategories')
     .select('id')
     .where('deletedAt', 'is', null)
-    .where('visibility', '=', 'everyone')
     .orderBy('rank')
     .limit(1)
     .executeTakeFirst();
-  if (!c) throw invalid('Routine maintenance needs a task category that everyone sees. Add one first.');
+  if (!c) throw invalid('Routine maintenance needs a task category. Add one first.');
   return c.id;
 }
 /** What a routine needs of one kind of part, and how many there are of it. */
@@ -266,23 +265,6 @@ export const holdRoutineOf = (
     else await holdHome(row.homeId!);
     // The routine may have been deleted while this waited.
     return (await find()) ?? null;
-  });
-const SHARED =
-  'Everyone who can see a car or a house sees its routine maintenance, so it can’t go in a category that hides its tasks.';
-export async function assertShowsRoutines(categoryId: string): Promise<void> {
-  const c = await db()
-    .selectFrom('taskCategories')
-    .select('visibility')
-    .where('id', '=', categoryId)
-    .executeTakeFirst();
-  if (c?.visibility === 'owner') throw invalid(`${SHARED} Choose another.`);
-}
-/** Refuse to hide a category that a routine is in now, or to move its tasks to a hidden one. */
-export const assertNoRoutines = (categoryId: string): Promise<void> =>
-  elevate('system', async () => {
-    const { rows } = await sql`select 1 from routines r join tasks t on t.id = ${turnOf('r.id')}
-      where t.category_id = ${categoryId} limit 1`.execute(db());
-    if (rows.length) throw conflict(`${SHARED} Move that maintenance to another category first.`);
   });
 /**
  * Set where and when each open task of a car's routine maintenance is due, and from when it shows, from what the car has

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { config, mcpUrl } from '../core/config.ts';
-import { SCOPE_AREAS, requireAgentAllowed, type Ctx } from '../core/context.ts';
+import { SCOPE_AREAS, type Ctx } from '../core/context.ts';
 import { stillSignedIn } from '../auth/service.ts';
 import { hashToken, newToken, sameText } from '../core/crypto.ts';
 import { AppError, conflict, invalid } from '../core/errors.ts';
@@ -106,7 +106,6 @@ async function checkRequest(p: AuthorizeParams): Promise<{ name: string }> {
 /** What the consent page shows. */
 export async function describeRequest(ctx: Ctx, p: AuthorizeParams) {
   const client = await checkRequest(p);
-  requireAgentAllowed(ctx);
   const agent = await withAuth(() =>
     db().selectFrom('agents').select(['name', 'enabled']).where('memberId', '=', ctx.memberId).executeTakeFirst(),
   );
@@ -116,10 +115,8 @@ export async function describeRequest(ctx: Ctx, p: AuthorizeParams) {
     returnsTo: new URL(p.redirect_uri).host,
     agentName: agent?.name ?? null,
     agentEnabled: agent?.enabled ?? true,
-    asksAnAdult: ctx.access.agent === 'asks',
-    areas: SCOPE_AREAS.filter((a) => ctx.access[a] !== 'none').map((area) => ({
+    areas: SCOPE_AREAS.map((area) => ({
       area,
-      mayWrite: ctx.access[area] !== 'view',
       asked:
         !asked.length || asked.includes(`${area}:write`)
           ? ('write' as const)
@@ -145,7 +142,7 @@ export async function approveRequest(
     throw invalid('Choose at least one thing this client may reach.');
   const code = newToken('lpc');
   await withAuth(async () => {
-    requireAgentAllowed(await stillSignedIn(ctx));
+    await stillSignedIn(ctx);
     const agent = await db()
       .insertInto('agents')
       .values({ householdId: ctx.householdId, memberId: ctx.memberId, name: agentName })

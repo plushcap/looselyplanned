@@ -125,7 +125,7 @@ export const milestones = {
   'milestones.create': action({
     summary: 'Add a milestone to a project. It groups tasks, and is no task itself',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -152,7 +152,7 @@ export const milestones = {
   'milestones.update': action({
     summary: 'Change a milestone',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(fields).partial().shape }),
@@ -166,7 +166,7 @@ export const milestones = {
   'milestones.complete': action({
     summary: 'Mark a milestone complete. Its open tasks stay open',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: byId,
@@ -185,7 +185,7 @@ export const milestones = {
   'milestones.reopen': action({
     summary: 'Reopen a completed milestone',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: byId,
@@ -201,7 +201,7 @@ export const milestones = {
   'milestones.rank': action({
     summary: 'Move a milestone to just after another in its project, or to the top',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, after: id.nullable().describe('null puts it first.') }),
@@ -225,7 +225,7 @@ export const milestones = {
   'milestones.delete': action({
     summary: 'Delete a milestone. Its tasks, work items and spending stay in the project',
     area: 'projects',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -315,12 +315,12 @@ export const workItems = {
     summary:
       'Add a work item to a project: work that isn’t a task yet, so it has no person or date and is on nobody’s list',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ projectId: id, ...z.strictObject(workFields).partial().required({ title: true }).shape }),
     // One in a hidden task shows only to who sees the task.
-    
+
     run: async (_ctx, i) => {
       await assertVisible({ type: 'project', id: i.projectId });
       await assertPlace(i.projectId, i);
@@ -334,7 +334,7 @@ export const workItems = {
   'work_items.update': action({
     summary: 'Change a work item, move it to a milestone or a task, or mark it done',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     consent: async (ctx, i) => {
@@ -361,7 +361,7 @@ export const workItems = {
   'work_items.delete': action({
     summary: 'Delete a work item',
     area: 'projects',
-    
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -373,7 +373,7 @@ export const workItems = {
   'work_items.make_task': action({
     summary: 'Turn a work item into a task of its project, in the same milestone. The work item goes',
     area: 'projects',
-    
+
     effect: 'write',
     mcp: 'open',
     consent: async (ctx, i) => {
