@@ -378,4 +378,3 @@ CREATE VIEW contact_directory WITH (security_invoker = true) AS
       ORDER BY m.is_primary DESC, m.sort_order, m.created_at LIMIT 1) AS booking
   FROM contacts c LEFT JOIN contact_households h ON h.id = c.contact_household_id
   WHERE c.deleted_at IS NULL AND c.status = 'active';
-GRANT SELECT ON contact_directory TO lp_app;
