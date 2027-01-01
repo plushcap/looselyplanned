@@ -37,7 +37,7 @@ import {
 } from '../services/links.ts';
 import { notify } from '../services/notify.ts';
 import { changeable as changeableContact } from './contacts.ts';
-import { cardNumberContext, deleteCard } from './health-insurance.ts';
+import { cardNumberContext, deleteCard, lastFour } from './health-insurance.ts';
 import { addHealthDocument, dropFileRecords } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
@@ -928,7 +928,7 @@ const sealNumber = (iid: string, number: string | null | undefined) => {
   const clean = number?.trim();
   // Four characters of a very short number would be most of it.
   return clean
-    ? { numberSealed: seal(clean, ctxOf.number(iid)), numberLast4: clean.length >= 7 ? clean.slice(-4) : null }
+    ? { numberSealed: seal(clean, ctxOf.number(iid)), numberLast4: lastFour(clean) }
     : { numberSealed: null, numberLast4: null };
 };
 /** What anyone may read of IDs. For an agent: type, holder and expiry, and for Social Security only that it exists. */

@@ -96,6 +96,7 @@ describe('an insurance card', () => {
       type: 'health_insurance',
       label: 'Example Mutual insurance card',
       hasNumber: true,
+      last4: CARD.memberNumber.slice(-4),
       expiresOn: '2027-12-31',
     });
     await refused(run(owner, 'ids.update', { id, expiresOn: null }), 400);

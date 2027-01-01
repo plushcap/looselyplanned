@@ -135,10 +135,9 @@ describe('the contact', () => {
 });
 
 describe('a doctor someone has', () => {
-  it('can’t be deleted from either side, whoever hides it, and goes from both once nobody does', async () => {
+  it('can’t be deleted from either side, whoever it is a doctor to, and goes from both once nobody does', async () => {
     const c = await doctorNamed('Ivy', 'Stone');
     const mine = (await run(teen, 'health.save_care_team', { contactId: c })).id;
-    // The Owner can't see the Teen's private entry, and is told no more than that there is one.
     await inUse(run(owner, 'contacts.delete', { id: c }));
     await inUse(run(owner, 'health.delete_provider', { id: (await providerOf(c)).id }));
     // Archived for the person is still theirs.

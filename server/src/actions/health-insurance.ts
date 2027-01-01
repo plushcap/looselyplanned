@@ -58,6 +58,9 @@ const cardFields = {
   expiresOn: date.nullable().optional(),
 };
 const PLAN_KEYS = Object.keys(planFields) as (keyof typeof planFields)[];
+/** What is shown of a number without asking: nothing of one so short that it would give most of it away. */
+export const lastFour = (number: string | null | undefined): string | null =>
+  number && number.length >= 7 ? number.slice(-4) : null;
 /** What a card's number is sealed to. Not as other IDs' are: cards came from a table of their own, already sealed. */
 export const cardNumberContext = (cardId: string) => `health_insurance.member_number:${cardId}`;
 export type CardSide = 'front' | 'back';
@@ -292,8 +295,12 @@ export const healthInsurance = {
         numberSuffix: memberSuffix,
         issuedOn: printedOn,
         expiresOn,
-        numberSealed:
-          memberNumber === undefined ? undefined : memberNumber ? seal(memberNumber, cardNumberContext(cardId)) : null,
+        ...(memberNumber === undefined
+          ? {}
+          : {
+              numberSealed: memberNumber ? seal(memberNumber, cardNumberContext(cardId)) : null,
+              numberLast4: lastFour(memberNumber),
+            }),
       });
       if (was) {
         await db().updateTable('identityDocuments').set(card).where('id', '=', cardId).execute();
