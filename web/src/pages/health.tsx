@@ -69,6 +69,7 @@ import {
   type FieldSpec,
   type Tint,
   type Values,
+  fileHref,
 } from '../ui.tsx';
 
 export { label, opts };
@@ -149,7 +150,6 @@ export const valueText = (r: {
 /** The range a lab printed with a result, in the result's own unit. */
 export const labText = (r: { refText: string | null; refLow: number | null; refHigh: number | null }) =>
   rangeText({ low: r.refLow, high: r.refHigh }) || (r.refText ?? '');
-const healthFile = (id: string) => `/api/health-files/${id}?view`;
 
 function usePerson(): [string, (id: string) => void, ActionOutput<'health.people'>] {
   const me = useMe(),
@@ -1385,7 +1385,7 @@ export function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
           <Tile icon={FileText} />
           <span className="grow stack sm">
             <span>
-              <a className="title" href={healthFile(d.id)} target="_blank" rel="noreferrer">
+              <a className="title" href={fileHref(d.id)} target="_blank" rel="noreferrer">
                 {d.title ?? d.name}
               </a>
               <span className="meta">

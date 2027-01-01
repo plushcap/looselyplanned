@@ -4,7 +4,7 @@ import { Pencil, Plus, ShieldPlus, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { changed } from '../lib/changed.ts';
 import { errorText, queryClient, send, useAct, useAction } from '../lib/api.ts';
-import { fullDate, money } from '../lib/format.ts';
+import { fullDate, listed, money } from '../lib/format.ts';
 import { contactLine, label, opts } from '../lib/health.ts';
 import {
   Badge,
@@ -48,7 +48,7 @@ const LIMITS: [Amount, Amount, string][] = [
   ['outOfPocketFamilyInCents', 'outOfPocketFamilyOutCents', 'Out-of-pocket max, family'],
 ];
 
-const names = (people: { name: string }[]) => new Intl.ListFormat('en').format(people.map((p) => p.name));
+const names = (people: { name: string }[]) => listed(people.map((p) => p.name));
 /** A card that has to stop sharing its plan: it gets one of its own, which starts as a copy. */
 const APART = 'apart';
 

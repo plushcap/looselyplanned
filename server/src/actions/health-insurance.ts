@@ -6,7 +6,9 @@ import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db } from '../db/db.ts';
-import { store, type Upload } from '../services/files.ts';
+import type { Upload } from '../services/files.ts';
+import { insertDocument } from '../services/folders.ts';
+import { auditId, deleteId, lastFour, numberContext } from '../services/ids.ts';
 import { keys, notes, opt, person, personOf } from './health.ts';
 
 // Insurance cards: each is one of a person's IDs, with its number, its dates and a photo of each side, and what it says of
@@ -58,11 +60,6 @@ const cardFields = {
   expiresOn: date.nullable().optional(),
 };
 const PLAN_KEYS = Object.keys(planFields) as (keyof typeof planFields)[];
-/** What is shown of a number without asking: nothing of one so short that it would give most of it away. */
-export const lastFour = (number: string | null | undefined): string | null =>
-  number && number.length >= 7 ? number.slice(-4) : null;
-/** What a card's number is sealed to. Not as other IDs' are: cards came from a table of their own, already sealed. */
-export const cardNumberContext = (cardId: string) => `health_insurance.member_number:${cardId}`;
 export type CardSide = 'front' | 'back';
 
 /** A card, held until this is done, so a photo added as another is, or as the card is deleted, never outlives the card. */
@@ -100,14 +97,6 @@ async function dropUnused(planId: string): Promise<void> {
     .executeTakeFirst();
   if (!used) await db().updateTable('insurancePlans').set({ deletedAt: new Date() }).where('id', '=', planId).execute();
 }
-const photosOf = (cardId: string, side?: CardSide) =>
-  db()
-    .updateTable('documents')
-    .set({ deletedAt: new Date() })
-    .where('identityDocumentId', '=', cardId)
-    .where('deletedAt', 'is', null)
-    .$if(!!side, (q) => q.where('cardSide', '=', side!));
-
 /** Add or replace the photo of one side of a card. It is the card's scan, and shows only on it. */
 export async function setCardPhoto(
   ctx: Ctx,
@@ -121,30 +110,19 @@ export async function setCardPhoto(
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mime))
     throw invalid('Choose a photo of the card: JPEG, PNG or WebP.');
   await lockCard(cardId);
-  await photosOf(cardId, side).execute();
-  const documentId = randomUUID(),
-    { storageKey, key } = await store(file.bytes);
   await db()
-    .insertInto('documents')
-    .values({
-      id: documentId,
-      identityDocumentId: cardId,
-      cardSide: side,
-      kind: 'id',
-      name: fileName,
-      mime: file.mime,
-      sizeBytes: file.bytes.length,
-      storageKey,
-      keySealed: seal(key, `documents.key:${documentId}`),
-    })
+    .updateTable('documents')
+    .set({ deletedAt: new Date() })
+    .where('identityDocumentId', '=', cardId)
+    .where('cardSide', '=', side)
+    .where('deletedAt', 'is', null)
     .execute();
-  return { id: documentId };
+  return insertDocument({ identityDocumentId: cardId, cardSide: side, kind: 'id', name: fileName }, file);
 }
 /** A card and its photos, and its plan where nobody else is on it. */
-export async function deleteCard(cardId: string): Promise<void> {
+export async function deleteCard(ctx: Ctx, cardId: string): Promise<void> {
   const { planId } = await lockCard(cardId);
-  await photosOf(cardId).execute();
-  await db().updateTable('identityDocuments').set({ deletedAt: new Date() }).where('id', '=', cardId).execute();
+  await deleteId(ctx, cardId);
   await dropUnused(planId);
 }
 /** Who else is on each of these plans, by name. */
@@ -219,7 +197,11 @@ export const healthInsurance = {
         backDocumentId: photo(c.id, 'back'),
         ...(ctx.agent
           ? {}
-          : { memberNumber: numberSealed ? openSealed(numberSealed, cardNumberContext(c.id)).toString() : null }),
+          : {
+              memberNumber: numberSealed
+                ? openSealed(numberSealed, numberContext('health_insurance', c.id)).toString()
+                : null,
+            }),
       }));
     },
   }),
@@ -298,7 +280,7 @@ export const healthInsurance = {
         ...(memberNumber === undefined
           ? {}
           : {
-              numberSealed: memberNumber ? seal(memberNumber, cardNumberContext(cardId)) : null,
+              numberSealed: memberNumber ? seal(memberNumber, numberContext('health_insurance', cardId)) : null,
               numberLast4: lastFour(memberNumber),
             }),
       });
@@ -316,6 +298,7 @@ export const healthInsurance = {
             remindMonthsBefore: 1,
           })
           .execute();
+      await auditId(was ? 'id.changed' : 'id.added', ctx, cardId, was ? {} : { type: 'health_insurance' });
       return { id: cardId };
     },
   }),
@@ -325,6 +308,6 @@ export const healthInsurance = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    run: (_ctx, i) => deleteCard(i.id),
+    run: (ctx, i) => deleteCard(ctx, i.id),
   }),
 };

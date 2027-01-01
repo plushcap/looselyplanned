@@ -1050,12 +1050,13 @@ describe('the MCP blocklist', () => {
     });
   });
   it('refuses, and logs, every way to ask for more', async () => {
-    for (const [a, i] of [
+    for (const [a, i, status = 403] of [
       ['ids.reveal', { id: ids['passport'] }],
       ['ids.get', { id: ids['ssn'] }],
       ['ids.update', { id: ids['ssn'], number: '1' }],
-      ['documents.download', { id: scan }],
-      ['documents.delete', { id: scan }],
+      // To an agent a scan isn't there at all.
+      ['documents.download', { id: scan }, 404],
+      ['documents.delete', { id: scan }, 404],
       ['settings.get', {}],
       ['agents.disconnect', { id: scan }],
       ['family.create_renewal_task', { id: ids['ssn'] }],
@@ -1063,8 +1064,11 @@ describe('the MCP blocklist', () => {
       await expect(
         run({ ...agent, approved: { memberId: owner.memberId, reason: '' }, session: owner.session! }, a, i),
         a,
-      ).rejects.toMatchObject({ status: 403 });
-      expect((await run(owner, 'agents.activity'))[0]).toMatchObject({ action: a, outcome: 'refused' });
+      ).rejects.toMatchObject({ status });
+      expect((await run(owner, 'agents.activity'))[0]).toMatchObject({
+        action: a,
+        outcome: status === 403 ? 'refused' : 'failed',
+      });
     }
     await expect(
       run({ ...agent, approved: { memberId: owner.memberId, reason: '' } }, 'documents.upload', {

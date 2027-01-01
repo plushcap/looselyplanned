@@ -35,7 +35,7 @@ import { DocumentBrowser } from '../documents-browser.tsx';
 import { PhotoCrop } from '../photo-crop.tsx';
 import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { findContacts, findFiles, type Choice } from '../lib/choices.ts';
-import { dueIn, inDays, ordinal, plural, shortDate } from '../lib/format.ts';
+import { dueIn, inDays, listed, ordinal, plural, shortDate } from '../lib/format.ts';
 import {
   Avatar,
   Back,
@@ -1246,9 +1246,7 @@ function ContactPanel({ id }: { id: string }) {
                   {e.contactName}
                 </Link>
                 <span className="meta">
-                  {[e.jobTitle, e.sees?.length ? `Sees ${new Intl.ListFormat('en-US').format(e.sees)}` : '']
-                    .filter(Boolean)
-                    .join(' · ')}
+                  {[e.jobTitle, e.sees?.length ? `Sees ${listed(e.sees)}` : ''].filter(Boolean).join(' · ')}
                 </span>
               </span>
             </div>

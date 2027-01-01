@@ -1,8 +1,12 @@
-import { sql } from 'kysely';
+import { randomUUID } from 'node:crypto';
+import { sql, type Insertable } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
 import { drops, type Asks } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
+import { openSealed, seal } from '../core/crypto.ts';
 import { invalid, notFound } from '../core/errors.ts';
+import type { DB } from '../db/schema.generated.ts';
+import { load, store, type Upload } from './files.ts';
 
 /** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
 export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'health' | 'auto'; id: string };
@@ -186,26 +190,13 @@ export const placeOf = (folderId: string) =>
       select max(root) as section, bool_or(${isItems}) as "inItem" from up`.execute(db());
     return rows[0]!;
   });
-/** What a folder holds, all the way down, seen whole: what this person can't see counts too. */
+/** How deep a folder goes, and whether an item's folder is in it, seen whole: what the caller can't see counts too. */
 export const contentsOf = (folderId: string) =>
   elevate('system', async () => {
-    const { rows } = await sql<{
-      levels: number;
-      items: boolean;
-      makers: (string | null)[];
-      owners: (string | null)[];
-      files: string[];
-      folders: string[];
-    }>`
+    const { rows } = await sql<{ levels: number; items: boolean }>`
       with recursive f as (select folders.*, 1 as level from folders where id = ${folderId}
-        union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null),
-      d as (select id, created_by from documents where folder_id in (select id from f) and deleted_at is null)
-      select (select max(level) from f) as levels,
-        exists (select 1 from f where ${isItems}) as items,
-        array(select created_by from f union select created_by from d) as makers,
-        array(select distinct created_by from d) as owners,
-        array(select id from d) as files,
-        array(select id from f) as folders`.execute(db());
+        union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null)
+      select (select max(level) from f) as levels, exists (select 1 from f where ${isItems}) as items`.execute(db());
     return rows[0]!;
   });
 /** The files in these folders that go with their item: what a request names, and what is deleted. */
@@ -296,3 +287,36 @@ export const getDocument = async (did: string) =>
   (() => {
     throw notFound('document');
   })();
+type Stored = 'id' | 'mime' | 'sizeBytes' | 'storageKey' | 'keySealed';
+/** Every file is kept this way: under a key of its own, sealed to its row. */
+export async function insertDocument(
+  about: Omit<Insertable<DB['documents']>, Stored>,
+  { bytes, mime }: Upload,
+  id: string = randomUUID(),
+): Promise<{ id: string }> {
+  const { storageKey, key } = await store(bytes);
+  await db()
+    .insertInto('documents')
+    .values({ ...about, id, mime, sizeBytes: bytes.length, storageKey, keySealed: seal(key, `documents.key:${id}`) })
+    .execute();
+  return { id };
+}
+/** What a file holds. Ask first whether the caller may open it. */
+export async function openDocument(
+  d: Awaited<ReturnType<typeof getDocument>>,
+): Promise<{ name: string; mime: string; bytes: Buffer }> {
+  return {
+    name: d.name,
+    mime: d.mime,
+    bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)),
+  };
+}
+/** A file as a tool answers it, refused before it is read where it is too large for that. */
+export async function downloadable<D extends { sizeBytes: number }>(
+  d: D,
+  open: (d: D) => Promise<{ name: string; mime: string; bytes: Buffer }>,
+): Promise<{ name: string; mime: string; contentBase64: string }> {
+  if (d.sizeBytes > 10 * 1024 * 1024) throw invalid('That file is too large to read this way. Open it in the app.');
+  const { name, mime, bytes } = await open(d);
+  return { name, mime, contentBase64: bytes.toString('base64') };
+}

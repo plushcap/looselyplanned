@@ -182,14 +182,13 @@ END $$;
 CREATE FUNCTION is_owner() RETURNS boolean LANGUAGE sql STABLE RETURN coalesce(current_setting('app.role', true), '') = 'owner';
 -- A person reaches every area, and only the Owner the settings. Their agent reaches what they granted its client.
 CREATE OR REPLACE FUNCTION access_to(area_name text) RETURNS access_level LANGUAGE sql STABLE RETURN (CASE
-  WHEN coalesce(current_setting('app.role', true), '') = '' THEN 'none'
-  WHEN area_name = 'settings' THEN CASE WHEN is_person() AND is_owner() THEN 'all' ELSE 'none' END
-  WHEN area_name <> ALL (ARRAY['tasks', 'projects', 'trips', 'purchases', 'autos', 'shared_contacts', 'documents', 'family', 'health']) THEN 'none'
-  WHEN is_person() OR area_name || ':write' = ANY (string_to_array(current_setting('app.agent_scopes', true), ' ')) THEN 'all'
-  WHEN area_name || ':read' = ANY (string_to_array(current_setting('app.agent_scopes', true), ' ')) THEN 'view'
-  ELSE 'none' END)::access_level;
+  WHEN coalesce(current_setting('app.role', true), '') = '' THEN 'none'::access_level
+  WHEN area_name = 'settings' THEN CASE WHEN is_person() AND is_owner() THEN 'all'::access_level ELSE 'none'::access_level END
+  WHEN area_name <> ALL (ARRAY['tasks', 'projects', 'trips', 'purchases', 'autos', 'shared_contacts', 'documents', 'family', 'health']) THEN 'none'::access_level
+  WHEN is_person() OR area_name || ':write' = ANY (string_to_array(current_setting('app.agent_scopes', true), ' ')) THEN 'all'::access_level
+  WHEN area_name || ':read' = ANY (string_to_array(current_setting('app.agent_scopes', true), ' ')) THEN 'view'::access_level
+  ELSE 'none'::access_level END);
 CREATE OR REPLACE FUNCTION can_change(area_name text) RETURNS boolean LANGUAGE sql STABLE RETURN access_to(area_name) = 'all';
-CREATE OR REPLACE FUNCTION keeps_health_lists() RETURNS boolean LANGUAGE sql STABLE RETURN can_change('health');
 
 -- A client that could reach private contacts alone was given those only, and now reaches no contacts.
 UPDATE mcp_clients SET scopes = array_remove(array_remove(scopes, 'private_contacts:read'), 'private_contacts:write')
@@ -237,21 +236,22 @@ CREATE POLICY categories_add ON purchase_categories FOR INSERT WITH CHECK (in_ho
   AND (is_person() OR coalesce((SELECT (h.settings ->> 'agentsMayCreateCategories')::boolean FROM households h WHERE h.id = current_household_id()), false)));
 CREATE POLICY categories_change ON purchase_categories FOR UPDATE USING (in_household(household_id) AND can_change('purchases') AND is_owner());
 
--- PL/pgSQL, as the policies of these tables read one another.
+-- What an agent sees of these, as a person sees them all: the policies ask only of agents, so a person's lists call nothing
+-- for each row. PL/pgSQL, as the policies of these tables read one another.
 CREATE FUNCTION can_see_folder(parent uuid, project uuid, trip uuid, contact uuid, purchase uuid, person uuid, health_person uuid, auto uuid)
 RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 BEGIN
   IF access_to('documents') = 'none' THEN RETURN false; END IF;
-  IF is_person() THEN RETURN true; END IF;
-  -- An agent: what its client was granted, and never the folder of a person's papers.
+  -- What its client was granted, and never the folder of a person's papers.
   IF person IS NOT NULL OR (health_person IS NOT NULL AND access_to('health') = 'none') THEN RETURN false; END IF;
   IF parent IS NOT NULL AND NOT EXISTS (SELECT 1 FROM folders x WHERE x.id = parent) THEN RETURN false; END IF;
-  RETURN num_nonnulls(project, trip, contact, purchase, auto) = 0
-    OR EXISTS (SELECT 1 FROM projects x WHERE x.id = project)
-    OR EXISTS (SELECT 1 FROM trips x WHERE x.id = trip)
-    OR EXISTS (SELECT 1 FROM contacts x WHERE x.id = contact)
-    OR EXISTS (SELECT 1 FROM purchases x WHERE x.id = purchase)
-    OR EXISTS (SELECT 1 FROM autos x WHERE x.id = auto);
+  -- In steps, so a folder that is no item's looks nothing up.
+  IF project IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM projects x WHERE x.id = project); END IF;
+  IF trip IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM trips x WHERE x.id = trip); END IF;
+  IF contact IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM contacts x WHERE x.id = contact); END IF;
+  IF purchase IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM purchases x WHERE x.id = purchase); END IF;
+  IF auto IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM autos x WHERE x.id = auto); END IF;
+  RETURN true;
 END $$;
 CREATE FUNCTION can_see_document(folder uuid, identity uuid, health uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 BEGIN
@@ -263,7 +263,8 @@ END $$;
 DO $$
 DECLARE
   sees_file text := 'can_see_document(folder_id, identity_document_id, health_document_id)';
-  sees_folder text := 'can_see_folder(parent_id, project_id, trip_id, contact_id, purchase_id, member_id, health_member_id, auto_id)';
+  sees_folder text := '(CASE WHEN is_person() THEN access_to(''documents'') <> ''none''
+    ELSE can_see_folder(parent_id, project_id, trip_id, contact_id, purchase_id, member_id, health_member_id, auto_id) END)';
   r record;
   w text;
 BEGIN
@@ -286,12 +287,11 @@ BEGIN
     ('documents', sees_file, format('CASE WHEN health_document_id IS NOT NULL THEN can_change(''health'')
       WHEN identity_document_id IS NOT NULL THEN can_change(''family'') ELSE can_change(''documents'') END AND %s', sees_file)),
     ('health_document_links', NULL, 'can_change(''health'') AND health_link_target_seen(test_id, visit_id, medication_course_id, vision_prescription_id)'),
-    ('health_results', NULL, 'can_change(''health'') AND EXISTS (SELECT 1 FROM health_tests t WHERE t.id = test_id AND t.member_id = health_results.member_id)'),
     ('health_deleted_import_keys', 'access_to(''health'') <> ''none''', NULL)
   ) x(tbl, sees, changes)
   UNION ALL SELECT t, 'access_to(''health'') <> ''none''', 'can_change(''health'')' FROM unnest(ARRAY['health_biomarker_targets', 'health_care_team',
     'health_conditions', 'health_documents', 'health_exercises', 'health_insurance', 'health_medication_courses', 'health_notes', 'health_readings',
-    'health_tests', 'health_vision_prescriptions', 'health_visits', 'health_workout_exercises', 'health_workouts']) t
+    'health_results', 'health_tests', 'health_vision_prescriptions', 'health_visits', 'health_workout_exercises', 'health_workouts']) t
   LOOP
     FOR w IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = r.tbl AND permissive = 'PERMISSIVE'
         AND policyname <> 'system_jobs' AND (r.changes IS NOT NULL AND cmd <> 'SELECT' OR r.sees IS NOT NULL AND cmd = 'SELECT') LOOP
@@ -307,6 +307,23 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+-- The household's catalogues of health: whoever may change Health keeps them.
+DROP POLICY change ON health_providers;
+DROP POLICY remove ON health_providers;
+CREATE POLICY change ON health_providers FOR UPDATE USING (in_household(household_id) AND can_change('health'))
+  WITH CHECK (in_household(household_id) AND can_change('health') AND (contact_id IS NULL OR EXISTS (SELECT 1 FROM contacts c WHERE c.id = contact_id)));
+CREATE POLICY remove ON health_providers FOR DELETE USING (in_household(household_id) AND can_change('health'));
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['health_loinc', 'health_biomarkers', 'health_medications', 'health_medication_ingredients'] LOOP
+    EXECUTE format('ALTER POLICY write_insert ON %I WITH CHECK (in_household(household_id) AND can_change(''health''))', t);
+    EXECUTE format('ALTER POLICY write_update ON %I USING (in_household(household_id) AND can_change(''health''))
+      WITH CHECK (in_household(household_id) AND can_change(''health''))', t);
+    EXECUTE format('ALTER POLICY write_delete ON %I USING (in_household(household_id) AND can_change(''health''))', t);
+  END LOOP;
+END $$;
+DROP FUNCTION keeps_health_lists();
 -- A file put on a contact is one whoever does it sees.
 DO $$
 DECLARE

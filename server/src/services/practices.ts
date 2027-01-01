@@ -3,7 +3,7 @@ import { db } from '../db/db.ts';
 
 // A practice is an organization that is also a provider in Health, and a doctor works at one through an ordinary job
 // (contact_employment), whose title is the doctor's specialty there. All of this reads with the caller's own access:
-// without Health nobody is a doctor here, and a job shows only to someone who sees both of its contacts.
+// without Health nobody is a doctor here.
 
 export interface Practice {
   id: string;

@@ -11,7 +11,7 @@ import * as auth from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
 import { addDocument, readDocument } from '../actions/library.ts';
 import { setCardPhoto } from '../actions/health-insurance.ts';
-import { addHealthDocument, healthDocumentInput, readHealthDocument, type FileRecord } from '../actions/health.ts';
+import { addHealthDocument, healthDocumentInput, type FileRecord } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
 import * as homeAssistant from '../services/home-assistant.ts';
@@ -681,12 +681,6 @@ export function createApp(): express.Express {
       const file = await open();
       return member(r, (ctx) => setCardPhoto(ctx, p.id, p.side, q.name, file));
     }),
-  );
-  api.get(
-    '/health-files/:id',
-    downloads(async (req, res) =>
-      sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
-    ),
   );
   /** A contact's photo, or a car's, by its row's key: what the policies let this person see. */
   const photoOf =

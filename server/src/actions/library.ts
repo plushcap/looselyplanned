@@ -9,7 +9,7 @@ import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { audit } from '../services/audit.ts';
-import { load, prepareUpload, store, type Upload } from '../services/files.ts';
+import { prepareUpload, type Upload } from '../services/files.ts';
 import {
   DOCUMENT_LINK_COLUMN,
   FOLDER_COLUMN,
@@ -20,7 +20,10 @@ import {
   foldersIn,
   holdFolders,
   healthPersonOf,
+  downloadable,
   getDocument,
+  insertDocument,
+  openDocument,
   lockFolders,
   placeOf,
   renameFolder,
@@ -37,7 +40,8 @@ import {
 } from '../services/links.ts';
 import { notify } from '../services/notify.ts';
 import { changeable as changeableContact } from './contacts.ts';
-import { cardNumberContext, deleteCard, lastFour } from './health-insurance.ts';
+import { auditId, deleteId, lastFour, numberContext } from '../services/ids.ts';
+import { deleteCard } from './health-insurance.ts';
 import { addHealthDocument, dropFileRecords } from './health.ts';
 import { allTasksOf } from './plans.ts';
 import { insertTask } from './tasks.ts';
@@ -53,9 +57,6 @@ const getFolder = async (fid: string) =>
   (() => {
     throw notFound('folder');
   })();
-/** What was done with an ID, for the security log. */
-const auditId = (event: string, ctx: Ctx, iid: string, detail: Record<string, unknown> = {}): Promise<void> =>
-  audit(event, ctx, { identityDocumentId: iid, ...detail });
 /** The task to renew an ID, linked to its holder. */
 async function renewalTask(
   d: {
@@ -244,14 +245,14 @@ async function folderMove(ctx: Ctx, i: { id: string; parentId: string | null; be
   const folder = await getFolder(i.id),
     parent = i.parentId ? await getFolder(i.parentId) : null;
   if (folder.root) throw invalid('This is a section of the app, so it stays where it is.');
-  const held = await contentsOf(i.id);
+  const { levels, items } = await contentsOf(i.id);
   if (i.parentId !== folder.parentId) {
     const { rows } = await sql`select 1 where ${i.parentId}::uuid in (${foldersIn(i.id)})`.execute(db());
     if (rows.length) throw invalid('A folder can’t go inside itself.');
-    if (parent) await assertRoomBelow(parent.id, held.levels);
+    if (parent) await assertRoomBelow(parent.id, levels);
     const from = await placeOf(i.id),
       to = parent ? await placeOf(parent.id) : { section: null, inItem: false };
-    if (held.items && (to.section !== from.section || to.inItem))
+    if (items && (to.section !== from.section || to.inItem))
       throw invalid('An item’s folder stays in its section, and outside other items’ folders.');
     const person = await healthPersonOf(i.id);
     if (person !== (await healthPersonOf(i.parentId)) || (to.section === 'health') !== (from.section === 'health'))
@@ -263,7 +264,7 @@ async function folderMove(ctx: Ctx, i: { id: string; parentId: string | null; be
     if (next.id === i.id || next.parentId !== i.parentId || isAutomatic(next)) throw notFound('folder');
   }
   // It is there already, and keeps the place it was given.
-  return { folder, held, stays: i.parentId === folder.parentId && i.before === undefined };
+  return { folder, stays: i.parentId === folder.parentId && i.before === undefined };
 }
 /** The folder, if this person may rename it. */
 async function toRename(ctx: Ctx, fid: string) {
@@ -337,30 +338,22 @@ export async function addDocument(
       file,
     );
   }
-  const { bytes, mime } = file,
-    documentId = randomUUID(),
-    { storageKey, key } = await store(bytes);
-  await db()
-    .insertInto('documents')
-    .values({
-      id: documentId,
+  const made = await insertDocument(
+    {
       folderId,
       identityDocumentId: i.identityDocumentId ?? null,
       name: i.name,
       kind: i.kind ?? 'other',
-      mime,
-      sizeBytes: bytes.length,
-      storageKey,
-      keySealed: seal(key, `documents.key:${documentId}`),
       expiresOn: i.expiresOn ?? null,
-    })
-    .execute();
+    },
+    file,
+  );
   if (i.for && isPart(i.for))
     await db()
       .insertInto('documentLinks')
-      .values({ documentId, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })
+      .values({ documentId: made.id, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })
       .execute();
-  return { id: documentId };
+  return made;
 }
 export async function readDocument(
   ctx: Ctx,
@@ -371,14 +364,12 @@ export async function readDocument(
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
     // A scan shows the whole number, so it asks again who you are, as showing the number does. An insurance card is there
     // to be shown at a front desk, and shows its number without.
-    if (!d.cardSide && !recentlyReauthenticated(ctx)) throw reauthRequired();
-    await auditId('id.scan_opened', ctx, d.identityDocumentId!, { documentId });
+    if (!d.cardSide) {
+      if (!recentlyReauthenticated(ctx)) throw reauthRequired();
+      await auditId('id.scan_opened', ctx, d.identityDocumentId!, { documentId });
+    }
   }
-  return {
-    name: d.name,
-    mime: d.mime,
-    bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)),
-  };
+  return openDocument(d);
 }
 
 export const documents = {
@@ -691,10 +682,7 @@ export const documents = {
     mcp: 'open',
     input: byId,
     run: async (ctx, i) => {
-      if ((await getDocument(i.id)).sizeBytes > 10 * 1024 * 1024)
-        throw invalid('That file is too large to read this way. Open it in the app.');
-      const d = await readDocument(ctx, i.id);
-      return { name: d.name, mime: d.mime, contentBase64: d.bytes.toString('base64') };
+      return downloadable(await getDocument(i.id), (d) => readDocument(ctx, d.id));
     },
   }),
   'documents.update': action({
@@ -905,30 +893,31 @@ const getId = async (iid: string) =>
   })();
 /** The ID, held until this is done, so two never make a task for it at once. Not FOR UPDATE: finishing a
  * task made for it holds its key, for the next turn. */
-const holdId = async (iid: string) => {
-  await getId(iid);
-  await elevate('system', () =>
-    db().selectFrom('identityDocuments').select('id').where('id', '=', iid).forNoKeyUpdate().execute(),
-  );
-  return getId(iid);
-};
-const ctxOf = {
-  number: (i: string) => `identity_documents.number:${i}`,
-  fields: (i: string) => `identity_documents.fields:${i}`,
-};
+const holdId = async (iid: string) =>
+  (await db()
+    .selectFrom('identityDocuments')
+    .selectAll()
+    .where('id', '=', iid)
+    .where('deletedAt', 'is', null)
+    .forNoKeyUpdate()
+    .executeTakeFirst()) ??
+  (() => {
+    throw notFound('ID');
+  })();
+const fieldsContext = (iid: string) => `identity_documents.fields:${iid}`;
 const sealFields = (type: string, iid: string, fields: unknown): string => {
   const parsed = ID_FIELDS[type as FormId].safeParse(fields);
   if (!parsed.success)
     throw invalid(
       `Check ${parsed.error.issues[0]!.path.join('.') || 'the details'}: ${parsed.error.issues[0]!.message}`,
     );
-  return seal(JSON.stringify(parsed.data), ctxOf.fields(iid));
+  return seal(JSON.stringify(parsed.data), fieldsContext(iid));
 };
-const sealNumber = (iid: string, number: string | null | undefined) => {
+const sealNumber = (type: string, iid: string, number: string | null | undefined) => {
   const clean = number?.trim();
   // Four characters of a very short number would be most of it.
   return clean
-    ? { numberSealed: seal(clean, ctxOf.number(iid)), numberLast4: lastFour(clean) }
+    ? { numberSealed: seal(clean, numberContext(type, iid)), numberLast4: lastFour(clean) }
     : { numberSealed: null, numberLast4: null };
 };
 /** What anyone may read of IDs. For an agent: type, holder and expiry, and for Social Security only that it exists. */
@@ -971,7 +960,7 @@ export async function listIds(ctx: Ctx, memberId?: string) {
       // Two 'Other' IDs are told apart by the name they were given.
       const named =
         r.type === 'other' && fieldsSealed
-          ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(r.id)).toString()) as { label?: string }).label
+          ? (JSON.parse(openSealed(fieldsSealed, fieldsContext(r.id)).toString()) as { label?: string }).label
           : undefined;
       return {
         ...r,
@@ -1164,7 +1153,7 @@ export const family = {
     run: async (_ctx, i) => {
       const { numberSealed, fieldsSealed, ...d } = await getId(i.id);
       const { placeOfBirth, ...rest } = fieldsSealed
-        ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(d.id)).toString()) as Record<string, unknown>)
+        ? (JSON.parse(openSealed(fieldsSealed, fieldsContext(d.id)).toString()) as Record<string, unknown>)
         : ({} as Record<string, unknown>);
       const scans = await db()
         .selectFrom('documents')
@@ -1196,7 +1185,7 @@ export const family = {
           id: iid,
           memberId: i.memberId,
           type: i.type,
-          ...sealNumber(iid, i.number),
+          ...sealNumber(i.type, iid, i.number),
           fieldsSealed: sealFields(i.type, iid, i.fields ?? {}),
           issuedOn: i.issuedOn ?? null,
           expiresOn: i.type === 'social_security' ? null : (i.expiresOn ?? null),
@@ -1226,7 +1215,7 @@ export const family = {
       if (d.type === 'social_security' && i.expiresOn) throw invalid('A Social Security card doesn’t expire.');
       const set = {
         ...given(i),
-        ...(number === undefined ? {} : sealNumber(iid, number)),
+        ...(number === undefined ? {} : sealNumber(d.type, iid, number)),
         ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }),
       };
       if (Object.keys(set).length) await db().updateTable('identityDocuments').set(set).where('id', '=', iid).execute();
@@ -1240,18 +1229,8 @@ export const family = {
     mcp: 'app_only',
     input: byId,
     run: async (ctx, i) => {
-      if ((await getId(i.id)).type === 'health_insurance') {
-        await deleteCard(i.id);
-        await auditId('id.deleted', ctx, i.id);
-        return;
-      }
-      await db()
-        .updateTable('documents')
-        .set({ deletedAt: new Date() })
-        .where('identityDocumentId', '=', i.id)
-        .execute();
-      await db().updateTable('identityDocuments').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
-      await auditId('id.deleted', ctx, i.id);
+      if ((await getId(i.id)).type === 'health_insurance') await deleteCard(ctx, i.id);
+      else await deleteId(ctx, i.id);
     },
   }),
   'ids.reveal': action({
@@ -1266,10 +1245,7 @@ export const family = {
       if (!d.numberSealed) throw notFound('number');
       await auditId('id.revealed', ctx, d.id, { type: d.type });
       return {
-        value: openSealed(
-          d.numberSealed,
-          d.type === 'health_insurance' ? cardNumberContext(d.id) : ctxOf.number(d.id),
-        ).toString(),
+        value: openSealed(d.numberSealed, numberContext(d.type, d.id)).toString(),
       };
     },
   }),

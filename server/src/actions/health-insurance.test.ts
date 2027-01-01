@@ -189,9 +189,14 @@ describe('an agent', () => {
     const id = await add(owner),
       front = await snap(owner, id),
       agent = await agentFor(owner),
-      approved = { ...agent, approved: { memberId: owner.memberId, adult: true, reason: '' } };
+      approved = { ...agent, approved: { memberId: owner.memberId, reason: '' } };
     const seen = await cardOf(agent, id);
-    expect(seen).toMatchObject({ insurer: 'Example Mutual', primaryCareCents: 2500, hasMemberNumber: true });
+    expect(seen).toMatchObject({
+      insurer: 'Example Mutual',
+      primaryCareCents: 2500,
+      hasMemberNumber: true,
+      frontDocumentId: null,
+    });
     for (const [a, i] of [
       ['health.list_insurance', {}],
       ['health.list_documents', {}],
@@ -208,8 +213,14 @@ describe('an agent', () => {
       ['documents.delete', { id: front }],
     ] as const)
       await expect(run(approved, a, i), a).rejects.toThrow();
-    await refused(as(owner, () => readDocument(agent, front)));
+    await refused(
+      as(agent, () => readDocument(agent, front)),
+      404,
+    );
     await run(agent, 'health.save_insurance', { id, planName: 'Bronze Plan' });
     expect(await cardOf(owner, id)).toMatchObject({ memberNumber: CARD.memberNumber, planName: 'Bronze Plan' });
+    // The photos go with the card, though the agent that deletes it can't see them.
+    await run(approved, 'health.delete_insurance', { id });
+    await refused(opens(owner, front), 404);
   });
 });

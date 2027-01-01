@@ -23,7 +23,7 @@ export const tasksOnHold = (): Promise<string[]> =>
     return rows.map((r) => r.id);
   });
 
-/** A milestone this person can see, in a project that is still here. */
+/** A milestone the caller can see, in a project that is still here. */
 export async function getMilestone(id: string) {
   const m = await db()
     .selectFrom('milestones as m')
@@ -40,7 +40,7 @@ export async function assertInProject(projectId: string, milestoneId: string | n
     throw invalid('Choose a milestone of this project.');
 }
 
-/** What each task still waits for, of what this person can see. */
+/** What each task still waits for, of what the caller can see. */
 export async function waitsOf(taskIds: string[]): Promise<Map<string, (WaitRef & { name: string })[]>> {
   const map = new Map<string, (WaitRef & { name: string })[]>();
   if (!taskIds.length) return map;
@@ -130,7 +130,7 @@ export interface Roll {
   openDueOn: string | null;
 }
 const NOTHING: Roll = { done: 0, total: 0, startsOn: null, dueOn: null, openDueOn: null };
-/** How far the tasks of each project, or of each milestone, are, and when they run: of those this person can see. */
+/** How far the tasks of each project, or of each milestone, are, and when they run: of those the caller can see. */
 export async function rollUp(by: 'project' | 'milestone', ids: string[]): Promise<(id: string) => Roll> {
   if (!ids.length) return () => NOTHING;
   const key = sql.ref(`l.${by}_id`);

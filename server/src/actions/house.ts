@@ -5,7 +5,7 @@ import { action, byId, date, dropsAny, given, id, name, some, text } from '../co
 import type { Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { deleteRoutine, holdRoutineOf, firstCategory, turnsOf } from '../services/autos.ts';
+import { deleteRoutine, holdRoutineOf, turnsOf } from '../services/autos.ts';
 import { findFolder, foldersOf } from '../services/folders.ts';
 import { correctTurn, finishTurn, getHome, holdHomeOf, homes, routinesOf, upcomingOf } from '../services/house.ts';
 import { assertMembers, linkTask } from '../services/links.ts';
@@ -394,7 +394,6 @@ export const house = {
           title: i.name,
           notes: i.notes,
           assigneeId,
-          categoryId: await firstCategory(),
           dueOn,
           startOn: showsFrom(repeat, dueOn),
         },

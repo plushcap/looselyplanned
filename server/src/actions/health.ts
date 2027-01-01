@@ -23,16 +23,23 @@ import {
   sameUnit,
   type Range,
 } from '@lp/shared';
-import { sql, type ExpressionBuilder, type Insertable, type RawBuilder } from 'kysely';
+import { sql, type ExpressionBuilder, type Insertable } from 'kysely';
 import { z } from 'zod';
 import { action, drops, byId, date, given, id, like, name, page, text } from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
-import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { DB } from '../db/schema.generated.ts';
-import { load, prepareUpload, store, type Upload } from '../services/files.ts';
-import { ensureFolder, getDocument, healthPersonOf, holdFolders } from '../services/folders.ts';
+import { prepareUpload, type Upload } from '../services/files.ts';
+import {
+  downloadable,
+  ensureFolder,
+  getDocument,
+  healthPersonOf,
+  holdFolders,
+  insertDocument,
+  openDocument,
+} from '../services/folders.ts';
 import { insertContact, slugify } from './contacts.ts';
 import { holdContacts, providersInUse } from '../services/providers.ts';
 
@@ -117,7 +124,6 @@ export async function recordOf(t: Record_, rid: string): Promise<Stored> {
 }
 export async function softDelete(t: Record_, rid: string): Promise<void> {
   await recordOf(t, rid);
-  // The policies leave out, without a word, a record the caller sees but may not change.
   const done = await sql`update ${sql.table(TABLE[t])} set deleted_at = now() where id = ${rid}`.execute(db());
   if (!done.numAffectedRows) throw notFound('record');
 }
@@ -464,21 +470,19 @@ export function canonicalOf(
         { valueCanonical: null, canonicalUnit: null };
 }
 /**
- * What says no unit, of a marker that had none, is in the one it is given, and stays so when that changes. Everyone's,
- * whoever may see them: the marker is the household's.
+ * What says no unit, of a marker that had none, is in the one it is given, and stays so when that changes: everyone's,
+ * as the marker is the household's.
  */
 export const settleUnitless = (biomarkerId: string, canonicalUnit: string): Promise<unknown> =>
-  elevate('system', () =>
-    db()
-      .updateTable('healthResults')
-      .set((eb) => ({ valueCanonical: eb.fn.coalesce('valueCanonical', 'valueNumeric'), canonicalUnit }))
-      .where('biomarkerId', '=', biomarkerId)
-      .where(
-        sql<boolean>`case when value_canonical is null then value_numeric is not null and coalesce(unit, '') = ''
+  db()
+    .updateTable('healthResults')
+    .set((eb) => ({ valueCanonical: eb.fn.coalesce('valueCanonical', 'valueNumeric'), canonicalUnit }))
+    .where('biomarkerId', '=', biomarkerId)
+    .where(
+      sql<boolean>`case when value_canonical is null then value_numeric is not null and coalesce(unit, '') = ''
           else coalesce(canonical_unit, '') = '' end`,
-      )
-      .execute(),
-  );
+    )
+    .execute();
 /**
  * A marker's own conversions lead to the unit it has, so a new one without new conversions leaves it with none: they
  * would give a number in the unit it had.
@@ -651,24 +655,19 @@ export async function insertHealthFile(
   const folderId = file.folderId ?? (await ensureFolder({ type: 'health', id: values.memberId }));
   if (file.folderId && (await healthPersonOf(file.folderId)) !== values.memberId)
     throw invalid('Choose a folder in this person’s Health folder.');
-  const { bytes, mime } = file;
-  const { storageKey, key: fileKey } = await store(bytes);
   const { memberId, ...about } = values;
-  await db()
-    .insertInto('documents')
-    .values({
-      ...about,
-      id: documentId,
+  await insertDocument(
+    {
+      ...given(about),
+      documentType: about.documentType,
       folderId,
       healthMemberId: memberId,
       name: file.name,
       kind: 'health',
-      mime,
-      sizeBytes: bytes.length,
-      storageKey,
-      keySealed: seal(fileKey, `documents.key:${documentId}`),
-    })
-    .execute();
+    },
+    file,
+    documentId,
+  );
   await linkFileRecords(documentId, records);
   return { id: documentId };
 }
@@ -694,21 +693,6 @@ export async function healthFileOf(did: string) {
   const d = await getDocument(did);
   if (!d.healthMemberId) throw notFound('document');
   return { ...d, memberId: d.healthMemberId };
-}
-/** A file as Health's rules let the caller see it; larger than maxBytes is refused before it is read. */
-export async function readHealthDocument(
-  ctx: Ctx,
-  documentId: string,
-  maxBytes = Infinity,
-): Promise<{ name: string; mime: string; bytes: Buffer }> {
-  requireAccess(ctx, 'health', 'some');
-  const d = await healthFileOf(documentId);
-  if (d.sizeBytes > maxBytes) throw invalid('That file is too large to read this way. Open it in the app.');
-  return {
-    name: d.name,
-    mime: d.mime,
-    bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)),
-  };
 }
 /** A person's health files as Health shows them: what Health knows of each, and the file's name, type and size. */
 export const healthFiles = () =>
@@ -964,45 +948,20 @@ export async function saveRecord(
   if (t !== 'healthVisits' && typeof set['visitId'] === 'string') await recordOf('healthVisits', set['visitId']);
   if (i.id && rec) {
     if (i.memberId && i.memberId !== rec.memberId) throw invalid('A record stays with the person it belongs to.');
-    const twins = await twinsOf(t, i.id);
     if (Object.keys(set).length)
       await db()
         .updateTable(t)
         .set(set as never)
         .where('id', '=', i.id)
         .execute();
-    await onlyOnce(t, i.id, twins);
     return { id: i.id };
   }
   const memberId = await personOf(ctx, i.memberId);
-  const made = await db()
+  return db()
     .insertInto(t)
     .values({ ...set, memberId } as never)
     .returning('id')
     .executeTakeFirstOrThrow();
-  await onlyOnce(t, made.id);
-  return made;
-}
-/** What makes two of these the same, where a person has one of each. */
-const SAME: Partial<Record<Record_, RawBuilder<unknown>>> = {
-  healthCareTeam: sql`o.provider_id = n.provider_id`,
-  healthBiomarkerTargets: sql`o.biomarker_id = n.biomarker_id
-    and daterange(o.starts_on, o.ends_on, '[]') && daterange(n.starts_on, n.ends_on, '[]')`,
-  healthTests: sql`o.accession_number = n.accession_number and o.deleted_at is null`,
-};
-/** Refuses a second of what a person has one of, in words of its own. */
-export async function onlyOnce(t: Record_, rid: string, before: string[] = []): Promise<void> {
-  if ((await twinsOf(t, rid)).some((o) => !before.includes(o)))
-    throw conflict(t === 'healthBiomarkerTargets' ? 'That overlaps one already there.' : 'That is already there.');
-}
-/** The others that are the same as this one. A change may add none to them. */
-export async function twinsOf(t: Record_, rid: string): Promise<string[]> {
-  const same = SAME[t];
-  if (!same) return [];
-  const { rows } = await sql<{ id: string }>`select o.id from ${sql.table(TABLE[t])} n join ${sql.table(TABLE[t])} o
-    on o.member_id = n.member_id and o.id <> n.id and ${same}
-    where n.id = ${rid}`.execute(db());
-  return rows.map((o) => o.id);
 }
 
 export type Targets = Partial<Record<HangsOnColumn | 'resultId', string | null | undefined>>;
@@ -1625,7 +1584,7 @@ export const health = {
       const target = pid ?? (await providerForContact(v.contactId!));
       const p = await db()
         .selectFrom('healthProviders')
-        .select(['id', 'key', 'name', 'kind', 'contactId', 'createdBy'])
+        .select(['id', 'key', 'name', 'kind', 'contactId'])
         .where('id', '=', target)
         .where('deletedAt', 'is', null)
         .executeTakeFirst();
@@ -2121,10 +2080,7 @@ export const health = {
     effect: 'read',
     mcp: 'open',
     input: byId,
-    run: async (ctx, i) => {
-      const f = await readHealthDocument(ctx, i.id, 10 * 1024 * 1024);
-      return { name: f.name, mime: f.mime, contentBase64: f.bytes.toString('base64') };
-    },
+    run: async (_ctx, i) => downloadable(await healthFileOf(i.id), openDocument),
   }),
   'health.update_document': action({
     summary: 'Change what a health document is, its date, or the records it is about',

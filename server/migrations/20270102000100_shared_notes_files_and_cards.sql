@@ -224,31 +224,28 @@ END $$;
 CREATE POLICY system_jobs ON insurance_plans USING (is_system() AND household_id = current_household_id())
   WITH CHECK (is_system() AND household_id = current_household_id());
 
--- PL/pgSQL, as the policies of these tables read one another.
+-- What an agent sees and changes of these, as for folders: a person sees and changes them all. PL/pgSQL, as the policies
+-- of these tables read one another.
 CREATE FUNCTION can_see_document(folder uuid, identity uuid, health_person uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 BEGIN
   IF health_person IS NOT NULL THEN RETURN access_to('health') <> 'none'; END IF;
-  IF identity IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM identity_documents i WHERE i.id = identity
-    AND (i.type = 'health_insurance' OR access_to('documents') <> 'none')); END IF;
-  IF access_to('documents') = 'none' THEN RETURN false; END IF;
+  -- A scan of an ID, or a photo of a card, shows its number.
+  IF identity IS NOT NULL OR access_to('documents') = 'none' THEN RETURN false; END IF;
   RETURN folder IS NULL OR EXISTS (SELECT 1 FROM folders f WHERE f.id = folder);
 END $$;
-CREATE FUNCTION can_change_document(folder uuid, identity uuid, health_person uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+DO $$
+DECLARE
+  sees text := '(CASE WHEN is_person() THEN access_to(''documents'') <> ''none''
+    ELSE can_see_document(folder_id, identity_document_id, health_member_id) END)';
+  changes text := '(CASE WHEN is_person() THEN can_change(''documents'')
+    ELSE can_change(CASE WHEN health_member_id IS NOT NULL THEN ''health'' ELSE ''documents'' END)
+      AND can_see_document(folder_id, identity_document_id, health_member_id) END)';
 BEGIN
-  IF NOT can_see_document(folder, identity, health_person) THEN RETURN false; END IF;
-  IF health_person IS NOT NULL THEN RETURN can_change('health'); END IF;
-  IF identity IS NOT NULL THEN RETURN can_change('family') OR (can_change('health')
-    AND EXISTS (SELECT 1 FROM identity_documents i WHERE i.id = identity AND i.type = 'health_insurance')); END IF;
-  RETURN can_change('documents');
+  EXECUTE format('CREATE POLICY area_read ON documents FOR SELECT USING (in_household(household_id) AND %s)', sees);
+  EXECUTE format('CREATE POLICY area_write_insert ON documents FOR INSERT WITH CHECK (in_household(household_id) AND %s)', changes);
+  EXECUTE format('CREATE POLICY area_write_update ON documents FOR UPDATE USING (in_household(household_id) AND %s)', changes);
+  EXECUTE format('CREATE POLICY area_write_delete ON documents FOR DELETE USING (in_household(household_id) AND %s)', changes);
 END $$;
-CREATE POLICY area_read ON documents FOR SELECT USING (in_household(household_id)
-  AND can_see_document(folder_id, identity_document_id, health_member_id));
-CREATE POLICY area_write_insert ON documents FOR INSERT WITH CHECK (in_household(household_id)
-  AND can_change_document(folder_id, identity_document_id, health_member_id));
-CREATE POLICY area_write_update ON documents FOR UPDATE USING (in_household(household_id)
-  AND can_change_document(folder_id, identity_document_id, health_member_id));
-CREATE POLICY area_write_delete ON documents FOR DELETE USING (in_household(household_id)
-  AND can_change_document(folder_id, identity_document_id, health_member_id));
 
 CREATE FUNCTION can_see_document_link(l document_links) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
 BEGIN
@@ -263,14 +260,17 @@ BEGIN
   IF l.auto_service_id IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM auto_services x WHERE x.id = l.auto_service_id); END IF;
   IF l.room_id IS NOT NULL THEN RETURN EXISTS (SELECT 1 FROM rooms x WHERE x.id = l.room_id); END IF;
   -- On a person: an agent never reaches someone's own papers.
-  RETURN is_person();
+  RETURN false;
 END $$;
-CREATE FUNCTION can_change_document_link(l document_links) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+DO $$
+DECLARE
+  sees text := '(CASE WHEN is_person() THEN access_to(''documents'') <> ''none'' ELSE can_see_document_link(document_links) END)';
+  changes text := '(CASE WHEN is_person() THEN can_change(''documents'')
+    ELSE can_change(CASE WHEN num_nonnulls(test_id, visit_id, medication_course_id, vision_prescription_id) = 1 THEN ''health'' ELSE ''documents'' END)
+      AND can_see_document_link(document_links) END)';
 BEGIN
-  RETURN can_change(CASE WHEN num_nonnulls(l.test_id, l.visit_id, l.medication_course_id, l.vision_prescription_id) = 1 THEN 'health' ELSE 'documents' END)
-    AND can_see_document_link(l);
+  EXECUTE format('CREATE POLICY link_read ON document_links FOR SELECT USING (in_household(household_id) AND %s)', sees);
+  EXECUTE format('CREATE POLICY link_write_insert ON document_links FOR INSERT WITH CHECK (in_household(household_id) AND %s)', changes);
+  EXECUTE format('CREATE POLICY link_write_update ON document_links FOR UPDATE USING (in_household(household_id) AND %s)', changes);
+  EXECUTE format('CREATE POLICY link_write_delete ON document_links FOR DELETE USING (in_household(household_id) AND %s)', changes);
 END $$;
-CREATE POLICY link_read ON document_links FOR SELECT USING (in_household(household_id) AND can_see_document_link(document_links));
-CREATE POLICY link_write_insert ON document_links FOR INSERT WITH CHECK (in_household(household_id) AND can_change_document_link(document_links));
-CREATE POLICY link_write_update ON document_links FOR UPDATE USING (in_household(household_id) AND can_change_document_link(document_links));
-CREATE POLICY link_write_delete ON document_links FOR DELETE USING (in_household(household_id) AND can_change_document_link(document_links));

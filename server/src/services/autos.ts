@@ -23,18 +23,6 @@ import { finishTask, losesNext, nextTurn, reopenTask, type Task } from './repeat
 export const photoVersion = (key: string | null): string | null =>
   key && createHash('sha256').update(key).digest('base64url').slice(0, 10);
 
-/** The category for new routine maintenance: the first. */
-export async function firstCategory(): Promise<string> {
-  const c = await db()
-    .selectFrom('taskCategories')
-    .select('id')
-    .where('deletedAt', 'is', null)
-    .orderBy('rank')
-    .limit(1)
-    .executeTakeFirst();
-  if (!c) throw invalid('Routine maintenance needs a task category. Add one first.');
-  return c.id;
-}
 /** What a routine needs of one kind of part, and how many there are of it. */
 export interface Need {
   kindId: string;
@@ -75,8 +63,8 @@ export const readingsOf = (autoIds: string[]) => sql<
     where auto_id = any(${autoIds}::uuid[]) and not miles_guessed`;
 
 /**
- * The id of the task a routine is at, as SQL: the open one, or the last that was done. Of those this person can see, so
- * ask it as the system where it matters.
+ * The id of the task a routine is at, as SQL: the open one, or the last that was done. Of those the caller can see, so ask
+ * it as the system where it matters.
  */
 export const turnOf = (
   routine: 'r.id',
@@ -92,7 +80,7 @@ export const turnsOf = (routineIds?: string[]): Promise<string[]> =>
   );
 /**
  * The cars there are, or those named, each with its mileage today and its routine maintenance, the most pressing first.
- * A routine whose task this person can't see is left out.
+ * A routine whose task the caller can't see is left out.
  */
 export async function carsWithRoutines(ids?: string[]) {
   const now = await today();

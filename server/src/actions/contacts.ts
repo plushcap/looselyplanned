@@ -727,7 +727,7 @@ export const contacts = {
       // What Health keeps about a doctor, clinic or lab, to someone with Health.
       const provider = await db()
         .selectFrom('healthProviders')
-        .select(['id', 'kind', 'cliaNumber', 'aliases', 'notes', 'createdBy'])
+        .select(['id', 'kind', 'cliaNumber', 'aliases', 'notes'])
         .where('contactId', '=', c.id)
         .where('deletedAt', 'is', null)
         .orderBy('active', 'desc')
@@ -736,8 +736,7 @@ export const contacts = {
       const sees = await whomTheySee([...new Set(employees.map((e) => e.contactId))], await today());
       return {
         ...c,
-        // Whether the caller added it, never who did: that is someone with a record that names this doctor.
-        provider: provider ? { ...provider, createdBy: undefined, mine: provider.createdBy === ctx.memberId } : null,
+        provider: provider ?? null,
         practice: (provider?.kind === 'physician' && (await practicesOf([c.id])).get(c.id)) || null,
         hasPhoto: !!photoKey,
         methods,
@@ -815,11 +814,12 @@ export const contacts = {
     run: async (ctx, { id: cid, phone, email, website, booking, ...i }) => {
       const c = await changeable(ctx, cid);
       if (c.status === 'merged' && i.status) throw conflict('This contact was merged into another.');
-      // The trigger that keeps employers organizations sees only this person's jobs. Jobs they can't see count too.
       if (i.kind && i.kind !== 'organization' && c.kind === 'organization') {
-        const employs = await elevate('system', async () =>
-          db().selectFrom('contactEmployment').select('id').where('organizationId', '=', cid).executeTakeFirst(),
-        );
+        const employs = await db()
+          .selectFrom('contactEmployment')
+          .select('id')
+          .where('organizationId', '=', cid)
+          .executeTakeFirst();
         if (employs) throw conflict('This contact has to stay an organization.');
       }
       await assertTags(i.tags);
@@ -854,7 +854,7 @@ export const contacts = {
       await lockFolders();
       await changeable(ctx, i.id);
       await holdContacts([i.id], 'change');
-      // The answer says no more than that Health needs them: whose doctor they are may be hidden from the caller.
+      // The answer says no more than that Health needs them: a client without Health isn't told whose doctor they are.
       if (await providersInUse(await providersOf(i.id)))
         throw ctx.access.health === 'none'
           ? conflict('This contact is in use, so they can’t be deleted. Archive the contact instead.')
@@ -1367,13 +1367,11 @@ export const contacts = {
     run: async (_ctx, i) => {
       const gone = await db().deleteFrom('contactTags').where('key', '=', i.key).returning('id').executeTakeFirst();
       if (!gone) throw notFound('tag');
-      await elevate('system', () =>
-        db()
-          .updateTable('contacts')
-          .set({ tags: sql`array_remove(tags, ${i.key})` })
-          .where(sql<boolean>`${i.key} = any(tags)`)
-          .execute(),
-      );
+      await db()
+        .updateTable('contacts')
+        .set({ tags: sql`array_remove(tags, ${i.key})` })
+        .where(sql<boolean>`${i.key} = any(tags)`)
+        .execute();
     },
   }),
   'contacts.list_relationship_types': action({

@@ -1,15 +1,13 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, friendly, given } from '../core/action.ts';
-import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
+import { AppError, conflict, invalid } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db } from '../db/db.ts';
 import { slugify } from './contacts.ts';
 import {
   biomarkerFields,
   canonicalOf,
-  onlyOnce,
-  twinsOf,
   noteFields,
   noteTargets,
   num,
@@ -171,15 +169,13 @@ function same(column: string, stored: unknown, sent: unknown): boolean {
 const changes = (row: Record<string, unknown>, sent: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(given(sent)).filter(([k, v]) => !same(k, row[k], v)));
 type Upsertable = 'healthBiomarkers' | 'healthTests' | 'healthResults' | 'notes';
-/** Writes the changes. The policies leave out, without a word, a row the caller sees but may not change. */
 async function change(t: Upsertable, rid: string, set: Record<string, unknown>): Promise<'updated' | 'unchanged'> {
   if (!Object.keys(set).length) return 'unchanged';
-  const done = await db()
+  await db()
     .updateTable(t)
     .set(set as never)
     .where('id', '=', rid)
-    .executeTakeFirst();
-  if (!done.numUpdatedRows) throw forbidden('You can’t change that one.');
+    .execute();
   return 'updated';
 }
 
@@ -309,10 +305,8 @@ async function importTest(memberId: string, d: Day): Promise<{ id: string; statu
       .orderBy('id')
       .executeTakeFirst());
   if (there) {
-    const set = changes(there, fields),
-      twins = await twinsOf('healthTests', there.id);
+    const set = changes(there, fields);
     await change('healthTests', there.id, mine ? set : { ...set, importKey: d.importKey });
-    await onlyOnce('healthTests', there.id, twins);
     return { id: there.id, status: Object.keys(set).length || !mine ? 'updated' : 'unchanged' };
   }
   const made = await db()
@@ -320,7 +314,6 @@ async function importTest(memberId: string, d: Day): Promise<{ id: string; statu
     .values({ ...given(fields), memberId, importKey: d.importKey } as never)
     .returning('id')
     .executeTakeFirstOrThrow();
-  await onlyOnce('healthTests', made.id);
   return { id: made.id, status: 'created' };
 }
 

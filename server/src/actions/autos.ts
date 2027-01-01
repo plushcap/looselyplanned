@@ -30,7 +30,6 @@ import {
   photoVersion,
   readingsOf,
   saveReading,
-  firstCategory,
   turnsLost,
   undoRoutines,
   type Car,
@@ -670,10 +669,7 @@ export const autos = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      const taskId = await insertTask(
-        { title: i.name, notes: i.notes, assigneeId, categoryId: await firstCategory() },
-        { ...repeat, routineId: row.id },
-      );
+      const taskId = await insertTask({ title: i.name, notes: i.notes, assigneeId }, { ...repeat, routineId: row.id });
       await linkTask(taskId, { type: 'auto', id: autoId });
       await setRoutineLists(autoId, row.id, { parts, specs });
       await addLinks({ type: 'routine', id: row.id }, links);
