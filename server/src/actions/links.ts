@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { action, drops, id, page, text } from '../core/action.ts';
+import { action, drops, given, id, page, some, text } from '../core/action.ts';
 import { conflict, notFound } from '../core/errors.ts';
 import {
   addLink,
@@ -7,6 +7,7 @@ import {
   changeLink,
   getLink,
   linkFields,
+  linkIsOn,
   linkPlace,
   mayLink,
   putOn,
@@ -69,15 +70,14 @@ export const links = {
     area: null,
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(linkFields).partial().shape }),
+    input: z.strictObject({ id, ...some(linkFields) }),
     consent: async (_ctx, i) => {
       const was = await getLink(i.id);
       await mineOf(i.id);
       // The page it led to is gone from here as if it was deleted.
       return i.url === undefined || i.url === was.url ? null : drops('Replaces the page this link opens.', [was.url]);
     },
-    run: (_ctx, { id: linkId, title, url }) =>
-      changeLink(linkId, { ...(title !== undefined && { title }), ...(url !== undefined && { url }) }),
+    run: (_ctx, { id: linkId, ...set }) => changeLink(linkId, given(set)),
   }),
   'links.take_off': action({
     summary: 'Take a link off something. It stays on whatever else it is on, and is deleted if that is nothing',
@@ -87,7 +87,7 @@ export const links = {
     input: z.strictObject({ id, from: linkPlace }),
     consent: async (ctx, i) => {
       await mayLink(ctx, i.from);
-      const { on } = await getLink(i.id);
+      const on = await linkIsOn(i.id);
       if (!on.some((x) => x.id === i.from.id)) throw notFound('link');
       return on.length > 1 ? null : drops('This link shows on nothing else, so it is deleted.', [i.id]);
     },

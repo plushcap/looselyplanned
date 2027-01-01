@@ -5,6 +5,7 @@ import { id, like, text } from '../core/action.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
+import { DOCUMENT_LINK_COLUMN as COLUMN } from './folders.ts';
 import { assertVisible, homeOf, shownOn, type Chip } from './links.ts';
 import { url } from './parts.ts';
 
@@ -12,18 +13,11 @@ import { url } from './parts.ts';
  * Videos and pages. Each is kept once, and can be on many things. It shows to whoever sees one of them, and to nobody
  * once it is on none. What a person sees it on is not all it is on: what goes for all of them is settled in `elevate`.
  */
-const COLUMN = {
-  project: 'projectId',
-  purchase: 'purchaseId',
-  trip: 'tripId',
-  auto: 'autoId',
-  routine: 'routineId',
-} as const;
-type Type = keyof typeof COLUMN;
-const TYPES = Object.keys(COLUMN) as Type[];
+const TYPES = ['project', 'purchase', 'trip', 'auto', 'routine'] as const;
+type Type = (typeof TYPES)[number];
 /** What a link can be on. A house is a purchase. */
 export const linkPlace = z.strictObject({
-  type: z.enum(['project', 'purchase', 'trip', 'auto', 'routine']).describe('A house is a purchase.'),
+  type: z.enum(TYPES).describe('A house is a purchase.'),
   id,
 });
 type Place = z.output<typeof linkPlace>;
@@ -94,17 +88,13 @@ export async function savedLinks(i: {
   limit: number;
   offset: number;
 }): Promise<WebLink[]> {
-  const live = sql.join(
-    TYPES.filter((t) => t !== 'routine').map(
-      (t) => sql`select 1 from ${sql.table(TABLE[t])} x where x.id = i.${sql.ref(COLUMN[t])} and x.deleted_at is null`,
-    ),
-    sql` union all `,
-  );
   const words = (i.search ?? '').trim().split(/\s+/).filter(Boolean).map(like);
   const { rows } = await sql<Page & { id: string }>`select l.id, l.title, l.url from web_links l
-    where exists (select 1 from web_link_items i where i.link_id = l.id and exists (${live}
-      union all select 1 from routines r left join autos a on a.id = r.auto_id left join purchases h on h.id = r.purchase_id
-        where r.id = i.routine_id and coalesce(a.id, h.id) is not null and coalesce(a.deleted_at, h.deleted_at) is null))
+    where exists (select 1 from web_link_items i left join routines r on r.id = i.routine_id where i.link_id = l.id and (
+      exists (select 1 from projects x where x.id = i.project_id and x.deleted_at is null)
+      or exists (select 1 from trips x where x.id = i.trip_id and x.deleted_at is null)
+      or exists (select 1 from purchases x where x.id in (i.purchase_id, r.purchase_id) and x.deleted_at is null)
+      or exists (select 1 from autos x where x.id in (i.auto_id, r.auto_id) and x.deleted_at is null)))
     and (l.title || ' ' || l.url) ilike all(${words}::text[])
     ${i.notOn ? sql`and not exists (select 1 from web_link_items i where i.link_id = l.id and i.${sql.ref(COLUMN[i.notOn.type])} = ${i.notOn.id})` : sql``}
     order by l.id desc limit ${i.limit} offset ${i.offset}`.execute(db());
@@ -112,10 +102,15 @@ export async function savedLinks(i: {
   return rows.map((r) => ({ ...r, on: on.get(r.id) ?? [] }));
 }
 
-export async function getLink(linkId: string): Promise<WebLink> {
-  const l = await db().selectFrom('webLinks').selectAll().where('id', '=', linkId).executeTakeFirst();
+/** A link they see, which is one on something they see. */
+export async function getLink(linkId: string): Promise<Page> {
+  const l = await db().selectFrom('webLinks').select(['title', 'url']).where('id', '=', linkId).executeTakeFirst();
   if (!l) throw notFound('link');
-  return { id: l.id, title: l.title, url: l.url, on: (await placesOf([l.id])).get(l.id) ?? [] };
+  return l;
+}
+/** What they see it on. */
+export async function linkIsOn(linkId: string): Promise<Chip[]> {
+  return (await placesOf([linkId])).get(linkId) ?? [];
 }
 /** Nobody puts it on anything else, changes it or takes it off until the transaction ends. */
 const holdLink = (linkId: string): Promise<unknown> =>
@@ -170,8 +165,11 @@ export async function addLinks(to: Place, pages: Page[] | undefined): Promise<vo
 export async function mineOf(linkId: string): Promise<string[]> {
   await holdLink(linkId);
   const mine = await db().selectFrom('webLinkItems').select('id').where('linkId', '=', linkId).forUpdate().execute();
-  // It may have gone while this waited for it.
-  if (!mine.length && (await getLink(linkId))) throw forbidden('This link is only on things you can’t change.');
+  if (!mine.length) {
+    // It may have gone while this waited for it.
+    await getLink(linkId);
+    throw forbidden('This link is only on things you can’t change.');
+  }
   return mine.map((r) => r.id);
 }
 /**
@@ -179,8 +177,8 @@ export async function mineOf(linkId: string): Promise<string[]> {
  * change, or don't even see, isn't changed from here.
  */
 export async function changeLink(linkId: string, set: Partial<Page>): Promise<{ id: string }> {
-  const was = await getLink(linkId);
-  const mine = await mineOf(linkId);
+  const mine = await mineOf(linkId),
+    was = await getLink(linkId);
   return elevate('system', async () => {
     const all = await db().selectFrom('webLinkItems').select('id').where('linkId', '=', linkId).execute();
     if (all.length === mine.length) {
@@ -189,7 +187,7 @@ export async function changeLink(linkId: string, set: Partial<Page>): Promise<{ 
     }
     const l = await db()
       .insertInto('webLinks')
-      .values({ title: was.title, url: was.url, ...set })
+      .values({ ...was, ...set })
       .returning('id')
       .executeTakeFirstOrThrow();
     await db().updateTable('webLinkItems').set({ linkId: l.id }).where('id', 'in', mine).execute();

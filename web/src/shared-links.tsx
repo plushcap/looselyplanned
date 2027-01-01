@@ -3,7 +3,7 @@ import { withScheme } from '@lp/shared';
 import { CirclePlay, Link2, Pencil, Plus, Share2, X } from 'lucide-react';
 import { useState } from 'react';
 import { useAct, useDo, useMe, type SignedIn } from './lib/api.ts';
-import { isVideo, siteOf } from './lib/autos.ts';
+import { isVideo, linkName, siteOf } from './lib/autos.ts';
 import { linksToPutOn } from './lib/choices.ts';
 import { LinkFact } from './kept.tsx';
 import { LinkPicker } from './pages/tasks.tsx';
@@ -13,19 +13,16 @@ import { Chip, Empty, FormDialog, SectionHead } from './ui.tsx';
 export type WebLink = ActionOutput<'projects.get'>['links'][number];
 export type LinkPlace = { type: 'project' | 'purchase' | 'trip' | 'auto' | 'routine'; id: string };
 
-const nameOf = (l: WebLink): string => l.title || siteOf(l.url);
 const others = (l: WebLink, of: LinkPlace): Place[] => l.on.filter((x) => x.id !== of.id);
+const AREA = { project: 'projects', trip: 'trips', auto: 'autos', purchase: 'purchases' } as const;
+/** What a link can be put on from here. Routine maintenance has its own on its page. */
+const PUT = Object.keys(AREA) as (keyof typeof AREA)[];
 /** Whether this person may change what a link is on, and so what it says there. */
-const mayChange = ({ access }: SignedIn, x: Place): boolean =>
-  access[
-    x.type === 'project'
-      ? 'projects'
-      : x.type === 'trip'
-        ? 'trips'
-        : x.type === 'auto' || x.autoId
-          ? 'autos'
-          : 'purchases'
-  ] === 'all';
+const mayChange = ({ access }: SignedIn, x: Pick<Place, 'type' | 'autoId'>): boolean => {
+  // Routine maintenance is its car's, or its house's.
+  const type = x.type === 'routine' ? (x.autoId ? 'auto' : 'purchase') : x.type;
+  return type in AREA && access[AREA[type as keyof typeof AREA]] === 'all';
+};
 const names = (of: Place[]): string => new Intl.ListFormat('en').format(of.map((x) => x.name));
 
 /** Add a link, or change one wherever it is. */
@@ -87,21 +84,20 @@ const useTakeOff = (of: LinkPlace) => {
 /** The Links tab of anything: videos and pages, each kept once however many things it is on. */
 export function SharedLinks({ of, links, can }: { of: LinkPlace; links: WebLink[]; can: boolean }) {
   const go = useDo(),
-    { access } = useMe(),
+    me = useMe(),
     takeOff = useTakeOff(of),
-    [open, setOpen] = useState<'new' | 'find' | { edit: WebLink } | { put: WebLink } | null>(null),
-    close = () => setOpen(null),
-    at = typeof open === 'object' ? open : null;
+    [open, setOpen] = useState<{ do: 'add' | 'find' } | { do: 'edit' | 'put'; link: WebLink } | null>(null),
+    close = () => setOpen(null);
   return (
     <div className="stack">
       <SectionHead title="Links" sub="Videos and pages worth keeping. One link can be on several things">
         {can && (
           <span className="row wrap">
-            <button type="button" className="btn" onClick={() => setOpen('find')}>
+            <button type="button" className="btn" onClick={() => setOpen({ do: 'find' })}>
               <Link2 aria-hidden />
               Use a saved link
             </button>
-            <button type="button" className="btn" onClick={() => setOpen('new')}>
+            <button type="button" className="btn" onClick={() => setOpen({ do: 'add' })}>
               <Plus aria-hidden />
               Add a link
             </button>
@@ -128,8 +124,8 @@ export function SharedLinks({ of, links, can }: { of: LinkPlace; links: WebLink[
                   const Icon = isVideo(l.url) ? CirclePlay : Link2,
                     rest = others(l, of),
                     does = [
-                      ['Put on something else', Share2, () => setOpen({ put: l })],
-                      ['Edit', Pencil, () => setOpen({ edit: l })],
+                      ['Put on something else', Share2, () => setOpen({ do: 'put', link: l })],
+                      ['Edit', Pencil, () => setOpen({ do: 'edit', link: l })],
                       ['Take off here', X, () => takeOff(l)],
                     ] as const;
                   return (
@@ -139,7 +135,7 @@ export function SharedLinks({ of, links, can }: { of: LinkPlace; links: WebLink[
                           <Icon aria-hidden className="muted" />
                           <span>
                             <a className="title" href={l.url} target="_blank" rel="noreferrer">
-                              {nameOf(l)}
+                              {linkName(l)}
                             </a>
                             {l.title && <span className="meta">{siteOf(l.url)}</span>}
                           </span>
@@ -165,7 +161,7 @@ export function SharedLinks({ of, links, can }: { of: LinkPlace; links: WebLink[
                                 type="button"
                                 className="icon-btn"
                                 title={what}
-                                aria-label={`${what}: ${nameOf(l)}`}
+                                aria-label={`${what}: ${linkName(l)}`}
                                 onClick={does}
                               >
                                 <I aria-hidden />
@@ -188,10 +184,9 @@ export function SharedLinks({ of, links, can }: { of: LinkPlace; links: WebLink[
           </Empty>
         </div>
       )}
-      {(open === 'new' || (at && 'edit' in at)) && (
-        <LinkForm of={of} edit={at && 'edit' in at ? at.edit : undefined} onClose={close} />
-      )}
-      {open === 'find' && (
+      {open?.do === 'add' && <LinkForm of={of} onClose={close} />}
+      {open?.do === 'edit' && <LinkForm of={of} edit={open.link} onClose={close} />}
+      {open?.do === 'find' && (
         <FindWindow
           title="Use a saved link"
           label="Search by title or address"
@@ -200,18 +195,13 @@ export function SharedLinks({ of, links, can }: { of: LinkPlace; links: WebLink[
           onPick={(c) => void go('links.put_on', { id: c.id, on: of }).then(close)}
         />
       )}
-      {at && 'put' in at && (
+      {open?.do === 'put' && (
         <LinkPicker
-          types={(
-            [
-              ['project', 'projects'],
-              ['trip', 'trips'],
-              ['auto', 'autos'],
-              ['purchase', 'purchases'],
-            ] as const
-          ).flatMap(([type, area]) => (access[area] === 'all' ? type : []))}
+          types={PUT.filter((type) => mayChange(me, { type }))}
           onClose={close}
-          onPick={({ type, id }) => go('links.put_on', { id: at.put.id, on: { type: type as LinkPlace['type'], id } })}
+          onPick={({ type, id }) =>
+            go('links.put_on', { id: open.link.id, on: { type: type as LinkPlace['type'], id } })
+          }
         />
       )}
     </div>
@@ -252,13 +242,18 @@ export function LinksCard({
               end={
                 can && (
                   <span className="row">
-                    <button type="button" className="link" aria-label={`Edit ${nameOf(l)}`} onClick={() => setOpen(l)}>
+                    <button
+                      type="button"
+                      className="link"
+                      aria-label={`Edit ${linkName(l)}`}
+                      onClick={() => setOpen(l)}
+                    >
                       Edit
                     </button>
                     <button
                       type="button"
                       className="icon-btn"
-                      aria-label={`Remove ${nameOf(l)}`}
+                      aria-label={`Remove ${linkName(l)}`}
                       onClick={() => takeOff(l)}
                     >
                       <X aria-hidden />

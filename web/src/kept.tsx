@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { call, useAct, useAction, useDo } from './lib/api.ts';
-import { isVideo, siteOf, type Car } from './lib/autos.ts';
+import { isVideo, linkName, siteOf, type Car } from './lib/autos.ts';
 import { changed } from './lib/changed.ts';
 import { NEW } from './lib/choices.ts';
 import { fromCents, money, plural, toCents } from './lib/format.ts';
@@ -108,7 +108,7 @@ export const Steps = ({ steps }: { steps: string[] }) => (
 export const LinkFact = ({ l, end }: { l: { title: string; url: string }; end?: ReactNode }) => (
   <Fact icon={isVideo(l.url) ? CirclePlay : Link2} meta={l.title && siteOf(l.url)} end={end}>
     <a href={l.url} target="_blank" rel="noreferrer">
-      {l.title || (isVideo(l.url) ? 'Video' : siteOf(l.url))}
+      {linkName(l)}
     </a>
   </Fact>
 );
