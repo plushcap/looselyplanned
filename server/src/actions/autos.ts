@@ -50,7 +50,6 @@ import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
 import {
   createPart,
   kindsOf,
-  linksKept,
   needKey,
   needKeys,
   needs,
@@ -58,7 +57,6 @@ import {
   partsOf,
   saveSpecs,
   setNeeds,
-  setWebLinks,
   settleShelf,
   specFields,
   specsKept,
@@ -66,9 +64,8 @@ import {
   storeUrls,
   updatePart,
   used,
-  webLinks,
-  webLinksOf,
 } from '../services/parts.ts';
+import { addLinks, linksOfEach, linksOn, webLinks } from '../services/web-links.ts';
 import { lockRoutineCategories, requireTasks } from '../services/planning.ts';
 import { addTurn } from '../services/repeats.ts';
 import { allTasksOf } from './plans.ts';
@@ -105,7 +102,6 @@ const routineFields = {
   sinceOn: date.describe('And from this day.'),
   steps: text().describe('How to do it, a step on each line.'),
   notes: text(),
-  links: webLinks,
   parts: z
     .array(needs)
     .max(50)
@@ -167,12 +163,10 @@ async function setRoutineLists(
   autoId: string,
   routineId: string,
   i: {
-    links?: { title: string; url: string }[] | undefined;
     parts?: { kind: string; quantity: number }[] | undefined;
     specs?: string[] | undefined;
   },
 ): Promise<void> {
-  await setWebLinks('routineId', routineId, i.links);
   await setNeeds({ autoId }, routineId, i.parts);
   if (i.specs) {
     await db().deleteFrom('autoRoutineSpecs').where('routineId', '=', routineId).execute();
@@ -398,8 +392,8 @@ export const autos = {
       if (!car) throw notFound('car');
       const now = await today();
       const [links, routineSpecs, kinds, specs, work, workRoutines, workParts, { rows: readings }] = await Promise.all([
-        webLinksOf(
-          'routineId',
+        linksOfEach(
+          'routine',
           car.routines.map((r) => r.id),
         ),
         db().selectFrom('autoRoutineSpecs').select(['routineId', 'lineId']).where('autoId', '=', car.id).execute(),
@@ -470,7 +464,7 @@ export const autos = {
         purchase: purchase ?? null,
         routines: car.routines.map((r) => ({
           ...r,
-          links: links.filter((l) => l.of === r.id).map(({ of: _o, ...l }) => l),
+          links: links.get(r.id) ?? [],
           specs: routineSpecs.filter((s) => s.routineId === r.id).map((s) => s.lineId),
           files: Number(files.find((f) => f.routineId === r.id)?.n ?? 0),
         })),
@@ -496,7 +490,8 @@ export const autos = {
           .orderBy('p.id', 'desc')
           .limit(100)
           .execute(),
-        // Those of its routine maintenance are above.
+        // Those of its routine maintenance are above, with theirs.
+        links: await linksOn('auto', car.id),
         tasks: await allTasksOf(ctx, 'auto', car.id, { but: 'routines' }),
         folder: ctx.access.documents === 'none' ? null : ((await findFolder({ type: 'auto', id: car.id })) ?? null),
         homeAssistant: await elevate('system', isConnected),
@@ -646,7 +641,12 @@ export const autos = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ autoId: id, ...some(routineFields), name: routineFields.name }),
+    input: z.strictObject({
+      autoId: id,
+      ...some(routineFields),
+      name: routineFields.name,
+      links: webLinks.optional(),
+    }),
     // Before anyone is asked to approve what would then be refused.
     consent: (ctx) => {
       requireTasks(ctx);
@@ -680,7 +680,8 @@ export const autos = {
         { ...repeat, routineId: row.id },
       );
       await linkTask(taskId, { type: 'auto', id: autoId });
-      await setRoutineLists(autoId, row.id, { links, parts, specs });
+      await setRoutineLists(autoId, row.id, { parts, specs });
+      await addLinks({ type: 'routine', id: row.id }, links);
       await dateRoutines(autoId);
       return { id: row.id, taskId };
     },
@@ -695,7 +696,6 @@ export const autos = {
     consent: async (ctx, i) => {
       if ([i.name, i.notes, i.assigneeId].some((x) => x !== undefined)) requireTasks(ctx);
       return dropsAny(ctx, [
-        linksKept('routineId', i.id, i.links),
         ['parts', i.parts?.map(needKey), () => needKeys(i.id)],
         [
           'sizes',
@@ -707,7 +707,7 @@ export const autos = {
         ],
       ]);
     },
-    run: async (ctx, { id: routineId, links, parts, specs, name: title, notes, assigneeId, ...i }) => {
+    run: async (ctx, { id: routineId, parts, specs, name: title, notes, assigneeId, ...i }) => {
       if (i.sinceOn) await notAhead(i.sinceOn);
       const { autoId } = await holdOf('routines', routineId, 'routine maintenance');
       const was = (await carsWithRoutines([autoId]))[0]!.routines.find((r) => r.id === routineId);
@@ -756,7 +756,7 @@ export const autos = {
       if (rule.everyMiles && !was.everyMiles && !was.sinceMiles && i.sinceMiles === undefined)
         kept.sinceMiles = await milesToCountFrom(autoId, rule.everyMiles);
       if (Object.keys(kept).length) await db().updateTable('routines').set(kept).where('id', '=', routineId).execute();
-      await setRoutineLists(autoId, routineId, { links, parts, specs });
+      await setRoutineLists(autoId, routineId, { parts, specs });
       await dateRoutines(autoId);
     },
   }),

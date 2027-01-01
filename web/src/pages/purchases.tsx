@@ -39,7 +39,7 @@ import {
   type FieldSpec,
   type Values,
 } from '../ui.tsx';
-import { WebLinks } from '../kept.tsx';
+import { SharedLinks } from '../shared-links.tsx';
 import { PurchaseHouse, PurchaseIsHouse, placeField, placeFrom } from './house-cards.tsx';
 import { Notes } from './projects.tsx';
 import { CategoryTile } from './purchase-categories.tsx';
@@ -179,7 +179,6 @@ function Purchase({ id }: { id: string }) {
     { data: p, error } = useAction('purchases.get', { id }),
     me = useMe(),
     go = useDo(),
-    act = useAct(),
     nav = useNavigate(),
     can = me.access.purchases === 'all',
     sees = me.access.documents !== 'none',
@@ -349,7 +348,7 @@ function Purchase({ id }: { id: string }) {
             )}
           </section>
         ) : tab === 'links' ? (
-          <WebLinks links={p.links} can={can} save={(links) => act('purchases.update', { id, links })} />
+          <SharedLinks of={{ type: 'purchase', id }} links={p.links} can={can} />
         ) : (
           <div className="stack">
             <section className="card pad stack">

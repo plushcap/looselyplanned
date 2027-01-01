@@ -1,8 +1,9 @@
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import { db } from '../db/db.ts';
 import { invalid } from '../core/errors.ts';
 import { id } from '../core/action.ts';
+import { turnOf } from './autos.ts';
 import type { Owner } from './folders.ts';
 
 export const LINK_TYPES = ['project', 'trip', 'contact', 'person', 'purchase', 'auto', 'room'] as const;
@@ -127,6 +128,40 @@ export interface Chip {
   homeId?: string;
   /** Where a task is in this project, when it is in a milestone. */
   milestone?: { id: string; name: string } | null;
+}
+/** How each kind of item is found from the rows that join it to something, and what it is called. Only those not deleted. */
+const SHOWN = (): Record<ItemRef['type'], RawBuilder<unknown>> => ({
+  project: sql`x.id, x.name, null::uuid, null::uuid from l join projects x on x.id = l.project_id where x.deleted_at is null`,
+  trip: sql`x.id, x.name, null, null from l join trips x on x.id = l.trip_id where x.deleted_at is null`,
+  purchase: sql`x.id, x.item, null, null from l join purchases x on x.id = l.purchase_id where x.deleted_at is null`,
+  person: sql`x.id, x.name, null, null from l join members x on x.id = l.member_id where x.deleted_at is null`,
+  contact: sql`x.id, x.display_name, null, null from l join contacts x on x.id = l.contact_id where x.deleted_at is null`,
+  auto: sql`x.id, x.name, null, null from l join autos x on x.id = l.auto_id where x.deleted_at is null`,
+  routine: sql`r.id, coalesce(x.name, h.item) || ' · ' || coalesce((select t.title from tasks t where t.id = ${turnOf('r.id')}), 'Routine maintenance'), x.id, h.id
+    from l join routines r on r.id = l.routine_id left join autos x on x.id = r.auto_id left join purchases h on h.id = r.purchase_id
+    where coalesce(x.id, h.id) is not null and coalesce(x.deleted_at, h.deleted_at) is null`,
+  auto_service: sql`v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_routines w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id, null
+    from l join auto_services v on v.id = l.auto_service_id join autos x on x.id = v.auto_id where x.deleted_at is null`,
+  room: sql`r.id, h.item || ' · ' || r.name, null, h.id from l join rooms r on r.id = l.room_id join purchases h on h.id = r.home_id where h.deleted_at is null`,
+});
+/** The items each of these shows on that this person sees. `joins` has each one as `what`, and a column for each type. */
+export async function shownOn(
+  joins: RawBuilder<unknown>,
+  ids: string[],
+  types: readonly ItemRef['type'][],
+): Promise<Map<string, Chip[]>> {
+  const map = new Map<string, Chip[]>(ids.map((x) => [x, []]));
+  if (!ids.length) return map;
+  const shown = SHOWN();
+  const { rows } = await sql<
+    { what: string; autoId: string | null; homeId: string | null } & Omit<Chip, 'autoId' | 'homeId'>
+  >`with l as materialized ${joins}, s (what, type, id, name, "autoId", "homeId") as (${sql.join(
+    types.map((t) => sql`select l.what, ${sql.lit(t)}, ${shown[t]}`),
+    sql` union all `,
+  )}) select * from s order by type, name, id`.execute(db());
+  for (const { what, autoId, homeId, ...chip } of rows)
+    map.get(what)?.push({ ...chip, ...(autoId ? { autoId } : {}), ...(homeId ? { homeId } : {}) });
+  return map;
 }
 /** The chips of each task: only links whose other end this person may see. */
 export async function chipsFor(taskIds: string[]): Promise<Map<string, Chip[]>> {

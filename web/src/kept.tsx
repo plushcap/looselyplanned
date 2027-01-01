@@ -18,8 +18,8 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { call, errorText, useAct, useAction, useDo } from './lib/api.ts';
-import { isVideo, siteOf, type Car } from './lib/autos.ts';
+import { call, useAct, useAction, useDo } from './lib/api.ts';
+import { isVideo, linkName, siteOf, type Car } from './lib/autos.ts';
 import { changed } from './lib/changed.ts';
 import { NEW } from './lib/choices.ts';
 import { fromCents, money, plural, toCents } from './lib/format.ts';
@@ -105,105 +105,13 @@ export const Steps = ({ steps }: { steps: string[] }) => (
   </ol>
 );
 /** Videos and pages about something. They open where they are: nothing of theirs is loaded here. */
-export const LinkFact = ({ l, end }: { l: WebLink; end?: ReactNode }) => (
+export const LinkFact = ({ l, end }: { l: { title: string; url: string }; end?: ReactNode }) => (
   <Fact icon={isVideo(l.url) ? CirclePlay : Link2} meta={l.title && siteOf(l.url)} end={end}>
     <a href={l.url} target="_blank" rel="noreferrer">
-      {l.title || (isVideo(l.url) ? 'Video' : siteOf(l.url))}
+      {linkName(l)}
     </a>
   </Fact>
 );
-interface WebLink {
-  id: string;
-  title: string;
-  url: string;
-}
-type Links = Omit<WebLink, 'id'>[];
-/** The videos and pages about something, added to and taken off where they show. */
-export function WebLinks({
-  links,
-  can,
-  save,
-  example = 'How it’s done, start to finish',
-}: {
-  links: WebLink[];
-  can: boolean;
-  /** Writes the whole list. */
-  save: (links: Links) => Promise<unknown>;
-  example?: string;
-}) {
-  const [open, setOpen] = useState<number | 'new' | null>(null),
-    all = links.map(({ title, url }) => ({ title, url })),
-    at = typeof open === 'number' ? all[open] : undefined;
-  return (
-    <section className="card pad stack sm">
-      <div className="row between wrap">
-        <h2>Videos and links</h2>
-        {can && (
-          <button type="button" className="link" onClick={() => setOpen('new')}>
-            <Plus aria-hidden />
-            Add a link
-          </button>
-        )}
-      </div>
-      {links.length ? (
-        <div>
-          {links.map((l, n) => (
-            <LinkFact
-              key={l.id}
-              l={l}
-              end={
-                can && (
-                  <span className="row">
-                    <button
-                      type="button"
-                      className="link"
-                      aria-label={`Edit ${l.title || siteOf(l.url)}`}
-                      onClick={() => setOpen(n)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Remove ${l.title || siteOf(l.url)}`}
-                      onClick={() =>
-                        void save(all.filter((_, x) => x !== n))
-                          .then(() => toast('Link removed'))
-                          .catch((e: unknown) => toast(errorText(e), { bad: true }))
-                      }
-                    >
-                      <X aria-hidden />
-                    </button>
-                  </span>
-                )
-              }
-            />
-          ))}
-        </div>
-      ) : (
-        <p className="muted">Add a YouTube video or a page that shows how it’s done.</p>
-      )}
-      {open !== null && (
-        <FormDialog
-          narrow
-          title={at ? 'Edit link' : 'Add a link'}
-          submit={at ? 'Save' : 'Add link'}
-          onClose={() => setOpen(null)}
-          initial={at ?? {}}
-          fields={[
-            { name: 'url', label: 'Link', required: true, max: 2000, placeholder: 'https://www.youtube.com/watch?v=…' },
-            { name: 'title', label: 'What it is', max: 200, placeholder: example },
-          ]}
-          onSubmit={(v) => {
-            const link = { title: String(v['title']).trim(), url: withScheme(String(v['url'])) };
-            return save(at ? all.map((l, n) => (n === open ? link : l)) : [...all, link]);
-          }}
-        />
-      )}
-    </section>
-  );
-}
-
 // ── Parts ────────────────────────────────────────────────────────────────────────────
 type Kinds = Car['kinds'] | House['kinds'];
 type AnyPart = Kinds[number]['parts'][number];

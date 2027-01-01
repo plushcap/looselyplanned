@@ -22,7 +22,6 @@ import { isAdult, requireWriteScope, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { turnOf } from '../services/autos.ts';
 import { audit } from '../services/audit.ts';
 import { load, prepareUpload, store, type Upload } from '../services/files.ts';
 import {
@@ -51,6 +50,7 @@ import {
   isPrivateLink,
   linkTask,
   ownFolder,
+  shownOn,
   type Chip,
 } from '../services/links.ts';
 import { notify } from '../services/notify.ts';
@@ -166,30 +166,15 @@ const fileLines = () =>
     .where('d.deletedAt', 'is', null)
     .where('d.identityDocumentId', 'is', null);
 /** Where else each file shows: the items it is linked to that this person sees. */
-export async function linksOf(documentIds: string[]): Promise<Map<string, Chip[]>> {
-  const map = new Map<string, Chip[]>(documentIds.map((d) => [d, []]));
-  if (!documentIds.length) return map;
-  const ids = sql`any(${documentIds}::uuid[])`;
-  const { rows } = await sql<
-    { documentId: string; autoId: string | null; homeId: string | null } & Omit<Chip, 'autoId' | 'homeId'>
-  >`
-    select l.document_id as "documentId", 'project' as type, x.id, x.name, null::uuid as "autoId", null::uuid as "homeId" from document_links l join projects x on x.id = l.project_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'trip', x.id, x.name, null, null from document_links l join trips x on x.id = l.trip_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'purchase', x.id, x.item, null, null from document_links l join purchases x on x.id = l.purchase_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'person', x.id, x.name, null, null from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'contact', x.id, x.display_name, null, null from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto', x.id, x.name, null, null from document_links l join autos x on x.id = l.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'routine', r.id, coalesce(x.name, h.item) || ' · ' || coalesce((select t.title from tasks t where t.id = ${turnOf('r.id')}), 'Routine maintenance'), x.id, h.id
-      from document_links l join routines r on r.id = l.routine_id left join autos x on x.id = r.auto_id left join purchases h on h.id = r.purchase_id
-      where coalesce(x.id, h.id) is not null and coalesce(x.deleted_at, h.deleted_at) is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto_service', v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_routines w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id, null
-      from document_links l join auto_services v on v.id = l.auto_service_id join autos x on x.id = v.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'room', r.id, h.item || ' · ' || r.name, null, h.id from document_links l join rooms r on r.id = l.room_id join purchases h on h.id = r.home_id where h.deleted_at is null and l.document_id = ${ids}
-    order by 2, 4`.execute(db());
-  for (const { documentId, autoId, homeId, ...chip } of rows)
-    map.get(documentId)?.push({ ...chip, ...(autoId ? { autoId } : {}), ...(homeId ? { homeId } : {}) });
-  return map;
-}
+export const linksOf = (documentIds: string[]): Promise<Map<string, Chip[]>> =>
+  shownOn(
+    sql`(select document_id as what, project_id, trip_id, purchase_id, auto_id, routine_id, member_id, auto_service_id, room_id, null::uuid as contact_id
+        from document_links where document_id = any(${documentIds}::uuid[])
+      union all select document_id, null, null, null, null, null, null, null, null, contact_id
+        from contact_documents where document_id = any(${documentIds}::uuid[]))`,
+    documentIds,
+    OWNER_TYPES,
+  );
 const withLinks = async <T extends { id: string }>(files: T[]): Promise<(T & { links: Chip[] })[]> => {
   const links = await linksOf(files.map((f) => f.id));
   return files.map((f) => ({ ...f, links: links.get(f.id) ?? [] }));

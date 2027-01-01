@@ -25,6 +25,7 @@ import {
 import { Budget } from './projects.tsx';
 import { useWide } from '../lib/layout.ts';
 import { CloseLink, Panes } from '../panes.tsx';
+import { SharedLinks } from '../shared-links.tsx';
 import { LinkPicker, LinkedTasks } from './tasks.tsx';
 
 const KIND = {
@@ -214,7 +215,7 @@ function Packing({ trip, can }: { trip: Trip; can: boolean }) {
     </section>
   );
 }
-const TABS = ['Itinerary', 'Packing', 'Bookings', 'Budget', 'Tasks', 'Documents'] as const;
+const TABS = ['Itinerary', 'Packing', 'Bookings', 'Budget', 'Tasks', 'Documents', 'Links'] as const;
 function TripPage({ id }: { id: string }) {
   const { data: t, error } = useAction('trips.get', { id }),
     me = useMe(),
@@ -236,6 +237,7 @@ function TripPage({ id }: { id: string }) {
   const days = [...new Set(t.itinerary.map((p) => p.day))],
     booked = t.itinerary.filter((p) => p.confirmationCode),
     edit = (p: Plan) => (can ? () => setOpen(p) : undefined);
+  const counts: Partial<Record<(typeof TABS)[number], number>> = { Tasks: t.tasks.length, Links: t.links.length };
   const budget = <Budget id={id} planned={t.budgetCents} spent={t.spentCents} lines={t.budgetLines} canEdit={can} />,
     tasks = <LinkedTasks tasks={t.tasks} link={{ type: 'trip', id }} name={t.name} />;
   return (
@@ -276,7 +278,7 @@ function TripPage({ id }: { id: string }) {
           onChange={setTab}
           tabs={TABS.filter((x) => x !== 'Documents' || me.access.documents !== 'none').map((x) => ({
             id: x,
-            name: x === 'Tasks' && t.tasks.length ? `${x} · ${t.tasks.length}` : x,
+            name: counts[x] ? `${x} · ${counts[x]}` : x,
           }))}
         >
           {tab === 'Itinerary' &&
@@ -321,6 +323,7 @@ function TripPage({ id }: { id: string }) {
           {tab === 'Budget' && budget}
           {tab === 'Tasks' && tasks}
           {tab === 'Documents' && <DocumentBrowser of={{ type: 'trip', id }} hint="Drop tickets, bookings or maps" />}
+          {tab === 'Links' && <SharedLinks of={{ type: 'trip', id }} links={t.links} can={can} />}
         </Folder>
         <div className="stack">
           {tab !== 'Budget' && budget}

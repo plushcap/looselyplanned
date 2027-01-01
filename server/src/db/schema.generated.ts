@@ -1786,13 +1786,20 @@ export interface Warranties {
   purchaseId: string;
 }
 
-export interface WebLinks {
+export interface WebLinkItems {
+  autoId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
-  position: number;
+  linkId: string;
   projectId: string | null;
   purchaseId: string | null;
   routineId: string | null;
+  tripId: string | null;
+}
+
+export interface WebLinks {
+  householdId: Generated<string>;
+  id: Generated<string>;
   title: Generated<string>;
   url: string;
 }
@@ -1933,6 +1940,7 @@ export interface DB {
   tripMembers: TripMembers;
   trips: Trips;
   warranties: Warranties;
+  webLinkItems: WebLinkItems;
   webLinks: WebLinks;
   workItems: WorkItems;
 }

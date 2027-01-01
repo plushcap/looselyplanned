@@ -9,16 +9,8 @@ import { db, elevate, today } from '../db/db.ts';
 import { dropRoutines } from '../services/autos.ts';
 import { dropsFiles, findFolder, foldersOf, lockFolders, renameFolder, settleFiles } from '../services/folders.ts';
 import { holdPlace, homes, placeIn, routineIdsOf } from '../services/house.ts';
-import {
-  linksKept,
-  saveSpecs,
-  setWebLinks,
-  specFields,
-  specsKept,
-  specsOf,
-  webLinks,
-  webLinksOf,
-} from '../services/parts.ts';
+import { saveSpecs, specFields, specsKept, specsOf } from '../services/parts.ts';
+import { addLinks, linksOn, webLinks } from '../services/web-links.ts';
 import { rankAfter } from '../services/rank.ts';
 import { allTasksOf, files } from './plans.ts';
 
@@ -39,7 +31,6 @@ const purchaseFields = {
     .describe('The house it is in, from house.list, when it is an appliance or another part of one.'),
   roomId: id.nullable().describe('The room it is in. Its house follows.'),
 };
-const purchaseLinks = webLinks.optional().describe('Videos and pages about it. The whole list, in order.');
 const warrantyFields = {
   name: name(),
   lengthMonths: z.number().int().min(1).max(1200).nullable(),
@@ -272,7 +263,7 @@ export const purchases = {
           ? ((await db().selectFrom('rooms').select(['id', 'name']).where('id', '=', p.roomId).executeTakeFirst()) ??
             null)
           : null,
-        links: (await webLinksOf('purchaseId', [p.id])).map(({ of: _o, ...l }) => l),
+        links: await linksOn('purchase', p.id),
         ...(await specsOf(p.id)),
         /** The projects it was bought for, or that worked on it. */
         projects: await db()
@@ -304,7 +295,7 @@ export const purchases = {
     mcp: 'open',
     input: z.strictObject({
       ...z.strictObject(purchaseFields).partial().required({ item: true }).shape,
-      links: purchaseLinks,
+      links: webLinks.optional(),
     }),
     run: async (_ctx, { links, ...i }) => {
       await holdPlace(i);
@@ -319,7 +310,7 @@ export const purchases = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      await setWebLinks('purchaseId', row.id, links);
+      await addLinks({ type: 'purchase', id: row.id }, links);
       return row;
     },
   }),
@@ -329,15 +320,13 @@ export const purchases = {
     need: 'all',
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape, links: purchaseLinks }),
-    consent: (ctx, i) => dropsAny(ctx, [linksKept('purchaseId', i.id, i.links)]),
-    run: async (_ctx, { id: pid, links, ...i }) => {
+    input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape }),
+    run: async (_ctx, { id: pid, ...i }) => {
       await holdPlace(i);
       await getPurchase(pid, true);
       await checkCategory(i.categoryId);
       const set = { ...given(i), ...(await placeIn(pid, i)) };
       if (Object.keys(set).length) await db().updateTable('purchases').set(set).where('id', '=', pid).execute();
-      await setWebLinks('purchaseId', pid, links);
       if (i.item || i.purchasedOn) await renameFolder({ type: 'purchase', id: pid });
     },
   }),

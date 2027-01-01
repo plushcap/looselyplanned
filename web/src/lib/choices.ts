@@ -1,6 +1,7 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { call, type OwnerRef } from './api.ts';
-import { fullDate, moment } from './format.ts';
+import { linkName, siteOf } from './autos.ts';
+import { fullDate, moment, plural } from './format.ts';
 
 // What a picker lists, whatever kind of thing it is. picker.tsx shows it.
 
@@ -134,6 +135,25 @@ export const filesToLink = (of: OwnerRef): Finder => ({
   find: async (search, page) => {
     const { files } = await call('documents.search', { search, notOn: of, limit: PAGE, offset: page * PAGE }, true);
     return { choices: files.map(asFile), more: files.length === PAGE };
+  },
+});
+/** Saved links, newest first, that aren't on this already. */
+export const linksToPutOn = (of: NonNullable<ActionInput<'links.list'>['notOn']>): Finder => ({
+  key: ['links', of.type, of.id],
+  find: async (search, page) => {
+    const { links } = await call(
+      'links.list',
+      { ...(search && { search }), notOn: of, limit: PAGE, offset: page * PAGE },
+      true,
+    );
+    return {
+      choices: links.map((l) => ({
+        id: l.id,
+        name: linkName(l),
+        meta: `${siteOf(l.url)} · on ${l.on.length > 1 ? plural(l.on.length, 'thing') : l.on[0]?.name}`,
+      })),
+      more: links.length === PAGE,
+    };
   },
 });
 /** Several finders as one, each under its own heading. A choice's id is its key, a colon, and its own id. */

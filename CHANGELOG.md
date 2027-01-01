@@ -30,6 +30,14 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - A contact whose folder has someone else's files can't be made private until those are moved out, so nobody loses sight
   of their own files.
 - A purchase has tabs: Overview, Documents, Warranty and Links, where its videos and links now are.
+- A project has tabs too: Plan, Budget, Documents and Links. What it is linked to is now called “Goes with”.
+- Links is a tab on every project, purchase, trip and car, and on the house, for videos and pages worth keeping. One link
+  can be on several of them, and on routine maintenance: put a saved one on something else instead of typing it again,
+  and changing it changes it everywhere. Taking it off the last thing it is on deletes it. The links you had are kept,
+  and the same page with the same title is now one link.
+- An assistant adds, shares, changes and takes off links one at a time, and asks you before it changes the address of
+  one or deletes one. Requests to change a project, a purchase or routine maintenance that still wait for your approval
+  at this update expire, so the assistant has to ask again.
 - When an assistant asks for your approval, the request now says what it is about by name, everything it would change,
   each thing it would remove from a list, and why you are asked. It is read afresh each time you look, and names nothing
   you can't see yourself. If it would delete or show something else by the time you approve, nothing happens and the

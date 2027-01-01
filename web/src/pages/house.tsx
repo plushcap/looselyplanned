@@ -38,6 +38,7 @@ import {
   type Routine,
 } from '../lib/house.ts';
 import { useWide } from '../lib/layout.ts';
+import { SharedLinks } from '../shared-links.tsx';
 import { Bar, Fact, Panes, Related } from '../panes.tsx';
 import { LANDSCAPE, PhotoCrop } from '../photo-crop.tsx';
 import {
@@ -66,6 +67,7 @@ const TABS = [
   ['appliances', 'Appliances'],
   ['rooms', 'Rooms and paint'],
   ['documents', 'Documents'],
+  ['links', 'Links'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -953,6 +955,7 @@ function OneHouse({ h, back }: { h: House; back: boolean }) {
         hint="Drop surveys, permits, plans or anything about the house"
       />
     );
+  else if (tab === 'links') body = <SharedLinks of={{ type: 'purchase', id: h.id }} links={h.links} can={can} />;
   else body = <Maintenance h={h} />;
   return (
     <>

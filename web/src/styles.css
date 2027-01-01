@@ -1657,6 +1657,9 @@ td {
   border-top: 1px solid var(--hairline);
   vertical-align: middle;
 }
+td .link-does {
+  justify-content: flex-end;
+}
 td.num,
 th.num {
   text-align: right;

@@ -444,7 +444,15 @@ describe('a connection given one area, to read', () => {
       sourceUrl: 'https://example.com/card',
     });
     const rel = await run(owner, 'contacts.relate', { fromContactId: c.id, toContactId: org.id, typeId: type });
+    const on = { type: 'trip', id: (await run(owner, 'trips.create', { name: 'Zed trip' })).id },
+      project = { type: 'project', id: (await run(owner, 'projects.create', { name: 'Zed project' })).id },
+      link = await run(owner, 'links.add', { on, url: 'https://example.com/zed' });
+    await run(owner, 'links.put_on', { id: link.id, on: project });
     const inputs: Record<string, unknown> = {
+      'links.add': { on, url: 'https://example.com/x' },
+      'links.put_on': { id: link.id, on },
+      'links.update': { id: link.id, title: 'x' },
+      'links.take_off': { id: link.id, from: on },
       'contacts.merge': { keepId: org.id, mergeId: c.id },
       'contacts.add_method': { contactId: c.id, kind: 'email', value: 'zed@example.com' },
       'contacts.update_method': { id: method.id, label: 'Mobile' },

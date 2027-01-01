@@ -380,6 +380,11 @@ export async function retention(householdId: string): Promise<void> {
       (a) => a.photoKey,
     ),
   );
+  // A video or a page goes with the last thing it was on. None that is being put on something else meanwhile.
+  await alone(householdId, 'links', () =>
+    sql`delete from web_links where id in (select l.id from web_links l
+      where not exists (select 1 from web_link_items i where i.link_id = l.id) for update skip locked)`.execute(db()),
+  );
   // Three years of a car's mileage, and its newest however old.
   await alone(householdId, 'mileage', () =>
     sql`delete from auto_readings r where r.read_on < (now() - interval '3 years')::date

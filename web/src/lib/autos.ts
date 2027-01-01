@@ -43,4 +43,6 @@ export function siteOf(url: string): string {
     return url;
   }
 }
+/** What a saved link is called, one without a title included. */
+export const linkName = (l: { title: string; url: string }): string => l.title || siteOf(l.url);
 export const isVideo = (url: string): boolean => /^(m\.)?(youtube\.com|youtu\.be|vimeo\.com)$/.test(siteOf(url));
