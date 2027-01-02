@@ -323,6 +323,9 @@ export const isCurrentTurn = async (t: Pick<Task, 'id' | 'routineId'>): Promise<
 // ── History ──────────────────────────────────────────────────────────────────────────
 /** The day a task `t` was done, in the household's zone, as SQL. */
 const doneOn = sql<string>`(t.completed_at at time zone (select z.time_zone from households z limit 1))::date`;
+/** The household's day a finished task was done. */
+export const dayDone = async (taskId: string): Promise<string> =>
+  (await sql<{ day: string }>`select ${doneOn} as day from tasks t where t.id = ${taskId}`.execute(db())).rows[0]!.day;
 /** Whether someone wrote anything on the line `h` of a history, which finishing a task didn't. */
 const filledIn = sql<boolean>`(not h.by_tick or exists (select 1 from asset_history_parts x where x.history_id = h.id)
   or exists (select 1 from asset_history_purchases x where x.history_id = h.id)

@@ -1,21 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import {
-  WHOLE,
-  housePath,
-  lastChanged,
-  leftText,
-  linesOf,
-  placesOf,
-  usedText,
-  type House,
-  type Routine,
-  type Time,
-} from './house.ts';
+import { WHOLE, housePath, lastChanged, linesOf, placesOf, usedText, type House } from './house.ts';
+import type { Line as Time, Routine } from './things.ts';
 
 const part = (id: string, onHand: number, more = {}) => ({ id, name: id, onHand, applianceId: null, ...more }),
   need = (kindId: string, place: string, quantity = 1) => ({ kindId, place, quantity }),
   routine = (more: object) =>
-    ({ id: 'r', state: 'ok', roomIds: [], applianceIds: [], needs: [], times: [], ...more }) as unknown as Routine,
+    ({ id: 'r', state: 'ok', assetId: 'h', roomIds: [], needs: [], ...more }) as unknown as Routine,
   house = (more: object) =>
     ({
       rooms: [
@@ -25,17 +15,11 @@ const part = (id: string, onHand: number, more = {}) => ({ id, name: id, onHand,
       appliances: [{ id: 'furnace', name: 'Furnace', roomId: 'basement' }],
       kinds: [],
       routines: [],
+      history: [],
       ...more,
     }) as unknown as House;
 
 describe('a house in words', () => {
-  it('says how long is left', () => {
-    expect(leftText({ state: 'ok', daysLeft: 1 })).toBe('1 day left');
-    expect(leftText({ state: 'late', daysLeft: -19 })).toBe('19 days over');
-    expect(leftText({ state: 'soon', daysLeft: 0 })).toBe('Due today');
-    expect(leftText({ state: 'ok', daysLeft: null })).toBe('No date');
-    expect(leftText({ state: 'done', daysLeft: null })).toBe('Done');
-  });
   it('says where, and what was used', () => {
     expect(housePath('h')).toBe('/house/h');
     expect(housePath('h', 'rooms', 'k')).toBe('/house/h/rooms/k');
@@ -51,7 +35,7 @@ describe('the supplies of a house', () => {
   it('are counted by kind, any brand toward what a time takes, and only the first says what is short', () => {
     const h = house({
       kinds: [{ id: 'k', name: '16 x 25 x 1', parts: [part('a', 1), part('b', 1)] }],
-      routines: [routine({ applianceIds: ['furnace'], needs: [need('k', 'Hall', 2), need('k', 'Den')] })],
+      routines: [routine({ assetId: 'furnace', needs: [need('k', 'Hall', 2), need('k', 'Den')] })],
     });
     expect(linesOf(h)).toMatchObject([
       { id: 'a', need: 3, short: 1, group: 'Basement', uses: [{ places: ['Hall', 'Den'] }] },
@@ -83,12 +67,22 @@ describe('the supplies of a house', () => {
   });
   it('say when each place last had one', () => {
     const n = need('k', 'Hall') as Routine['needs'][number],
-      h = house({ kinds: [{ id: 'k', name: 'Filter', parts: [part('a', 0)] }] }),
-      time = (doneOn: string, partId: string | null, place: string) => ({ doneOn, parts: [{ partId, place }] });
-    const r = routine({
-      times: [time('2026-12-01', 'x', 'Hall'), time('2026-11-01', 'a', 'Den'), time('2026-10-01', null, 'Hall')],
+      r = routine({}),
+      time = (doneOn: string, partId: string | null, place: string, routineId = 'r') => ({
+        doneOn,
+        jobs: [{ routineId }],
+        parts: [{ partId, place }],
+      });
+    const h = house({
+      kinds: [{ id: 'k', name: 'Filter', parts: [part('a', 0)] }],
+      history: [
+        time('2026-12-09', 'a', 'Hall', 'other'),
+        time('2026-12-01', 'x', 'Hall'),
+        time('2026-11-01', 'a', 'Den'),
+        time('2026-10-01', null, 'Hall'),
+      ],
     });
     expect(lastChanged(h, r, n)).toBe('2026-10-01');
-    expect(lastChanged(h, routine({}), n)).toBeNull();
+    expect(lastChanged(h, routine({ id: 'none' }), n)).toBeNull();
   });
 });

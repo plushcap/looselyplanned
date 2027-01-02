@@ -9,7 +9,7 @@ import { menuFor } from './lib/menu.ts';
 import { signOutHere } from './lib/offline.ts';
 import { Menu } from './panes.tsx';
 import { Gate, ReauthHost, SecuritySetup } from './pages/sign-in.tsx';
-import { Avatar, Empty, Loading, Modal, Problem, Toasts, askToLog, toast, type Ticked } from './ui.tsx';
+import { Avatar, Confirm, Empty, Loading, Modal, Problem, Toasts, askToLog, toast, type Ticked } from './ui.tsx';
 import { Home } from './pages/home.tsx';
 import { Tasks } from './pages/tasks.tsx';
 
@@ -19,8 +19,8 @@ const CalendarPage = lazy(() => import('./pages/calendar.tsx')),
   Purchases = lazy(() => import('./pages/purchases.tsx')),
   Autos = lazy(() => import('./pages/autos.tsx')),
   HousePage = lazy(() => import('./pages/house.tsx')),
-  DoneAfter = lazy(() => import('./pages/house-cards.tsx').then((m) => ({ default: m.DoneAfter }))),
-  LogAfter = lazy(() => import('./pages/auto-routines.tsx').then((m) => ({ default: m.LogAfter }))),
+  Stuff = lazy(() => import('./pages/stuff.tsx')),
+  LineAfter = lazy(() => import('./pages/maintenance.tsx').then((m) => ({ default: m.LineAfter }))),
   Health = lazy(() => import('./pages/health.tsx'));
 const Contacts = lazy(() => import('./pages/contacts.tsx')),
   Documents = lazy(() => import('./pages/documents.tsx')),
@@ -245,25 +245,38 @@ const ProfileMenu = ({ me }: { me: SignedIn }) => (
     )}
   </Menu>
 );
-/** A car's or a house's routine maintenance was ticked: ask what was done, over whatever page it was ticked on. */
+/** Maintenance was ticked or opened again: ask what was done, or whether to clear it, over whatever page that was on. */
 function LogHost() {
-  const [work, setWork] = useState<Ticked | null>(null);
+  const [line, setLine] = useState<Ticked | null>(null),
+    [task, setTask] = useState<{ id: string; title: string } | null>(null),
+    go = useDo();
   useEffect(() => {
-    askToLog.open = setWork;
+    askToLog.open = setLine;
+    askToLog.reopen = setTask;
     return () => {
       delete askToLog.open;
+      delete askToLog.reopen;
     };
   }, []);
   return (
-    work && (
-      <Suspense>
-        {'homeId' in work ? (
-          <DoneAfter key={work.taskId} {...work} onClose={() => setWork(null)} />
-        ) : (
-          <LogAfter key={work.serviceId} {...work} onClose={() => setWork(null)} />
-        )}
-      </Suspense>
-    )
+    <>
+      {line && (
+        <Suspense>
+          <LineAfter key={line.id} {...line} onClose={() => setLine(null)} />
+        </Suspense>
+      )}
+      {task && (
+        <Confirm
+          title="Open this again"
+          action="Reopen"
+          onClose={() => setTask(null)}
+          onConfirm={() => go('tasks.reopen', { id: task.id }, 'Back on the list')}
+        >
+          “{task.title}” leaves the history, with what was written down about this time. What it used goes back on the
+          shelf.
+        </Confirm>
+      )}
+    </>
   );
 }
 function Shell({ me }: { me: SignedIn }) {
@@ -373,6 +386,7 @@ function Shell({ me }: { me: SignedIn }) {
                   <Route path="/trips/:id?" element={<Trips />} />
                   <Route path="/purchases/:id?/:tab?" element={<Purchases />} />
                   <Route path="/autos/:id?/:tab?/:part?" element={<Autos />} />
+                  <Route path="/stuff/:id?/:tab?/:part?" element={<Stuff />} />
                   <Route path="/house/:id?/:tab?/:part?" element={<HousePage />} />
                   <Route path="/contacts/:id?" element={<Contacts />} />
                   <Route path="/documents/:id?" element={<Documents />} />

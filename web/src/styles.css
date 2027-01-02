@@ -1405,6 +1405,20 @@ a.card:hover {
   border: 1px solid var(--folder-edge);
   border-radius: 14px;
 }
+/* Tabs inside a tab: the accent's color, so the two are told apart. */
+.folder.sub {
+  --folder: var(--accent-soft);
+  --folder-back: color-mix(in srgb, var(--accent) 14%, var(--accent-soft));
+  --folder-edge: color-mix(in srgb, var(--accent) 50%, var(--accent-soft));
+}
+.folder.sub :is(.folder-tabs a, .folder-tabs button) {
+  color: var(--accent-on-soft);
+}
+.folder.sub > .folder-pick {
+  background: var(--accent-soft);
+  border-color: var(--folder-edge);
+  color: var(--accent-on-soft);
+}
 @media (width < 1920px) {
   .folder-tabs svg {
     display: none;

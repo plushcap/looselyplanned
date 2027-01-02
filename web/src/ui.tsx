@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   ArrowDown,
   ArrowUp,
+  Boxes,
   Car,
   Check,
   ChevronDown,
@@ -43,8 +44,7 @@ import {
 import { Link, useNavigate } from 'react-router';
 import { call, errorText, useDo, useMe } from './lib/api.ts';
 import { Choose, Picker, type PickFrom } from './picker.tsx';
-import { carPath } from './lib/autos.ts';
-import { housePath } from './lib/house.ts';
+import { thingPath } from './lib/things.ts';
 import { useWide } from './lib/layout.ts';
 import { dueText, fromCents, initials, shortDate, toCents } from './lib/format.ts';
 
@@ -349,18 +349,23 @@ export interface FolderTab<T extends string> {
   icon?: ReactNode;
   to?: string;
 }
-/** The sections of a page, with the open one's contents: the tabs of a file folder, or on a phone a list to pick from. */
+/**
+ * The sections of a page, with the open one's contents: the tabs of a file folder, or on a phone a list to pick from.
+ * `sub` is for one inside another, in a color of its own.
+ */
 export function Folder<T extends string>({
   label,
   value,
   tabs,
   onChange,
+  sub,
   className = '',
   children,
 }: {
   label: string;
   value: T;
   tabs: readonly FolderTab<T>[];
+  sub?: boolean;
   onChange?: (id: T) => void;
   className?: string;
   children: ReactNode;
@@ -457,7 +462,7 @@ export function Folder<T extends string>({
       </div>
     );
   return (
-    <div className="folder">
+    <div className={`folder ${sub ? 'sub' : ''}`}>
       {list}
       {row}
       <div
@@ -522,8 +527,9 @@ export const TYPE_ICON: Record<string, LucideIcon> = {
   purchase: Receipt,
   auto: Car,
   routine: Wrench,
-  auto_service: Wrench,
+  history: Wrench,
   house: House,
+  stuff: Boxes,
   room: DoorOpen,
   document: FileText,
   folder: FolderIcon,
@@ -537,8 +543,9 @@ export const TYPE_NAME: Record<string, string> = {
   purchase: 'Purchase',
   auto: 'Car',
   routine: 'Routine maintenance',
-  auto_service: 'Work that was done',
+  history: 'Work that was done',
   house: 'House',
+  stuff: 'Stuff',
   room: 'Room',
   document: 'Document',
   folder: 'Folder',
@@ -553,26 +560,21 @@ const PATH: Record<string, string> = {
   purchase: '/purchases',
   auto: '/autos',
   house: '/house',
+  stuff: '/stuff',
   folder: '/documents',
   visit: '/healthcare/visits',
 };
 /** What an item is part of, when it has no page of its own. */
 interface Within {
-  autoId?: string | null | undefined;
-  homeId?: string | null | undefined;
+  of?: ChipData['of'] | null;
 }
-/** Where an item is. What is part of a car or a house is on its page. */
-export const pathOf = (type: string, id: string, { autoId, homeId }: Within = {}): string =>
-  autoId
-    ? carPath(autoId, type === 'routine' ? 'maintenance' : 'history', id)
-    : homeId
-      ? housePath(homeId, type === 'routine' ? 'maintenance' : 'rooms', id)
-      : `${PATH[type]}/${id}`;
+/** Where an item is. What is part of a car, a house or other stuff is on its page. */
+export const pathOf = (type: string, id: string, { of }: Within = {}): string =>
+  of ? thingPath(of.type, of.id, type === 'room' ? 'rooms' : 'maintenance', id) : `${PATH[type]}/${id}`;
 export function ItemLink({
   type,
   id,
-  autoId,
-  homeId,
+  of,
   className,
   children,
   label,
@@ -592,7 +594,7 @@ export function ItemLink({
       {children}
     </a>
   ) : (
-    <Link className={className} to={pathOf(type, id, { autoId, homeId })} aria-label={label}>
+    <Link className={className} to={pathOf(type, id, { of })} aria-label={label}>
       {children}
     </Link>
   );
@@ -625,7 +627,7 @@ export function Chip({ link, onRemove }: { link: ChipData; onRemove?: () => void
   return (
     <span className={`chip ${link.type === 'person' ? 'person' : ''}`}>
       {link.type === 'person' ? <Avatar name={link.name} tint={link.tint} /> : <I aria-hidden />}
-      <ItemLink type={link.type} id={link.id} autoId={link.autoId} homeId={link.homeId}>
+      <ItemLink type={link.type} id={link.id} of={link.of}>
         <span>{link.name}</span>
       </ItemLink>
       {onRemove && (
@@ -864,7 +866,7 @@ export function Form({
   children?: ReactNode;
   full?: boolean;
   /** What a field can't hold, such as a list to add to. It comes after the fields and keeps its own values. */
-  more?: ReactNode;
+  more?: ReactNode | ((v: Values) => ReactNode);
   /** What the form would do, as it is filled in. It gets what is typed, before it is checked. */
   preview?: (v: Values) => ReactNode;
 }) {
@@ -901,7 +903,7 @@ export function Form({
           </Fragment>
         ))}
       </div>
-      {more}
+      {typeof more === 'function' ? more(raw) : more}
       {preview?.(raw)}
       {error !== null && <Problem error={error} />}
       <div className="dlg-foot">
@@ -995,10 +997,13 @@ export const PRIORITY: Record<string, { icon: LucideIcon; tint: Tint; name: stri
   medium: { icon: Equal, tint: 'amber', name: 'Medium' },
   low: { icon: ChevronDown, tint: 'quiet', name: 'Low' },
 };
-/** What ticking routine maintenance wrote: in a car's history, or on the task of a house's. */
-export type Ticked = { autoId: string; serviceId: string } | { homeId: string; taskId: string };
-/** Asks what was done, once a car's or a house's routine maintenance is ticked. The shell sets it. */
-export const askToLog: { open?: (work: Ticked) => void } = {};
+/** A line that ticking a task wrote in the history of a car, a house or other stuff. */
+export type Ticked = ActionOutput<'tasks.complete'>['history'][number];
+/** Asks what was done, once maintenance with more to say than its day is ticked. The shell sets it. */
+export const askToLog: {
+  open?: (line: Ticked) => void;
+  reopen?: (task: { id: string; title: string }) => void;
+} = {};
 interface Repeats {
   repeatRule: RepeatRule | null;
   repeatMiles: number | null;
@@ -1010,11 +1015,17 @@ export function useComplete() {
   const go = useDo();
   return async (t: { id: string; completedAt: string | null }) => {
     if (t.completedAt) {
+      // What was typed about it would go too, so its page asks.
+      const was = await call('tasks.get', { id: t.id }, true).catch(() => null);
+      if (was?.filledIn) {
+        askToLog.reopen?.({ id: t.id, title: was.title });
+        return;
+      }
       await go('tasks.reopen', { id: t.id }, 'Back on the list');
       return;
     }
     const r = await go('tasks.complete', { id: t.id });
-    const wrote = r?.work ?? (r?.house?.usesSupplies ? r.house : null);
+    const wrote = r?.history.find((h) => h.type === 'auto' || h.usesParts);
     if (wrote) askToLog.open?.(wrote);
     if (r)
       toast(r.nextDueOn ? `Done. The next one is due ${r.nextDueOn}` : 'Done', {

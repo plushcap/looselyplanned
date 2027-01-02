@@ -30,7 +30,7 @@ export default function SearchPage() {
                   key={r.type + r.id}
                   type={r.type}
                   id={r.id}
-                  homeId={r.homeId}
+                  of={r.homeId ? { type: 'house', id: r.homeId } : null}
                   title={r.title}
                   meta={[TYPE_NAME[r.type], r.detail].filter(Boolean).join(' · ')}
                 />

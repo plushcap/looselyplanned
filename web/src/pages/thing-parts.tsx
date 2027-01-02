@@ -1,15 +1,22 @@
 import { Package, Plus } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { KindButtons, PartForm, Shelf, StoreLinks } from '../kept.tsx';
-import type { Car, Part } from '../lib/autos.ts';
+import type { Part, Thing } from '../lib/things.ts';
 import { Badge, Empty, SectionHead } from '../ui.tsx';
 
-export function Parts({ c, can }: { c: Car; can: boolean }) {
-  const of = { type: 'auto' as const, id: c.id, kinds: c.kinds },
-    [open, setOpen] = useState<{ part?: Part; kindId?: string } | null>(null);
+/** The Parts tab of a car or of other stuff. What is in a house keeps its parts on the house's shelf. */
+export function Parts({ c, can }: { c: Thing; can: boolean }) {
+  const [open, setOpen] = useState<{ part?: Part; kindId?: string } | null>(null);
   return (
     <>
-      <SectionHead title="Parts" sub="What fits, how many are on the shelf, and where to buy more">
+      <SectionHead
+        title="Parts"
+        sub={
+          c.homeId
+            ? 'What fits, how many the house has, and where to buy more'
+            : 'What fits, how many are on the shelf, and where to buy more'
+        }
+      >
         {can && (
           <button type="button" className="btn" onClick={() => setOpen({})}>
             <Plus aria-hidden />
@@ -20,7 +27,7 @@ export function Parts({ c, can }: { c: Car; can: boolean }) {
       {c.kinds.length === 0 ? (
         <div className="card">
           <Empty icon={Package} title="No parts yet">
-            Add the filters, oil and blades that fit, each with links to where you buy it.
+            Add what it takes, such as filters and blades, each with links to where you buy it.
           </Empty>
         </div>
       ) : (
@@ -48,7 +55,7 @@ export function Parts({ c, can }: { c: Car; can: boolean }) {
                         <span className="row between">
                           <h3>{k.name}</h3>
                           {can && (
-                            <KindButtons of={of} kind={k} add="Add another" onAdd={() => setOpen({ kindId: k.id })} />
+                            <KindButtons of={c} kind={k} add="Add another" onAdd={() => setOpen({ kindId: k.id })} />
                           )}
                         </span>
                       </td>
@@ -103,7 +110,7 @@ export function Parts({ c, can }: { c: Car; can: boolean }) {
           </div>
         </div>
       )}
-      {open && <PartForm of={of} {...open} onClose={() => setOpen(null)} />}
+      {open && <PartForm of={c} {...open} onClose={() => setOpen(null)} />}
     </>
   );
 }

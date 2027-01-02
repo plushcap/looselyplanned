@@ -3,25 +3,32 @@ import { withScheme } from '@lp/shared';
 import { CirclePlay, Link2, Pencil, Plus, Share2, X } from 'lucide-react';
 import { useState } from 'react';
 import { useAct, useDo, useMe, type SignedIn } from './lib/api.ts';
-import { isVideo, linkName, siteOf } from './lib/autos.ts';
 import { linksToPutOn } from './lib/choices.ts';
-import { LinkFact } from './kept.tsx';
 import { LinkPicker } from './pages/tasks.tsx';
 import { FindWindow } from './picker.tsx';
 import { listed } from './lib/format.ts';
+import { isVideo, linkName, siteOf } from './lib/things.ts';
 import { Chip, Empty, FormDialog, SectionHead } from './ui.tsx';
 
 export type WebLink = ActionOutput<'projects.get'>['links'][number];
-export type LinkPlace = { type: 'project' | 'purchase' | 'trip' | 'auto' | 'routine'; id: string };
+export type LinkPlace = { type: keyof typeof AREA | 'routine'; id: string };
 
 const others = (l: WebLink, of: LinkPlace): Place[] => l.on.filter((x) => x.id !== of.id);
-const AREA = { project: 'projects', trip: 'trips', auto: 'autos', purchase: 'purchases' } as const;
+const AREA = {
+  project: 'projects',
+  task: 'tasks',
+  trip: 'trips',
+  auto: 'autos',
+  house: 'stuff',
+  stuff: 'stuff',
+  purchase: 'purchases',
+} as const;
 /** What a link can be put on from here. Routine maintenance has its own on its page. */
-const PUT = Object.keys(AREA) as (keyof typeof AREA)[];
+const PUT = (Object.keys(AREA) as (keyof typeof AREA)[]).filter((t) => t !== 'task');
 /** Whether this person may change what a link is on, and so what it says there. */
-const mayChange = ({ access }: SignedIn, x: Pick<Place, 'type' | 'autoId'>): boolean => {
-  // Routine maintenance is its car's, or its house's.
-  const type = x.type === 'routine' ? (x.autoId ? 'auto' : 'purchase') : x.type;
+const mayChange = ({ access }: SignedIn, x: Pick<Place, 'type' | 'of'>): boolean => {
+  // Routine maintenance is changed by whoever may change what it is for.
+  const type = x.of?.type ?? x.type;
   return type in AREA && access[AREA[type as keyof typeof AREA]] === 'all';
 };
 const names = (of: Place[]): string => listed(of.map((x) => x.name));
@@ -206,71 +213,5 @@ export function SharedLinks({ of, links, can }: { of: LinkPlace; links: WebLink[
         />
       )}
     </div>
-  );
-}
-
-/** The links of something with no tabs of its own, such as routine maintenance. */
-export function LinksCard({
-  of,
-  links,
-  can,
-  example,
-}: {
-  of: LinkPlace;
-  links: WebLink[];
-  can: boolean;
-  example?: string;
-}) {
-  const takeOff = useTakeOff(of),
-    [open, setOpen] = useState<WebLink | 'new' | null>(null);
-  return (
-    <section className="card pad stack sm">
-      <div className="row between wrap">
-        <h2>Videos and links</h2>
-        {can && (
-          <button type="button" className="link" onClick={() => setOpen('new')}>
-            <Plus aria-hidden />
-            Add a link
-          </button>
-        )}
-      </div>
-      {links.length ? (
-        <div>
-          {links.map((l) => (
-            <LinkFact
-              key={l.id}
-              l={l}
-              end={
-                can && (
-                  <span className="row">
-                    <button
-                      type="button"
-                      className="link"
-                      aria-label={`Edit ${linkName(l)}`}
-                      onClick={() => setOpen(l)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Remove ${linkName(l)}`}
-                      onClick={() => takeOff(l)}
-                    >
-                      <X aria-hidden />
-                    </button>
-                  </span>
-                )
-              }
-            />
-          ))}
-        </div>
-      ) : (
-        <p className="muted">Add a YouTube video or a page that shows how it’s done.</p>
-      )}
-      {open && (
-        <LinkForm of={of} edit={open === 'new' ? undefined : open} example={example} onClose={() => setOpen(null)} />
-      )}
-    </section>
   );
 }

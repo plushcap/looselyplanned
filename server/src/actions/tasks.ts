@@ -1,4 +1,4 @@
-import { PRIORITIES, previewDates, repeatRule, showsFrom, type RepeatRule } from '@lp/shared';
+import { PRIORITIES, previewDates, repeatRule, showsFrom, type AssetKind, type RepeatRule } from '@lp/shared';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -21,6 +21,7 @@ import {
 import {
   boughtFor,
   correctDone,
+  dayDone,
   deleteRoutine,
   finish,
   holdAssetsOf,
@@ -371,7 +372,11 @@ export const tasks = {
         ...t,
         repeatRule: rule,
         /** What this is the routine maintenance of, for whoever may see it. */
-        maintenance: sees ? { id: of.id, type: of.kind, assetId: of.assetId, name: of.name } : null,
+        maintenance: sees
+          ? { id: of.id, type: of.kind, assetId: of.assetId, name: of.name, links: await linksOn('routine', of.id) }
+          : null,
+        /** The household's day it was done. */
+        doneOn: t.completedAt && (await dayDone(t.id)),
         /** Where it is in the history of what it is for, once it is done. */
         history: t.completedAt
           ? await db()
@@ -379,6 +384,7 @@ export const tasks = {
               .innerJoin('assetHistory as h', 'h.id', 'j.historyId')
               .innerJoin('assets as a', 'a.id', 'h.assetId')
               .select(['h.id', 'a.id as assetId', 'a.kind as type', 'a.name', 'h.doneOn', 'h.costCents'])
+              .$narrowType<{ type: AssetKind }>()
               .where('j.taskId', '=', t.id)
               .orderBy('h.id')
               .execute()

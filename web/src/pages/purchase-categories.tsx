@@ -96,7 +96,7 @@ export default function PurchaseCategories() {
             can
             mayEmpty
             icon={(c) => <CategoryTile icon={c.icon} />}
-            meta={(c) => `${plural(c.purchases, 'purchase')}${c.kind === 'property' ? ' · Homes or land' : ''}`}
+            meta={(c) => `${plural(c.purchases, 'purchase')}${c.stuff ? ` · ${c.stuff} in Stuff` : ''}`}
             onMove={(id, after) => void go('purchases.rank_category', { id, after })}
             onEdit={(id) => setOpen({ id, mode: 'edit' })}
             onDelete={(id) => setOpen({ id, mode: 'delete' })}

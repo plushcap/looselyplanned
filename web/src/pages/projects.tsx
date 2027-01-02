@@ -204,9 +204,9 @@ export function ProjectForm({
             ...v,
             ...(house && {
               links: [
-                { type: 'purchase', id: house.id, about: true },
+                { type: 'house', id: house.id },
                 ...(roomId ? [{ type: 'room', id: roomId }] : []),
-                ...(applianceId ? [{ type: 'purchase', id: applianceId, about: true }] : []),
+                ...(applianceId ? [{ type: 'stuff', id: applianceId }] : []),
               ],
             }),
           } as ActionInput<'projects.create'>);
@@ -250,7 +250,7 @@ function ProjectBudget({ p, canEdit }: { p: Whole; canEdit: boolean }) {
       line,
     })),
     ...p.purchases
-      .filter((b) => b.priceCents !== null && !b.isAbout)
+      .filter((b) => b.priceCents !== null)
       .map((bought) => ({
         id: bought.id,
         name: bought.name,
@@ -625,7 +625,7 @@ function Project({ id }: { id: string }) {
       ...p.contacts.map((c) => ({ type: 'contact' as const, ...c })),
       ...p.trips.map((c) => ({ type: 'trip' as const, ...c })),
       ...p.purchases.map((c) => ({ type: 'purchase' as const, ...c })),
-      ...p.autos.map((c) => ({ type: 'auto' as const, ...c })),
+      ...p.assets,
       ...p.rooms.map((c) => ({ type: 'room' as const, ...c })),
     ],
     late = p.milestones.filter((m) => m.late).length,
@@ -871,7 +871,7 @@ function Project({ id }: { id: string }) {
       )}
       {dialog === 'link' && (
         <LinkPicker
-          types={['contact', 'trip', 'purchase', 'auto', 'room']}
+          types={['contact', 'trip', 'purchase', 'auto', 'house', 'room', 'stuff']}
           onClose={() => setDialog(null)}
           onPick={(to) => go('projects.link', { id, to: to as { type: 'contact'; id: string } })}
         />
