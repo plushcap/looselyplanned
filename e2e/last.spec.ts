@@ -39,6 +39,8 @@ test('a contact is chosen by searching, however many there are', async ({ page }
     found = window.getByRole('option');
   await form.getByLabel('Coverage').fill('Parts');
   await form.getByLabel('Length in months').fill('12');
+  const bought = form.getByLabel('Came with this purchase');
+  await bought.selectOption(await bought.locator('option', { hasText: 'Dishwasher' }).getAttribute('value'));
   // Escape closes only the search.
   await field.click();
   await expect(search).toBeFocused();
