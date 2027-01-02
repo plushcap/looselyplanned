@@ -1,38 +1,13 @@
 import { addDays, daysBetween, nextOccurrence, withScheme } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import {
-  action,
-  asksAll,
-  asksPerson,
-  asksOnMove,
-  asksToAdd,
-  asksToShare,
-  byId,
-  date,
-  drops,
-  given,
-  id,
-  like,
-  name,
-  page,
-  text,
-} from '../core/action.ts';
-import { requireWriteScope, type Ctx } from '../core/context.ts';
+import { action, byId, date, drops, given, id, like, name, page, text } from '../core/action.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { afterCommit, db, elevate, today } from '../db/db.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
 import { assertMembers } from '../services/links.ts';
-import {
-  contentsOf,
-  dropsFiles,
-  findFolder,
-  getDocument,
-  isPrivateFile,
-  lockFolders,
-  renameFolder,
-  settleFiles,
-} from '../services/folders.ts';
+import { dropsFiles, findFolder, getDocument, lockFolders, renameFolder, settleFiles } from '../services/folders.ts';
 import {
   holdContacts,
   mergeProviders,
@@ -44,9 +19,7 @@ import {
 import { doctorCounts, practicesOf, whomTheySee } from '../services/practices.ts';
 import { allTasksOf, files } from './plans.ts';
 
-// The address book: a contact is a person or an organization, and everything else hangs off it. What a contact's
-// visibility allows decides who sees and changes every row on it; the policies are the boundary, these checks give a
-// clear refusal.
+// The address book: a contact is a person or an organization, and everything else hangs off it.
 
 // ── Values ───────────────────────────────────────────────────────────────────────────
 
@@ -171,7 +144,7 @@ const contactFields = {
   nickname: optionalText(80).describe('The name they go by, which shows in place of their first name.'),
   tags: z.array(slug(40)).max(20).describe('Keys from contacts.list_tags.'),
   isFavorite: z.boolean(),
-  notes: text().describe('What this contact is, written once. A running log goes in contacts.add_note.'),
+  notes: text().describe('What this contact is, written once. A running log goes in notes.save.'),
   status: z
     .enum(['active', 'archived'])
     .describe('archived keeps a contact without listing it. Merging is contacts.merge.'),
@@ -179,7 +152,6 @@ const contactFields = {
   sourceRef: optionalText(200).describe('The id the source system gives, for matching on a later import.'),
   contactHouseholdId: id.nullable().describe('The household from contacts.list_households this contact belongs to.'),
   memberId: id.nullable().describe('The family member this contact is, for the few who are both.'),
-  visibility: z.enum(['everyone', 'only_me']),
 };
 /** The first choice of each, set with the contact itself. A contact's other ways to be reached have actions of their own. */
 const REACH = { phone: 'phone', email: 'email', website: 'url', booking: 'booking' } as const;
@@ -227,13 +199,6 @@ const jobFields = {
   sourceUrl: url,
   notes: text(1000),
 };
-const noteFields = {
-  notedOn: date,
-  noteType: z.enum(['general', 'interaction', 'gift-idea', 'follow-up', 'other']),
-  body: z.string().trim().min(1).max(10_000),
-  followUpOn: date.nullable(),
-  status: z.enum(['open', 'closed']).describe('For a follow-up.'),
-};
 const documentFields = {
   documentId: id.nullable().describe('A file in Documents.'),
   kind: z.enum(['business-card', 'correspondence', 'document', 'other']),
@@ -259,12 +224,7 @@ const dateFields = {
   notify: z.boolean().describe('Whether this date reminds anyone and shows on Home and the calendar.'),
   dayOfNudge: z.boolean(),
   notifyDaysBefore: z.number().int().min(0).max(365).nullable(),
-  remindMemberIds: z
-    .array(id)
-    .max(20)
-    .describe(
-      'For a shared contact, who to remind. Everyone who can see it when that is nobody. A private contact’s reminders go to its owner.',
-    ),
+  remindMemberIds: z.array(id).max(20).describe('Who to remind. Everyone when that is nobody.'),
   taskTitle: text(200).nullable().describe('A task to make each year, such as "Send Grandma a card". null for none.'),
   taskLeadDays: z.number().int().min(0).max(365).nullable(),
   taskAssigneeId: id.nullable(),
@@ -276,7 +236,7 @@ const ONE_ONLY = new Set(['birthday', 'anniversary', 'death']);
 // ── Access ───────────────────────────────────────────────────────────────────────────
 
 type Contact = Awaited<ReturnType<typeof visible.contact>>;
-const visible = {
+export const visible = {
   contact: async (cid: string) =>
     (await db()
       .selectFrom('contacts')
@@ -288,35 +248,10 @@ const visible = {
       throw notFound('contact');
     })(),
 };
-/** Which of the two contact rows of the matrix applies decides who may change it. */
-const mayChange = (ctx: Ctx, c: { visibility: string }) => {
-  requireWriteScope(ctx, c.visibility === 'everyone' ? 'shared_contacts' : 'private_contacts');
-  if (c.visibility === 'everyone' ? ctx.access.shared_contacts !== 'all' : ctx.access.private_contacts !== 'own')
-    throw forbidden();
-};
-const anyContacts = (ctx: Ctx) => {
-  if (ctx.access.shared_contacts === 'none' && ctx.access.private_contacts === 'none') throw forbidden();
-};
-/** The household's lists (tags, households, relationship kinds) are kept by whoever may change shared contacts. */
-const keepsLists = (ctx: Ctx) => mayChange(ctx, { visibility: 'everyone' });
-/** Whether any of these is private, of those there are. */
-const isPrivate = async (...cids: (string | null | undefined)[]): Promise<boolean> => {
-  const ids = cids.filter((c) => !!c) as string[];
-  // One that is deleted counts too, and one that isn't there is nobody's.
-  return (
-    ids.length > 0 &&
-    !!(await db()
-      .selectFrom('contacts')
-      .select('id')
-      .where('id', 'in', ids)
-      .where('visibility', '=', 'only_me')
-      .limit(1)
-      .executeTakeFirst())
-  );
-};
+/** A contact that the caller may change, for other areas' actions too. */
 export const changeable = async (ctx: Ctx, cid: string) => {
   const c = await visible.contact(cid);
-  mayChange(ctx, c);
+  requireAccess(ctx, 'shared_contacts', 'change');
   return c;
 };
 
@@ -324,9 +259,6 @@ function canMerge(keep: Contact, loser: Contact): void {
   if (keep.id === loser.id) throw invalid('Choose two different contacts.');
   if (keep.status === 'merged' || loser.status === 'merged') throw conflict('One of these was already merged.');
   if (keep.kind !== loser.kind) throw invalid('A person and an organization can’t be merged.');
-  // A shared contact merged into a private one would vanish for everyone else, and take their details with it.
-  if (keep.visibility === 'only_me' && loser.visibility === 'everyone')
-    throw invalid('Keep the shared contact, or share the one to keep first.');
 }
 
 async function assertTags(tags: string[] | undefined) {
@@ -341,38 +273,17 @@ async function assertHousehold(hid: string | null | undefined) {
   if (hid && !(await db().selectFrom('contactHouseholds').select('id').where('id', '=', hid).executeTakeFirst()))
     throw notFound('household');
 }
-/** A key nobody in the household has, made from the name. A private contact's key can't be seen, so ask the index. */
-/**
- * Keys are unique among shared contacts, and among each person's private ones, so a taken key never gives away a contact
- * the person can't see. One they can see is never given the same key: the check runs on their own access.
- */
-export async function insertContact(
-  values: Record<string, unknown> & { displayName: string; visibility?: string | undefined },
-  key?: string,
-) {
+/** A new contact, with a key nobody in the household has, made from the name. */
+export async function insertContact(values: Record<string, unknown> & { displayName: string }, key?: string) {
   const base = key ?? slugify(values.displayName);
-  const shared = (values.visibility ?? 'everyone') === 'everyone';
   for (let n = 1; n <= 6; n++) {
     const candidate = n === 1 ? base : n < 6 ? `${base}-${n}` : `${base}-${crypto.randomUUID().slice(0, 8)}`;
-    const seen = await db()
-      .selectFrom('contacts')
-      .select('id')
-      .where('key', '=', candidate)
-      .where('deletedAt', 'is', null)
+    const row = await db()
+      .insertInto('contacts')
+      .values({ ...values, displayName: values.displayName, key: candidate })
+      .onConflict((oc) => oc.columns(['householdId', 'key']).where('deletedAt', 'is', null).doNothing())
+      .returning(['id', 'key'])
       .executeTakeFirst();
-    const row = seen
-      ? undefined
-      : await db()
-          .insertInto('contacts')
-          .values({ ...values, displayName: values.displayName, key: candidate })
-          .onConflict((oc) =>
-            (shared ? oc.columns(['householdId', 'key']) : oc.columns(['householdId', 'ownerId', 'key']))
-              .where('deletedAt', 'is', null)
-              .where('visibility', '=', shared ? 'everyone' : 'only_me')
-              .doNothing(),
-          )
-          .returning(['id', 'key'])
-          .executeTakeFirst();
     if (row) return row;
     if (key) throw conflict(`Another contact has the key "${key}".`);
   }
@@ -391,7 +302,7 @@ export async function upcomingDates(days: number, contactId?: string) {
       'd.id',
       'd.contactId',
       'c.displayName as contactName',
-      'c.visibility',
+
       'c.tags',
       (eb) => eb('c.photoKey', 'is not', null).as('hasPhoto'),
       'd.kind',
@@ -428,14 +339,13 @@ const ofDate = async (dateId: string) => {
   const d = await db()
     .selectFrom('contactDates as d')
     .innerJoin('contacts as c', 'c.id', 'd.contactId')
-    .select(['d.id', 'd.contactId', 'd.month', 'd.day', 'c.visibility'])
+    .select(['d.id', 'd.contactId', 'd.month', 'd.day'])
     .where('d.id', '=', dateId)
     .where('c.deletedAt', 'is', null)
     .executeTakeFirst();
   if (!d) throw notFound('date');
   return d;
 };
-const ofPrivate = async (_ctx: Ctx, i: { id: string }) => (await ofDate(i.id)).visibility === 'only_me';
 
 /** Each relationship read from this contact's end: stored ones as said, the others through their kind's inverse. */
 async function relationshipsOf(cid: string) {
@@ -487,26 +397,11 @@ async function relationshipsOf(cid: string) {
 // ── Actions ──────────────────────────────────────────────────────────────────────────
 
 /** Add, change and remove for a table of rows on one contact. */
-type ChildTable = 'contactMethods' | 'contactNotes' | 'contactEmployment' | 'contactDocuments';
+type ChildTable = 'contactMethods' | 'contactEmployment' | 'contactDocuments';
 const parentOf = async (table: ChildTable, rowId: string, what: string) => {
   const row = await db().selectFrom(table).select('contactId').where('id', '=', rowId).executeTakeFirst();
   if (!row) throw notFound(what);
   return visible.contact(row.contactId);
-};
-// What joins two things is as private as the more private of them: others see it only where they see both. So a Teen's
-// agent never puts it to the adults.
-const job = async (jid: string) => {
-  const j = await db()
-    .selectFrom('contactEmployment')
-    .select(['contactId', 'organizationId'])
-    .where('id', '=', jid)
-    .executeTakeFirst();
-  if (!j) throw notFound('job');
-  return j;
-};
-const isPrivateJob = async (jid: string): Promise<boolean> => {
-  const j = await job(jid);
-  return isPrivate(j.contactId, j.organizationId);
 };
 const relationship = async (rid: string) => {
   const r = await db()
@@ -517,10 +412,6 @@ const relationship = async (rid: string) => {
   if (!r) throw notFound('relationship');
   return r;
 };
-const isPrivateRelationship = async (rid: string): Promise<boolean> => {
-  const r = await relationship(rid);
-  return isPrivate(r.fromContactId, r.toContactId);
-};
 const attachment = async (aid: string) => {
   const a = await db()
     .selectFrom('contactDocuments')
@@ -530,36 +421,14 @@ const attachment = async (aid: string) => {
   if (!a) throw notFound('document');
   return a;
 };
-const isPrivatePair = async (cid: string, did: string | null | undefined): Promise<boolean> =>
-  (await isPrivate(cid)) || (!!did && (await isPrivateFile(did)));
-const isPrivateAttachment = async (aid: string): Promise<boolean> => {
-  const a = await attachment(aid);
-  return isPrivatePair(a.contactId, a.documentId);
-};
-
-/**
- * A contact is kept from others only while nobody else's files are in its folder, as nobody moves those into a private
- * one. The folders are held first, before the contact, as a file being added for it does.
- */
-async function noOthersFiles(ctx: Ctx, cid: string): Promise<void> {
-  await lockFolders();
-  // Private already, it hides nothing more.
-  if (await isPrivate(cid)) return;
-  // Seen whole: an agent may not be allowed Documents.
-  const folder = await elevate('system', () => findFolder({ type: 'contact', id: cid }));
-  if (folder && (await contentsOf(folder.id)).owners.some((m) => m !== ctx.memberId))
-    throw conflict('Someone else has files in this contact’s folder, so it stays shared. Move them out first.');
-}
-
 export const contacts = {
   'contacts.list': action({
     summary:
       'List contacts, with their current employer, first phone and email, city and next important date. A doctor has their practice, and a practice how many doctors work there',
-    area: null,
+    area: 'shared_contacts',
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({
-      view: z.enum(['all', 'shared', 'private']).default('all'),
       status: z.enum(['active', 'archived']).default('active'),
       kind: z.enum(['person', 'organization']).optional(),
       tag: slug(40).optional(),
@@ -570,8 +439,7 @@ export const contacts = {
         .describe('Matches names, nicknames, employers, notes and any phone, email or handle.'),
       ...page,
     }),
-    run: async (ctx, i) => {
-      anyContacts(ctx);
+    run: async (_ctx, i) => {
       const q = like(i.search ?? '');
       // Active contacts come from the directory; archived ones lack its derived columns, which only describe the living.
       let rows = db()
@@ -579,7 +447,6 @@ export const contacts = {
         .leftJoin('contactDirectory as v', 'v.id', 'c.id')
         .where('c.deletedAt', 'is', null)
         .where('c.status', '=', i.status);
-      if (i.view !== 'all') rows = rows.where('c.visibility', '=', i.view === 'shared' ? 'everyone' : 'only_me');
       if (i.kind) rows = rows.where('c.kind', '=', i.kind);
       if (i.tag) rows = rows.where(sql<boolean>`${i.tag} = any(c.tags)`);
       if (i.favorites) rows = rows.where('c.isFavorite', '=', true);
@@ -623,7 +490,7 @@ export const contacts = {
           'c.nickname',
           'c.tags',
           'c.isFavorite',
-          'c.visibility',
+
           'c.status',
           'c.createdAt',
           (eb) => eb('c.photoKey', 'is not', null).as('hasPhoto'),
@@ -678,14 +545,13 @@ export const contacts = {
   'contacts.get': action({
     summary:
       'See a contact: names, ways to reach them, addresses, jobs, household, relationships, notes, documents, dates and links',
-    area: null,
+    area: 'shared_contacts',
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({ id: id.optional(), key: slug(80).optional() }).refine((i) => !!i.id !== !!i.key, {
       message: 'Give the id or the key.',
     }),
     run: async (ctx, i) => {
-      anyContacts(ctx);
       const cid =
         i.id ??
         (
@@ -694,8 +560,6 @@ export const contacts = {
             .select('id')
             .where('key', '=', i.key!)
             .where('deletedAt', 'is', null)
-            // A private contact's key is unique among its owner's, so one of theirs can share a shared one's.
-            .orderBy('visibility')
             .executeTakeFirst()
         )?.id;
       if (!cid) throw notFound('contact');
@@ -763,9 +627,21 @@ export const contacts = {
               .execute()
           : [],
         db()
-          .selectFrom('contactNotes')
-          .selectAll()
+          .selectFrom('notes')
+          .select([
+            'id',
+            'contactId',
+            'notedOn',
+            'noteType',
+            'title',
+            'body',
+            'followUpOn',
+            'status',
+            'createdAt',
+            'createdBy',
+          ])
           .where('contactId', '=', c.id)
+          .where('deletedAt', 'is', null)
           .orderBy('notedOn', 'desc')
           .orderBy('createdAt', 'desc')
           .execute(),
@@ -851,7 +727,7 @@ export const contacts = {
       // What Health keeps about a doctor, clinic or lab, to someone with Health.
       const provider = await db()
         .selectFrom('healthProviders')
-        .select(['id', 'kind', 'cliaNumber', 'aliases', 'notes', 'createdBy'])
+        .select(['id', 'kind', 'cliaNumber', 'aliases', 'notes'])
         .where('contactId', '=', c.id)
         .where('deletedAt', 'is', null)
         .orderBy('active', 'desc')
@@ -860,8 +736,7 @@ export const contacts = {
       const sees = await whomTheySee([...new Set(employees.map((e) => e.contactId))], await today());
       return {
         ...c,
-        // Whether the caller added it, never who did: that is someone with a record that names this doctor.
-        provider: provider ? { ...provider, createdBy: undefined, mine: provider.createdBy === ctx.memberId } : null,
+        provider: provider ?? null,
         practice: (provider?.kind === 'physician' && (await practicesOf([c.id])).get(c.id)) || null,
         hasPhoto: !!photoKey,
         methods,
@@ -890,7 +765,7 @@ export const contacts = {
   }),
   'contacts.create': action({
     summary: 'Add a person or an organization. Ways to reach them can come along',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -902,9 +777,8 @@ export const contacts = {
         .max(25)
         .optional(),
     }),
-    ownOnly: (_ctx, i) => i.visibility === 'only_me',
-    run: async (ctx, { key, methods, phone, email, website, booking, ...i }) => {
-      mayChange(ctx, { visibility: i.visibility ?? 'everyone' });
+
+    run: async (_ctx, { key, methods, phone, email, website, booking, ...i }) => {
       await assertTags(i.tags);
       await assertHousehold(i.contactHouseholdId);
       await assertMembers([i.memberId]);
@@ -928,7 +802,7 @@ export const contacts = {
   }),
   'contacts.update': action({
     summary: 'Change a contact, with their main phone, email, website and booking link. Its key never changes',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -936,38 +810,16 @@ export const contacts = {
       ...z.strictObject(contactFields).partial().shape,
       ...z.strictObject(reachFields).partial().shape,
     }),
-    ownOnly: async (_ctx, i) => (await isPrivate(i.id)) && i.visibility !== 'everyone',
-    // Sharing a private item needs the person's yes.
-    consent: async (ctx, i) => {
-      if (!i.visibility || (i.visibility === 'only_me') === (await isPrivate(i.id))) return null;
-      if (i.visibility === 'only_me') {
-        await noOthersFiles(ctx, i.id);
-        return drops('Hides this contact, with everything on it, from everyone else.');
-      }
-      return asksToShare(ctx) ? asksPerson('Shows this private contact, with everything on it, to everyone.') : null;
-    },
+
     run: async (ctx, { id: cid, phone, email, website, booking, ...i }) => {
-      if (i.visibility === 'only_me') await noOthersFiles(ctx, cid);
       const c = await changeable(ctx, cid);
-      if (i.visibility && i.visibility !== c.visibility) {
-        mayChange(ctx, { visibility: i.visibility });
-        if (c.ownerId !== ctx.memberId) throw forbidden('Only the person who added this contact can make it private.');
-        // Health's doctors are the household's, named after their contact: a private one would still show by name.
-        if (i.visibility === 'only_me') {
-          await holdContacts([cid], 'change');
-          if ((await providersOf(cid)).length)
-            throw ctx.access.health === 'none'
-              ? conflict('This contact has to stay shared.')
-              : conflict('This contact is a doctor in Healthcare, so it stays shared.', 'CONTACT_IS_DOCTOR');
-        }
-      }
       if (c.status === 'merged' && i.status) throw conflict('This contact was merged into another.');
-      // The trigger that keeps employers organizations sees only this person's jobs. Jobs they can't see count too.
       if (i.kind && i.kind !== 'organization' && c.kind === 'organization') {
-        const employs = await elevate('system', async () =>
-          db().selectFrom('contactEmployment').select('id').where('organizationId', '=', cid).executeTakeFirst(),
-        );
-        // Never why: whoever works there may be someone's private contact.
+        const employs = await db()
+          .selectFrom('contactEmployment')
+          .select('id')
+          .where('organizationId', '=', cid)
+          .executeTakeFirst();
         if (employs) throw conflict('This contact has to stay an organization.');
       }
       await assertTags(i.tags);
@@ -991,18 +843,18 @@ export const contacts = {
   }),
   'contacts.delete': action({
     summary: 'Delete a contact. Their tasks stay. A doctor on anyone’s health records can’t be deleted',
-    area: null,
+    area: 'shared_contacts',
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
-    ownOnly: async (_ctx, i) => isPrivate(i.id),
+
     consent: dropsFiles('contact'),
     run: async (ctx, i) => {
       // Before the contact is held, as a file being added for them does.
       await lockFolders();
       await changeable(ctx, i.id);
       await holdContacts([i.id], 'change');
-      // The answer says no more than that Health needs them: whose doctor they are may be hidden from the caller.
+      // The answer says no more than that Health needs them: a client without Health isn't told whose doctor they are.
       if (await providersInUse(await providersOf(i.id)))
         throw ctx.access.health === 'none'
           ? conflict('This contact is in use, so they can’t be deleted. Archive the contact instead.')
@@ -1020,21 +872,18 @@ export const contacts = {
   'contacts.merge': action({
     summary:
       'Merge a duplicate into the contact to keep. Everything on the duplicate moves over, and the duplicate stays as merged',
-    area: null,
+    area: 'shared_contacts',
     // The duplicate's repeated details and dates are dropped, and there is no undoing it: it asks like a delete does.
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ keepId: id, mergeId: id.describe('The duplicate. It is marked merged, never deleted.') }),
-    ownOnly: async (_ctx, i) => (await isPrivate(i.keepId)) && (await isPrivate(i.mergeId)),
-    // A private duplicate's details become as visible as the contact kept.
+
     consent: async (ctx, i) => {
       const keep = await changeable(ctx, i.keepId),
         loser = await changeable(ctx, i.mergeId);
       // Before anyone is asked to approve what would then be refused.
       canMerge(keep, loser);
-      return loser.visibility === 'only_me' && keep.visibility !== 'only_me'
-        ? asksToAdd(ctx, 'Shows everyone what is on the private duplicate, on the contact that is kept.')
-        : null;
+      return null;
     },
     run: async (ctx, i) => {
       await Promise.all([changeable(ctx, i.keepId), changeable(ctx, i.mergeId)]);
@@ -1047,20 +896,19 @@ export const contacts = {
   }),
   'contacts.set_photo': action({
     summary: 'Set a contact’s photo, or take it away',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
       id,
       imageBase64: z.base64().max(14_000_000).nullable().describe('A JPEG, PNG or WebP. null removes the photo.'),
     }),
-    ownOnly: async (_ctx, i) => isPrivate(i.id),
+
     consent: async (_ctx, i) => {
       const { photoKey } = await visible.contact(i.id);
       return photoKey ? drops('Deletes the photo this contact has now.', [], [photoKey]) : null;
     },
     prepare: async (ctx, i) => {
-      requireWriteScope(ctx, 'shared_contacts', 'private_contacts');
       return i.imageBase64 ? cutPhoto(ctx, Buffer.from(i.imageBase64, 'base64'), 'person') : null;
     },
     run: async (ctx, i, photo) => {
@@ -1076,14 +924,14 @@ export const contacts = {
   // ── Ways to reach ──
   'contacts.add_method': action({
     summary: 'Add a phone, email, website, social profile or messaging handle to a contact',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
       contactId: id,
       ...z.strictObject(methodFields).partial().required({ kind: true, value: true }).shape,
     }),
-    ownOnly: async (_ctx, i) => isPrivate(i.contactId),
+
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       return addMethod(contactId, i);
@@ -1091,14 +939,13 @@ export const contacts = {
   }),
   'contacts.update_method': action({
     summary: 'Change a way to reach a contact',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(methodFields).partial().shape }),
-    ownOnly: async (_ctx, i) => (await parentOf('contactMethods', i.id, 'method')).visibility === 'only_me',
-    run: async (ctx, { id: mid, ...i }) => {
+
+    run: async (_ctx, { id: mid, ...i }) => {
       const c = await parentOf('contactMethods', mid, 'method');
-      mayChange(ctx, c);
       const was = await db()
         .selectFrom('contactMethods')
         .select(['kind', 'value'])
@@ -1118,13 +965,13 @@ export const contacts = {
   }),
   'contacts.remove_method': action({
     summary: 'Remove a way to reach a contact',
-    area: null,
+    area: 'shared_contacts',
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: async (_ctx, i) => (await parentOf('contactMethods', i.id, 'method')).visibility === 'only_me',
-    run: async (ctx, i) => {
-      mayChange(ctx, await parentOf('contactMethods', i.id, 'method'));
+
+    run: async (_ctx, i) => {
+      await parentOf('contactMethods', i.id, 'method');
       await db().deleteFrom('contactMethods').where('id', '=', i.id).execute();
     },
   }),
@@ -1132,7 +979,7 @@ export const contacts = {
   // ── Addresses ──
   'contacts.add_address': action({
     summary: 'Add a postal address to a contact, or a mailing address to a household. Give exactly one of the two',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z
@@ -1144,11 +991,10 @@ export const contacts = {
       .refine((i) => !!i.contactId !== !!i.contactHouseholdId, {
         message: 'Give a contact or a household, not both.',
       }),
-    ownOnly: async (_ctx, i) => isPrivate(i.contactId),
+
     run: async (ctx, { contactId, contactHouseholdId, ...i }) => {
       if (contactId) await changeable(ctx, contactId);
       else {
-        keepsLists(ctx);
         await assertHousehold(contactHouseholdId);
       }
       const values = addressValues(i);
@@ -1163,11 +1009,11 @@ export const contacts = {
   }),
   'contacts.update_address': action({
     summary: 'Change an address',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(addressFields).partial().shape }),
-    ownOnly: async (_ctx, i) => ownAddress(i.id),
+
     run: async (ctx, { id: aid, ...i }) => {
       const a = await changeableAddress(ctx, aid);
       const merged = { ...a, ...given(i) };
@@ -1187,11 +1033,11 @@ export const contacts = {
   }),
   'contacts.remove_address': action({
     summary: 'Remove an address',
-    area: null,
+    area: 'shared_contacts',
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: async (_ctx, i) => ownAddress(i.id),
+
     run: async (ctx, i) => {
       await changeableAddress(ctx, i.id);
       await db().deleteFrom('contactAddresses').where('id', '=', i.id).execute();
@@ -1202,14 +1048,14 @@ export const contacts = {
   'contacts.add_job': action({
     summary:
       'Record a role a person held at an organization. A promotion ends one job and starts another, so history stays',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
       contactId: id,
       ...z.strictObject(jobFields).partial().required({ organizationId: true }).shape,
     }),
-    ownOnly: async (_ctx, i) => isPrivate(i.contactId, i.organizationId),
+
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       await assertEmployer(contactId, i.organizationId);
@@ -1224,25 +1070,13 @@ export const contacts = {
   }),
   'contacts.update_job': action({
     summary: 'Change a job, or end it with endedOn and isCurrent false',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(jobFields).partial().shape }),
-    ownOnly: (_ctx, i) => isPrivateJob(i.id),
-    // The household sees a job only where it sees both.
-    consent: async (ctx, i) => {
-      if (!i.organizationId) return null;
-      const was = await isPrivateJob(i.id),
-        { contactId } = await job(i.id),
-        now = await isPrivate(contactId, i.organizationId);
-      return asksOnMove(ctx, was, now, {
-        hides: 'Hides this job from everyone else: the organization it moves to is private.',
-        shows: 'Shows everyone this job. The organization it is at now is private.',
-      });
-    },
-    run: async (ctx, { id: jid, ...i }) => {
+
+    run: async (_ctx, { id: jid, ...i }) => {
       const c = await parentOf('contactEmployment', jid, 'job');
-      mayChange(ctx, c);
       if (i.organizationId) await assertEmployer(c.id, i.organizationId);
       const set: Partial<typeof i> & { isMainPractice?: boolean } = given(i);
       if (set.endedOn && set.isCurrent === undefined) set.isCurrent = false;
@@ -1252,67 +1086,21 @@ export const contacts = {
   }),
   'contacts.remove_job': action({
     summary: 'Remove a job that was recorded by mistake. To end one, use contacts.update_job',
-    area: null,
+    area: 'shared_contacts',
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: (_ctx, i) => isPrivateJob(i.id),
-    run: async (ctx, i) => {
-      mayChange(ctx, await parentOf('contactEmployment', i.id, 'job'));
-      await db().deleteFrom('contactEmployment').where('id', '=', i.id).execute();
-    },
-  }),
 
-  // ── Notes log ──
-  'contacts.add_note': action({
-    summary: 'Add a dated note to a contact’s log: a conversation, a gift idea, a follow-up',
-    area: null,
-    effect: 'write',
-    mcp: 'open',
-    input: z.strictObject({
-      contactId: id,
-      ...z.strictObject(noteFields).partial().required({ body: true }).shape,
-    }),
-    ownOnly: async (_ctx, i) => isPrivate(i.contactId),
-    run: async (ctx, { contactId, ...i }) => {
-      await changeable(ctx, contactId);
-      return db()
-        .insertInto('contactNotes')
-        .values({ ...given(i), contactId, body: i.body, notedOn: i.notedOn ?? (await today()) })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-    },
-  }),
-  'contacts.update_note': action({
-    summary: 'Change a note, or close a follow-up',
-    area: null,
-    effect: 'write',
-    mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(noteFields).partial().shape }),
-    ownOnly: async (_ctx, i) => (await parentOf('contactNotes', i.id, 'note')).visibility === 'only_me',
-    run: async (ctx, { id: nid, ...i }) => {
-      mayChange(ctx, await parentOf('contactNotes', nid, 'note'));
-      const set = given(i);
-      if (Object.keys(set).length) await db().updateTable('contactNotes').set(set).where('id', '=', nid).execute();
-    },
-  }),
-  'contacts.remove_note': action({
-    summary: 'Remove a note',
-    area: null,
-    effect: 'delete',
-    mcp: 'open',
-    input: byId,
-    ownOnly: async (_ctx, i) => (await parentOf('contactNotes', i.id, 'note')).visibility === 'only_me',
-    run: async (ctx, i) => {
-      mayChange(ctx, await parentOf('contactNotes', i.id, 'note'));
-      await db().deleteFrom('contactNotes').where('id', '=', i.id).execute();
+    run: async (_ctx, i) => {
+      await parentOf('contactEmployment', i.id, 'job');
+      await db().deleteFrom('contactEmployment').where('id', '=', i.id).execute();
     },
   }),
 
   // ── Documents ──
   'contacts.attach_document': action({
     summary: 'Attach a file from Documents to a contact, such as a business card, or record where one was found',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z
@@ -1321,7 +1109,7 @@ export const contacts = {
         ...z.strictObject(documentFields).partial().required({ kind: true }).shape,
       })
       .refine((i) => !!i.documentId || !!i.sourceUrl, { message: 'Give a document or a source URL.' }),
-    ownOnly: async (_ctx, i) => isPrivatePair(i.contactId, i.documentId),
+
     run: async (ctx, { contactId, ...i }) => {
       await changeable(ctx, contactId);
       await assertDocument(i.documentId);
@@ -1334,27 +1122,20 @@ export const contacts = {
   }),
   'contacts.update_document': action({
     summary: 'Change what an attached document is called or what kind it is',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(documentFields).partial().shape }),
-    ownOnly: (_ctx, i) => isPrivateAttachment(i.id),
-    consent: async (ctx, i) => {
-      const { contactId, documentId } = await attachment(i.id);
-      if (i.documentId === undefined || i.documentId === documentId) return null;
-      const was = await isPrivatePair(contactId, documentId),
-        now = await isPrivatePair(contactId, i.documentId);
-      return asksAll(
-        // As taking it off is a delete.
-        documentId ? drops('Takes the file that is attached now off this contact.', [documentId]) : null,
-        asksOnMove(ctx, was, now, {
-          hides: 'Hides this from everyone else: the file it gets is private.',
-          shows: 'Shows this to everyone who sees the contact. The file it has now is private.',
-        }),
-      );
+
+    consent: async (_ctx, i) => {
+      const { documentId } = await attachment(i.id);
+      // As taking it off is a delete.
+      return documentId && i.documentId !== undefined && i.documentId !== documentId
+        ? drops('Takes the file that is attached now off this contact.', [documentId])
+        : null;
     },
-    run: async (ctx, { id: did, ...i }) => {
-      mayChange(ctx, await parentOf('contactDocuments', did, 'document'));
+    run: async (_ctx, { id: did, ...i }) => {
+      await parentOf('contactDocuments', did, 'document');
       await assertDocument(i.documentId);
       const set = given(i);
       if (Object.keys(set).length) await db().updateTable('contactDocuments').set(set).where('id', '=', did).execute();
@@ -1362,13 +1143,13 @@ export const contacts = {
   }),
   'contacts.detach_document': action({
     summary: 'Take a document off a contact. The file stays in Documents',
-    area: null,
+    area: 'shared_contacts',
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: (_ctx, i) => isPrivateAttachment(i.id),
-    run: async (ctx, i) => {
-      mayChange(ctx, await parentOf('contactDocuments', i.id, 'document'));
+
+    run: async (_ctx, i) => {
+      await parentOf('contactDocuments', i.id, 'document');
       await db().deleteFrom('contactDocuments').where('id', '=', i.id).execute();
     },
   }),
@@ -1377,7 +1158,7 @@ export const contacts = {
   'contacts.relate': action({
     summary:
       'Record how two contacts are related, read "<fromContactId> is the <type> <toContactId>". Store it once: the other direction is derived',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -1385,7 +1166,7 @@ export const contacts = {
       toContactId: id,
       ...z.strictObject(relationshipFields).partial().required({ typeId: true }).shape,
     }),
-    ownOnly: async (_ctx, i) => isPrivate(i.fromContactId, i.toContactId),
+
     run: async (ctx, { fromContactId, toContactId, ...i }) => {
       if (fromContactId === toContactId) throw invalid('A contact can’t be related to themselves.');
       await changeable(ctx, fromContactId);
@@ -1415,13 +1196,13 @@ export const contacts = {
   }),
   'contacts.update_relationship': action({
     summary: 'Change a relationship’s kind, dates or notes',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(relationshipFields).partial().shape }),
-    ownOnly: (_ctx, i) => isPrivateRelationship(i.id),
-    run: async (ctx, { id: rid, ...i }) => {
-      mayChange(ctx, await relationshipParent(rid));
+
+    run: async (_ctx, { id: rid, ...i }) => {
+      await relationshipParent(rid);
       const set = given(i);
       if (Object.keys(set).length)
         await db().updateTable('contactRelationships').set(set).where('id', '=', rid).execute();
@@ -1429,13 +1210,13 @@ export const contacts = {
   }),
   'contacts.unrelate': action({
     summary: 'Remove a relationship',
-    area: null,
+    area: 'shared_contacts',
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: (_ctx, i) => isPrivateRelationship(i.id),
-    run: async (ctx, i) => {
-      mayChange(ctx, await relationshipParent(i.id));
+
+    run: async (_ctx, i) => {
+      await relationshipParent(i.id);
       await db().deleteFrom('contactRelationships').where('id', '=', i.id).execute();
     },
   }),
@@ -1443,12 +1224,11 @@ export const contacts = {
   // ── The household's lists ──
   'contacts.list_households': action({
     summary: 'List households: groups of contacts who share an address and get one card, with members and address',
-    area: null,
+    area: 'shared_contacts',
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({}),
-    run: async (ctx) => {
-      anyContacts(ctx);
+    run: async (_ctx) => {
       const households = await db()
         .selectFrom('contactHouseholds')
         .selectAll()
@@ -1481,7 +1261,7 @@ export const contacts = {
   'contacts.save_household': action({
     summary: 'Add a household of contacts, or change one',
     area: 'shared_contacts',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -1492,8 +1272,7 @@ export const contacts = {
       cardList: z.boolean().optional().describe('Gets a holiday card.'),
       notes: text().optional(),
     }),
-    run: async (ctx, { id: hid, key, ...i }) => {
-      keepsLists(ctx);
+    run: async (_ctx, { id: hid, key, ...i }) => {
       if (hid) {
         await assertHousehold(hid);
         const set = given(i);
@@ -1512,24 +1291,22 @@ export const contacts = {
   'contacts.delete_household': action({
     summary: 'Delete a household. Its members stay, without one, and its address goes',
     area: 'shared_contacts',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    run: async (ctx, i) => {
-      keepsLists(ctx);
+    run: async (_ctx, i) => {
       await assertHousehold(i.id);
       await db().deleteFrom('contactHouseholds').where('id', '=', i.id).execute();
     },
   }),
   'contacts.list_tags': action({
     summary: 'List the contact tags, with how many contacts each is on',
-    area: null,
+    area: 'shared_contacts',
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({}),
-    run: async (ctx) => {
-      anyContacts(ctx);
+    run: async (_ctx) => {
       return db()
         .selectFrom('contactTags as t')
         .selectAll('t')
@@ -1550,7 +1327,7 @@ export const contacts = {
   'contacts.save_tag': action({
     summary: 'Add a contact tag, or change one. Its key never changes',
     area: 'shared_contacts',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -1563,8 +1340,7 @@ export const contacts = {
         .optional(),
       sortOrder: z.number().int().min(0).max(100_000).nullable().optional(),
     }),
-    run: async (ctx, { key, ...i }) => {
-      keepsLists(ctx);
+    run: async (_ctx, { key, ...i }) => {
       const set = given(i);
       const changed = await db()
         .updateTable('contactTags')
@@ -1584,32 +1360,27 @@ export const contacts = {
   'contacts.delete_tag': action({
     summary: 'Delete a contact tag and take it off every contact',
     area: 'shared_contacts',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ key: slug(40) }),
-    run: async (ctx, i) => {
-      keepsLists(ctx);
+    run: async (_ctx, i) => {
       const gone = await db().deleteFrom('contactTags').where('key', '=', i.key).returning('id').executeTakeFirst();
       if (!gone) throw notFound('tag');
-      // On private contacts too, which this person may not see: a tag that no longer exists means nothing anywhere.
-      await elevate('system', () =>
-        db()
-          .updateTable('contacts')
-          .set({ tags: sql`array_remove(tags, ${i.key})` })
-          .where(sql<boolean>`${i.key} = any(tags)`)
-          .execute(),
-      );
+      await db()
+        .updateTable('contacts')
+        .set({ tags: sql`array_remove(tags, ${i.key})` })
+        .where(sql<boolean>`${i.key} = any(tags)`)
+        .execute();
     },
   }),
   'contacts.list_relationship_types': action({
     summary: 'List the kinds of relationship, each with its inverse',
-    area: null,
+    area: 'shared_contacts',
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({}),
-    run: async (ctx) => {
-      anyContacts(ctx);
+    run: async (_ctx) => {
       return db()
         .selectFrom('contactRelationshipTypes')
         .selectAll()
@@ -1622,7 +1393,7 @@ export const contacts = {
     summary:
       'Add a kind of relationship, or change one. Give its inverse too: "mentor-of" reads back as "mentee-of". A symmetric kind is its own inverse',
     area: 'shared_contacts',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -1633,8 +1404,7 @@ export const contacts = {
       description: text(500).optional(),
       sortOrder: z.number().int().min(0).max(100_000).nullable().optional(),
     }),
-    run: async (ctx, { key, ...i }) => {
-      keepsLists(ctx);
+    run: async (_ctx, { key, ...i }) => {
       const set = { ...given(i), ...(i.inverseKey ? { isSymmetric: i.inverseKey === key } : {}) };
       const changed = await db()
         .updateTable('contactRelationshipTypes')
@@ -1654,12 +1424,11 @@ export const contacts = {
   'contacts.delete_relationship_type': action({
     summary: 'Delete a kind of relationship, and every relationship of that kind',
     area: 'shared_contacts',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ key: slug(40) }),
-    run: async (ctx, i) => {
-      keepsLists(ctx);
+    run: async (_ctx, i) => {
       const gone = await db()
         .deleteFrom('contactRelationshipTypes')
         .where('key', '=', i.key)
@@ -1672,14 +1441,14 @@ export const contacts = {
   // ── Important dates ──
   'contacts.add_date': action({
     summary: 'Add a birthday, anniversary or other date to a contact',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
       contactId: id,
       ...z.strictObject(dateFields).partial().required({ kind: true, month: true, day: true }).shape,
     }),
-    ownOnly: async (_ctx, i) => isPrivate(i.contactId),
+
     run: async (ctx, i) => {
       const c = await changeable(ctx, i.contactId);
       await assertMembers([...(i.remindMemberIds ?? []), i.taskAssigneeId]);
@@ -1704,13 +1473,13 @@ export const contacts = {
   }),
   'contacts.update_date': action({
     summary: 'Change a contact’s date and its reminders',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(dateFields).partial().shape }),
-    ownOnly: ofPrivate,
-    run: async (ctx, { id: dateId, ...i }) => {
-      mayChange(ctx, await ofDate(dateId));
+
+    run: async (_ctx, { id: dateId, ...i }) => {
+      await ofDate(dateId);
       await assertMembers([...(i.remindMemberIds ?? []), i.taskAssigneeId]);
       const set = given(i);
       if (Object.keys(set).length) await db().updateTable('contactDates').set(set).where('id', '=', dateId).execute();
@@ -1718,52 +1487,42 @@ export const contacts = {
   }),
   'contacts.remove_date': action({
     summary: 'Remove a date from a contact',
-    area: null,
+    area: 'shared_contacts',
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: ofPrivate,
-    run: async (ctx, i) => {
-      mayChange(ctx, await ofDate(i.id));
+
+    run: async (_ctx, i) => {
+      await ofDate(i.id);
       await db().deleteFrom('contactDates').where('id', '=', i.id).execute();
     },
   }),
   'dates.upcoming': action({
     summary:
       'The important dates coming up. needsDraft: only those with a nudge on the day and no message drafted for this year yet',
-    area: null,
+    area: 'shared_contacts',
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({
       days: z.number().int().min(1).max(366).default(60),
       needsDraft: z.boolean().default(false),
     }),
-    run: async (ctx, i) => {
-      anyContacts(ctx);
+    run: async (_ctx, i) => {
       const dates = await upcomingDates(i.days);
       if (!i.needsDraft) return dates;
-      // Only what this caller may draft. Past a year out the next occurrence is next year's, which isn't drafted yet.
-      const may = (d: { visibility: string }) => {
-        try {
-          mayChange(ctx, d);
-          return true;
-        } catch {
-          return false;
-        }
-      };
-      return dates.filter((d) => d.dayOfNudge && d.draft === null && d.daysUntil <= 363 && may(d));
+      // Past a year out the next occurrence is next year's, which isn't drafted yet.
+      return dates.filter((d) => d.dayOfNudge && d.draft === null && d.daysUntil <= 363);
     },
   }),
   'dates.draft_message': action({
     summary: 'Draft this year’s message for a date. A person sends it',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, message: text(1000).trim().min(1) }),
-    ownOnly: ofPrivate,
+
     run: async (ctx, i) => {
       const d = await ofDate(i.id);
-      mayChange(ctx, d);
       await db()
         .updateTable('contactDates')
         .set({
@@ -1777,7 +1536,7 @@ export const contacts = {
   }),
   'dates.mark_wished': action({
     summary: 'Record that someone was wished for a date',
-    area: null,
+    area: 'shared_contacts',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -1785,10 +1544,9 @@ export const contacts = {
       how: z.enum(['text', 'call', 'other']).default('other'),
       year: z.number().int().min(1900).max(2200).optional(),
     }),
-    ownOnly: () => true,
-    run: async (ctx, i) => {
+
+    run: async (_ctx, i) => {
       const d = await ofDate(i.id);
-      mayChange(ctx, d);
       // Yesterday's date counts as this year's: the belated card asks about it.
       const year = i.year ?? Number(nextOccurrence(d.month, d.day, addDays(await today(), -1)).slice(0, 4));
       await db()
@@ -1906,13 +1664,9 @@ const addressRow = async (aid: string) =>
   (() => {
     throw notFound('address');
   })();
-async function ownAddress(aid: string) {
-  return isPrivate((await addressRow(aid)).contactId);
-}
 async function changeableAddress(ctx: Ctx, aid: string) {
   const a = await addressRow(aid);
   if (a.contactId) await changeable(ctx, a.contactId);
-  else keepsLists(ctx);
   return a;
 }
 
@@ -1922,7 +1676,7 @@ async function assertEmployer(contactId: string, organizationId: string) {
   if (org.kind !== 'organization') throw invalid('An employer must be a contact whose kind is organization.');
 }
 async function assertDocument(documentId: string | null | undefined) {
-  if (documentId) await getDocument(documentId);
+  if (documentId && (await getDocument(documentId)).identityDocumentId) throw invalid('An ID scan stays with its ID.');
 }
 async function relationshipParent(rid: string) {
   return visible.contact((await relationship(rid)).fromContactId);
@@ -1930,8 +1684,8 @@ async function relationshipParent(rid: string) {
 
 /**
  * Everything on the duplicate moves to the contact kept, and the duplicate is marked merged, never deleted, so its
- * key stays taken and the merge can be traced. Rows the person can't see move too (another person's private
- * relationship to the duplicate, a job at a private organization), in elevate: their access to both contacts was checked.
+ * key stays taken and the merge can be traced. In elevate, as what is on other areas' records moves too (a warranty, a
+ * car's work): their access to both contacts was checked.
  */
 async function mergeContacts(keep: Contact, loser: Contact) {
   const from = loser.id,
@@ -1951,7 +1705,7 @@ async function mergeContacts(keep: Contact, loser: Contact) {
     await sql`update contact_addresses set is_primary = false where contact_id = ${from}
       and exists (select 1 from contact_addresses k where k.contact_id = ${to} and k.is_primary)`.execute(q);
     await q.updateTable('contactAddresses').set({ contactId: to }).where('contactId', '=', from).execute();
-    await q.updateTable('contactNotes').set({ contactId: to }).where('contactId', '=', from).execute();
+    await q.updateTable('notes').set({ contactId: to }).where('contactId', '=', from).execute();
     // A job at the other contact itself would make someone their own employer.
     await q
       .deleteFrom('contactEmployment')

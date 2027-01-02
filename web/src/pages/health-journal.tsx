@@ -121,10 +121,10 @@ function JournalSettings({ memberId }: { memberId: string }) {
   const { data: day } = useAction('journal.get_day', { memberId, date: useMe().today }),
     [open, setOpen] = useState(false);
   return (
-    day?.visibility && (
+    day?.started && (
       <>
         <GearButton label="Journal settings" onClick={() => setOpen(true)} />
-        {open && <Sharing now={day.visibility} onClose={() => setOpen(false)} />}
+        {open && <Sharing now={day.isOpen} onClose={() => setOpen(false)} />}
       </>
     )
   );
@@ -194,7 +194,7 @@ function DayPage({ memberId }: { memberId: string }) {
         <p>
           Keep how your days go: mood, stress, coffees, late meals, travel, whatever you want to follow. It takes a few
           taps a day, and Trends shows what tends to go with a good night and what doesn’t. Only you and your assistant
-          see it, and your assistant never sees what you lock.
+          see it until you open it to the household, and nobody else ever sees what you lock.
         </p>
         <button type="button" className="btn primary" onClick={() => void run('journal.start', {})}>
           Start
@@ -202,7 +202,7 @@ function DayPage({ memberId }: { memberId: string }) {
       </Empty>
     ) : (
       <Empty icon={NotebookPen} title="Nothing to see here">
-        <p>A journal is its person’s own. They can share it with the adults of the household from their Journal tab.</p>
+        <p>A journal is its person’s own. They can open it to the household from their Journal tab.</p>
       </Empty>
     );
   const go = (d: string) =>
@@ -346,9 +346,10 @@ function DayPage({ memberId }: { memberId: string }) {
       </div>
       {mine && (
         <p className="meta">
-          {day.visibility === 'only_me' ? 'Only you' : 'You and the adults'}
-          {day.assistant ? `${day.visibility === 'only_me' ? '' : ','} and ${day.assistant}` : ''} can see this.{' '}
-          {day.visibility === 'only_me' && !day.assistant ? '' : 'What you lock is yours alone. '}
+          {day.isOpen
+            ? 'Everyone in the household can see this.'
+            : `Only you${day.assistant ? ` and ${day.assistant}` : ''} can see this.`}{' '}
+          {(day.isOpen || day.assistant) && 'What you lock is yours alone.'}
         </p>
       )}
       {adding && <ItemForm topicId={adding.id} topics={day.topics} onClose={() => setAdding(null)} />}
@@ -601,7 +602,7 @@ function NotesOf({ day, date, mine }: { day: Day; date: string; mine: boolean })
   );
 }
 
-const Sharing = ({ now, onClose }: { now: string; onClose: () => void }) => {
+const Sharing = ({ now, onClose }: { now: boolean; onClose: () => void }) => {
   const act = useAct();
   return (
     <FormDialog
@@ -609,20 +610,10 @@ const Sharing = ({ now, onClose }: { now: string; onClose: () => void }) => {
       title="Who sees your journal"
       onClose={onClose}
       submit="Save"
-      initial={{ visibility: now }}
-      intro="Sharing shows it to the adults, and to anyone you gave access to your health in Family. Only you ever write in it, and your assistant if you have one. A tag or number marked Just me is never shown to anyone else, your assistant included."
-      fields={[
-        {
-          name: 'visibility',
-          label: 'Who sees it',
-          type: 'select',
-          options: [
-            ['only_me', 'Only me'],
-            ['person_and_adults', 'Me and the adults'],
-          ],
-        },
-      ]}
-      onSubmit={(v) => act('journal.set_visibility', { visibility: v['visibility'] })}
+      initial={{ open: now }}
+      intro="Your journal is yours alone until you open it, and opening it shows every day in it, the ones before today too. Only you ever write in it, and your assistant if you have one. A tag or number marked Just me is never shown to anyone else, your assistant included."
+      fields={[{ name: 'open', label: 'Open my journal to everyone in the household', type: 'check' }]}
+      onSubmit={(v) => act('journal.set_open', { open: !!v['open'] })}
     />
   );
 };

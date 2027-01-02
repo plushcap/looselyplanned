@@ -42,7 +42,7 @@ const TABLE = {
 /** It has to be there, and this person's to change. It stays so until the transaction ends. */
 export async function mayLink(ctx: Ctx, to: Place): Promise<void> {
   // Routine maintenance is changed by whoever may change its car or its house.
-  requireAccess(ctx, AREA[(await homeOf(to)).type]!, 'all');
+  requireAccess(ctx, AREA[(await homeOf(to)).type]!, 'change');
   await assertVisible(to);
   // To hold it takes what it takes to change it, so its policies answer too.
   const { rows } = await sql`select id from ${sql.table(TABLE[to.type])} where id = ${to.id} for no key update`.execute(

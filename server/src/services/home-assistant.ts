@@ -179,7 +179,7 @@ const notSetUp = (): AppError =>
   );
 /** What a car's mileage can be read from, for whoever may change the cars. */
 export async function odometers(ctx: Ctx): Promise<Entity[]> {
-  requireAccess(ctx, 'autos', 'all');
+  requireAccess(ctx, 'autos', 'change');
   const c = await system(ctx.householdId, readConnection);
   if (!c) throw notSetUp();
   return odometersOf(c);
@@ -251,7 +251,7 @@ async function readCar(
 }
 /** Read one car's mileage now, for whoever may change the cars. The answer is the problem there was, or null. */
 export async function readNow(ctx: Ctx, autoId: string): Promise<{ problem: string | null }> {
-  requireAccess(ctx, 'autos', 'all');
+  requireAccess(ctx, 'autos', 'change');
   const { c, car } = await system(ctx.householdId, async () => ({
     c: await readConnection(),
     car: await carsRead().where('id', '=', autoId).executeTakeFirst(),

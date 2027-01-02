@@ -1,10 +1,9 @@
 import { ago } from './lib/format.ts';
 import { Bell, ChevronDown, Download, EllipsisVertical, LogOut, Search, Settings, User } from 'lucide-react';
-import type { Area } from '@lp/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { Component, Suspense, lazy, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { call, useAction, useDo, useMe, useSessionQuery, type SignedIn } from './lib/api.ts';
+import { call, useAction, useDo, useSessionQuery, type SignedIn } from './lib/api.ts';
 import { badge, keepPush, useInstall } from './lib/device.ts';
 import { menuFor } from './lib/menu.ts';
 import { signOutHere } from './lib/offline.ts';
@@ -234,12 +233,10 @@ const ProfileMenu = ({ me }: { me: SignedIn }) => (
           <User aria-hidden />
           Your account
         </Link>
-        {me.member.role !== 'kid' && (
-          <Link className="menu-item" to="/settings" onClick={close}>
-            <Settings aria-hidden />
-            Settings
-          </Link>
-        )}
+        <Link className="menu-item" to="/settings" onClick={close}>
+          <Settings aria-hidden />
+          Settings
+        </Link>
         <button type="button" className="menu-item" onClick={signOutHere}>
           <LogOut aria-hidden />
           Sign out
@@ -488,7 +485,3 @@ export function App() {
     </>
   );
 }
-export const useCanEdit = (area: Area): boolean => {
-  const { access } = useMe();
-  return access[area] === 'all' || access[area] === 'own';
-};

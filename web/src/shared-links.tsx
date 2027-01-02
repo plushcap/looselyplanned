@@ -8,6 +8,7 @@ import { linksToPutOn } from './lib/choices.ts';
 import { LinkFact } from './kept.tsx';
 import { LinkPicker } from './pages/tasks.tsx';
 import { FindWindow } from './picker.tsx';
+import { listed } from './lib/format.ts';
 import { Chip, Empty, FormDialog, SectionHead } from './ui.tsx';
 
 export type WebLink = ActionOutput<'projects.get'>['links'][number];
@@ -23,7 +24,7 @@ const mayChange = ({ access }: SignedIn, x: Pick<Place, 'type' | 'autoId'>): boo
   const type = x.type === 'routine' ? (x.autoId ? 'auto' : 'purchase') : x.type;
   return type in AREA && access[AREA[type as keyof typeof AREA]] === 'all';
 };
-const names = (of: Place[]): string => new Intl.ListFormat('en').format(of.map((x) => x.name));
+const names = (of: Place[]): string => listed(of.map((x) => x.name));
 
 /** Add a link, or change one wherever it is. */
 function LinkForm({

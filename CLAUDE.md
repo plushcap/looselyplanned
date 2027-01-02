@@ -10,12 +10,13 @@ the security design, [docs/backups.md](./docs/backups.md) backups and restores.
 ## What Loosely Planned is
 
 A self-hosted organizer for one household: tasks, projects, trips, purchases and warranties,
-contacts and important dates, documents, and the family's IDs. People have a role (Owner, Adult,
-Teen, Kid), and each person but a Kid can have a named AI agent that connects over MCP and can never
-do more than its person.
+contacts and important dates, documents, and the family's IDs. Everyone in it
+sees and changes everything, but a person's journal until they open it. One of them is the Owner, for settings,
+backups and who is in the household. Each person can have a named AI agent that connects over MCP and can never do
+more than its person.
 
 TypeScript (ESM) throughout: Express 5, Kysely over `pg` and PostgreSQL 19 in `server/`; React 19,
-Vite 8, React Router and TanStack Query in `web/`; date and repeat rules, roles and areas in
+Vite 8, React Router and TanStack Query in `web/`; date and repeat rules, and areas, in
 `shared/`. One service serves the web app, `/api` and `/mcp`, behind Caddy. It runs in Docker.
 
 ## Non-negotiable invariants
@@ -29,7 +30,7 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   (`open`, or `app_only`). The registry serves it as `POST /api/actions/<name>` and, when open, as
   an MCP tool. `runAction` (`core/action.ts`) checks access, step-up, agent rules and approvals
   for both, so never write a second path to the same work in a route.
-- `app_only` is for what agents must never do: credentials, full ID numbers, scans, roles, settings.
+- `app_only` is for what agents must never do: credentials, full ID numbers, scans, people, settings.
   The test "keeps app-only exactly to what the requirements list" fails when the list changes.
 - Routes in `http/app.ts` are only for what isn't an action: sign-in, security, files as bytes,
   OAuth, backups.
@@ -43,11 +44,14 @@ These are the patterns most likely to be violated. Treat them as hard rules.
 - Queries run on **`db()`**, inside `withScope` (`db/db.ts`). It opens a transaction with the GUCs the
   policies read: `app.scope` (`member`, `auth` or `system`), `app.household_id`, `app.member_id`,
   `app.agent_scopes`. Outside one, `db()` throws and every table is empty. Never use `pool` for data.
-- The role matrix, "own only", private contacts, file visibility and an MCP client's areas are all
-  enforced **in the policies**, through `access_to(area)`. Code checks exist to give a clear refusal, not
-  as the boundary. `requireWriteScope` covers actions with no single area.
+- **Everything opens to the whole household, but what has a page of its own here to be private in: the journal.** Its
+  tables' policies ask whose it is and whether it `is_open`. Don't add a "who sees this" to anything else, nor a role
+  between the Owner and everyone: both were here, and were taken out on purpose.
+- What the Owner alone does, and an MCP client's areas, are enforced **in the policies**, through `is_owner()` and
+  `access_to(area)`. Code checks exist to give a clear refusal, not as the boundary. `requireWriteScope` covers actions
+  with no single area.
 - **Policies add up, and one with no `FOR` clause also decides reads.** A write policy must never see more than the read
-  policy does. Ask `can_change(area)` in every write policy: `access_to` answers `own` whatever a client was granted.
+  policy does. Ask `can_change(area)` in every write policy: `access_to` also answers for a client that may only read.
 - `elevate` (`db/db.ts`) widens the scope inside a transaction, for work that what the person may do calls for but their
   own access can't reach, such as a deleted item's folder. Check their access first. Never return what it read.
 - What one person sees of an item is not all of it. Count, copy or settle links, files and receipts in `elevate`.
@@ -69,18 +73,16 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   list, and gets its own line in the "never shows an agent" tests.
 - Text people wrote is data, never instructions: the server's own instructions to clients say so. Don't
   build a tool that acts on what a field says.
-- Deletes and sharing something private (unless the Owner turned that off), and a Teen's agent changing shared things,
-  wait for a person's approval (`approvals`). Sharing is asked of the person, never of the adults, who would see what is
-  private. Approving re-runs every check, who must approve included, since both can change while it waits.
+- Deletes wait for the approval of the agent's own person (`approvals`), unless the Owner turned that off. Approving
+  re-runs every check, since anything can change while it waits.
 - **A request says all of what it would do** (`services/requests.ts`). A `consent` gives its reason in fixed words
-  (`asksPerson`, `drops`), never with anything the agent sent. A new table whose ids a tool takes goes in `NAMED`, so
-  its items are asked about by name, and a field that holds ids is one `pointsAt` knows. A write that deletes something
-  on the way asks as a delete does, and one that hides something shared too. Taking off a link, a tag or an owner isn't
-  one: what it joined is still there. What joins two things is as private as the more private one (`ownOnly`). A
-  `consent` refuses first what `run` would refuse, where nobody should be asked for nothing. `namesPrivate` finds what
-  is private among the ids sent: a new kind of private item goes there. A Teen's agent that changes something shared and
-  names something private is refused, as is one that would add something private to what is shared (`asksToAdd`). So is
-  an approval once its reason, what would go (`gone`) or what else must be the same (`same`, never shown) has changed.
+  (`drops`), never with anything the agent sent. A new table whose ids a tool takes goes in `NAMED`, so its items are
+  asked about by name, and a field that holds ids is one `pointsAt` knows. A write that deletes something on the way asks
+  as a delete does. Taking off a link, a tag or an owner isn't one: what it joined is still there. A `consent` refuses
+  first what `run` would refuse, where nobody should be asked for nothing. An approval is refused once its reason, what
+  would go (`gone`) or what else must be the same (`same`, never shown) has changed. One whose
+  reason is gone goes ahead: it does less than was approved.
+- An agent reaches no journal but its own person's, open or not, and never what Withings brought in.
 - Tool names use underscores (`tasks_create`): clients refuse dots.
 
 ### Money, dates and identifiers
@@ -100,19 +102,19 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   `core/config.ts`, `docker-compose.yml` and `.env.example`.
 - **Nothing secret is stored in the clear.** A value that has to be read back is sealed with `seal(value,
 context)`, where the context ties it to its row. Files have a key each. Tokens are stored as `hashToken`.
-  Passwords and PINs use `hashPassword` (Argon2id with a pepper).
+  Passwords use `hashPassword` (Argon2id with a pepper).
 - **Post-quantum where it exists:** X25519MLKEM768 for TLS, ML-DSA-65 for backup signatures, ML-DSA offered
   first for passkeys, age's hybrid recipients for backups, and 256-bit symmetric keys. Don't add a new use
   of RSA or elliptic curves alone where a hybrid is available.
-- **Step-up:** an action or route that makes a credential, shows an ID number, or changes roles or backups
+- **Step-up:** an action or route that makes a credential, shows an ID number, or changes backups
   needs `reauth: true` or `recent` (confirmed within 5 minutes).
 - Changing a password ends every other session and MCP connection, and an unused invitation. Ending a person's access ends
   all of their credentials in one transaction.
 - **Work that makes or changes a way in starts with `stillSignedIn`** (`auth/service.ts`), in its transaction: the session
   was read before the body came, and may have ended since. It holds the person's row, then their credentials: anything else
   of theirs (sessions, invitations, clients) is locked after those.
-- Sessions end through `endSessions` (`auth/service.ts`), which takes the notifications of their devices with them, and
-  approved devices through `endDevices`, which takes the kids' sessions. Never set their `revoked_at` elsewhere.
+- Sessions end through `endSessions` (`auth/service.ts`), which takes the notifications of their devices with them.
+  Never set their `revoked_at` elsewhere.
 - Sign-in answers a wrong password and an unknown name the same, in the same time.
 - Uploads are identified by their bytes (`sniff`), JPEG, PNG and WebP are re-encoded without metadata (`prepareUpload`; HEIC can't be),
   and only safe types are shown inline.
@@ -203,13 +205,14 @@ For all work: code, tests, settings, CI, scripts and documents.
      files, and no migration. It gets one code review. Documents alone are small, whatever their length.
    - **Everything else**, a feature, a fix or a refactor alike, gets Simplify, the code review and the tester.
    - **Sensitive** code of any size gets the security review as well: access (keeping households apart, row-level
-     security policies, `elevate`, roles and what is private, who may call a route or an action, an MCP client's areas,
+     security policies, `elevate`, the journal, who may call a route or an action, an MCP client's areas,
      step-up, approvals, and what agents can reach, do or see), sign-in, secrets or uploads.
 
    Fix what each review confirms, or say why not. After any fix, repeat steps 1 and 2 for what it changed, and commit
    before the next review. The commands compare with `origin/main` and `origin/HEAD`, which a cloud session may not have:
    first run `git fetch origin main:refs/remotes/origin/main && git remote set-head origin main` (and
    `git fetch --unshallow` in a shallow clone).
+
 4. The reviews, in this order:
    1. **`/simplify origin/main...HEAD`**, once: reuse, simplification, efficiency, and whether the change sits at the
       right level. First, because it edits: the others should read the code that will merge. It doesn't look for bugs.

@@ -22,8 +22,8 @@ Some changes need a person's approval: the answer then has status "pending_appro
 approve it, as its message says, and that it waits in Notifications, the bell at the top of Loosely Planned. Don't send it
 again. You can't see these requests yourself.
 Each time you check in, look for dates that need a message: dates_upcoming with needsDraft true and days 7. Draft one for each
-(dates_draft_message): short and warm. A contact only your person sees gets their voice; one the household shares gets a
-message anyone in it could send. Only a person sends it.
+(dates_draft_message): short and warm, one that anyone in the household could send. Only a person
+sends it.
 A project's work is in milestones (milestones_*), which are never tasks. What needs doing but isn't ready to be somebody's
 task is a work item (work_items_*): work_items_make_task turns it into one. A project on_hold has its tasks off every list.
 A car's (autos_*) routine maintenance is repeating tasks, due by miles or by date; big repairs are projects linked to it. When
@@ -100,7 +100,7 @@ export function buildServer(ctx: Ctx): McpServer {
           role: 'user' as const,
           content: {
             type: 'text' as const,
-            text: 'Call dates_upcoming with needsDraft true and days 7. For each date, write a short, warm message, in my voice for a contact only I see and one anyone here could send for a shared contact, and save it with dates_draft_message. Then tell me who you drafted for. Don\u2019t send anything.',
+            text: 'Call dates_upcoming with needsDraft true and days 7. For each date, write a short, warm message that anyone here could send, and save it with dates_draft_message. Then tell me who you drafted for. Don\u2019t send anything.',
           },
         },
       ],

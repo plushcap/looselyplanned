@@ -12,7 +12,7 @@ import { db, elevate, pool, withAuth, withScope } from '../db/db.ts';
 import { describeRequest } from '../mcp/oauth.ts';
 import { decideApproval } from '../services/approvals.ts';
 import { prepareUpload } from '../services/files.ts';
-import { dailyRound, retention } from '../services/jobs.ts';
+import { dailyRound } from '../services/jobs.ts';
 import { notify } from '../services/notify.ts';
 import { PASSWORD, addMember, agentFor, as, freshHousehold, signedIn } from './helpers.ts';
 
@@ -28,13 +28,12 @@ const file = (name: string, more: object) => ({
 });
 const fresh = async (ctx: Ctx): Promise<Ctx> => (await withAuth(() => loadCtx(ctx.memberId)))!;
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
-const setRole = (who: Ctx, role: string) => run(owner, 'members.set_role', { id: who.memberId, role });
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
   [adult, teen, kid] = [
-    await signedIn(await addMember(owner, 'Ash', 'adult')),
-    await addMember(owner, 'Tam', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
+    await signedIn(await addMember(owner, 'Ash')),
+    await addMember(owner, 'Tam'),
+    await addMember(owner, 'Kit'),
   ];
 });
 
@@ -59,30 +58,6 @@ describe('a person’s own family files', () => {
   });
 });
 
-describe('an ID kept to “only me”', () => {
-  it('means the person it belongs to, whoever adds it', async () => {
-    await refused(run(adult, 'ids.create', { memberId: teen.memberId, type: 'state_id', visibility: 'only_me' }), 400);
-    const mine = await run(teen, 'ids.create', {
-      memberId: teen.memberId,
-      type: 'other',
-      fields: { label: 'Library card' },
-      visibility: 'only_me',
-    });
-    expect((await run(teen, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).toContain(
-      mine.id,
-    );
-    expect((await run(owner, 'family.get', { id: teen.memberId })).ids.map((i: { id: string }) => i.id)).not.toContain(
-      mine.id,
-    );
-    const shared = await run(adult, 'ids.create', {
-      memberId: teen.memberId,
-      type: 'other',
-      fields: { label: 'Bus pass' },
-    });
-    await refused(run(adult, 'ids.update', { id: shared.id, visibility: 'only_me' }), 400);
-  });
-});
-
 describe('an agent without Family', () => {
   it('gets only names from the household list, and none of its person’s approval notices', async () => {
     const agent = await agentFor(adult, ['tasks:read']);
@@ -102,79 +77,21 @@ describe('an agent without Family', () => {
   });
 });
 
-describe('a private contact', () => {
-  it('keeps its folder and files to its owner, and after it is deleted too', async () => {
-    const c = await run(owner, 'contacts.create', { displayName: 'Hidden Oncologist', visibility: 'only_me' });
-    const doc = await run(owner, 'documents.upload', file('results.pdf', { for: { type: 'contact', id: c.id } }));
-    const folder = (await run(owner, 'contacts.get', { id: c.id })).folder.id;
-    const inner = await run(owner, 'documents.create_folder', { name: 'Hidden scans', parentId: folder });
-    const agent = await agentFor(owner, ['documents:write']);
-    const unseen = async () => {
-      for (const who of [adult, teen, agent]) {
-        expect(JSON.stringify(await run(who, 'search.all', { search: 'Hidden' }))).toBe('[]');
-        for (const id of [folder, inner.id]) await refused(run(who, 'documents.folder', { id }), 404);
-      }
-      for (const who of [adult, teen])
-        for (const a of ['documents.download', 'documents.delete']) await refused(run(who, a, doc), 404);
-    };
-    await unseen();
-    await run(owner, 'contacts.delete', { id: c.id, files: 'keep' });
-    expect(
-      await as(adult, () => db().selectFrom('folders').select('id').where('id', 'in', [folder, inner.id]).execute()),
-    ).toEqual([]);
-    expect((await run(owner, 'documents.folder', { id: folder })).files).toHaveLength(1);
-    for (const who of [adult, teen]) await refused(run(who, 'documents.download', doc), 404);
-  });
-  it('keeps its yearly task to its owner', async () => {
-    const c = await run(owner, 'contacts.create', { displayName: 'Secret Friend', visibility: 'only_me' });
-    await run(owner, 'contacts.add_date', {
-      contactId: c.id,
-      kind: 'birthday',
-      month: 6,
-      day: 10,
-      taskTitle: 'Card for Secret Friend',
-      taskLeadDays: 5,
-    });
-    await dailyRound(owner.householdId, '2027-06-08');
-    const has = async (who: Ctx) => (await run(who, 'tasks.list', { view: 'everyone', search: 'Secret Friend' })).total;
-    expect([await has(owner), await has(adult)]).toEqual([1, 0]);
-  });
-});
-
-describe('a Kid on a trip', () => {
-  it('can change it, and its plans, but never delete it', async () => {
-    const trip = await run(owner, 'trips.create', { name: 'Lake' });
-    await run(kid, 'trips.update', { id: trip.id, name: 'Lake house' });
-    const plan = await run(kid, 'trips.add_itinerary_item', {
-      tripId: trip.id,
-      day: '2027-07-01',
-      kind: 'activity',
-      title: 'Swim',
-    });
-    await run(kid, 'trips.remove_itinerary_item', { id: plan.id });
-    await refused(run(kid, 'trips.delete', { id: trip.id }));
-    await expect(
-      as(kid, () => db().updateTable('trips').set({ deletedAt: new Date() }).where('id', '=', trip.id).execute()),
-    ).rejects.toThrow(/not delete/);
-    await expect(as(kid, () => db().deleteFrom('trips').where('id', '=', trip.id).execute())).rejects.toThrow(
-      /not delete/,
-    );
-    expect((await run(owner, 'trips.get', trip)).name).toBe('Lake house');
-    await run(owner, 'trips.delete', { id: trip.id });
-  });
-});
-
 describe('access read once a transaction', () => {
   const level = (area: string) =>
-    sql<{ level: string; role: string | null }>`select access_to(${area}) as level, current_member_role() as role`
+    sql<{
+      level: string;
+      role: string | null;
+    }>`select access_to(${area}) as level, nullif(current_setting('app.role', true), '') as role`
       .execute(db())
       .then((r) => r.rows[0]!);
-  it('answers each person’s own role, whatever the connection answered before', async () => {
+  it('answers each person’s own access, whatever the connection answered before', async () => {
     // A session-wide setting left on the connection, as a bug might leave one, is replaced for every area.
     await withScope({ kind: 'system', householdId: owner.householdId }, () =>
       sql`select set_config('app_access.settings', 'all', false)`.execute(db()),
     );
-    for (let i = 0; i < 5; i++) expect(await as(kid, () => level('settings'))).toEqual({ level: 'none', role: 'kid' });
+    for (let i = 0; i < 5; i++)
+      expect(await as(kid, () => level('settings'))).toEqual({ level: 'none', role: 'member' });
     expect(await as(owner, () => level('settings'))).toEqual({ level: 'all', role: 'owner' });
     expect(await system(() => level('settings'))).toEqual({ level: 'none', role: null });
   });
@@ -187,7 +104,7 @@ describe('access read once a transaction', () => {
       );
     expect((await asAgent(() => level('tasks'))).level).toBe('view');
     expect((await asAgent(() => level('trips'))).level).toBe('none');
-    const gone = await addMember(owner, 'Gone', 'adult');
+    const gone = await addMember(owner, 'Gone');
     await system(() =>
       db().updateTable('members').set({ deletedAt: new Date() }).where('id', '=', gone.memberId).execute(),
     );
@@ -212,7 +129,7 @@ describe('the database, not only the code,', () => {
           .execute(),
       );
     expect(await decide((f) => asAgent(agent, f))).toEqual([]);
-    expect(await decide((f) => as(who, f))).toEqual([]);
+    expect(await decide((f) => as(owner, f))).toEqual([]);
     expect(
       await asAgent(agent, () =>
         db()
@@ -255,7 +172,7 @@ describe('the database, not only the code,', () => {
       ),
     ).toHaveLength(1);
     expect(
-      await as(owner, () =>
+      await as(who, () =>
         db()
           .updateTable('approvals')
           .set({ status: 'declined' })
@@ -265,80 +182,22 @@ describe('the database, not only the code,', () => {
       ),
     ).toHaveLength(1);
   });
-  it('keeps categories to who the household lets edit them, and a hidden one to whoever added it', async () => {
-    const hidden = await run(owner, 'categories.create', { name: 'Gifts', visibility: 'owner' });
-    await expect(
-      as(adult, () =>
-        db().updateTable('taskCategories').set({ visibility: 'everyone' }).where('id', '=', hidden.id).execute(),
-      ),
-    ).rejects.toThrow(/Only the person/);
-    expect(
-      await as(adult, () =>
-        db().updateTable('taskCategories').set({ icon: 'gift' }).where('id', '=', hidden.id).returning('id').execute(),
-      ),
-    ).toHaveLength(1);
-    expect(
-      await as(teen, () =>
-        db().updateTable('taskCategories').set({ icon: 'star' }).where('id', '=', hidden.id).returning('id').execute(),
-      ),
-    ).toEqual([]);
-    await expect(
+  it('lets an agent add a category only where the household does', async () => {
+    const add = async () =>
       asAgent(await agentFor(adult, ['tasks:write']), () =>
-        db().insertInto('taskCategories').values({ name: 'Agent made', rank: 'zz' }).execute(),
-      ),
-    ).rejects.toThrow(/row-level security/);
-    await run(owner, 'categories.update', { id: hidden.id, visibility: 'everyone' });
-  });
-});
-
-describe('deleting an item with its files', () => {
-  it('takes what the person may delete, keeps the rest, and never stops retention', async () => {
-    const trip = await run(owner, 'trips.create', { name: 'Coast' }),
-      project = await run(owner, 'projects.create', { name: 'Deck' });
-    const ticket = await run(owner, 'documents.upload', file('ticket.pdf', { for: { type: 'trip', id: trip.id } }));
-    const plan = await run(owner, 'documents.upload', file('plan.pdf', { for: { type: 'project', id: project.id } }));
-    const secret = await run(
-      adult,
-      'documents.upload',
-      file('gift.pdf', { for: { type: 'project', id: project.id }, visibility: 'only_me' }),
-    );
-    await run(owner, 'documents.create_folder', {
-      name: 'Empty inside',
-      parentId: (await run(owner, 'projects.get', project)).folder.id,
-    });
-    await run(teen, 'trips.delete', { id: trip.id, files: 'delete' });
-    await run(owner, 'projects.delete', { id: project.id, files: 'delete' });
-    expect((await run(owner, 'documents.download', ticket)).name).toBe('ticket.pdf');
-    expect((await run(adult, 'documents.download', secret)).name).toBe('gift.pdf');
-    await refused(run(owner, 'documents.download', plan), 404);
-    const long = new Date(Date.now() - 40 * 86_400_000);
-    await system(async () => {
-      for (const t of ['trips', 'projects', 'documents', 'folders'] as const)
-        await db().updateTable(t).set({ deletedAt: long }).where('deletedAt', 'is not', null).execute();
-    });
-    await retention(owner.householdId);
-    expect(
-      await system(async () => [
-        (await db().selectFrom('trips').select('id').where('deletedAt', 'is not', null).execute()).length,
-        (await db().selectFrom('projects').select('id').where('deletedAt', 'is not', null).execute()).length,
-        (await db().selectFrom('documents').select('id').where('deletedAt', 'is not', null).execute()).length,
-      ]),
-    ).toEqual([0, 0, 0]);
-  });
-  it('won’t strand someone’s private file in a deleted folder', async () => {
-    const f = await run(owner, 'documents.create_folder', { name: 'Shared' });
-    const mine = await run(adult, 'documents.upload', file('mine.pdf', { folderId: f.id, visibility: 'only_me' }));
-    await run(owner, 'documents.delete_folder', f);
-    const { files } = await run(adult, 'documents.list', { place: 'loose' });
-    expect(files.find((x: any) => x.id === mine.id)).toMatchObject({ visibility: 'only_me', folderId: null });
-    await refused(run(owner, 'documents.download', mine), 404);
+        db().insertInto('taskCategories').values({ name: 'Agent made', rank: 'aV' }).returning('id').execute(),
+      );
+    await expect(add()).rejects.toThrow(/row-level security/);
+    await run(owner, 'settings.update', { rules: { agentsMayCreateCategories: true } });
+    expect(await add()).toHaveLength(1);
+    await run(owner, 'settings.update', { rules: { agentsMayCreateCategories: false } });
   });
 });
 
 describe('the daily round', () => {
-  it('tells everyone who can see a shared contact of its dates, and only the owner of a private one', async () => {
-    const add = async (displayName: string, visibility: string, more: object = {}) => {
-      const c = await run(adult, 'contacts.create', { displayName, visibility });
+  it('tells everyone of a contact’s dates, or those chosen for it', async () => {
+    const add = async (displayName: string, more: object = {}) => {
+      const c = await run(adult, 'contacts.create', { displayName });
       await run(adult, 'contacts.add_date', {
         contactId: c.id,
         kind: 'birthday',
@@ -349,40 +208,21 @@ describe('the daily round', () => {
         ...more,
       });
     };
-    await add('Shared Sue', 'everyone');
-    await add('Private Pat', 'only_me');
-    await add('Private Pam', 'only_me', { remindMemberIds: [owner.memberId] });
-    await add('Chosen Cho', 'everyone', { remindMemberIds: [teen.memberId, kid.memberId] });
-    await add('Kids Kim', 'everyone', { remindMemberIds: [kid.memberId] });
+    await add('Shared Sue');
+    await add('Chosen Cho', { remindMemberIds: [teen.memberId, kid.memberId] });
     const told = async (title: string) => {
       const rows = await system(() =>
         db().selectFrom('notifications').select('memberId').where('title', '=', title).execute(),
       );
       return rows.map((r) => r.memberId).sort();
     };
-    const all = [owner.memberId, adult.memberId, teen.memberId].sort();
+    const all = [owner.memberId, adult.memberId, teen.memberId, kid.memberId].sort();
     await dailyRound(owner.householdId, '2027-09-02');
     await dailyRound(owner.householdId, '2027-09-09');
     for (const title of [(n: string) => `${n}’s birthday is in 7 days`, (n: string) => `Today is ${n}’s birthday`]) {
-      // A Kid can't open shared contacts, so is told of none.
       expect(await told(title('Shared Sue'))).toEqual(all);
-      expect(await told(title('Private Pat'))).toEqual([adult.memberId]);
-      expect(await told(title('Private Pam'))).toEqual([adult.memberId]);
-      expect(await told(title('Chosen Cho'))).toEqual([teen.memberId]);
-      expect(await told(title('Kids Kim'))).toEqual(all);
+      expect(await told(title('Chosen Cho'))).toEqual([teen.memberId, kid.memberId].sort());
     }
-  });
-  it('tells nobody of a private contact’s dates once its owner’s role can’t open it', async () => {
-    const was = await addMember(owner, 'Was a teen', 'teen'),
-      c = await run(was, 'contacts.create', { displayName: 'Hidden Hal', visibility: 'only_me' });
-    await run(was, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 9, day: 20, dayOfNudge: true });
-    await setRole(was, 'kid');
-    await dailyRound(owner.householdId, '2027-09-20');
-    const told = await system(() =>
-      db().selectFrom('notifications').select('id').where('title', 'like', '%Hidden Hal%').execute(),
-    );
-    expect(told).toEqual([]);
-    await run(owner, 'members.remove', { id: was.memberId });
   });
   it('refuses reminders for strangers, survives a bad row, and leaves removed people alone', async () => {
     const c = await run(owner, 'contacts.create', { displayName: 'Uncle Bo' }),
@@ -397,7 +237,7 @@ describe('the daily round', () => {
       }),
       400,
     );
-    const gone = await addMember(owner, 'Gone', 'adult');
+    const gone = await addMember(owner, 'Gone');
     const d = await run(owner, 'contacts.add_date', {
       contactId: c.id,
       kind: 'birthday',
@@ -437,7 +277,7 @@ describe('a connection given one area, to read', () => {
     const method = await run(owner, 'contacts.add_method', { contactId: c.id, kind: 'phone', value: '555 0100' });
     const address = await run(owner, 'contacts.add_address', { contactId: c.id, city: 'Folly Beach' });
     const job = await run(owner, 'contacts.add_job', { contactId: c.id, organizationId: org.id });
-    const note = await run(owner, 'contacts.add_note', { contactId: c.id, body: 'Met at the market' });
+    const note = await run(owner, 'notes.save', { contactId: c.id, body: 'Met at the market' });
     const doc = await run(owner, 'contacts.attach_document', {
       contactId: c.id,
       kind: 'other',
@@ -463,9 +303,8 @@ describe('a connection given one area, to read', () => {
       'contacts.add_job': { contactId: c.id, organizationId: org.id },
       'contacts.update_job': { id: job.id, jobTitle: 'x' },
       'contacts.remove_job': { id: job.id },
-      'contacts.add_note': { contactId: c.id, body: 'x' },
-      'contacts.update_note': { id: note.id, body: 'x' },
-      'contacts.remove_note': { id: note.id },
+      'notes.save': { contactId: c.id, body: 'x' },
+      'notes.delete': { id: note.id },
       'contacts.attach_document': { contactId: c.id, kind: 'other', sourceUrl: 'https://example.com/x' },
       'contacts.update_document': { id: doc.id, title: 'x' },
       'contacts.detach_document': { id: doc.id },
@@ -491,9 +330,9 @@ describe('a connection given one area, to read', () => {
     const writes = Object.entries(actions)
       .filter(([, a]) => a.area === null && a.effect !== 'read' && a.mcp === 'open')
       .map(([n]) => n);
-    expect(Object.keys(inputs).sort()).toEqual(writes.sort());
-    const approved = { ...agent, approved: { memberId: owner.memberId, adult: true, reason: '' } };
-    for (const n of writes)
+    expect(writes.filter((n) => !(n in inputs))).toEqual([]);
+    const approved = { ...agent, approved: { memberId: owner.memberId, reason: '' } };
+    for (const n of Object.keys(inputs))
       await expect(run(approved, n, inputs[n]), n).rejects.toMatchObject({ status: expect.toBeOneOf([403, 404]) });
     for (const [n, i] of [
       ['family.get', { id: owner.memberId }],
@@ -503,7 +342,7 @@ describe('a connection given one area, to read', () => {
     ] as const)
       await refused(run(agent, n, i));
     await system(async () => {
-      for (const area of ['family', 'private_contacts', 'trips'] as const)
+      for (const area of ['family', 'shared_contacts', 'trips'] as const)
         await notify([owner.memberId], { kind: 'test', title: area, area });
     });
     const titles = async (who: Ctx) =>
@@ -511,21 +350,7 @@ describe('a connection given one area, to read', () => {
         .filter((n: { kind: string }) => n.kind === 'test')
         .map((n: { title: string }) => n.title)
         .sort();
-    expect([await titles(agent), await titles(owner)]).toEqual([['trips'], ['family', 'private_contacts', 'trips']]);
-  });
-  it('is held to reading by the database too, where the person’s own access is “own”', async () => {
-    const c = await run(owner, 'contacts.create', { displayName: 'Own', visibility: 'only_me' });
-    const changed = await withScope(
-      {
-        kind: 'member',
-        householdId: owner.householdId,
-        memberId: owner.memberId,
-        agentScopes: ['private_contacts:read'],
-      },
-      () =>
-        db().updateTable('contacts').set({ displayName: 'Changed' }).where('id', '=', c.id).returning('id').execute(),
-    );
-    expect(changed).toEqual([]);
+    expect([await titles(agent), await titles(owner)]).toEqual([['trips'], ['family', 'shared_contacts', 'trips']]);
   });
   it('reads IDs and profiles with Family to read', async () => {
     await run(owner, 'ids.create', {
@@ -543,10 +368,10 @@ describe('a connection given one area, to read', () => {
 });
 
 describe('profiles and settings', () => {
-  it('show to the person and to whoever has Family, in the database itself', async () => {
+  it('show to the household, and its settings are the Owner’s, in the database itself', async () => {
     await run(owner, 'family.update_profile', { id: teen.memberId, allergies: 'Peanuts', name: 'Tam' });
     const seen = (who: Ctx) => as(who, () => db().selectFrom('memberProfiles').select('allergies').execute());
-    expect([(await seen(kid)).length, (await seen(teen)).length, (await seen(adult)).length]).toEqual([0, 1, 1]);
+    expect([(await seen(kid)).length, (await seen(teen)).length, (await seen(adult)).length]).toEqual([1, 1, 1]);
     expect((await run(teen, 'family.get', { id: teen.memberId })).allergies).toBe('Peanuts');
     expect(await as(kid, () => db().updateTable('households').set({ name: 'Mine' }).returning('id').execute())).toEqual(
       [],
@@ -570,20 +395,7 @@ describe('profiles and settings', () => {
   });
 });
 
-describe('hidden categories', () => {
-  it('are opened only by who made them, and not by an agent without its person’s yes', async () => {
-    const cat = await run(owner, 'categories.create', { name: 'Surprises', visibility: 'owner' }),
-      open = (await run(owner, 'categories.list'))[0].id;
-    const task = await run(owner, 'tasks.create', { title: 'Party for Ash', categoryId: cat.id });
-    await refused(run(adult, 'categories.update', { id: cat.id, visibility: 'everyone' }));
-    const agent = await agentFor(owner);
-    for (const [n, i] of [
-      ['categories.update', { id: cat.id, visibility: 'everyone' }],
-      ['tasks.update', { id: task.id, categoryId: open }],
-    ] as const)
-      expect((await run(agent, n, i)).status, n).toBe('pending_approval');
-    await refused(run(adult, 'tasks.get', task), 404);
-  });
+describe('categories', () => {
   it('are put in order one at a time', async () => {
     await Promise.all(['Q1', 'Q2', 'Q3', 'Q4'].map((name) => run(owner, 'categories.create', { name })));
     const ranks = await as(owner, () => db().selectFrom('taskCategories').select('rank').execute());
@@ -605,102 +417,38 @@ describe('the security log', () => {
   });
 });
 
-describe('a Teen’s agent', () => {
-  it('asks the Teen, not the adults, about the Teen’s private things', async () => {
-    const agent = await agentFor(teen);
-    const c = await run(teen, 'contacts.create', { displayName: 'Crush', visibility: 'only_me' });
-    expect(
-      (
-        await run(agent, 'contacts.add_date', {
-          contactId: c.id,
-          kind: 'other',
-          month: 2,
-          day: 14,
-          label: 'First date',
-        })
-      ).id,
-    ).toBeTruthy();
-    const share = await run(agent, 'contacts.update', { id: c.id, visibility: 'everyone' });
-    expect(share.message).toContain('Tam');
-    expect(JSON.stringify(await run(adult, 'approvals.list'))).not.toContain(c.id);
-    await refused(decideApproval(adult, share.approvalId, true), 404);
-    await decideApproval(teen, share.approvalId, true);
-    expect((await run(adult, 'contacts.get', { id: c.id })).displayName).toBe('Crush');
-  });
-  it('keeps what it asked to do sealed, showing only a short summary', async () => {
+describe('what an agent asked to do', () => {
+  it('is kept sealed, showing only a short summary', async () => {
     const agent = await agentFor(teen),
-      c = await run(owner, 'trips.create', { name: 'Shared trip' });
-    const asked = await run(
-      agent,
-      'documents.upload',
-      file('diary.pdf', { for: { type: 'trip', id: c.id }, visibility: 'everyone' }),
-    );
+      c = await run(owner, 'contacts.create', { displayName: 'Diarist' });
+    const image = async (background: string) =>
+      (
+        await sharp({ create: { width: 9, height: 9, channels: 3, background } })
+          .png()
+          .toBuffer()
+      ).toString('base64');
+    const bytes = await image('red');
+    await run(owner, 'contacts.set_photo', { id: c.id, imageBase64: await image('blue') });
+    const asked = await run(agent, 'contacts.set_photo', { id: c.id, imageBase64: bytes });
     expect(asked.status).toBe('pending_approval');
     const row = await system(() =>
       db().selectFrom('approvals').selectAll().where('id', '=', asked.approvalId).executeTakeFirstOrThrow(),
     );
-    const bytes = Buffer.from('%PDF-1.7 diary.pdf').toString('base64');
     expect(JSON.stringify(row)).not.toContain(bytes);
-    expect(JSON.stringify(row)).not.toContain('diary.pdf');
-    const shown = (await run(adult, 'approvals.list')).find((a: { id: string }) => a.id === asked.approvalId);
-    expect(shown.details).toEqual(
-      expect.arrayContaining([
-        ['Name', '“diary.pdf”'],
-        ['For', '“Shared trip” (trip)'],
-        ['Visibility', 'everyone in the household'],
-        ['Content', 'a file of 1 KB'],
-      ]),
-    );
+    expect(JSON.stringify(row)).not.toContain('Diarist');
+    const shown = (await run(teen, 'approvals.list')).find((a: { id: string }) => a.id === asked.approvalId);
+    expect(shown.details).toEqual([
+      ['Contact', '“Diarist” (contact)'],
+      ['Image', 'a picture of 1 KB'],
+    ]);
     expect(JSON.stringify(shown)).not.toContain(bytes);
     expect(JSON.stringify(shown)).not.toContain('Sealed');
-    await decideApproval(adult, asked.approvalId, true);
-    expect((await run(owner, 'trips.get', { id: c.id })).folder).toBeTruthy();
-  });
-  it('can’t give someone else a task by changing one', async () => {
-    const agent = await agentFor(teen),
-      t = await run(agent, 'tasks.create', { title: 'Mine' });
-    expect((await run(agent, 'tasks.update', { id: t.id, assigneeId: adult.memberId })).status).toBe(
-      'pending_approval',
-    );
-    expect((await run(agent, 'tasks.update', { id: t.id, title: 'Still mine' })).ok).toBe(true);
-  });
-  it('is who it is when the answer comes: a role that changed since asks again', async () => {
-    const sam = await addMember(owner, 'Sam', 'adult'),
-      agent = await agentFor(sam),
-      t = await run(owner, 'trips.create', { name: 'Kept' });
-    const asked = await run(agent, 'trips.delete', { id: t.id });
-    await setRole(sam, 'teen');
-    await refused(decideApproval(await fresh(sam), asked.approvalId, true), 409);
-    expect((await run(owner, 'trips.get', t)).name).toBe('Kept');
+    expect(await decideApproval(teen, asked.approvalId, true)).toEqual({ status: 'approved' });
   });
 });
 
-describe('a role that may only look', () => {
-  const level = (role: string, area: string, l: string) => run(owner, 'settings.set_access', { role, area, level: l });
-  it('can’t delete files with an item, or mark dates', async () => {
-    await level('teen', 'documents', 'view');
-    await level('teen', 'shared_contacts', 'view');
-    const who = await fresh(teen),
-      trip = await run(owner, 'trips.create', { name: 'View' });
-    const doc = await run(owner, 'documents.upload', file('view.pdf', { for: { type: 'trip', id: trip.id } }));
-    await run(who, 'trips.delete', { id: trip.id, files: 'delete' });
-    expect((await run(owner, 'documents.download', doc)).name).toBe('view.pdf');
-    const c = await run(owner, 'contacts.create', { displayName: 'Looked at' }),
-      d = await run(owner, 'contacts.add_date', { contactId: c.id, kind: 'birthday', month: 3, day: 3 });
-    for (const [n, i] of [
-      ['dates.mark_wished', { id: d.id }],
-      ['dates.draft_message', { id: d.id, message: 'x' }],
-    ] as const)
-      await refused(run(who, n, i));
-    expect(
-      await as(who, () =>
-        db().updateTable('contactDates').set({ day: 4 }).where('id', '=', d.id).returning('id').execute(),
-      ),
-    ).toEqual([]);
-    await level('teen', 'documents', 'own');
-    await level('teen', 'shared_contacts', 'all');
-  });
-  it('sees that a receipt is there without seeing the receipt', async () => {
+describe('a list of purchases', () => {
+  it('says whether a receipt is there', async () => {
     const p = await run(owner, 'purchases.create', { item: 'Kettle' });
     await run(owner, 'documents.upload', file('kettle.pdf', { kind: 'receipt', for: { type: 'purchase', id: p.id } }));
     expect((await run(teen, 'purchases.list', { search: 'Kettle' })).purchases[0].hasReceipt).toBe(true);
@@ -708,7 +456,7 @@ describe('a role that may only look', () => {
 });
 
 describe('repeating tasks', () => {
-  it('keep links the person finishing them can’t see, and the 31st', async () => {
+  it('keep their links, and the 31st', async () => {
     const p = await run(owner, 'purchases.create', { item: 'Furnace' });
     const t = await run(owner, 'tasks.create', {
       title: 'Filter',
@@ -732,7 +480,7 @@ describe('uploads and devices', () => {
     const count = async () =>
         (await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true })).filter((f) => f.isFile()).length,
       before = await count();
-    await refused(run(teen, 'documents.upload', file('no.pdf', { visibility: 'adults' })));
+    await refused(run(teen, 'documents.upload', file('no.pdf', { folderId: crypto.randomUUID() })), 404);
     expect(await count()).toBe(before);
   });
   it('leave nothing on disk when the change rolls back, and keep a photo until its change is saved', async () => {
@@ -795,20 +543,22 @@ describe('uploads and devices', () => {
     const png = await sharp({ create: { width: 1500, height: 1500, channels: 3, background: 'red' } })
         .png()
         .toBuffer(),
-      { id } = await run(owner, 'contacts.create', { displayName: 'Shared face' }),
-      asked = await run(await agentFor(teen), 'contacts.set_photo', { id, imageBase64: png.toString('base64') });
+      { id } = await run(owner, 'contacts.create', { displayName: 'Shared face' });
+    const imageBase64 = png.toString('base64');
+    await run(owner, 'contacts.set_photo', { id, imageBase64 });
+    const asked = await run(await agentFor(teen), 'contacts.set_photo', { id, imageBase64 });
     const large = await sharp({ create: { width: 3500, height: 3500, channels: 3, background: 'red' } })
         .png()
         .toBuffer(),
       line = Array.from({ length: 22 }, () => prepareUpload(teen, large));
-    await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ code: 'BUSY' });
+    await expect(decideApproval(teen, asked.approvalId, true)).rejects.toMatchObject({ code: 'BUSY' });
     await Promise.all(line);
-    expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
+    expect(await decideApproval(teen, asked.approvalId, true)).toEqual({ status: 'approved' });
   });
   // The approval takes the first connection, its agent the second and its work the third.
   it.each([2, 3])('can be approved again when connection %i was never free', async (n) => {
     const { id } = await run(owner, 'contacts.create', { displayName: 'Busy' }),
-      asked = await run(await agentFor(teen), 'contacts.update', { id, displayName: 'Busier' });
+      asked = await run(await agentFor(teen), 'contacts.delete', { id });
     const connect = pool.connect.bind(pool),
       none = () => Promise.reject(new Error('timeout exceeded when trying to connect')),
       spy = vi.spyOn(pool, 'connect');
@@ -816,15 +566,15 @@ describe('uploads and devices', () => {
     // That one, and the next: writing down how it went.
     spy.mockImplementationOnce(none).mockImplementationOnce(none);
     try {
-      await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ status: 503, code: 'BUSY' });
+      await expect(decideApproval(teen, asked.approvalId, true)).rejects.toMatchObject({ status: 503, code: 'BUSY' });
     } finally {
       spy.mockRestore();
     }
-    expect(await decideApproval(owner, asked.approvalId, true)).toEqual({ status: 'approved' });
+    expect(await decideApproval(teen, asked.approvalId, true)).toEqual({ status: 'approved' });
   });
   it('stays answered when how it went was saved, and somebody approved it again before that was known', async () => {
     const { id } = await run(owner, 'contacts.create', { displayName: 'Lost answer' }),
-      asked = await run(await agentFor(teen), 'contacts.update', { id, displayName: 'Found answer' });
+      asked = await run(await agentFor(teen), 'contacts.delete', { id });
     const connect = pool.connect.bind(pool),
       spy = vi.spyOn(pool, 'connect');
     let again: Promise<{ status: string }> | undefined;
@@ -838,14 +588,14 @@ describe('uploads and devices', () => {
           const done = await query(...a);
           if (!/^commit$/i.test(String((a[0] as { text?: string }).text ?? a[0]))) return done;
           client.query = query as never;
-          again = decideApproval(owner, asked.approvalId, true);
+          again = decideApproval(teen, asked.approvalId, true);
           await again;
           throw new Error('Connection terminated unexpectedly');
         }) as never;
         return client;
       });
     try {
-      await expect(decideApproval(owner, asked.approvalId, true)).rejects.toMatchObject({ code: 'BUSY' });
+      await expect(decideApproval(teen, asked.approvalId, true)).rejects.toMatchObject({ code: 'BUSY' });
     } finally {
       spy.mockRestore();
     }
@@ -939,34 +689,25 @@ describe('ending access', () => {
     withAuth(async () => {
       let n = 0;
       const c = await db().selectFrom('credentials').selectAll().where('memberId', '=', id).executeTakeFirst();
-      if (c?.username || c?.passwordHash || c?.pinHash || c?.totpSecretSealed) n++;
+      if (c?.username || c?.passwordHash || c?.totpSecretSealed) n++;
       for (const t of ['passkeys', 'recoveryCodes', 'invitations'] as const)
         n += (await db().selectFrom(t).select('memberId').where('memberId', '=', id).execute()).length;
       return n;
     });
   const join = async (who: Ctx, username: string) =>
     acceptInvite({ token: (await invite(owner, who.memberId)).url.split('#')[1]!, username, password: PASSWORD });
-  it('for someone who becomes a Kid ends their password and any invitation', async () => {
-    const lee = await addMember(owner, 'Lee', 'teen');
-    await join(lee, 'leelee');
-    await setRole(lee, 'kid');
-    expect(await traces(lee.memberId)).toBe(0);
-    await refused(signInWithPassword({ username: 'leelee', password: PASSWORD }), 401);
-  });
-  it('for someone removed outlasts a restore from before, and so does a lower role', async () => {
-    const rae = await addMember(owner, 'Rae', 'teen'),
-      jo = await addMember(owner, 'Jo', 'adult');
+  it('for someone removed outlasts a restore from before', async () => {
+    const rae = await addMember(owner, 'Rae');
     await join(rae, 'raerae');
     const { generateHybridIdentity, identityToRecipient } = await import('age-encryption');
     const key = await generateHybridIdentity();
     await addRecipient(owner, { recipient: await identityToRecipient(key), label: 'Test' });
     const { fileName } = await createBackup(owner.householdId, 'manual');
     await run(owner, 'members.remove', { id: rae.memberId });
-    await setRole(jo, 'teen');
     expect(await traces(rae.memberId)).toBe(0);
     await restoreBackup(backupPath(fileName), { key: { identities: [key] } });
     await refused(signInWithPassword({ username: 'raerae', password: PASSWORD }), 401);
-    expect([await withAuth(() => loadCtx(rae.memberId)), (await fresh(jo)).role]).toEqual([null, 'teen']);
+    expect(await withAuth(() => loadCtx(rae.memberId))).toBeNull();
   });
 });
 

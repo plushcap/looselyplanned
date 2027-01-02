@@ -155,24 +155,7 @@ test('an ID number shows only when asked for', async ({ page }) => {
   await card.getByRole('button', { name: 'Hide' }).click();
   await expect(page.getByText('X12345678')).toHaveCount(0);
 });
-test('an adult chooses who works with a child’s health, but not with another adult’s', async ({ page }) => {
-  const people = page.getByRole('navigation', { name: 'People' }),
-    access = page.locator('section', { has: page.getByRole('heading', { name: 'Health access' }) });
-  await page.goto('/family');
-  await people.getByRole('link', { name: 'Noah' }).click();
-  const alex = access.getByRole('checkbox', { name: 'Alex' }),
-    sam = access.getByRole('checkbox', { name: 'Sam' });
-  await expect(sam).not.toBeChecked();
-  await alex.click();
-  await expect(page.getByText('Saved')).toBeVisible();
-  await page.reload();
-  await expect(alex).toBeChecked();
-  await expect(sam).not.toBeChecked();
-  await people.getByRole('link', { name: 'Sam' }).click();
-  await expect(alex).toBeDisabled();
-  await expect(access.getByText(/Only Sam can change this/)).toBeVisible();
-});
-test('an adult joins by invitation, needs a second factor, and can’t reach the owner’s pages', async ({
+test('a person joins by invitation, needs a second factor, and can’t reach the owner’s pages', async ({
   page,
   browser,
 }) => {
@@ -218,7 +201,7 @@ test('an adult joins by invitation, needs a second factor, and can’t reach the
   await sam.getByRole('button', { name: 'I saved them' }).click();
   await expect(sam.getByRole('heading', { name: /Good .*, Sam/ })).toBeVisible();
   await sam.goto('/settings/backups');
-  await expect(sam.getByText('Your role doesn’t have these settings.')).toBeVisible();
+  await expect(sam.getByText('These settings are for the Owner.')).toBeVisible();
   expect((await other.request.get('/api/backups')).status()).toBe(403);
   // Signing in again asks for the code, and takes a recovery code in its place.
   await sam.goto('/settings/account');
@@ -229,55 +212,31 @@ test('an adult joins by invitation, needs a second factor, and can’t reach the
   await sam.getByLabel('Code from your authenticator app').fill(recovery);
   await sam.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(sam.getByRole('heading', { name: /Good .*, Sam/ })).toBeVisible();
-  await other.close();
-});
-test('a kid signs in with a PIN on an approved device, and sees only their pages', async ({ page, context }) => {
-  await page.goto('/settings/roles');
-  await page.locator('.card', { hasText: 'Ellie' }).getByRole('button', { name: 'Set PIN' }).click();
-  await page.getByLabel('Six-digit PIN').fill('482915');
-  await page.getByRole('button', { name: 'Save PIN' }).click();
-  await expect(page.getByRole('dialog')).toBeHidden();
-  await page.goto('/settings/account');
-  await page.getByRole('button', { name: 'Approve this device' }).click();
-  await page.getByLabel('Name it').fill('Kitchen tablet');
-  await page.getByRole('button', { name: 'Approve', exact: true }).click();
-  await expect(page.getByText('Kitchen tablet')).toBeVisible();
-  await context.clearCookies({ name: 'lp_session' });
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Ellie' }).click();
-  await page.getByLabel('PIN').fill('482915');
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: /Good .*, Ellie/ })).toBeVisible();
-  const nav = page.getByRole('navigation', { name: 'Main' }).first();
-  await expect(nav.getByRole('link', { name: 'Tasks' })).toBeVisible();
-  for (const hidden of ['Purchases', 'Documents', 'Projects', 'Contacts'])
-    await expect(nav.getByRole('link', { name: hidden })).toHaveCount(0);
   // What was open can be read with no connection, until signing out.
-  await nav.getByRole('link', { name: 'Trips' }).click();
-  await expect(page.getByRole('heading', { name: 'Trips', level: 1 })).toBeVisible();
-  await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
-  await page.reload();
-  const trip = page.locator('main a[href^="/trips/"]').first(),
+  await sam.getByRole('navigation', { name: 'Main' }).first().getByRole('link', { name: 'Trips' }).click();
+  await expect(sam.getByRole('heading', { name: 'Trips', level: 1 })).toBeVisible();
+  await sam.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+  await sam.reload();
+  const trip = sam.locator('main a[href^="/trips/"]').first(),
     name = await trip.innerText();
-  await page.waitForTimeout(4000);
-  await context.setOffline(true);
-  await page.reload();
-  await expect(page.getByText('You’re offline.')).toBeVisible();
+  await sam.waitForTimeout(4000);
+  await other.setOffline(true);
+  await sam.reload();
+  await expect(sam.getByText('You’re offline.')).toBeVisible();
   await expect(trip).toHaveText(name, { useInnerText: true });
-  await context.setOffline(false);
-  await page.goto('/settings/account');
-  await context.setOffline(true);
-  await page.getByRole('button', { name: 'Sign out' }).last().click();
-  await expect(page.getByText(/You’re still signed in/)).toBeVisible();
-  await context.setOffline(false);
-  await page.getByRole('button', { name: 'Sign out' }).last().click();
-  // The sign-in page. While signed in, the header has a button named for her account.
-  await expect(page.getByRole('button', { name: 'Ellie, your account' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Ellie' })).toBeVisible();
-  await context.setOffline(true);
-  await page.reload();
-  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
-  await expect(page.getByText('You’re offline.')).toHaveCount(0);
+  await other.setOffline(false);
+  await sam.goto('/settings/account');
+  await other.setOffline(true);
+  await sam.getByRole('button', { name: 'Sign out' }).last().click();
+  await expect(sam.getByText(/You’re still signed in/)).toBeVisible();
+  await other.setOffline(false);
+  await sam.getByRole('button', { name: 'Sign out' }).last().click();
+  await expect(sam.getByLabel('Username')).toBeVisible();
+  await other.setOffline(true);
+  await sam.reload();
+  await expect(sam.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(sam.getByText('You’re offline.')).toHaveCount(0);
+  await other.close();
 });
 test('an MCP client connects through the consent page with less than it asked for', async ({ page }) => {
   const verifier = randomBytes(32).toString('base64url'),
@@ -389,17 +348,15 @@ test('a token for a client on the home network: shown once with its setup, held 
 });
 test('an agent’s merge waits behind the bell until its person approves it', async ({ page }) => {
   await page.goto('/');
-  const make = async (visibility: string): Promise<string> =>
-    (await act(page, 'contacts.create', { displayName: 'Dr. Priya Twice', visibility })).id;
-  const keepId = await make('everyone'),
-    mergeId = await make('only_me');
+  const make = async (): Promise<string> => (await act(page, 'contacts.create', { displayName: 'Dr. Priya Twice' })).id;
+  const keepId = await make(),
+    mergeId = await make();
   await page.goto('/settings/mcp');
   await page.getByRole('button', { name: 'Create a token' }).first().click();
   const form = page.getByRole('dialog', { name: 'Create a token' });
   await form.getByLabel('Where you’ll use it').fill('Merging client');
   await form.getByLabel('Your agent’s name').fill('Atlas');
-  await form.getByLabel('Shared contacts').selectOption('write');
-  await form.getByLabel('Private contacts').selectOption('write');
+  await form.getByLabel('Contacts').selectOption('write');
   await form.getByRole('button', { name: 'Create token' }).click();
   const shown = page.getByRole('dialog', { name: 'Your new token' }),
     confirm = page.getByRole('dialog', { name: 'Confirm it is you' });
@@ -427,7 +384,6 @@ test('an agent’s merge waits behind the bell until its person approves it', as
   await page.getByRole('link', { name: /waiting on you/ }).click();
   await expect(page.getByRole('heading', { name: 'Waiting for you' })).toBeVisible();
   const request = page.locator('.card', { hasText: 'contacts: merge' });
-  await expect(request).toContainText('Shows everyone what is on the private duplicate');
   await expect(request.getByRole('definition')).toHaveText(Array(2).fill('“Dr. Priya Twice” (contact)'));
   await page.screenshot({ path: 'e2e/shots/agent-request.png' });
   expect((await act(page, 'contacts.get', { id: mergeId })).status).not.toBe('merged');
@@ -480,6 +436,48 @@ test('a file moves to another folder, and an old link to approvals still leads s
   await expect(page.getByRole('link', { name: /mower/ })).toBeVisible();
   await page.goto('/approvals');
   await expect(page.getByRole('heading', { name: 'Notifications', level: 1 })).toBeVisible();
+});
+test('a health file moves out of its person’s Health folder only once asked about', async ({ page }) => {
+  await page.goto('/');
+  const me = JSON.parse(readFileSync('e2e/results/ids.json', 'utf8')) as Record<string, string>,
+    { id } = await act(page, 'health.upload_document', {
+      name: 'Knee x-ray.pdf',
+      documentType: 'imaging',
+      records: [{ type: 'visit', id: me['past'] }],
+      contentBase64: Buffer.from('%PDF-1.7 knee').toString('base64'),
+    }),
+    ofVisit = async () =>
+      (await act(page, 'health.list_documents')).some((d: { id: string }) => d.id === id) as boolean;
+  await act(page, 'documents.create_folder', { name: 'Old scans' });
+  const { folderId } = (await act(page, 'documents.search', { search: 'Knee x-ray' })).files[0];
+  await page.goto(`/documents/${folderId}`);
+  await page.getByRole('button', { name: 'Knee x-ray.pdf: more' }).click();
+  await page.getByRole('button', { name: 'Move to…' }).click();
+  await page.getByRole('combobox', { name: 'Search folders' }).fill('Old scans');
+  await page.getByRole('option', { name: 'Old scans' }).click();
+  const asks = page.getByRole('dialog', { name: 'Move out of Health' });
+  await expect(asks).toBeVisible();
+  expect(await ofVisit()).toBe(true);
+  await asks.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(asks).toBeHidden();
+  await expect.poll(ofVisit).toBe(false);
+  // Back in, it asks only where there is something to lose.
+  const { folderId: old } = (await act(page, 'documents.search', { search: 'Knee x-ray' })).files[0];
+  await act(page, 'documents.update', { id, kind: 'warranty', expiresOn: '2030-01-31' });
+  await page.goto(`/documents/${old}`);
+  await page.getByRole('button', { name: 'Knee x-ray.pdf: more' }).click();
+  await page.getByRole('button', { name: 'Move to…' }).click();
+  await page.getByRole('combobox', { name: 'Search folders' }).fill('Health');
+  await page
+    .getByRole('option', { name: /Health/ })
+    .first()
+    .click();
+  const into = page.getByRole('dialog', { name: 'Move into Health' });
+  await expect(into).toContainText('the day it expires');
+  await into.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect
+    .poll(async () => (await act(page, 'documents.search', { search: 'Knee x-ray' })).files[0].kind)
+    .toBe('health');
 });
 test('files and folders are dragged from one folder to another, and into order', async ({ page }) => {
   await page.goto('/purchases');
@@ -549,7 +547,7 @@ test('a file dropped in a person’s Health folder is one of their health record
   await page.goto('/documents');
   const main = page.getByRole('main');
   await folderNamed(page, 'Health').click();
-  await main.getByRole('cell', { name: 'Alex' }).getByRole('button').click();
+  await main.getByRole('cell', { name: 'Alex' }).getByRole('button').first().click();
   await expect(page.getByRole('heading', { name: /^Alex/ })).toBeVisible();
   await page.getByRole('button', { name: 'New folder' }).click();
   await page.getByRole('dialog').getByLabel('Name').fill('Allergist');
@@ -960,22 +958,13 @@ test('Blood work has only lab results, and takes a new draw', async ({ page }) =
     .click();
   await expect(page).toHaveURL(/\/fitness\/body\/weigh-ins/);
 });
-test('an insurance card is kept in Healthcare with its photos, and Family links to it', async ({ page }) => {
+test('an insurance card is kept in Healthcare with its photos, and is among the person’s IDs', async ({ page }) => {
+  const main = page.getByRole('main');
   await page.goto('/family');
   await expect(page.getByRole('heading', { name: 'IDs' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Add insurance card' })).toHaveCount(0);
-  const main = page.getByRole('main'),
-    link = main.getByRole('link', { name: 'Cards in Healthcare' });
-  await main.getByRole('link', { name: 'Noah' }).click();
-  await expect(main.getByRole('heading', { name: 'Noah' })).toBeVisible();
-  await link.click();
-  await expect(main.getByText('Noah’s records')).toBeVisible();
-  await expect(main.getByRole('heading', { name: 'Insurance' })).toBeVisible();
-  await page.goto('/family');
-  await link.click();
-  await expect(main.getByText('Your records')).toBeVisible();
   const photo = { name: 'IMG_0001.png', mimeType: 'image/png', buffer: await page.screenshot() };
-  await page.getByRole('button', { name: 'Add insurance card' }).click();
+  await page.getByRole('button', { name: 'Add ID' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Insurance card' }).click();
   const form = page.getByRole('dialog');
   await form.getByLabel('Insurance company').fill('Sample Dental');
   await form.getByLabel('Covers').selectOption('Dental');
@@ -986,7 +975,11 @@ test('an insurance card is kept in Healthcare with its photos, and Family links 
   await form.getByLabel('Back of the card').setInputFiles(photo);
   await form.getByRole('button', { name: 'Add card' }).click();
   await expect(form).toBeHidden();
-  const card = page.getByRole('article', { name: 'Sample Dental card' });
+  const inFamily = main.getByRole('region', { name: /Sample Dental/ }),
+    card = page.getByRole('article', { name: 'Sample Dental card' });
+  await expect(inFamily.getByText('•••• 0077')).toBeVisible();
+  await expect(main.getByText('DENTAL-0077')).toHaveCount(0);
+  await inFamily.getByRole('link', { name: /^Details of/ }).click();
   await expect(card.getByText('DENTAL-0077')).toBeVisible();
   await page.goto('/healthcare/documents');
   await expect(page.getByRole('main').getByRole('heading', { name: 'Documents' })).toBeVisible();
@@ -1007,6 +1000,45 @@ test('an insurance card is kept in Healthcare with its photos, and Family links 
   await card.getByRole('button', { name: 'Delete the Sample Dental card' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
   await expect(card).toBeHidden();
+});
+test('an insurance plan is entered once, and everyone on it has it', async ({ page }) => {
+  await page.goto('/');
+  const noah = (await act(page, 'family.list')).find((p: { name: string }) => p.name === 'Noah').id as string,
+    mine = page.getByRole('article', { name: 'Example Mutual card' }),
+    form = page.getByRole('dialog');
+  await page.goto(`/healthcare/insurance?p=${noah}`);
+  await page.getByRole('button', { name: 'Add insurance card' }).click();
+  await form
+    .getByLabel('Plan', { exact: true })
+    .selectOption({ label: 'Example Mutual · Gold Plan · Acme Robotics (Alex)' });
+  // What the plan says already isn't asked again.
+  await expect(form.getByLabel('Insurance company')).toHaveCount(0);
+  await form.getByLabel('Member number').fill('NOAH-0042');
+  await form.getByRole('button', { name: 'Add card' }).click();
+  await expect(form).toBeHidden();
+  await expect(mine.getByText('NOAH-0042')).toBeVisible();
+  await expect(mine.getByText('7654321')).toBeVisible();
+  await expect(mine.getByText('$25', { exact: true })).toBeVisible();
+  // A change to the plan is everyone's.
+  await mine.getByRole('button', { name: 'Edit the Example Mutual card' }).click();
+  await form.getByLabel('Group number').fill('GROUP-9000');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(form).toBeHidden();
+  await page.goto('/healthcare/insurance');
+  await expect(mine.getByText('GROUP-9000')).toBeVisible();
+  await expect(mine.getByText('NOAH-0042')).toHaveCount(0);
+  // With a plan of his own, the other one stays as it is.
+  await page.goto(`/healthcare/insurance?p=${noah}`);
+  await mine.getByRole('button', { name: 'Edit the Example Mutual card' }).click();
+  await form.getByLabel('Plan', { exact: true }).selectOption({ label: 'One of its own, starting as a copy' });
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(form).toBeHidden();
+  await mine.getByRole('button', { name: 'Edit the Example Mutual card' }).click();
+  await form.getByLabel('Group number').fill('NOAH-GROUP');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(mine.getByText('NOAH-GROUP')).toBeVisible();
+  await page.goto('/healthcare/insurance');
+  await expect(mine.getByText('GROUP-9000')).toBeVisible();
 });
 test('a page’s sections are folder tabs on a computer, and a list to pick from on a phone', async ({ page }) => {
   const main = page.getByRole('main');
@@ -1416,9 +1448,9 @@ test('the journal: fill in a day, call it right, and add a tag', async ({ page }
   // Who sees it is behind the gear.
   await expect(page.getByText('Only you and Atlas can see this.')).toBeVisible();
   await page.getByRole('button', { name: 'Journal settings' }).click();
-  await page.getByLabel('Who sees it').selectOption('person_and_adults');
+  await page.getByLabel('Open my journal to everyone in the household').check();
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByText('You and the adults, and Atlas can see this.')).toBeVisible();
+  await expect(page.getByText('Everyone in the household can see this.')).toBeVisible();
   // A workout the tracker recorded is offered, and says what it was.
   await page.goto('/fitness/journal');
   const workout = page.getByRole('button', { name: 'Worked out Running 42 min' });
@@ -1446,7 +1478,6 @@ test('Body shows what a scale measures, and its settings are behind the gear', a
             configured: true,
             connected,
             status: 'active',
-            visibility: 'only_me',
             lastSyncedAt: new Date().toISOString(),
             backfilled: true,
             lastErrorCode: null,
@@ -1504,7 +1535,7 @@ test('Body shows what a scale measures, and its settings are behind the gear', a
   await page.goto('/fitness/body');
   await expect(main.getByRole('button', { name: 'Sync now' })).toBeVisible();
   await main.getByRole('button', { name: 'Withings settings' }).click();
-  await expect(page.getByText('Assistants never see it, whatever you choose here.')).toBeVisible();
+  await expect(page.getByText('Everyone in the household sees it. Assistants never do.')).toBeVisible();
 });
 for (const [tab, path, action] of [
   ['body', 'withings', 'health.daily'],
@@ -1520,7 +1551,6 @@ for (const [tab, path, action] of [
           configured: true,
           connected: true,
           status: 'active',
-          visibility: 'only_me',
           lastSyncedAt: statuses++ ? '2026-12-02T12:00:00.000Z' : '2026-12-01T12:00:00.000Z',
           backfilled: true,
           lastErrorCode: null,
@@ -1549,7 +1579,6 @@ test('Body shows what a read brought in that ended before the page heard of it',
         configured: true,
         connected: true,
         status: 'active',
-        visibility: 'only_me',
         // It is said to be from when the read began, and a first one can take minutes.
         lastSyncedAt: new Date(Date.now() - 600_000).toISOString(),
         changedAt: new Date().toISOString(),
@@ -1638,7 +1667,6 @@ test('what a tracker brought in can still be deleted once it is disconnected', a
         connected: false,
         leftBehind: true,
         status: null,
-        visibility: 'only_me',
         lastSyncedAt: null,
         backfilled: false,
         lastErrorCode: null,
@@ -1683,7 +1711,6 @@ test('when Whoop is read: how often, and at set times', async ({ page }) => {
         configured: true,
         connected: true,
         status,
-        visibility: 'only_me',
         lastSyncedAt: new Date().toISOString(),
         backfilled: true,
         lastErrorCode: null,
@@ -2245,7 +2272,6 @@ test('Hevy: connect with a key, read it from the page, and choose when it is rea
       json: {
         connected,
         status: connected ? 'active' : null,
-        visibility: 'only_me',
         lastSyncedAt: connected ? '2026-12-01T12:00:00.000Z' : null,
         backfilled: true,
         lastErrorCode: null,

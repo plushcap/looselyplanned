@@ -3,8 +3,7 @@ import { sql } from 'kysely';
 import { MCP_BLOCKED_KEYS, openGoes, openRequest } from '../core/action.ts';
 import { notFound } from '../core/errors.ts';
 import { db, elevate } from '../db/db.ts';
-import { isPrivateFolder, lockFolders } from './folders.ts';
-import { hiddenTasks, lockRoutineCategories } from './planning.ts';
+import { lockFolders } from './folders.ts';
 
 const of = (table: string, name: string, key: string): string => `(select ${name} from ${table} where id = x.${key})`;
 const whose = of('members', 'name', 'member_id');
@@ -54,7 +53,6 @@ export const NAMED: Record<string, [kind: string, ...name: string[]]> = {
     of('contacts', 'display_name', 'organization_id'),
     of('contacts', 'display_name', 'contact_id'),
   ],
-  contact_notes: ['note', 'x.noted_on', of('contacts', 'display_name', 'contact_id'), 'x.body'],
   contact_documents: [
     'attached file',
     'x.title',
@@ -77,7 +75,13 @@ export const NAMED: Record<string, [kind: string, ...name: string[]]> = {
   web_links: ['link', 'x.title', 'x.url'],
   documents: ['file', 'x.name'],
   folders: ['folder', 'x.name'],
-  identity_documents: ['ID', `replace(x.type, '_', ' ')`, whose],
+  identity_documents: [
+    'ID',
+    `replace(x.type, '_', ' ')`,
+    of('insurance_plans', 'insurer', 'plan_id'),
+    of('insurance_plans', 'kind', 'plan_id'),
+    whose,
+  ],
   health_tests: ['lab draw', 'x.name', 'x.collected_on', whose],
   health_results: ['result', of('health_biomarkers', 'name', 'biomarker_id'), whose],
   health_biomarkers: ['biomarker', 'x.name'],
@@ -94,10 +98,9 @@ export const NAMED: Record<string, [kind: string, ...name: string[]]> = {
   ],
   health_vision_prescriptions: ['eye prescription', 'x.eye', 'x.examined_on', whose],
   health_conditions: ['condition', 'x.name', whose],
-  health_notes: ['health note', 'x.title', 'x.noted_on', whose, 'x.body'],
-  health_documents: ['health file', 'x.title', '(select name from documents where health_document_id = x.id)', whose],
+  notes: ['note', 'x.title', 'x.noted_on', of('contacts', 'display_name', 'contact_id'), whose, 'x.body'],
   health_visits: ['visit', 'x.visit_on', 'x.reason', of('health_providers', 'name', 'provider_id'), whose],
-  health_insurance: ['insurance card', 'x.insurer', 'x.kind', whose],
+  insurance_plans: ['insurance plan', 'x.insurer', 'x.kind'],
   journal_topics: ['journal topic', 'x.name'],
   journal_items: ['journal item', 'x.name'],
   journal_notes: ['journal note', 'x.entry_date', 'x.body'],
@@ -158,8 +161,8 @@ const KEEPERS = [
   .join(' union ');
 /**
  * Keep what a call names, and what would go with it, as it is until the transaction ends. Nothing is put in a category
- * it names, or in anything it names when it `deletes`. Held in the order the actions take: the folders, the routine
- * categories, the car or the house, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
+ * it names, or in anything it names when it `deletes`. Held in the order the actions take: the folders, the car or the
+ * house, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
  * told to try again.
  */
 export async function holdNamed(input: Record<string, unknown>, gone: string[] = [], deletes = false): Promise<void> {
@@ -179,8 +182,6 @@ export async function holdNamed(input: Record<string, unknown>, gone: string[] =
         id: string | null;
       }>`with asked as materialized (select unnest(${ids}::uuid[]) as id) ${sql.raw(KEEPERS)}`.execute(db())
     ).rows.flatMap((r) => r.id ?? []);
-    if (keepers.length || ['autos', 'purchases', 'task_categories'].some((t) => tables.has(t)))
-      await lockRoutineCategories();
     const hold = (name: string, those: string[], whole: boolean) =>
       sql`select from ${sql.table(name)} where id = any(${those}::uuid[]) order by id ${whole ? sql`for update` : sql`for no key update`}`.execute(
         db(),
@@ -207,32 +208,6 @@ const idsIn = (v: unknown, key = ''): string[] =>
       : v && typeof v === 'object'
         ? Object.entries(v).flatMap(([k, x]) => idsIn(x, k))
         : [];
-/**
- * Whether a call involves something the adults don't all see, of what the caller does: the `item` it is about, or only
- * something `besides`, named in it or among what would go, while what it changes is shared.
- */
-export async function namesPrivate(
-  { id, ...rest }: Record<string, unknown>,
-  gone: string[],
-): Promise<'item' | 'besides' | null> {
-  if (await anyPrivate(idsIn(id, 'id'))) return 'item';
-  return (await anyPrivate([...idsIn(rest), ...gone.filter(isId)])) ? 'besides' : null;
-}
-async function anyPrivate(ids: string[]): Promise<boolean> {
-  if (!ids.length) return false;
-  const { rows } = await sql<{ yes: boolean; work: string | null; folder: string | null }>`
-    with asked as materialized (select unnest(${ids}::uuid[]) as id)
-    select x.visibility = 'only_me' as yes, null::uuid as work, null::uuid as folder from contacts x join asked using (id)
-    union all select x.visibility = 'only_me', null, null from identity_documents x join asked using (id)
-    union all select coalesce(h.visibility, x.visibility) = 'only_me', null, x.folder_id from documents x join asked using (id) left join health_documents h on h.id = x.health_document_id
-    union all select x.visibility = 'owner', null, null from task_categories x join asked using (id)
-    union all select false, x.task_id, null from work_items x join asked using (id)
-    union all select false, null, x.id from folders x join asked using (id)`.execute(db());
-  if (rows.some((r) => r.yes)) return true;
-  if ((await hiddenTasks([...ids, ...rows.flatMap((r) => r.work ?? [])])).size) return true;
-  for (const folder of new Set(rows.map((r) => r.folder))) if (await isPrivateFolder(folder)) return true;
-  return false;
-}
 /** Text someone else wrote, on one line, with nothing in it that hides, covers or turns round what is beside it. */
 const plain = (v: string, most: number): string => {
   const one = v
@@ -245,13 +220,6 @@ const plain = (v: string, most: number): string => {
   return one.length > most
     ? `${one.slice(0, most).replace(/[\uD800-\uDBFF]$/, '')}… (${one.length.toLocaleString('en-US')} characters in all)`
     : one;
-};
-const SEES: Record<string, string> = {
-  everyone: 'everyone in the household',
-  adults: 'the adults only',
-  person_and_adults: 'the person and the adults',
-  only_me: 'only the person',
-  owner: 'only whoever added it',
 };
 const words = (key: string): string =>
   key
@@ -313,13 +281,12 @@ function show(key: string, v: unknown, called: Called, inside = false): string {
   }
   const text = String(v);
   if (pointsAt(key) && isId(text)) return nameOf(text, called);
-  if (key === 'visibility') return SEES[text] ?? quoted(text);
   // In quotes, so that it can't pass for what we say.
   return !inside && DAY.test(text) ? text : plain(text, 1) ? quoted(text) : 'nothing';
 }
-/** What is changed comes first, then who will see it, then what else it touches. */
+/** What is changed comes first, then what else it touches. */
 const rank = (k: string): number =>
-  k === 'id' ? 0 : k === 'visibility' ? 1 : pointsAt(k) || /^(to|from|for|on|links|records)$/.test(k) ? 2 : 3;
+  k === 'id' ? 0 : pointsAt(k) || /^(to|from|for|on|links|records)$/.test(k) ? 1 : 2;
 /** Everything a call was sent, by name: each a label of ours and a value of the agent's, kept apart. */
 export const describeInput = (input: Record<string, unknown>, called: Called): [label: string, value: string][] =>
   Object.entries(input)

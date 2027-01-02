@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONTACT_TAGS, DEFAULT_RELATIONSHIP_TYPES, MENU, menuOrder, withScheme } from './model.ts';
+import {
+  accessOf,
+  AREA_NAMES,
+  DEFAULT_CONTACT_TAGS,
+  DEFAULT_RELATIONSHIP_TYPES,
+  MENU,
+  menuOrder,
+  withScheme,
+} from './model.ts';
 
 describe('the address book a household starts with', () => {
   it('has relationship types whose inverses exist and point back', () => {
@@ -54,5 +62,12 @@ describe('a typed web address', () => {
     expect(withScheme('http://a.test')).toBe('http://a.test');
     expect(withScheme('javascript:alert(1)')).toBe('javascript:alert(1)');
     expect(withScheme('')).toBe('');
+  });
+});
+
+describe('what a person reaches', () => {
+  it('is everything, but the settings for anyone but the Owner', () => {
+    expect(AREA_NAMES.filter((a) => accessOf('owner')[a] !== 'all')).toEqual([]);
+    expect(AREA_NAMES.filter((a) => accessOf('member')[a] !== 'all')).toEqual(['settings']);
   });
 });

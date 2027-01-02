@@ -74,7 +74,7 @@ export const links = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(linkFields) }),
-    consent: async (ctx, i) => {
+    consent: async (_ctx, i) => {
       const mine = await mineOf(i.id),
         was = await getLink(i.id),
         shows = (await linkIsOn(i.id, mine)).length,
@@ -82,8 +82,7 @@ export const links = {
       // The page it led to is gone from here as if it was deleted.
       if (i.url !== undefined && i.url !== was.url)
         return drops(`Replaces the page this link opens${where}.`, [was.url], mine);
-      // Asked about whatever it says: where else it changes is said too.
-      return where && ctx.access.agent === 'asks' ? drops(`Changes this link${where}.`, [], mine) : null;
+      return null;
     },
     run: (_ctx, { id: linkId, ...set }) => changeLink(linkId, given(set)),
   }),

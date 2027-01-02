@@ -31,11 +31,7 @@ let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx, token: string, csrf: string, se
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 beforeAll(async () => {
   ({ owner, token, csrf } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tam', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tam'), await addMember(owner, 'Kit')];
   server = createApp().listen(8099);
   await new Promise((r) => server.once('listening', r));
   base = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -74,7 +70,7 @@ describe('the database', () => {
     ] as const)
       expect(await as(owner, () => db().selectFrom(t).selectAll().execute())).toEqual([]);
   });
-  it('lets nobody make themselves Owner, or change a role without Settings', async () => {
+  it('lets nobody make themselves Owner, or change a role', async () => {
     for (const who of [adult, teen, owner])
       await expect(
         as(who, () =>
@@ -85,57 +81,28 @@ describe('the database', () => {
             .execute(),
         ),
       ).rejects.toThrow();
-    await expect(
-      as(adult, () => db().updateTable('members').set({ role: 'adult' }).where('id', '=', kid.memberId).execute()),
-    ).rejects.toThrow();
   });
 });
 
 describe('roles', () => {
-  it('follow the matrix', async () => {
+  it('let everyone work with everything but the settings', async () => {
     const { id } = await run(owner, 'purchases.create', { item: 'Treadmill' });
-    expect((await run(teen, 'purchases.get', { id })).item).toBe('Treadmill');
-    await expect(run(teen, 'purchases.update', { id, item: 'X' })).rejects.toMatchObject({ status: 403 });
+    await run(teen, 'purchases.update', { id, item: 'Treadmill, used' });
     for (const a of ['purchases.list', 'projects.list', 'contacts.list', 'documents.folder', 'family.list_ids'])
-      await expect(run(kid, a), a).rejects.toMatchObject({ status: 403 });
+      await run(kid, a);
     for (const who of [adult, teen, kid])
-      await expect(
-        run({ ...who, session: { id: 'x', reauthenticatedAt: new Date() } }, 'settings.set_access', {
-          role: 'kid',
-          area: 'family',
-          level: 'all',
-        }),
-      ).rejects.toMatchObject({ status: 403 });
-    expect(await as(kid, () => db().selectFrom('purchases').selectAll().execute())).toEqual([]);
-  });
-  it('apply a matrix change at once', async () => {
-    await run(owner, 'settings.set_access', { role: 'teen', area: 'projects', level: 'none' });
-    expect(await as(teen, () => db().selectFrom('projects').selectAll().execute())).toEqual([]);
-    await run(owner, 'settings.set_access', { role: 'teen', area: 'projects', level: 'all' });
-  });
-  it('keep a kid to their own tasks', async () => {
-    const theirs = await run(owner, 'tasks.create', { title: 'Taxes' });
-    const chore = await run(owner, 'tasks.create', { title: 'Feed the cat', assigneeId: kid.memberId });
-    expect((await run(kid, 'tasks.list', { view: 'everyone' })).tasks.map((t: { title: string }) => t.title)).toEqual([
-      'Feed the cat',
+      for (const [a, i] of [
+        ['settings.update', { name: 'Ours' }],
+        ['members.create', { name: 'Max' }],
+        ['members.remove', { id: adult.memberId }],
+      ] as const)
+        await expect(
+          run({ ...who, session: { id: 'x', reauthenticatedAt: new Date() } }, a, i),
+          a,
+        ).rejects.toMatchObject({ status: 403 });
+    expect(await as(kid, () => db().selectFrom('purchases').select('item').execute())).toEqual([
+      { item: 'Treadmill, used' },
     ]);
-    await expect(run(kid, 'tasks.complete', theirs)).rejects.toMatchObject({ status: 404 });
-    await run(kid, 'tasks.complete', chore);
-    await expect(run(kid, 'tasks.create', { title: 'Not mine', assigneeId: owner.memberId })).rejects.toMatchObject({
-      status: 403,
-    });
-  });
-  it('keep private contacts to the person who added them, the Owner included', async () => {
-    const { id } = await run(adult, 'contacts.create', {
-      displayName: 'Surprise Party Planner',
-      visibility: 'only_me',
-    });
-    await expect(run(owner, 'contacts.get', { id })).rejects.toMatchObject({ status: 404 });
-    expect(await run(owner, 'search.all', { search: 'Surprise' })).toEqual([]);
-    const shared = await run(owner, 'contacts.create', { displayName: 'Plumber' });
-    await expect(run(adult, 'contacts.update', { id: shared.id, visibility: 'only_me' })).rejects.toMatchObject({
-      status: 403,
-    });
   });
 });
 
@@ -272,7 +239,7 @@ describe('files', () => {
     expect(back.includes('SECRET-PLACE')).toBe(false);
     for (const f of await readdir(config().FILES_PATH, { recursive: true, withFileTypes: true }))
       if (f.isFile()) expect((await readFile(join(f.parentPath, f.name))).includes(back.subarray(0, 30))).toBe(false);
-    await expect(run(teen, 'documents.download', doc)).rejects.toMatchObject({ status: 404 });
+    expect((await run(teen, 'documents.download', doc)).name).toBe('receipt.jpg');
   });
 });
 
@@ -846,7 +813,7 @@ describe('OAuth and MCP', () => {
       .map(([n]) => n);
     expect(
       closed.every((n) =>
-        /^(ids|settings|members|agents|approvals|audit|account)\.|^notifications\.((un)?subscribe|subscribed)$|^health\.list_weigh_ins$|^journal\.(start|set_visibility|confirm_day|undo_note|delete_topic)$/.test(
+        /^(ids|settings|members|agents|approvals|audit|account)\.|^notifications\.((un)?subscribe|subscribed)$|^health\.list_weigh_ins$|^journal\.(start|set_open|confirm_day|undo_note|delete_topic)$/.test(
           n,
         ),
       ),
@@ -868,10 +835,8 @@ describe('OAuth and MCP', () => {
       await expect(run(reader, a, i), a).rejects.toMatchObject({ status: 403 });
     const home = await run(await agentFor(owner, ['trips:read']), 'home.get');
     expect([home.tasks, home.dates, home.needsAttention]).toEqual([[], [], []]);
-    const privateReader = await agentFor(owner, ['private_contacts:read']);
-    await expect(
-      run(privateReader, 'contacts.create', { displayName: 'x', visibility: 'only_me' }),
-    ).rejects.toMatchObject({
+    const reads = await agentFor(owner, ['shared_contacts:read']);
+    await expect(run(reads, 'contacts.create', { displayName: 'x' })).rejects.toMatchObject({
       status: 403,
     });
     await expect(
@@ -979,27 +944,6 @@ describe('tokens for MCP clients that can’t use OAuth', () => {
       run(justConfirmed(teen), 'agents.set_client_access', { id: made.id, scopes: ['tasks:read'] }),
     ).rejects.toMatchObject({ status: 404 });
   });
-  it('refuses what the role can’t do, a Kid, no confirmation, and an empty or unknown area', async () => {
-    await expect(make(justConfirmed(kid), ['tasks:read'])).rejects.toMatchObject({ status: 403 });
-    await expect(make(adult, ['tasks:read'])).rejects.toMatchObject({
-      code: 'REAUTH_REQUIRED',
-    });
-    const beyond = SCOPES.find((x) => {
-      const [area, verb] = x.split(':') as [keyof Ctx['access'], string];
-      return teen.access[area] === 'none' || (verb === 'write' && teen.access[area] === 'view');
-    })!;
-    await expect(make(justConfirmed(teen), [beyond])).rejects.toMatchObject({ status: 400 });
-    await expect(make(justConfirmed(teen), [])).rejects.toMatchObject({ status: 400 });
-    await expect(make(justConfirmed(teen), ['settings:write'])).rejects.toMatchObject({ status: 400 });
-    await expect(
-      run(justConfirmed(teen), 'agents.create_token', {
-        clientName: 'x',
-        agentName: 'x',
-        scopes: ['tasks:read'],
-        days: 3650,
-      }),
-    ).rejects.toMatchObject({ status: 400 });
-  });
   it('ends with its expiry, and its connection with it', async () => {
     const made = await make(owner, ['tasks:read']);
     expect((await post(made.token)).status).toBe(200);
@@ -1106,28 +1050,28 @@ describe('the MCP blocklist', () => {
     });
   });
   it('refuses, and logs, every way to ask for more', async () => {
-    for (const [a, i] of [
+    for (const [a, i, status = 403] of [
       ['ids.reveal', { id: ids['passport'] }],
       ['ids.get', { id: ids['ssn'] }],
       ['ids.update', { id: ids['ssn'], number: '1' }],
-      ['documents.download', { id: scan }],
-      ['documents.delete', { id: scan }],
+      // To an agent a scan isn't there at all.
+      ['documents.download', { id: scan }, 404],
+      ['documents.delete', { id: scan }, 404],
       ['settings.get', {}],
       ['agents.disconnect', { id: scan }],
       ['family.create_renewal_task', { id: ids['ssn'] }],
     ] as const) {
       await expect(
-        run(
-          { ...agent, approved: { memberId: owner.memberId, adult: true, reason: '' }, session: owner.session! },
-          a,
-          i,
-        ),
+        run({ ...agent, approved: { memberId: owner.memberId, reason: '' }, session: owner.session! }, a, i),
         a,
-      ).rejects.toMatchObject({ status: 403 });
-      expect((await run(owner, 'agents.activity'))[0]).toMatchObject({ action: a, outcome: 'refused' });
+      ).rejects.toMatchObject({ status });
+      expect((await run(owner, 'agents.activity'))[0]).toMatchObject({
+        action: a,
+        outcome: status === 403 ? 'refused' : 'failed',
+      });
     }
     await expect(
-      run({ ...agent, approved: { memberId: owner.memberId, adult: true, reason: '' } }, 'documents.upload', {
+      run({ ...agent, approved: { memberId: owner.memberId, reason: '' } }, 'documents.upload', {
         name: 'x',
         contentBase64: 'eA==',
         kind: 'id',
@@ -1138,7 +1082,7 @@ describe('the MCP blocklist', () => {
     const c = ownerClient();
     await c.connect();
     const { rows } = await c.query<{ column_name: string }>(
-      `select column_name from information_schema.columns where table_schema = 'public' and table_name in ('identity_documents','documents','contacts','push_subscriptions','health_device_connections','health_insurance','autos') and (column_name like '%sealed' or column_name like '%last4' or column_name like '%\\_key')`,
+      `select column_name from information_schema.columns where table_schema = 'public' and table_name in ('identity_documents','documents','contacts','push_subscriptions','health_device_connections','autos') and (column_name like '%sealed' or column_name like '%last4' or column_name like '%\\_key')`,
     );
     await c.end();
     const camel = (s: string) => s.replace(/_(\w)/g, (_, x: string) => x.toUpperCase());
@@ -1147,41 +1091,25 @@ describe('the MCP blocklist', () => {
 });
 
 describe('approvals', () => {
-  it('make a Teen’s agent ask an adult for shared changes, not for the Teen’s own', async () => {
-    const agent = await agentFor(teen);
-    const { id } = await run(owner, 'trips.create', { name: 'Lake' });
-    expect((await run(agent, 'tasks.create', { title: 'Homework' })).id).toBeTruthy();
-    const asked = await run(agent, 'trips.update', { id, name: 'Beach' });
-    expect(asked.status).toBe('pending_approval');
-    expect(asked.message).toMatch(/^An adult has to approve this .*Notifications \(the bell/);
-    expect((await run(owner, 'trips.get', { id })).name).toBe('Lake');
-    await expect(decideApproval(teen, asked.approvalId, true)).rejects.toMatchObject({ status: 404 });
-    const both = await Promise.allSettled([
-      decideApproval(adult, asked.approvalId, true),
-      decideApproval(owner, asked.approvalId, true),
-    ]);
-    expect(both.filter((b) => b.status === 'fulfilled')).toHaveLength(1);
-    expect((await run(owner, 'trips.get', { id })).name).toBe('Beach');
-  });
-  it('ask the person before a delete or sharing something private, and expire after a day', async () => {
+  it('ask the person before a delete, and expire after a day', async () => {
     const agent = await agentFor(owner);
     const t = await run(owner, 'tasks.create', { title: 'Keep me' });
     const asked = await run(agent, 'tasks.delete', t);
     await expect(decideApproval(adult, asked.approvalId, true)).rejects.toMatchObject({ status: 404 });
     await decideApproval(owner, asked.approvalId, false);
     expect((await run(owner, 'tasks.get', t)).title).toBe('Keep me');
-    const c = await run(owner, 'contacts.create', { displayName: 'Private', visibility: 'only_me' });
-    const share = await run(agent, 'contacts.update', { id: c.id, visibility: 'everyone' });
-    expect(share.status).toBe('pending_approval');
+    const c = await run(owner, 'contacts.create', { displayName: 'Old friend' });
+    const late = await run(agent, 'contacts.delete', { id: c.id });
+    expect(late.status).toBe('pending_approval');
     await withScope({ kind: 'system', householdId: owner.householdId }, () =>
       db()
         .updateTable('approvals')
         .set({ expiresAt: new Date(0) })
-        .where('id', '=', share.approvalId)
+        .where('id', '=', late.approvalId)
         .execute(),
     );
     expect(await expireApprovals(owner.householdId)).toBe(1);
-    await expect(decideApproval(owner, share.approvalId, true)).rejects.toMatchObject({ status: 409 });
+    await expect(decideApproval(owner, late.approvalId, true)).rejects.toMatchObject({ status: 409 });
   });
   it('don’t outlive the connection that asked', async () => {
     const agent = await agentFor(owner),

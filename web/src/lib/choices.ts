@@ -60,11 +60,8 @@ export const contactChoice = (c: ContactLine): Choice => ({
   // Two entries for one person are told apart by these.
   meta: [c.jobTitle, c.employer, c.phone ?? c.email, c.city].filter(Boolean).join(' · '),
 });
-/** Every contact the person can see, found the way the Contacts page finds them. */
-export const findContacts = (
-  input: Pick<ActionInput<'contacts.list'>, 'view' | 'kind'> = {},
-  as?: Finder['as'],
-): Finder => ({
+/** Every contact, found the way the Contacts page finds them. */
+export const findContacts = (input: Pick<ActionInput<'contacts.list'>, 'kind'> = {}, as?: Finder['as']): Finder => ({
   key: ['contacts', input],
   as,
   find: async (search, page) => {

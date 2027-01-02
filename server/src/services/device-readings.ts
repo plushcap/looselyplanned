@@ -1,7 +1,7 @@
 import { BODY_MEASURES, inUnitOrOwn, sameUnit } from '@lp/shared';
 import { sql } from 'kysely';
 import { db } from '../db/db.ts';
-import { system, visibilityNow, type DeviceConnection } from './devices.ts';
+import { system, stillConnected, type DeviceConnection } from './devices.ts';
 
 // Readings from any tracker: the marker of the household's catalogue each one is kept under, in the unit the household
 // keeps it in.
@@ -99,7 +99,7 @@ export async function markerIds<K extends string>(
 }
 const CHUNK = 500;
 /**
- * Saves a tracker's readings, each under the visibility the person has chosen by then. One that was there is updated.
+ * Saves a tracker's readings, while it is still connected. One that was there is updated.
  * One that can't be turned into the marker's unit keeps its own: what reads them says so, and shows it once that is mended.
  */
 export async function saveReadings<K extends string>(
@@ -117,8 +117,7 @@ export async function saveReadings<K extends string>(
   });
   for (let i = 0; i < rows.length; i += CHUNK)
     await system(householdId, async () => {
-      const visibility = await visibilityNow(c.id);
-      if (!visibility) return;
+      if (!(await stillConnected(c.id))) return;
       await db()
         .insertInto('healthReadings')
         .values(
@@ -134,7 +133,6 @@ export async function saveReadings<K extends string>(
             externalId: r.externalId,
             device: r.device ?? null,
             timeZone: r.timeZone ?? null,
-            visibility,
           })),
         )
         .onConflict((oc) =>
@@ -148,12 +146,11 @@ export async function saveReadings<K extends string>(
               device: eb.ref('excluded.device'),
               timeZone: eb.ref('excluded.timeZone'),
               account: eb.ref('excluded.account'),
-              visibility: eb.ref('excluded.visibility'),
             }))
             // Each read lists the last days again: a row that says the same already isn't written again.
             .where(
-              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.time_zone, health_readings.visibility, health_readings.account)
-              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.time_zone, excluded.visibility, excluded.account)`,
+              sql<boolean>`(health_readings.measured_on, health_readings.measured_at, health_readings.value, health_readings.unit, health_readings.device, health_readings.time_zone, health_readings.account)
+              IS DISTINCT FROM (excluded.measured_on, excluded.measured_at, excluded.value, excluded.unit, excluded.device, excluded.time_zone, excluded.account)`,
             ),
         )
         .execute();

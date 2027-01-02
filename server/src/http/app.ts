@@ -11,7 +11,7 @@ import * as auth from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
 import { addDocument, readDocument } from '../actions/library.ts';
 import { setCardPhoto } from '../actions/health-insurance.ts';
-import { addHealthDocument, healthDocumentInput, readHealthDocument, type FileRecord } from '../actions/health.ts';
+import { addHealthDocument, healthDocumentInput, type FileRecord } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
 import * as onedrive from '../backup/onedrive.ts';
 import * as homeAssistant from '../services/home-assistant.ts';
@@ -312,7 +312,6 @@ export function createApp(): express.Express {
       res.json({
         signedIn: false,
         needsSetup: await auth.needsSetup(),
-        kids: await auth.kidsOnDevice(readCookie(req, 'lp_device')),
       });
       return;
     }
@@ -378,10 +377,6 @@ export function createApp(): express.Express {
   api.post('/sign-in/passkey', guess, small, async (req, res) =>
     enter(req, res, await auth.signInWithPasskey(parse(passkeyAnswer, req.body) as never, agentOf(req))),
   );
-  api.post('/sign-in/pin', guess, small, async (req, res) => {
-    const b = parse(z.strictObject({ memberId: z.uuid(), pin: z.string().max(20) }), req.body);
-    await enter(req, res, await auth.signInWithPin(readCookie(req, 'lp_device'), b.memberId, b.pin, agentOf(req)));
-  });
   api.post('/join', guess, small, async (req, res) =>
     enter(
       req,
@@ -499,31 +494,6 @@ export function createApp(): express.Express {
     }),
   );
   api.post(
-    '/members/:id/pin',
-    recent,
-    small,
-    ok((r) =>
-      auth.setKidPin(
-        ctxOf(r),
-        parse(z.uuid(), r.params['id']),
-        parse(z.strictObject({ pin: z.string().max(20) }), r.body).pin,
-      ),
-    ),
-  );
-  api.post('/devices', recent, small, async (req, res) => {
-    setCookie(
-      res,
-      'lp_device',
-      await auth.approveDevice(ctxOf(req), parse(z.strictObject({ label: name(60) }), req.body).label),
-      365,
-    );
-    res.json({ ok: true });
-  });
-  api.delete(
-    '/devices/:id',
-    ok((r) => auth.revokeDevice(ctxOf(r), parse(z.uuid(), r.params['id']))),
-  );
-  api.post(
     '/approvals/:id',
     small,
     ok((r) =>
@@ -632,7 +602,6 @@ export function createApp(): express.Express {
           folderId: z.uuid().optional(),
           identityDocumentId: z.uuid().optional(),
           expiresOn: date.optional(),
-          visibility: z.enum(['everyone', 'adults', 'only_me']).optional(),
         }),
         r.query,
       );
@@ -712,12 +681,6 @@ export function createApp(): express.Express {
       const file = await open();
       return member(r, (ctx) => setCardPhoto(ctx, p.id, p.side, q.name, file));
     }),
-  );
-  api.get(
-    '/health-files/:id',
-    downloads(async (req, res) =>
-      sendFile(req, res, await member(req, (ctx) => readHealthDocument(ctx, parse(z.uuid(), req.params['id'])))),
-    ),
   );
   /** A contact's photo, or a car's, by its row's key: what the policies let this person see. */
   const photoOf =
@@ -969,24 +932,10 @@ export function createApp(): express.Express {
   );
   api.use('/home-assistant', ha);
   /** What a person does with a tracker of theirs once it is connected, the same for each. */
-  function connectionRoutes(
-    r: express.Router,
-    t: Pick<typeof whoop, 'syncNow' | 'setVisibility' | 'setSchedule' | 'disconnect'>,
-  ): void {
+  function connectionRoutes(r: express.Router, t: Pick<typeof whoop, 'syncNow' | 'setSchedule' | 'disconnect'>): void {
     r.post(
       '/sync',
       ok((q) => t.syncNow(ctxOf(q))),
-    );
-    r.put(
-      '/visibility',
-      small,
-      ok((q) =>
-        t.setVisibility(
-          ctxOf(q),
-          parse(z.strictObject({ visibility: z.enum(['only_me', 'person_and_adults', 'adults', 'everyone']) }), q.body)
-            .visibility,
-        ),
-      ),
     );
     r.put(
       '/schedule',

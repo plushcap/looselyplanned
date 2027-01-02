@@ -513,10 +513,10 @@ export async function restoreBackup(file: string, options: RestoreOptions): Prom
     }),
   );
 }
-/** Every sign-in ends. Ways in, backup keys, OneDrive and S3 come from the running server, so a restore never brings back a password or passkey someone has since replaced. So do removals, roles and the access matrix: it never gives back access someone has since lost. */
+/** Every sign-in ends. Ways in, backup keys, OneDrive and S3 come from the running server, so a restore never brings back a password or passkey someone has since replaced. So do removals, and who the Owner is: it never gives back access someone has since lost. */
 async function carryOver(live: string, scratch: string): Promise<void> {
   const take = ['credentials', 'passkeys', 'recovery_codes'],
-    whole = ['role_access', 'backup_recipients', 'backup_runs', 'onedrive_connection'];
+    whole = ['backup_recipients', 'backup_runs', 'onedrive_connection'];
   const now = await withOwner(live, async (c) => {
     if (!(await c.query(`select to_regclass('public.households') as t`)).rows[0].t) return null;
     const household = (await c.query<{ id: string }>('select id from households')).rows[0];
@@ -532,7 +532,7 @@ async function carryOver(live: string, scratch: string): Promise<void> {
   await withOwner(scratch, async (c) => {
     await c.query('begin');
     await c.query(
-      'delete from sessions; delete from oauth_tokens; delete from oauth_codes; delete from auth_challenges; delete from invitations; delete from approved_devices; update mcp_clients set revoked_at = coalesce(revoked_at, now())',
+      'delete from sessions; delete from oauth_tokens; delete from oauth_codes; delete from auth_challenges; delete from invitations; update mcp_clients set revoked_at = coalesce(revoked_at, now())',
     );
     // Whatever runs here now: an older certificate is one AWS may no longer trust, a bucket since disconnected stays so,
     // and a new server never signs in to AWS as the old one.

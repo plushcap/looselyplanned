@@ -454,7 +454,7 @@ function CopyForm({ p, onClose }: { p: Whole; onClose: () => void }) {
   const act = useAct(),
     nav = useNavigate(),
     { today, access } = useMe(),
-    mayTask = access.tasks === 'all' || access.tasks === 'own',
+    mayTask = access.tasks === 'all',
     targets = [
       ...p.milestones.filter((m) => m.targetDate),
       ...(p.targetDate ? [{ ...p, name: 'The whole project' }] : []),
@@ -550,16 +550,12 @@ function Asked({ p, a, onClose }: { p: Whole; a: Ask; onClose: () => void }) {
         onClose={onClose}
         initial={{ assigneeId: p.defaultAssignee === 'nobody' ? '' : me.member.id }}
         fields={[
-          ...(me.access.tasks === 'own'
-            ? []
-            : [
-                {
-                  name: 'assigneeId',
-                  label: 'Assigned to',
-                  type: 'select',
-                  options: [['', 'Nobody yet'], ...people.map((x) => [x.id, x.name] as const)],
-                } satisfies FieldSpec,
-              ]),
+          {
+            name: 'assigneeId',
+            label: 'Assigned to',
+            type: 'select',
+            options: [['', 'Nobody yet'], ...people.map((x) => [x.id, x.name] as const)],
+          },
           { name: 'startOn', label: 'Start', type: 'date', half: true },
           { name: 'dueOn', label: 'Due', type: 'date', half: true },
         ]}

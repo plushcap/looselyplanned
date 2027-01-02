@@ -2,14 +2,13 @@ import { sql } from 'kysely';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { loadCtx } from '../auth/service.ts';
-import { db, withAuth, withScope } from '../db/db.ts';
+import { db, withScope } from '../db/db.ts';
 import { decideApproval } from '../services/approvals.ts';
 import { retention } from '../services/jobs.ts';
-import { addMember, agentFor, as, freshHousehold } from '../test/helpers.ts';
+import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 import { registry } from './registry.ts';
 
-let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
+let owner: Ctx, adult: Ctx, teen: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status: number) => expect(p).rejects.toMatchObject({ status });
 const system = <T>(fn: () => Promise<T>) => withScope({ kind: 'system', householdId: owner.householdId }, fn);
@@ -34,22 +33,9 @@ const add = async (on: Place, more: object = {}, who = owner): Promise<string> =
   (await run(who, 'links.add', { on, url: page(), ...more })).id;
 const linksOf = async ({ type, id }: Place, who = owner) => (await run(who, `${type}s.get`, { id })).links;
 const stored = () => system(async () => (await db().selectFrom('webLinks').select('id').execute()).map((l) => l.id));
-/** What one role may do with an area, until it is put back. */
-async function allow(role: string, area: string, level: string) {
-  await system(() =>
-    sql`update role_access set level = ${level}::access_level where role = ${role} and area = ${area}`.execute(db()),
-  );
-}
-/** The person as the next request finds them. */
-const again = async (who: Ctx): Promise<Ctx> => (await withAuth(() => loadCtx(who.memberId)))!;
-
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tam', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tam')];
 });
 
 describe('a link', () => {
@@ -207,9 +193,7 @@ describe('who sees and changes a link', () => {
   it('follows what it is on', async () => {
     const [trip, project] = [await make('trip', 'Lake'), await make('project', 'Secret gift')],
       id = await add(project, { title: 'Gift ideas' });
-    await allow('kid', 'projects', 'none');
-    await allow('kid', 'trips', 'view');
-    const k = await again(kid);
+    const k = await agentFor(adult, ['trips:read']);
     const seen = async () => (await run(k, 'links.list', { search: 'gift ideas' })).links;
     expect(await seen()).toEqual([]);
     // Its id is not enough to read it, or to put it where it would be seen.
@@ -227,33 +211,31 @@ describe('who sees and changes a link', () => {
       id = await add(project, { title: 'Before' });
     await run(owner, 'links.put_on', { id, on: trip });
     for (const level of ['none', 'view']) {
-      await allow('teen', 'projects', level);
-      await allow('teen', 'trips', 'all');
-      const t = await again(teen),
+      const t = await agentFor(teen, ['trips:write', ...(level === 'view' ? ['projects:read'] : [])]),
         { id: own } = await run(t, 'links.update', { id: (await linksOf(trip))[0].id, title: `After ${level}` });
       expect(await linksOf(trip)).toMatchObject([{ id: own, title: `After ${level}` }]);
       expect(await linksOf(project)).toMatchObject([{ id, title: 'Before' }]);
       await refused(run(t, 'links.put_on', { id: own, on: project }), 403);
     }
     // Saved as it was, it isn't another link.
+    const trips = await agentFor(teen, ['trips:write']);
     const kept = await add(trip, { title: 'As is' });
     await run(owner, 'links.put_on', { id: kept, on: project });
     for (const set of [{}, { title: 'As is' }])
-      expect(await run(await again(teen), 'links.update', { id: kept, ...set })).toEqual({ id: kept });
+      expect(await run(trips, 'links.update', { id: kept, ...set })).toEqual({ id: kept });
     // What they can't see keeps it when they take it off all they do.
     await run(owner, 'links.put_on', { id, on: trip });
-    await allow('teen', 'projects', 'none');
-    await run(await again(teen), 'links.take_off', { id, from: trip });
+    await run(trips, 'links.take_off', { id, from: trip });
     expect((await linksOf(project)).map((l: any) => l.id)).toEqual([id, kept]);
   });
   it('is decided by the database, whatever the code asks', async () => {
     const [trip, project] = [await make('trip'), await make('project')],
       hidden = await add(project);
-    await allow('teen', 'projects', 'none');
-    await allow('teen', 'trips', 'all');
-    const t = await again(teen);
+    const t = await agentFor(teen, ['trips:write']);
+    const asT = <T>(fn: () => Promise<T>) =>
+      withScope({ kind: 'member', householdId: t.householdId, memberId: t.memberId, agentScopes: t.agent!.scopes }, fn);
     const put = (linkId: string, on: object) =>
-      as(t, () =>
+      asT(() =>
         db()
           .insertInto('webLinkItems')
           .values({ linkId, ...on })
@@ -262,7 +244,7 @@ describe('who sees and changes a link', () => {
     await expect(put(hidden, { tripId: trip.id })).rejects.toMatchObject({ code: '42501' });
     const own = await add(trip);
     await expect(put(own, { projectId: project.id })).rejects.toMatchObject({ code: '42501' });
-    await as(t, async () => {
+    await asT(async () => {
       expect(await db().selectFrom('webLinks').select('id').where('id', '=', hidden).execute()).toEqual([]);
       const changed = await db().updateTable('webLinks').set({ title: 'X' }).where('id', '=', own).executeTakeFirst();
       expect(Number(changed.numUpdatedRows)).toBe(0);
@@ -270,7 +252,7 @@ describe('who sees and changes a link', () => {
       expect(Number(gone.numDeletedRows)).toBe(0);
     });
     await expect(
-      as(t, () => db().insertInto('webLinks').values({ url: 'https://a.example/x' }).execute()),
+      asT(() => db().insertInto('webLinks').values({ url: 'https://a.example/x' }).execute()),
     ).rejects.toMatchObject({ code: '42501' });
   });
 });
@@ -338,28 +320,5 @@ describe('a person’s agent', () => {
     await refused(run(reader, 'links.update', { id: shared, title: 'X' }), 403);
     await refused(run(reader, 'links.take_off', { id: shared, from: project }), 403);
     await refused(run(reader, 'links.put_on', { id: hidden, on: trip }), 403);
-  });
-  it('of a Teen asks the adults first, and is refused at once what would be refused', async () => {
-    await allow('teen', 'trips', 'all');
-    await allow('teen', 'projects', 'none');
-    const agent = await agentFor(teen),
-      [trip, project] = [await make('trip'), await make('project')];
-    await refused(add(project, {}, agent), 403);
-    const asked = await run(agent, 'links.add', { on: trip, url: page(), title: 'Map' });
-    expect(asked.status).toBe('pending_approval');
-    await decideApproval(adult, asked.approvalId, true);
-    const [{ id }] = await linksOf(trip);
-    await refused(run(agent, 'links.add', { on: trip, url: (await linksOf(trip))[0].url, title: 'Map' }), 409);
-    const other = await make('trip');
-    await run(owner, 'links.put_on', { id, on: other });
-    const named = await run(agent, 'links.update', { id, title: 'The map' });
-    expect((await run(adult, 'approvals.list')).find((x: any) => x.id === named.approvalId).reason).toContain(
-      'Changes this link on 2 things.',
-    );
-    await run(owner, 'links.take_off', { id, from: other });
-    const off = await run(agent, 'links.take_off', { id, from: trip });
-    await refused(decideApproval(teen, off.approvalId, true), 404);
-    await decideApproval(adult, off.approvalId, true);
-    expect(await linksOf(trip)).toEqual([]);
   });
 });

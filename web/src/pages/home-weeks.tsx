@@ -169,9 +169,7 @@ export function HomeSide() {
   const { today, access } = useMe(),
     { from, to, items } = useWeeks(),
     trips = (useAction('trips.list', {}, access.trips !== 'none').data ?? []).filter((t) => t.status === 'upcoming'),
-    dates =
-      useAction('dates.upcoming', { days: 60 }, access.shared_contacts !== 'none' || access.private_contacts !== 'none')
-        .data ?? [];
+    dates = useAction('dates.upcoming', { days: 60 }, access.shared_contacts !== 'none').data ?? [];
   return (
     <>
       <section>

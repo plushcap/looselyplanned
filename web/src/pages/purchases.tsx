@@ -158,7 +158,7 @@ function WarrantyForm({ purchaseId, w, onClose }: { purchaseId: string; w?: Warr
           label: 'Who to call for a claim',
           type: 'pick',
           pick: {
-            find: access.shared_contacts === 'none' && access.private_contacts === 'none' ? undefined : findContacts(),
+            find: access.shared_contacts === 'none' ? undefined : findContacts(),
             none: 'Nobody yet',
             current: w?.claimContactName,
           },

@@ -1,5 +1,5 @@
 import type { ActionOutput } from '@lp/server/api';
-import { menuOrder, PRIORITIES, type AccessLevel } from '@lp/shared';
+import { menuOrder, PRIORITIES } from '@lp/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
@@ -12,7 +12,6 @@ import {
   Lock,
   LogOut,
   Mail,
-  Minus,
   Plug,
   Plus,
   Receipt,
@@ -70,17 +69,10 @@ export const copy = (text: string): void => {
     () => toast('This browser didn’t allow copying.', { bad: true }),
   );
 };
-const LEVEL: Record<AccessLevel, string> = {
-  all: 'Yes',
-  view: 'View only',
-  own: 'Own only',
-  asks: 'Asks an adult',
-  none: 'No',
-};
 type Settings = ActionOutput<'settings.get'>;
 type Member = Settings['members'][number];
 
-// ── Roles and agents ─────────────────────────────────────────────────────────────────
+// ── People and agents ────────────────────────────────────────────────────────────────
 function InviteDialog({ member, onClose }: { member: Member; onClose: () => void }) {
   // Someone who already signs in is asked about first: the link would replace how they sign in.
   const [replace, setReplace] = useState(false),
@@ -165,21 +157,12 @@ function EmailInvite({ member, url }: { member: Member; url: string }) {
     />
   );
 }
-const pinField: FieldSpec = {
-  name: 'pin',
-  label: 'Six-digit PIN',
-  type: 'code',
-  required: true,
-  max: 6,
-  help: 'They use it on devices an adult has approved, in Settings › Account.',
-};
 function MemberCard({ m, s }: { m: Member; s: Settings }) {
   const me = useMe(),
     act = useAct(),
-    [open, setOpen] = useState<'agent' | 'invite' | 'pin' | 'role' | 'remove' | null>(null),
+    [open, setOpen] = useState<'agent' | 'invite' | 'remove' | null>(null),
     mine = m.id === me.member.id,
-    asks = s.matrix.find((r) => r.area === 'agent')?.byRole[m.role] === 'asks',
-    mayAgent = m.role !== 'kid' && (mine || s.mayEdit);
+    mayAgent = mine || s.mayEdit;
   return (
     <div className="card pad stack sm">
       <div className="row" style={{ gap: 14 }}>
@@ -198,13 +181,7 @@ function MemberCard({ m, s }: { m: Member; s: Settings }) {
         <span className={m.agentName ? 'strong' : 'muted'}>{m.agentName ?? 'No agent'}</span>
         {m.agentName && !m.agentEnabled && <Badge>Off</Badge>}
       </div>
-      <p className="meta">
-        {m.role === 'kid'
-          ? 'Kids can’t have an agent'
-          : asks
-            ? 'Asks an adult before changing shared items'
-            : 'Can do what its person can, minus the agent rules'}
-      </p>
+      <p className="meta">Can do what its person can, minus the agent rules</p>
       <div className="row wrap" style={{ columnGap: 16 }}>
         {mayAgent && (
           <button type="button" className="link" onClick={() => setOpen('agent')}>
@@ -213,17 +190,8 @@ function MemberCard({ m, s }: { m: Member; s: Settings }) {
         )}
         {s.mayEdit && m.role !== 'owner' && (
           <>
-            {m.role === 'kid' ? (
-              <button type="button" className="link" onClick={() => setOpen('pin')}>
-                Set PIN
-              </button>
-            ) : (
-              <button type="button" className="link" onClick={() => setOpen('invite')}>
-                Invite
-              </button>
-            )}
-            <button type="button" className="link" onClick={() => setOpen('role')}>
-              Role
+            <button type="button" className="link" onClick={() => setOpen('invite')}>
+              Invite
             </button>
             <button type="button" className="link danger" onClick={() => setOpen('remove')}>
               Remove
@@ -246,42 +214,6 @@ function MemberCard({ m, s }: { m: Member; s: Settings }) {
         />
       )}
       {open === 'invite' && <InviteDialog member={m} onClose={() => setOpen(null)} />}
-      {open === 'pin' && (
-        <FormDialog
-          narrow
-          title={`${m.name}’s PIN`}
-          submit="Save PIN"
-          onClose={() => setOpen(null)}
-          fields={[pinField]}
-          onSubmit={async (v) => {
-            await send('POST', `/members/${m.id}/pin`, { body: v });
-            toast('PIN saved');
-          }}
-        />
-      )}
-      {open === 'role' && (
-        <FormDialog
-          narrow
-          title={`${m.name}’s role`}
-          intro="Changing to or from Kid ends how they sign in now. When an Adult becomes a Teen or a Kid, the devices they approved for kids stop working."
-          submit="Save"
-          onClose={() => setOpen(null)}
-          initial={m}
-          fields={[
-            {
-              name: 'role',
-              label: 'Role',
-              type: 'select',
-              options: [
-                ['adult', 'Adult'],
-                ['teen', 'Teen'],
-                ['kid', 'Kid'],
-              ],
-            },
-          ]}
-          onSubmit={(v) => act('members.set_role', { id: m.id, role: v['role'] })}
-        />
-      )}
       {open === 'remove' && (
         <Confirm
           title={`Remove ${m.name}`}
@@ -291,17 +223,15 @@ function MemberCard({ m, s }: { m: Member; s: Settings }) {
             await act('members.remove', { id: m.id });
           }}
         >
-          Their sign-ins and agent stop at once, and so do the devices they approved for kids. What they added stays.
+          Their sign-ins and agent stop at once. What they added stays.
         </Confirm>
       )}
     </div>
   );
 }
-function Roles({ s }: { s: Settings }) {
+function People({ s }: { s: Settings }) {
   const act = useAct(),
-    go = useDo(),
-    [open, setOpen] = useState<'add' | 'household' | null>(null),
-    [editing, setEditing] = useState(false);
+    [open, setOpen] = useState<'add' | 'household' | null>(null);
   return (
     <>
       <SectionHead title={s.name} sub={`Time zone: ${s.timeZone}`}>
@@ -313,8 +243,8 @@ function Roles({ s }: { s: Settings }) {
       </SectionHead>
       <section className="stack">
         <SectionHead
-          title="Roles and agents"
-          sub="Each person can have a named agent. It can never see or do more than its person."
+          title="People and agents"
+          sub="Everyone here sees and changes everything in the app, but for a journal, which is its person’s own until they open it. The Owner also has the settings and backups. Each person can have a named agent, which can never do more than its person."
         >
           {s.mayEdit && (
             <button type="button" className="btn primary" onClick={() => setOpen('add')}>
@@ -327,88 +257,6 @@ function Roles({ s }: { s: Settings }) {
           {s.members.map((m) => (
             <MemberCard key={m.id} m={m} s={s} />
           ))}
-        </div>
-      </section>
-      <section className="stack">
-        <SectionHead
-          title="What each role can see"
-          sub="Private contacts stay with the person who added them, whatever their role. Agents follow the same rules."
-        >
-          {s.mayEdit && (
-            <button type="button" className="btn" aria-pressed={editing} onClick={() => setEditing(!editing)}>
-              {editing ? 'Finish editing' : 'Edit roles'}
-            </button>
-          )}
-        </SectionHead>
-        <div className="card clip">
-          <div className="table-wrap" tabIndex={0} role="region" aria-label="Access by role">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Area</th>
-                  {(['owner', 'adult', 'teen', 'kid'] as const).map((r) => (
-                    <th scope="col" key={r}>
-                      {ROLE_NAME[r]}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {s.matrix.map((row) => (
-                  <tr key={row.area}>
-                    <th
-                      scope="row"
-                      style={{
-                        background: 'none',
-                        color: 'inherit',
-                        borderTop: '1px solid var(--hairline)',
-                        whiteSpace: 'normal',
-                      }}
-                    >
-                      {row.label}
-                    </th>
-                    {(['owner', 'adult', 'teen', 'kid'] as const).map((r) => {
-                      const level = row.byRole[r],
-                        fixed = r === 'owner' || row.area === 'settings' || (row.area === 'agent' && r === 'kid');
-                      return (
-                        <td key={r}>
-                          {editing && !fixed ? (
-                            <select
-                              className="input slim"
-                              aria-label={`${row.label}, ${ROLE_NAME[r]}`}
-                              value={level}
-                              onChange={(e) =>
-                                void go(
-                                  'settings.set_access',
-                                  { role: r, area: row.area, level: e.target.value as AccessLevel },
-                                  'Saved',
-                                )
-                              }
-                            >
-                              {row.levels.map((l) => (
-                                <option key={l} value={l}>
-                                  {LEVEL[l]}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <span className={`row ${level === 'all' ? 'success' : level === 'none' ? 'muted' : ''}`}>
-                              {level === 'all' ? (
-                                <Check aria-hidden />
-                              ) : level === 'none' ? (
-                                <Minus aria-hidden />
-                              ) : null}
-                              {LEVEL[level]}
-                            </span>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </div>
       </section>
       {open === 'household' && (
@@ -443,16 +291,6 @@ function Roles({ s }: { s: Settings }) {
           fields={[
             { name: 'name', label: 'First name', required: true, max: 60 },
             {
-              name: 'role',
-              label: 'Role',
-              type: 'select',
-              options: [
-                ['adult', 'Adult'],
-                ['teen', 'Teen'],
-                ['kid', 'Kid'],
-              ],
-            },
-            {
               name: 'tint',
               label: 'Color',
               type: 'select',
@@ -465,7 +303,7 @@ function Roles({ s }: { s: Settings }) {
               ],
             },
           ]}
-          onSubmit={(v) => act('members.create', { name: v['name'], role: v['role'], tint: Number(v['tint']) })}
+          onSubmit={(v) => act('members.create', { name: v['name'], tint: Number(v['tint']) })}
         />
       )}
     </>
@@ -557,9 +395,8 @@ function Mcp({ s }: { s: Settings }) {
     [making, setMaking] = useState(false),
     [editing, setEditing] = useState<NonNullable<typeof clients>[number] | null>(null),
     [setupShown, setSetupShown] = useState(false),
-    myAgent = s.members.find((m) => m.id === me.member.id)?.agentName ?? null,
-    mayAgent = me.member.role !== 'kid' && me.access.agent !== 'none';
-  const rule = (key: 'agentsAskBeforeDelete' | 'agentsAskBeforeSharing', title: string, sub: string) => (
+    myAgent = s.members.find((m) => m.id === me.member.id)?.agentName ?? null;
+  const rule = (key: 'agentsAskBeforeDelete', title: string, sub: string) => (
     <div>
       <label className="grow" htmlFor={key}>
         <span className="title">{title}</span>
@@ -595,12 +432,10 @@ function Mcp({ s }: { s: Settings }) {
             <Plus aria-hidden />
             Connect a client
           </button>
-          {mayAgent && (
-            <button type="button" className="btn" onClick={() => setMaking(true)}>
-              <KeyRound aria-hidden />
-              Create a token
-            </button>
-          )}
+          <button type="button" className="btn" onClick={() => setMaking(true)}>
+            <KeyRound aria-hidden />
+            Create a token
+          </button>
         </div>
         <hr className="hr" />
         <dl className="facts-grid">
@@ -691,35 +526,28 @@ function Mcp({ s }: { s: Settings }) {
           )}
         </div>
       </section>
-      {mayAgent && (
-        <section className="stack">
-          <SectionHead
-            title="Set up a client with a token"
-            sub="What to paste into Claude Code, Claude Desktop or another client. Create a token first: it’s filled in for you then."
-          />
-          <div className="card pad">
-            {setupShown ? (
-              <ClientSetup />
-            ) : (
-              <button type="button" className="btn" onClick={() => setSetupShown(true)}>
-                Show the setup
-              </button>
-            )}
-          </div>
-        </section>
-      )}
       <section className="stack">
-        <SectionHead title="Agent rules" sub="These apply to every agent, on top of its person’s role." />
+        <SectionHead
+          title="Set up a client with a token"
+          sub="What to paste into Claude Code, Claude Desktop or another client. Create a token first: it’s filled in for you then."
+        />
+        <div className="card pad">
+          {setupShown ? (
+            <ClientSetup />
+          ) : (
+            <button type="button" className="btn" onClick={() => setSetupShown(true)}>
+              Show the setup
+            </button>
+          )}
+        </div>
+      </section>
+      <section className="stack">
+        <SectionHead title="Agent rules" sub="These apply to every agent." />
         <div className="card list flush">
           {rule(
             'agentsAskBeforeDelete',
             'Ask the person before an agent deletes anything',
             'They approve it in Notifications, behind the bell',
-          )}
-          {rule(
-            'agentsAskBeforeSharing',
-            'Ask before an agent shares a private item',
-            'Covers private contacts, and documents only one person sees',
           )}
           <div className="t-quiet" style={{ background: 'var(--sunken)' }}>
             <span className="grow">
@@ -795,21 +623,19 @@ function Mcp({ s }: { s: Settings }) {
                 For a server on your home network, which hosted connectors can’t reach. Make a token here, then paste
                 the setup it shows into Claude Code, Claude Desktop or another client.
               </p>
-              {mayAgent && (
-                <div>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => {
-                      setHelp(false);
-                      setMaking(true);
-                    }}
-                  >
-                    <KeyRound aria-hidden />
-                    Create a token
-                  </button>
-                </div>
-              )}
+              <div>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => {
+                    setHelp(false);
+                    setMaking(true);
+                  }}
+                >
+                  <KeyRound aria-hidden />
+                  Create a token
+                </button>
+              </div>
             </div>
             <hr className="hr" />
             <div className="stack sm">
@@ -853,17 +679,11 @@ function Mcp({ s }: { s: Settings }) {
 // ── Categories ───────────────────────────────────────────────────────────────────────
 function Categories({ s }: { s: Settings }) {
   const { data, error } = useAction('categories.list', {}),
-    me = useMe(),
     act = useAct(),
     go = useDo(),
     [open, setOpen] = useState<'add' | { id: string; mode: 'edit' | 'delete' } | null>(null);
   if (!data) return error ? <Problem error={error} /> : <Loading />;
-  const r = me.member.role,
-    can =
-      r === 'owner' ||
-      (r === 'adult' && s.rules.categoryEditors !== 'owner') ||
-      (r === 'teen' && s.rules.categoryEditors === 'teens'),
-    it = open && typeof open === 'object' ? data.find((c) => c.id === open.id) : undefined;
+  const it = open && typeof open === 'object' ? data.find((c) => c.id === open.id) : undefined;
   const fields: FieldSpec[] = [
     { name: 'name', label: 'Name', required: true, max: 40 },
     {
@@ -872,35 +692,20 @@ function Categories({ s }: { s: Settings }) {
       type: 'select',
       options: PRIORITIES.map((p) => [p, PRIORITY[p]!.name]),
     },
-    {
-      name: 'visibility',
-      label: 'Who sees its tasks',
-      type: 'select',
-      options: [
-        ['everyone', 'Everyone'],
-        ['owner', 'Only who made them and who does them'],
-      ],
-    },
   ];
   return (
     <>
       <section className="stack">
         <SectionHead title="Task categories" sub="Their order here is their order everywhere.">
-          {can && (
-            <button type="button" className="btn primary" onClick={() => setOpen('add')}>
-              <Plus aria-hidden />
-              Add category
-            </button>
-          )}
+          <button type="button" className="btn primary" onClick={() => setOpen('add')}>
+            <Plus aria-hidden />
+            Add category
+          </button>
         </SectionHead>
         <RankedList
           items={data}
-          can={can}
-          meta={(c) =>
-            `${plural(c.openTasks, 'open task')} · ${PRIORITY[c.defaultPriority]!.name} by default${
-              c.visibility === 'owner' ? ' · Hidden from others' : ''
-            }`
-          }
+          can
+          meta={(c) => `${plural(c.openTasks, 'open task')} · ${PRIORITY[c.defaultPriority]!.name} by default`}
           onMove={(id, after) => void go('categories.rank', { id, after })}
           onEdit={(id) => setOpen({ id, mode: 'edit' })}
           onDelete={(id) => setOpen({ id, mode: 'delete' })}
@@ -908,20 +713,7 @@ function Categories({ s }: { s: Settings }) {
       </section>
       {s.mayEdit && (
         <section className="stack">
-          <h2>Who can change categories</h2>
           <div className="card list flush">
-            <div className="wrap">
-              <Segmented
-                label="Who can change categories"
-                value={s.rules.categoryEditors}
-                onChange={(categoryEditors) => void go('settings.update', { rules: { categoryEditors } }, 'Saved')}
-                options={[
-                  ['owner', 'Owner'],
-                  ['adults', 'Adults'],
-                  ['teens', 'Adults and teens'],
-                ]}
-              />
-            </div>
             <div>
               <label className="grow title" htmlFor="agent-cat">
                 Agents may add categories
@@ -1039,8 +831,7 @@ function Account() {
   const me = useMe(),
     { data } = useSecurity(),
     client = useQueryClient(),
-    [open, setOpen] = useState<'menu' | 'password' | 'device' | null>(null),
-    adult = me.member.role === 'owner' || me.member.role === 'adult';
+    [open, setOpen] = useState<'menu' | 'password' | null>(null);
   const end = (path: string, done: string) =>
     void send('DELETE', path)
       .then(
@@ -1075,16 +866,14 @@ function Account() {
           </button>
         </SectionHead>
       </section>
-      {me.member.role !== 'kid' && (
-        <section className="stack">
-          <SectionHead title="How you sign in" sub={data?.username ? `Username: ${data.username}` : undefined}>
-            <button type="button" className="btn" onClick={() => setOpen('password')}>
-              Change password
-            </button>
-          </SectionHead>
-          <Factors />
-        </section>
-      )}
+      <section className="stack">
+        <SectionHead title="How you sign in" sub={data?.username ? `Username: ${data.username}` : undefined}>
+          <button type="button" className="btn" onClick={() => setOpen('password')}>
+            Change password
+          </button>
+        </SectionHead>
+        <Factors />
+      </section>
       {data && (
         <section className="stack">
           <h2>Where you are signed in</h2>
@@ -1115,34 +904,6 @@ function Account() {
           </div>
         </section>
       )}
-      {adult && data && (
-        <section className="stack">
-          <SectionHead title="Devices kids can use" sub="Kids sign in with a PIN, only on devices listed here.">
-            <button type="button" className="btn" onClick={() => setOpen('device')}>
-              Approve this device
-            </button>
-          </SectionHead>
-          {data.devices.length > 0 && (
-            <div className="card list flush">
-              {data.devices.map((d) => (
-                <div key={d.id}>
-                  <span className="grow">
-                    <span className="title">{d.label}</span>
-                    <span className="meta">Last used {ago(d.lastUsedAt).toLowerCase()}</span>
-                  </span>
-                  <button
-                    type="button"
-                    className="link danger"
-                    onClick={() => end(`/devices/${d.id}`, 'Device removed')}
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
       <button type="button" className="btn" style={{ justifySelf: 'start' }} onClick={signOutHere}>
         <LogOut aria-hidden />
         Sign out
@@ -1169,20 +930,6 @@ function Account() {
             await send('POST', '/security/password', { body: v });
             toast('Password changed');
             await client.invalidateQueries();
-          }}
-        />
-      )}
-      {open === 'device' && (
-        <FormDialog
-          narrow
-          title="Approve this device"
-          submit="Approve"
-          onClose={() => setOpen(null)}
-          intro="Kids with a PIN can sign in on this browser."
-          fields={[{ name: 'label', label: 'Name it', required: true, max: 60, placeholder: 'Kitchen tablet' }]}
-          onSubmit={async (v) => {
-            await send('POST', '/devices', { body: v });
-            await client.invalidateQueries({ queryKey: ['security'] });
           }}
         />
       )}
@@ -1271,7 +1018,7 @@ function SecurityLog() {
   if (!data) return error ? <Problem error={error} /> : <Loading />;
   return (
     <section className="stack">
-      <SectionHead title="Security log" sub="Sign-ins, ID views, role and backup changes. Kept for two years." />
+      <SectionHead title="Security log" sub="Sign-ins, ID views, changes to people and backups. Kept for two years." />
       <div className="card clip">
         <table className="adapt">
           <thead>
@@ -1299,7 +1046,7 @@ function SecurityLog() {
 }
 
 const TABS: { id: string; name: string; icon: LucideIcon; owner?: boolean }[] = [
-  { id: 'roles', name: 'Roles and agents', icon: Users },
+  { id: 'roles', name: 'People and agents', icon: Users },
   { id: 'mcp', name: 'MCP connections', icon: Plug },
   { id: 'categories', name: 'Task categories', icon: Tag },
   { id: 'purchase-categories', name: 'Purchase categories', icon: Receipt, owner: true },
@@ -1314,16 +1061,15 @@ const TABS: { id: string; name: string; icon: LucideIcon; owner?: boolean }[] = 
 ];
 export default function SettingsPage({ notices }: { notices?: boolean }) {
   const me = useMe(),
-    kid = me.member.role === 'kid',
     owner = me.access.settings === 'all',
-    { tab = kid ? 'account' : 'roles' } = useParams(),
+    { tab = 'roles' } = useParams(),
     { data: s, error } = useAction('settings.get', {}),
     // The guide is a page under Backups, not a tab of its own.
     guide = tab === 's3-guide',
     at = notices ? 'notifications' : guide ? 'backups' : tab,
-    tabs = TABS.filter((t) => (!t.owner || owner) && (!kid || ['notifications', 'account'].includes(t.id)));
+    tabs = TABS.filter((t) => !t.owner || owner);
   let page: ReactNode;
-  if (!tabs.some((t) => t.id === at)) page = <Problem error={new Error('Your role doesn’t have these settings.')} />;
+  if (!tabs.some((t) => t.id === at)) page = <Problem error={new Error('These settings are for the Owner.')} />;
   else if (at === 'account') page = <Account />;
   else if (at === 'notifications') page = <Notices />;
   else if (at === 'backups') page = guide ? <S3GuidePage /> : <Backups />;
@@ -1334,7 +1080,7 @@ export default function SettingsPage({ notices }: { notices?: boolean }) {
   else if (at === 'withings') page = <WithingsSettings />;
   else if (at === 'security') page = <SecurityLog />;
   else if (!s) page = error ? <Problem error={error} /> : <Loading />;
-  else page = at === 'mcp' ? <Mcp s={s} /> : at === 'categories' ? <Categories s={s} /> : <Roles s={s} />;
+  else page = at === 'mcp' ? <Mcp s={s} /> : at === 'categories' ? <Categories s={s} /> : <People s={s} />;
   return (
     <>
       <PageHead title={notices ? 'Notifications' : 'Settings'} sub="Household, agents and connections" />

@@ -8,16 +8,12 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import {
-  AREA_NAMES,
-  DEFAULT_ACCESS,
+  accessOf,
   DEFAULT_CATEGORIES,
   DEFAULT_CONTACT_TAGS,
   DEFAULT_PURCHASE_CATEGORIES,
   DEFAULT_RELATIONSHIP_TYPES,
   DEFAULT_SETTINGS,
-  ROLES,
-  type AccessLevel,
-  type Area,
   type HouseholdSettings,
   type Role,
 } from '@lp/shared';
@@ -41,7 +37,7 @@ const rpId = (): string => new URL(config().APP_URL).hostname;
 /** Post-quantum ML-DSA first; today's authenticators fall back to Ed25519, P-256 and RSA. */
 const PASSKEY_ALGORITHMS = [-50, -49, -8, -7, -257];
 const WRONG = (): AppError => unauthorized("That didn't match. Check your details and try again.", 'SIGN_IN_FAILED');
-export type Method = 'password' | 'passkey' | 'pin' | 'invite';
+export type Method = 'password' | 'passkey' | 'invite';
 /** A new session. Its token goes to the browser only through `sessionCookie`, sealed. */
 export interface NewSession {
   token: string;
@@ -82,14 +78,6 @@ export async function setup(
     await db()
       .insertInto('credentials')
       .values({ memberId: member.id, username: input.username, passwordHash, hadPassword: true })
-      .execute();
-    await db()
-      .insertInto('roleAccess')
-      .values(
-        ROLES.flatMap((role) =>
-          AREA_NAMES.map((area) => ({ householdId: household.id, role, area, level: DEFAULT_ACCESS[role][area] })),
-        ),
-      )
       .execute();
     await audit('household.created', { householdId: household.id, memberId: member.id });
     return { householdId: household.id, memberId: member.id };
@@ -143,20 +131,19 @@ export async function setup(
 }
 
 // ── Sessions ─────────────────────────────────────────────────────────────────────────
-/** Owner and Adults need a passkey, or a password with an authenticator code. */
+/** Everyone needs a passkey, or a password with an authenticator code: each of them sees all the family has. */
 async function lacksSecondFactor(memberId: string): Promise<boolean> {
   const row = await db()
     .selectFrom('members as m')
     .leftJoin('credentials as c', 'c.memberId', 'm.id')
     .select([
-      'm.role',
       'c.totpConfirmedAt',
       (eb) =>
         eb.exists(eb.selectFrom('passkeys as p').select('p.id').whereRef('p.memberId', '=', 'm.id')).as('hasPasskey'),
     ])
     .where('m.id', '=', memberId)
     .executeTakeFirstOrThrow();
-  return (row.role === 'owner' || row.role === 'adult') && !row.totpConfirmedAt && !row.hasPasskey;
+  return !row.totpConfirmedAt && !row.hasPasskey;
 }
 /**
  * Hold how this person signs in while that changes, or while their session opens. It may have been changed or ended while
@@ -166,17 +153,17 @@ async function lacksSecondFactor(memberId: string): Promise<boolean> {
 async function holdCredentials(memberId: string) {
   const person = await db()
     .selectFrom('members')
-    .select('role')
+    .select('id')
     .where('id', '=', memberId)
     .forNoKeyUpdate()
     .executeTakeFirst();
   const held = await db()
     .selectFrom('credentials')
-    .select(['passwordHash', 'pinHash', 'totpConfirmedAt', 'totpSecretSealed'])
+    .select(['passwordHash', 'totpConfirmedAt', 'totpSecretSealed'])
     .where('memberId', '=', memberId)
     .forUpdate()
     .executeTakeFirst();
-  return person && held && { ...held, role: person.role };
+  return person && held;
 }
 /**
  * For work that makes or changes a way in, first in its transaction: whoever asked must be signed in still, and is held so
@@ -205,7 +192,6 @@ async function startSession(
   method: Method,
   userAgent: string | undefined,
   reauthenticated: boolean,
-  deviceId: string | null = null,
 ): Promise<NewSession> {
   const token = newToken('lps');
   const { id } = await db()
@@ -214,7 +200,6 @@ async function startSession(
       memberId,
       tokenHash: hashToken(token),
       method,
-      deviceId,
       userAgent: userAgent?.slice(0, 300) ?? null,
       reauthenticatedAt: reauthenticated ? new Date() : null,
       expiresAt: new Date(Date.now() + config().SESSION_DAYS * 86_400_000),
@@ -242,7 +227,7 @@ function tokenFromCookie(value: string): string | null {
   }
 }
 
-/** Member, role, matrix and settings, read fresh on every request so a change applies at once. */
+/** Member, role and settings, read fresh on every request so a change applies at once. */
 export async function loadCtx(memberId: string): Promise<Ctx | null> {
   const row = await db()
     .selectFrom('members as m')
@@ -252,15 +237,12 @@ export async function loadCtx(memberId: string): Promise<Ctx | null> {
     .where('m.deletedAt', 'is', null)
     .executeTakeFirst();
   if (!row) return null;
-  const levels = await db().selectFrom('roleAccess').select(['area', 'level']).where('role', '=', row.role).execute();
-  const access = Object.fromEntries(AREA_NAMES.map((a) => [a, 'none'])) as Record<Area, AccessLevel>;
-  for (const l of levels) if (l.area in access) access[l.area as Area] = l.level;
   return {
     householdId: row.householdId,
     memberId: row.id,
     memberName: row.name,
     role: row.role as Role,
-    access,
+    access: accessOf(row.role as Role),
     settings: { ...DEFAULT_SETTINGS, ...(row.settings as Partial<HouseholdSettings>) },
   };
 }
@@ -334,7 +316,7 @@ export function checkPassword(password: string, username: string): void {
  */
 const LOCK_AFTER = 10,
   FORGET_MS = 2 * 60_000;
-type Account = { username: string } | { memberId: string } | { /** Only a kid has a PIN. */ kidId: string };
+type Account = { username: string } | { memberId: string };
 async function takeAttempt(who: Account) {
   return withAuth(async () => {
     let find = db()
@@ -343,29 +325,25 @@ async function takeAttempt(who: Account) {
       .select([
         'c.memberId',
         'c.passwordHash',
-        'c.pinHash',
         'c.totpSecretSealed',
         'c.totpConfirmedAt',
         'c.failedAttempts',
         'c.wrongCodes',
         'c.countedAt',
         'c.lockedUntil',
-        'm.role',
         'm.householdId',
       ])
       .where('m.deletedAt', 'is', null)
       .forUpdate('c');
     if ('username' in who) find = find.where('c.username', '=', who.username);
-    else if ('memberId' in who) find = find.where('c.memberId', '=', who.memberId);
-    else find = find.where('c.memberId', '=', who.kidId).where('m.role', '=', 'kid').where('c.pinHash', 'is not', null);
+    else find = find.where('c.memberId', '=', who.memberId);
     const row = await find.executeTakeFirst();
     if (!row) return null;
     const now = Date.now();
     if (row.lockedUntil && row.lockedUntil.getTime() > now) return { ...row, locked: true };
     // What is left of the two minutes counts toward the next one, so tries just under two minutes apart gain nothing.
     const since = row.countedAt?.getTime() ?? now,
-      // A PIN is short, and is only tried on a device an adult approved, so no stranger can keep a kid waiting.
-      forgotten = row.role === 'kid' ? 0 : Math.max(0, Math.floor((now - since) / FORGET_MS)),
+      forgotten = Math.max(0, Math.floor((now - since) / FORGET_MS)),
       left = Math.max(row.wrongCodes, row.failedAttempts - forgotten),
       failed = left + 1,
       lockedUntil =
@@ -442,7 +420,6 @@ async function provePassword<T>(
     // Changed or ended while it was checked, so nothing of this try counts against the new one.
     const now = await holdCredentials(account.memberId);
     if (!now || now.passwordHash !== account.passwordHash) return 'wrong' as const;
-    const adult = now.role === 'owner' || now.role === 'adult';
     if (now.totpConfirmedAt && now.totpSecretSealed) {
       if (!code) {
         await clearAttemptOnce(account);
@@ -457,8 +434,7 @@ async function provePassword<T>(
         return 'wrong' as const;
       }
     } else if (
-      adult &&
-      (await db().selectFrom('passkeys').select('id').where('memberId', '=', account.memberId).executeTakeFirst())
+      await db().selectFrom('passkeys').select('id').where('memberId', '=', account.memberId).executeTakeFirst()
     ) {
       await clearAttemptOnce(account);
       return 'passkey' as const;
@@ -609,42 +585,17 @@ const NO_SIGN_IN = {
   totpLastStep: null,
   ...NO_ATTEMPTS,
 };
-/**
- * Every way in this person has, ended and deleted: a restore can't bring back what is gone. In the 'auth' scope. While they
- * stay in the household, that they had a password is kept, so an invitation later is still known to replace one.
- */
-export async function endAccess(memberId: string, removed: boolean): Promise<void> {
+/** Every way in this person has, ended and deleted: a restore can't bring back what is gone. In the 'auth' scope. */
+export async function endAccess(memberId: string): Promise<void> {
   await revokeAccess(memberId);
-  for (const t of ['passkeys', 'recoveryCodes', 'invitations'] as const)
+  for (const t of ['passkeys', 'recoveryCodes', 'invitations', 'credentials'] as const)
     await db().deleteFrom(t).where('memberId', '=', memberId).execute();
-  if (removed) await db().deleteFrom('credentials').where('memberId', '=', memberId).execute();
-  else
-    await db()
-      .updateTable('credentials')
-      .set({ ...NO_SIGN_IN, username: null, passwordHash: null, pinHash: null })
-      .where('memberId', '=', memberId)
-      .execute();
-}
-/**
- * End the device with this id, or those this person approved once they are no adult here any more, and the kids' sessions
- * on them. In the 'auth' scope.
- */
-export async function endDevices(by: 'id' | 'approvedBy', value: string): Promise<void> {
-  const ended = await db()
-    .updateTable('approvedDevices')
-    .set({ revokedAt: new Date() })
-    .where('revokedAt', 'is', null)
-    .where(by, '=', value)
-    .returning('id')
-    .execute();
-  const ids = ended.map((d) => d.id);
-  if (ids.length) await endSessions((eb) => eb('deviceId', 'in', ids));
 }
 export async function changePassword(ctx: Ctx, password: string): Promise<void> {
   const row = await withAuth(() =>
     db().selectFrom('credentials').select('username').where('memberId', '=', ctx.memberId).executeTakeFirst(),
   );
-  if (!row?.username) throw forbidden('This account has no password. Ask an adult to change your PIN.');
+  if (!row?.username) throw forbidden('This account has no password.');
   checkPassword(password, row.username);
   const passwordHash = await hashPassword(password);
   await withAuth(async () => {
@@ -831,7 +782,7 @@ export const removePasskey = (ctx: Ctx, id: string): Promise<void> =>
   });
 export const securityOverview = (ctx: Ctx) =>
   withAuth(async () => {
-    const [credentials, passkeys, sessions, devices] = await Promise.all([
+    const [credentials, passkeys, sessions] = await Promise.all([
       db()
         .selectFrom('credentials')
         .select(['username', 'totpConfirmedAt'])
@@ -851,31 +802,19 @@ export const securityOverview = (ctx: Ctx) =>
         .where('expiresAt', '>', new Date())
         .orderBy('lastUsedAt', 'desc')
         .execute(),
-      ctx.role === 'owner' || ctx.role === 'adult'
-        ? db()
-            .selectFrom('approvedDevices')
-            .select(['id', 'label', 'createdAt', 'lastUsedAt'])
-            .where('revokedAt', 'is', null)
-            .orderBy('createdAt')
-            .execute()
-        : [],
     ]);
     return {
       username: credentials?.username ?? null,
       totp: !!credentials?.totpConfirmedAt,
       passkeys,
       sessions: sessions.map((s) => ({ ...s, current: s.id === ctx.session?.id })),
-      devices,
     };
   });
 export const revokeSession = (ctx: Ctx, id: string): Promise<void> =>
   withAuth(() => endSessions((eb) => eb.and([eb('id', '=', id), eb('memberId', '=', ctx.memberId)])));
 
-// ── Invitations and kids ─────────────────────────────────────────────────────────────
-const adultOnly = (ctx: Ctx): void => {
-  if (ctx.agent || (ctx.role !== 'owner' && ctx.role !== 'adult')) throw forbidden();
-};
-/** Whether this person signs in with a password, or did before their role ended that. */
+// ── Invitations ──────────────────────────────────────────────────────────────────────
+/** Whether this person signs in with a password, or did before that was ended. */
 const hadPassword = async (memberId: string): Promise<boolean> =>
   !!(await db()
     .selectFrom('credentials')
@@ -900,10 +839,7 @@ export const invite = (ctx: Ctx, memberId: string, replace = false): Promise<{ u
       .where('deletedAt', 'is', null)
       .executeTakeFirst();
     if (!member) throw invalid('Choose someone in the household.');
-    if (member.role === 'owner' || member.role === 'kid')
-      throw invalid(
-        member.role === 'kid' ? 'Kids sign in with a PIN. Set one instead.' : "The Owner can't be invited.",
-      );
+    if (member.role === 'owner') throw invalid("The Owner can't be invited.");
     const signsIn = await hadPassword(memberId);
     if (signsIn && !replace)
       throw conflict(
@@ -978,7 +914,7 @@ export async function acceptInvite(
   const passwordHash = await hashPassword(input.password);
   return withAuth(async () => {
     const tokenHash = hashToken(input.token);
-    // Whoever it is for is held before it is used: ending their access or changing their role at the same moment comes
+    // Whoever it is for is held before it is used: ending their access at the same moment comes
     // wholly before, and then this finds no invitation, or after, and then it ends the session this opens.
     const whose = await db()
       .selectFrom('invitations')
@@ -1019,98 +955,6 @@ export async function acceptInvite(
       .onConflict((oc) => oc.column('memberId').doUpdateSet(fresh))
       .execute();
     return startSession(row.memberId, 'invite', userAgent, true);
-  });
-}
-export async function setKidPin(ctx: Ctx, memberId: string, pin: string): Promise<void> {
-  adultOnly(ctx);
-  if (!/^\d{6}$/.test(pin) || /^(\d)\1+$/.test(pin) || '01234567890 09876543210'.includes(pin))
-    throw invalid('Use a 6-digit PIN that is not a simple run, like 123456.', 'WEAK_PIN');
-  const pinHash = await hashPassword(pin);
-  await withAuth(async () => {
-    adultOnly(await stillSignedIn(ctx, memberId));
-    const kid = await db()
-      .selectFrom('members')
-      .select('id')
-      .where('id', '=', memberId)
-      .where('role', '=', 'kid')
-      .where('deletedAt', 'is', null)
-      .executeTakeFirst();
-    if (!kid) throw invalid('Only kids sign in with a PIN.');
-    await db()
-      .insertInto('credentials')
-      .values({ memberId, pinHash })
-      .onConflict((oc) => oc.column('memberId').doUpdateSet({ pinHash, ...NO_ATTEMPTS }))
-      .execute();
-    await revokeAccess(memberId);
-    await audit('pin.set', ctx, { memberId });
-  });
-}
-export const approveDevice = (ctx: Ctx, label: string): Promise<string> =>
-  withAuth(async () => {
-    adultOnly(await stillSignedIn(ctx));
-    const token = newToken('lpd');
-    await db()
-      .insertInto('approvedDevices')
-      .values({ householdId: ctx.householdId, tokenHash: hashToken(token), label, approvedBy: ctx.memberId })
-      .execute();
-    await audit('device.approved', ctx, { label });
-    return token;
-  });
-export const revokeDevice = (ctx: Ctx, id: string): Promise<void> =>
-  withAuth(async () => {
-    adultOnly(await stillSignedIn(ctx));
-    await endDevices('id', id);
-    await audit('device.revoked', ctx, { id });
-  });
-/** A device an adult approved, and is still an adult here. Held where a session is about to open on it. */
-const device = (token: string | undefined, hold = false) =>
-  token
-    ? db()
-        .selectFrom('approvedDevices as d')
-        .innerJoin('members as m', 'm.id', 'd.approvedBy')
-        .select(['d.id', 'd.householdId'])
-        .where('d.tokenHash', '=', hashToken(token))
-        .where('d.revokedAt', 'is', null)
-        .where('m.deletedAt', 'is', null)
-        .where('m.role', 'in', ['owner', 'adult'])
-        .$if(hold, (q) => q.forUpdate('d'))
-        .executeTakeFirst()
-    : Promise.resolve(undefined);
-/** The kids who can sign in on this device; nothing on a device no adult approved. */
-export const kidsOnDevice = (deviceToken: string | undefined) =>
-  withAuth(async () => {
-    if (!(await device(deviceToken))) return [];
-    return db()
-      .selectFrom('members as m')
-      .innerJoin('credentials as c', 'c.memberId', 'm.id')
-      .select(['m.id', 'm.name', 'm.tint'])
-      .where('m.role', '=', 'kid')
-      .where('m.deletedAt', 'is', null)
-      .where('c.pinHash', 'is not', null)
-      .orderBy('m.name')
-      .execute();
-  });
-export async function signInWithPin(
-  deviceToken: string | undefined,
-  memberId: string,
-  pin: string,
-  userAgent?: string,
-): Promise<NewSession> {
-  const NOT_APPROVED = () => forbidden('Ask an adult to approve this device first.');
-  if (!(await withAuth(() => device(deviceToken)))) throw NOT_APPROVED();
-  const account = await takeAttempt({ kidId: memberId });
-  const right = await verifyPassword(pin, account && !account.locked ? account.pinHash : null);
-  if (!account || !right) {
-    await auditFailure(account, 'pin');
-    throw WRONG();
-  }
-  return withAuth(async () => {
-    if ((await holdCredentials(account.memberId))?.pinHash !== account.pinHash) throw WRONG();
-    const approved = await device(deviceToken, true);
-    if (!approved) throw NOT_APPROVED();
-    await clearAttempts(account.memberId);
-    await db().updateTable('approvedDevices').set({ lastUsedAt: new Date() }).where('id', '=', approved.id).execute();
-    return startSession(account.memberId, 'pin', userAgent, false, approved.id);
   });
 }
 /** A device whose sign-in has run out gets no more notifications. One that was only idle still does. In the 'auth' scope. */

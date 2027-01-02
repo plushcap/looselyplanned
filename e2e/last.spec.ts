@@ -19,8 +19,8 @@ test('a long list goes on past the first hundred', async ({ page }) => {
 });
 test('a contact is chosen by searching, however many there are', async ({ page }) => {
   inDatabase(`WITH shops AS (
-      INSERT INTO contacts (household_id, owner_id, key, kind, display_name)
-      SELECT m.household_id, m.id, 'repair-shop-' || lpad(i::text, 3, '0'), 'organization', 'Repair shop ' || lpad(i::text, 3, '0')
+      INSERT INTO contacts (household_id, key, kind, display_name)
+      SELECT m.household_id, 'repair-shop-' || lpad(i::text, 3, '0'), 'organization', 'Repair shop ' || lpad(i::text, 3, '0')
       FROM members m, generate_series(0, 229) i WHERE m.role = 'owner'
       RETURNING household_id, id, right(display_name, 3)::int + 1000 AS line)
     INSERT INTO contact_methods (household_id, contact_id, kind, value, value_normalized, is_primary)

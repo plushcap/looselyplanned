@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Shield,
+  ShieldPlus,
   TriangleAlert,
   Trash2,
   type LucideIcon,
@@ -19,7 +20,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { DocumentBrowser } from '../documents-browser.tsx';
 import { Dropzone } from '../files.tsx';
-import { call, errorText, isAdult, send, uploadFile, useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { call, errorText, send, uploadFile, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { fullDate, inDays } from '../lib/format.ts';
 import {
   Avatar,
@@ -38,18 +39,21 @@ import {
   type FieldSpec,
   type Values,
 } from '../ui.tsx';
+import { InsuranceForm } from './insurance.tsx';
 import { LinkedTasks } from './tasks.tsx';
 
-export const ROLE_NAME: Record<string, string> = { owner: 'Owner', adult: 'Adult', teen: 'Teen', kid: 'Kid' };
+export const ROLE_NAME: Record<string, string> = { owner: 'Owner', member: 'Member' };
 const ID_ICON: Record<string, LucideIcon> = {
   passport: BookUser,
   global_entry: Globe,
   drivers_license: Car,
   social_security: Shield,
   state_id: IdCard,
+  health_insurance: ShieldPlus,
   other: IdCard,
 };
-const numberName = (t: string): string => (t === 'global_entry' ? 'Known Traveler Number' : 'Number');
+const numberName = (t: string): string =>
+  t === 'global_entry' ? 'Known Traveler Number' : t === 'health_insurance' ? 'Member number' : 'Number';
 type Id = ActionOutput<'family.list_ids'>[number] & {
   id: string;
   last4: string | null;
@@ -65,7 +69,9 @@ const half = (name: string, label: string, more: Partial<FieldSpec> = {}): Field
   half: true,
   ...more,
 });
-const TYPE_FIELDS: Record<IdType, FieldSpec[]> = {
+/** The IDs with a form here. An insurance card has its own. */
+type PlainId = Exclude<IdType, 'health_insurance'>;
+const TYPE_FIELDS: Record<PlainId, FieldSpec[]> = {
   passport: [
     half('form', 'Book or card', {
       type: 'select',
@@ -101,14 +107,12 @@ function IdForm({
   passports,
 }: {
   memberId: string;
-  type: IdType;
+  type: PlainId;
   edit?: ActionOutput<'ids.get'>;
   onClose: () => void;
   passports: Id[];
 }) {
   const act = useAct(),
-    me = useMe(),
-    adult = isAdult(me),
     own = TYPE_FIELDS[type].map((f) =>
       f.name === 'linkedPassportId'
         ? { ...f, options: [['', 'None'], ...passports.map((p) => [p.id, `${p.holder}’s passport`] as const)] as const }
@@ -139,16 +143,6 @@ function IdForm({
           half('expiresOn', 'Expires', { type: 'date' }),
           half('remindMonthsBefore', 'Remind this many months before', { type: 'number', half: false }),
         ]),
-    {
-      name: 'visibility',
-      label: 'Who can see it',
-      type: 'select',
-      options: [
-        ['person_and_adults', 'The person and adults'],
-        ...(adult ? [['adults', 'Adults only'] as const] : []),
-        ...(memberId === me.member.id ? [['only_me', 'Only me'] as const] : []),
-      ],
-    },
     ...(edit
       ? []
       : [
@@ -176,7 +170,6 @@ function IdForm({
         );
         const input = {
           fields: details,
-          visibility: v['visibility'],
           ...(v['number'] ? { number: v['number'] } : v['noNumber'] ? { number: null } : {}),
           ...(type === 'social_security'
             ? {}
@@ -227,7 +220,7 @@ function IdDetails({
     return (
       <IdForm
         memberId={d.memberId}
-        type={d.type as IdType}
+        type={d.type as PlainId}
         edit={d}
         passports={passports}
         onClose={() => setOpen(null)}
@@ -261,7 +254,7 @@ function IdDetails({
               <dt>{numberName(d.type)}</dt>
               <dd className="mono">{d.hasNumber ? `•••• ${d.numberLast4 ?? ''}` : 'Not given'}</dd>
             </div>
-            {TYPE_FIELDS[d.type as IdType].map((f) => {
+            {TYPE_FIELDS[d.type as PlainId].map((f) => {
               const v = (d.fields as Values)[f.name];
               return v === undefined ? null : (
                 <div key={f.name}>
@@ -347,7 +340,7 @@ function IdDetails({
     </Modal>
   );
 }
-function IdCardView({ d, can, passports }: { d: Id; can: boolean; passports: Id[] }) {
+function IdCardView({ d, memberId, can, passports }: { d: Id; memberId: string; can: boolean; passports: Id[] }) {
   const [value, setValue] = useState<string | null>(null),
     [open, setOpen] = useState(false),
     go = useDo(),
@@ -421,9 +414,15 @@ function IdCardView({ d, can, passports }: { d: Id; can: boolean; passports: Id[
             )}
           </button>
         )}
-        <button type="button" className="link" onClick={() => setOpen(true)} aria-label={`Details of ${d.label}`}>
-          Details
-        </button>
+        {d.type === 'health_insurance' ? (
+          <Link className="link" to={`/healthcare/insurance?p=${memberId}`} aria-label={`Details of ${d.label}`}>
+            Card in Healthcare
+          </Link>
+        ) : (
+          <button type="button" className="link" onClick={() => setOpen(true)} aria-label={`Details of ${d.label}`}>
+            Details
+          </button>
+        )}
         {d.renewalTaskId ? (
           <Link className="link" to={`/tasks/${d.renewalTaskId}`}>
             Renewal task
@@ -446,73 +445,13 @@ function IdCardView({ d, can, passports }: { d: Id; can: boolean; passports: Id[
     </section>
   );
 }
-/** Who else may work with this person's health: each person chooses for themselves, and an adult for a Teen or a Kid. */
-function HealthAccess({ p }: { p: ActionOutput<'family.get'> }) {
-  const me = useMe(),
-    go = useDo(),
-    people = useAction('family.list', {}).data ?? [],
-    own = p.id === me.member.id,
-    whose = own ? 'your' : `${p.name}’s`,
-    grown = p.role === 'owner' || p.role === 'adult',
-    may = own
-      ? me.access.health === 'all' || me.access.health === 'own'
-      : isAdult(me) && !grown && me.access.health === 'all' && me.access.family === 'all',
-    // A Kid's role has no Health to use it with.
-    others = people.filter((x) => x.id !== p.id && x.role !== 'kid');
-  if (me.access.health === 'none' || !others.length) return null;
-  return (
-    <section className="stack">
-      <SectionHead
-        title="Health access"
-        sub={`${
-          may
-            ? `Allow these people, and their agents, to work with ${whose} health records, fitness and journal included.`
-            : own
-              ? 'Your role can’t change this.'
-              : grown
-                ? `Only ${p.name} can change this.`
-                : `Only ${p.name} or an adult can change this.`
-        } For an adult who already sees them in the app, it adds their agent.`}
-      />
-      <div className="card list flush">
-        {others.map((x) => (
-          <div key={x.id}>
-            <input
-              id={`health-${x.id}`}
-              type="checkbox"
-              disabled={!may}
-              checked={p.healthAccess.includes(x.id)}
-              onChange={(e) =>
-                void go('members.set_health_access', { id: p.id, givenTo: x.id, allowed: e.target.checked }, 'Saved')
-              }
-            />
-            <label className="grow" htmlFor={`health-${x.id}`}>
-              <span className="title">{x.name}</span>
-              <span className="meta">
-                {[x.role && ROLE_NAME[x.role], x.agentName ? `Agent: ${x.agentName}` : 'No agent yet']
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-            </label>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
 function Person({ id }: { id: string }) {
   const { data: p, error } = useAction('family.get', { id }),
     me = useMe(),
     act = useAct(),
     [open, setOpen] = useState<'edit' | 'pick' | IdType | null>(null),
-    all = me.access.family === 'all',
-    can = all || (me.access.family === 'own' && id === me.member.id);
+    can = me.access.family === 'all';
   if (!p || p.id !== id) return error ? <Problem error={error} /> : <Loading />;
-  // With only their own health, it is theirs and that of whoever gave them access.
-  const seesHealth =
-    me.access.health === 'all' ||
-    me.access.health === 'view' ||
-    (me.access.health === 'own' && (id === me.member.id || p.healthAccess.includes(me.member.id)));
   const ids = p.ids as Id[],
     passports = ids.filter((i) => i.type === 'passport'),
     age = p.birthDate
@@ -565,16 +504,6 @@ function Person({ id }: { id: string }) {
               <dd>{v || 'Not given'}</dd>
             </div>
           ))}
-          {seesHealth && (
-            <div>
-              <dt>Insurance</dt>
-              <dd>
-                <Link className="inline-link" to={`/healthcare/insurance?p=${id}`}>
-                  Cards in Healthcare
-                </Link>
-              </dd>
-            </div>
-          )}
         </dl>
       </section>
       <section className="stack">
@@ -585,14 +514,13 @@ function Person({ id }: { id: string }) {
         {ids.length ? (
           <div className="cards">
             {ids.map((d) => (
-              <IdCardView key={d.id} d={d} can={can} passports={passports} />
+              <IdCardView key={d.id} d={d} memberId={id} can={can} passports={passports} />
             ))}
           </div>
         ) : (
           <p className="muted">No IDs yet.</p>
         )}
       </section>
-      <HealthAccess p={p} />
       <LinkedTasks
         tasks={p.tasks}
         link={{ type: 'person', id }}
@@ -626,7 +554,7 @@ function Person({ id }: { id: string }) {
             half('birthDate', 'Date of birth', { type: 'date' }),
             half('phone', 'Phone', { type: 'tel', max: 40 }),
             // Invitations go to it, so it is the person’s own to change, or the Owner’s.
-            ...(id === me.member.id || (p.role === 'kid' && isAdult(me)) || me.access.settings === 'all'
+            ...(id === me.member.id || me.access.settings === 'all'
               ? [half('email', 'Email', { type: 'email', max: 320 })]
               : []),
             half('schoolOrWork', 'School or work'),
@@ -663,8 +591,9 @@ function Person({ id }: { id: string }) {
           </div>
         </Modal>
       )}
-      {open && open in ID_TYPES && (
-        <IdForm memberId={id} type={open as IdType} passports={passports} onClose={() => setOpen(null)} />
+      {open === 'health_insurance' && <InsuranceForm memberId={id} onClose={() => setOpen(null)} />}
+      {open && Object.hasOwn(TYPE_FIELDS, open) && (
+        <IdForm memberId={id} type={open as PlainId} passports={passports} onClose={() => setOpen(null)} />
       )}
     </div>
   );
@@ -672,16 +601,11 @@ function Person({ id }: { id: string }) {
 export default function Family() {
   const me = useMe(),
     { id = me.member.id } = useParams(),
-    { data, error } = useAction('family.list', {}),
-    all = me.access.family === 'all';
-  if (!data) return error ? <Problem error={error} /> : <Loading />;
-  const people = all ? data : data.filter((p) => p.id === me.member.id);
+    { data: people, error } = useAction('family.list', {});
+  if (!people) return error ? <Problem error={error} /> : <Loading />;
   return (
     <>
-      <PageHead
-        title="Family"
-        sub={all ? 'Personal details and IDs for everyone in the household' : 'Your details and IDs'}
-      >
+      <PageHead title="Family" sub="Personal details and IDs for everyone in the household">
         {me.access.settings === 'all' && (
           <Link className="btn" to="/settings/roles">
             <Plus aria-hidden />

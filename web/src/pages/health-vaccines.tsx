@@ -6,7 +6,7 @@ import { useAct, useAction, useMe } from '../lib/api.ts';
 import { findContacts } from '../lib/choices.ts';
 import { fullDate } from '../lib/format.ts';
 import { Badge, Confirm, Empty, FormDialog, Loading, Problem, SectionHead, Tile } from '../ui.tsx';
-import { VISIBILITY, f, half, notVaccine } from './health.tsx';
+import { f, half, notVaccine } from './health.tsx';
 
 type Dose = ActionOutput<'health.list_vaccines'>[number];
 
@@ -100,7 +100,7 @@ export function VaccineForm({
 }: {
   memberId: string;
   edit?: Dose | undefined;
-  visit?: { id: string; on: string; place: string | null; visibility: string };
+  visit?: { id: string; on: string; place: string | null };
   onClose: () => void;
 }) {
   const act = useAct(),
@@ -115,7 +115,7 @@ export function VaccineForm({
       title={edit ? `Edit ${edit.vaccine}` : 'Add a vaccine'}
       submit={edit ? 'Save' : 'Add vaccine'}
       onClose={onClose}
-      initial={edit ?? { givenOn: visit?.on ?? me.today, organization: visit?.place, visibility: visit?.visibility }}
+      initial={edit ?? { givenOn: visit?.on ?? me.today, organization: visit?.place }}
       fields={[
         f('vaccine', 'What', {
           type: 'pick',
@@ -126,7 +126,7 @@ export function VaccineForm({
           // One recorded before without a place can still be changed.
           type: 'pick',
           required: !edit || !!edit.organization,
-          help: 'A pharmacy, clinic or practice. A new place is added to shared Contacts.',
+          help: 'A pharmacy, clinic or practice. A new place is added to Contacts.',
           pick: {
             free: true,
             none: edit && !edit.organization ? 'Not known' : undefined,
@@ -134,15 +134,10 @@ export function VaccineForm({
             find:
               me.access.shared_contacts === 'none'
                 ? undefined
-                : findContacts({ view: 'shared', kind: 'organization' }, (c) => ({ ...c, id: c.name })),
+                : findContacts({ kind: 'organization' }, (c) => ({ ...c, id: c.name })),
           },
         }),
         half('givenOn', 'Date', { type: 'date', required: true }),
-        half('visibility', 'Who sees it', {
-          type: 'select',
-          options: VISIBILITY,
-          help: 'One kept private uses only vaccines and places already known, since those lists are shared.',
-        }),
         f('notes', 'Notes', { type: 'textarea', max: 10_000, placeholder: 'Dose, lot number or a reaction' }),
       ]}
       onSubmit={(v) =>

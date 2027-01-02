@@ -97,7 +97,7 @@ interface HouseRoutine extends Upcoming {
   times: Time[];
 }
 /**
- * The routine maintenance of these houses, the most pressing first. One whose task this person can't see is left out.
+ * The routine maintenance of these houses, the most pressing first. One whose task the caller can't see is left out.
  */
 export async function upcomingOf(homeIds: string[]): Promise<Upcoming[]> {
   if (!homeIds.length) return [];

@@ -106,3 +106,6 @@ export const fromCents = (n: number | null | undefined): string =>
 /** “Dec 31 · in 12 days”, or just “Today”. */
 export const dueIn = (d: string, days: number, today: string): string =>
   Math.abs(days) <= 1 ? inDays(days).replace(/^./, (c) => c.toUpperCase()) : `${shortDate(d, today)} · ${inDays(days)}`;
+
+/** “One, two and three.” */
+export const listed = (words: string[]): string => new Intl.ListFormat('en-US').format(words);

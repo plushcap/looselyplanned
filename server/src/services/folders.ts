@@ -1,8 +1,12 @@
-import { sql } from 'kysely';
+import { randomUUID } from 'node:crypto';
+import { sql, type Insertable } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
 import { drops, type Asks } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
+import { openSealed, seal } from '../core/crypto.ts';
 import { invalid, notFound } from '../core/errors.ts';
+import type { DB } from '../db/schema.generated.ts';
+import { load, store, type Upload } from './files.ts';
 
 /** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
 export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'health' | 'auto'; id: string };
@@ -130,8 +134,8 @@ export const DOCUMENT_LINK_COLUMN = {
 } as const;
 /**
  * When an item goes, its files go with it, or stay in a folder of their own. 'delete' takes only
- * files this person could delete one by one: someone else's private file stays, and so does its folder,
- * and so does a file linked to another item, which still shows there. What an agent was allowed takes only the files that
+ * files whoever does it could delete one by one: a health file stays for a client without Healthcare, and so does its
+ * folder, and so does a file linked to another item, which still shows there. What an agent was allowed takes only the files that
  * its request named.
  */
 export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'): Promise<void> {
@@ -169,17 +173,9 @@ export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'):
           )
         ).numAffectedRows
       );
-    // Without its contact a private folder would look like anyone's.
-    const contact =
-      o.type === 'contact'
-        ? await db().selectFrom('contacts').select(['ownerId', 'visibility']).where('id', '=', o.id).executeTakeFirst()
-        : undefined;
     await db()
       .updateTable('folders')
-      .set({
-        [FOLDER_COLUMN[o.type]]: null,
-        ...(contact?.visibility === 'only_me' ? { privateTo: contact.ownerId } : {}),
-      })
+      .set({ [FOLDER_COLUMN[o.type]]: null })
       .where(FOLDER_COLUMN[o.type], '=', o.id)
       .execute();
   });
@@ -194,26 +190,13 @@ export const placeOf = (folderId: string) =>
       select max(root) as section, bool_or(${isItems}) as "inItem" from up`.execute(db());
     return rows[0]!;
   });
-/** What a folder holds, all the way down, seen whole: what this person can't see counts too. */
+/** How deep a folder goes, and whether an item's folder is in it, seen whole: what the caller can't see counts too. */
 export const contentsOf = (folderId: string) =>
   elevate('system', async () => {
-    const { rows } = await sql<{
-      levels: number;
-      items: boolean;
-      makers: (string | null)[];
-      owners: (string | null)[];
-      files: string[];
-      folders: string[];
-    }>`
+    const { rows } = await sql<{ levels: number; items: boolean }>`
       with recursive f as (select folders.*, 1 as level from folders where id = ${folderId}
-        union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null),
-      d as (select id, created_by from documents where folder_id in (select id from f) and deleted_at is null)
-      select (select max(level) from f) as levels,
-        exists (select 1 from f where ${isItems}) as items,
-        array(select created_by from f union select created_by from d) as makers,
-        array(select distinct created_by from d) as owners,
-        array(select id from d) as files,
-        array(select id from f) as folders`.execute(db());
+        union all select c.*, f.level + 1 from folders c join f on c.parent_id = f.id where c.deleted_at is null)
+      select (select max(level) from f) as levels, exists (select 1 from f where ${isItems}) as items`.execute(db());
     return rows[0]!;
   });
 /** The files in these folders that go with their item: what a request names, and what is deleted. */
@@ -283,22 +266,6 @@ export const healthPersonOf = (id: string | null): Promise<string | null> =>
   select (select health_member_id from up where health_member_id is not null limit 1) as person`.execute(db())
           ).rows[0]?.person ?? null,
       );
-/** Whether a folder is one person's alone, itself or through one it is in. */
-export const isPrivateFolder = (id: string | null): Promise<boolean> =>
-  !id
-    ? Promise.resolve(false)
-    : elevate(
-        'system',
-        async () =>
-          (
-            await sql<{
-              yes: boolean;
-            }>`with recursive up as (select * from folders where id = ${id} union all select p.* from folders p join up on p.id = up.parent_id)
-  select exists (select 1 from up left join contacts c on c.id = up.contact_id where up.private_to is not null or c.visibility = 'only_me') as yes`.execute(
-              db(),
-            )
-          ).rows[0]!.yes,
-      );
 /** Folders go so deep and no deeper: who may see one is worked out from those above it, one by one. */
 const DEEPEST = 20;
 export async function assertRoomBelow(folderId: string, levels = 1): Promise<void> {
@@ -320,14 +287,36 @@ export const getDocument = async (did: string) =>
   (() => {
     throw notFound('document');
   })();
-/** Whether a file is one person's alone: marked so, or in the folder of a private contact. */
-export async function isPrivateFile(did: string): Promise<boolean> {
-  // One that was deleted is still on what it was put on. A health file's record says who sees it.
-  const d = await db()
-    .selectFrom('documents as d')
-    .leftJoin('healthDocuments as h', 'h.id', 'd.healthDocumentId')
-    .select((eb) => [eb.fn.coalesce('h.visibility', 'd.visibility').as('visibility'), 'd.folderId'])
-    .where('d.id', '=', did)
-    .executeTakeFirst();
-  return !!d && (d.visibility === 'only_me' || (await isPrivateFolder(d.folderId)));
+type Stored = 'id' | 'mime' | 'sizeBytes' | 'storageKey' | 'keySealed';
+/** Every file is kept this way: under a key of its own, sealed to its row. */
+export async function insertDocument(
+  about: Omit<Insertable<DB['documents']>, Stored>,
+  { bytes, mime }: Upload,
+  id: string = randomUUID(),
+): Promise<{ id: string }> {
+  const { storageKey, key } = await store(bytes);
+  await db()
+    .insertInto('documents')
+    .values({ ...about, id, mime, sizeBytes: bytes.length, storageKey, keySealed: seal(key, `documents.key:${id}`) })
+    .execute();
+  return { id };
+}
+/** What a file holds. Ask first whether the caller may open it. */
+export async function openDocument(
+  d: Awaited<ReturnType<typeof getDocument>>,
+): Promise<{ name: string; mime: string; bytes: Buffer }> {
+  return {
+    name: d.name,
+    mime: d.mime,
+    bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)),
+  };
+}
+/** A file as a tool answers it, refused before it is read where it is too large for that. */
+export async function downloadable<D extends { sizeBytes: number }>(
+  d: D,
+  open: (d: D) => Promise<{ name: string; mime: string; bytes: Buffer }>,
+): Promise<{ name: string; mime: string; contentBase64: string }> {
+  if (d.sizeBytes > 10 * 1024 * 1024) throw invalid('That file is too large to read this way. Open it in the app.');
+  const { name, mime, bytes } = await open(d);
+  return { name, mime, contentBase64: bytes.toString('base64') };
 }

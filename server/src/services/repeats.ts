@@ -81,7 +81,7 @@ export async function addTurn(t: Task): Promise<string | null> {
     .returning('id')
     .executeTakeFirst();
   if (!next) return null;
-  // Whole rows, not what this person sees of them: a Kid finishing a chore mustn't drop its other links.
+  // Whole rows, not what this person sees of them: an agent finishing one mustn't drop its other links.
   await elevate('system', async () => {
     // In the same milestone, unless that is complete.
     await sql`insert into task_projects (task_id, project_id, milestone_id) select ${next.id}::uuid, l.project_id, m.id
