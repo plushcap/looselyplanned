@@ -6,7 +6,7 @@ import type { Ctx } from '../core/context.ts';
 import { conflict, invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import { assertMembers, assertVisible } from '../services/links.ts';
-import { isWorkedOn } from '../services/house.ts';
+import { holdAssetsOf, keepLines } from '../services/maintenance.ts';
 import {
   assertInProject,
   getMilestone,
@@ -45,8 +45,9 @@ export async function spending(projectIds: string[]) {
     select project_id, milestone_id, sum(n)::bigint as cents from (
       select project_id, milestone_id, amount_cents as n from budget_lines where project_id = any(${projectIds}::uuid[])
       union all select l.project_id, l.milestone_id, p.price_cents from project_purchases l join purchases p on p.id = l.purchase_id
-        where l.project_id = any(${projectIds}::uuid[]) and p.deleted_at is null and p.price_cents is not null
-          and not ${isWorkedOn}) x group by 1, 2`.execute(db());
+        where l.project_id = any(${projectIds}::uuid[]) and p.deleted_at is null and p.price_cents is not null) x group by 1, 2`.execute(
+    db(),
+  );
   return rows;
 }
 
@@ -381,6 +382,8 @@ export const workItems = {
     mcp: 'open',
     input: z.strictObject({ id, projectId: id }),
     run: async (ctx, i) => {
+      // What was done stays in the history of what it was for, held before the task.
+      await holdAssetsOf(i.id);
       const t = await getTask(i.id, true);
       if (ctx.access.projects !== 'all') throw invalid('Only someone who can change projects can do this.');
       const place = await db()
@@ -392,6 +395,7 @@ export const workItems = {
       if (!place) throw invalid('This task isn’t in that project.');
       if (t.routineId) throw invalid('This is routine maintenance, so it stays a task.');
       await assertVisible({ type: 'project', id: i.projectId });
+      if (t.completedAt) await keepLines(t.id);
       await releaseWork(t.id);
       const row = await db()
         .insertInto('workItems')

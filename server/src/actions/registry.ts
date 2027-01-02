@@ -1,4 +1,5 @@
 import type { Action } from '../core/action.ts';
+import { parts, warranties } from './assets.ts';
 import { autos } from './autos.ts';
 import { documents, family } from './library.ts';
 import { health } from './health.ts';
@@ -18,6 +19,8 @@ import { projects, trips } from './plans.ts';
 import { contacts } from './contacts.ts';
 import { purchases } from './records.ts';
 import { settings } from './settings.ts';
+import { maintenance } from './maintenance.ts';
+import { stuff } from './stuff.ts';
 import { tasks } from './tasks.ts';
 
 /** Everything a person can do. The web app and MCP both read this, so a feature is in both or neither. */
@@ -31,6 +34,10 @@ export const actions = {
   ...purchases,
   ...autos,
   ...house,
+  ...stuff,
+  ...maintenance,
+  ...parts,
+  ...warranties,
   ...links,
   ...notes,
   ...contacts,

@@ -1,5 +1,6 @@
 import { menuOrder, type Area, type MenuPage } from '@lp/shared';
 import {
+  Boxes,
   Calendar,
   Car,
   Dumbbell,
@@ -37,7 +38,8 @@ const PAGES: Record<MenuPage, Page> = {
   trips: { to: '/trips', name: 'Trips', icon: MapIcon, areas: ['trips'] },
   purchases: { to: '/purchases', name: 'Purchases', icon: Receipt, areas: ['purchases'] },
   autos: { to: '/autos', name: 'Autos', icon: Car, areas: ['autos'] },
-  house: { to: '/house', name: 'House', icon: Hammer, areas: ['purchases'] },
+  stuff: { to: '/stuff', name: 'Stuff', icon: Boxes, areas: ['stuff'] },
+  house: { to: '/house', name: 'House', icon: Hammer, areas: ['stuff'] },
   contacts: { to: '/contacts', name: 'Contacts', icon: Users, areas: ['shared_contacts'] },
   documents: { to: '/documents', name: 'Documents', icon: FileText, areas: ['documents'] },
   family: { to: '/family', name: 'Family', icon: User, areas: ['family'] },

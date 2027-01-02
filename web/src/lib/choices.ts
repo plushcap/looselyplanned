@@ -1,6 +1,6 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
 import { call, type OwnerRef } from './api.ts';
-import { linkName, siteOf } from './autos.ts';
+import { linkName, siteOf } from './things.ts';
 import { fullDate, moment, plural } from './format.ts';
 
 // What a picker lists, whatever kind of thing it is. picker.tsx shows it.

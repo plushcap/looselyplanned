@@ -1,3 +1,4 @@
+import { isAsset } from '@lp/shared';
 import { Check, Plus, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
@@ -117,7 +118,7 @@ function useGreeting() {
 }
 type Attention = NonNullable<ReturnType<typeof useGreeting>['data']>['needsAttention'][number];
 const attention = (n: Attention): string =>
-  `${n.title} ${n.daysLeft < 0 ? 'has expired' : n.type === 'purchase' ? `ends ${inDays(n.daysLeft)}` : `expires ${inDays(n.daysLeft)}`}`;
+  `${n.title} ${n.daysLeft < 0 ? 'has expired' : isAsset(n.type) ? `ends ${inDays(n.daysLeft)}` : `expires ${inDays(n.daysLeft)}`}`;
 function WideHome({ add }: { add: () => void }) {
   const { access, today } = useMe(),
     { data, error, title, sub } = useGreeting(),

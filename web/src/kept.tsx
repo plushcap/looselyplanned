@@ -1,30 +1,26 @@
-import type { ActionInput } from '@lp/server/api';
-import { withScheme, type RoutineState } from '@lp/shared';
+import { withScheme, type AssetKind } from '@lp/shared';
 import {
   ArrowDown,
   ArrowUp,
   Check,
-  CirclePlay,
-  Clock,
   ExternalLink,
-  Link2,
-  Paperclip,
   Pencil,
   Plus,
   Ruler,
   ShoppingCart,
   Trash2,
-  TriangleAlert,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { call, useAct, useAction, useDo } from './lib/api.ts';
-import { isVideo, linkName, siteOf, type Car } from './lib/autos.ts';
 import { changed } from './lib/changed.ts';
 import { NEW } from './lib/choices.ts';
-import { fromCents, money, plural, toCents } from './lib/format.ts';
+import { fromCents, money, toCents } from './lib/format.ts';
 import { WHOLE, type House } from './lib/house.ts';
-import { Fact } from './panes.tsx';
+import { partName, siteOf, thingPath, type Part, type Thing } from './lib/things.ts';
+import { Link } from 'react-router';
+import { Block, Fact } from './panes.tsx';
 import {
   Badge,
   Confirm,
@@ -38,19 +34,41 @@ import {
   type FieldSpec,
 } from './ui.tsx';
 
-// What a car, a house and an appliance each keep: parts, sizes, and how routine maintenance is done.
+// What a car, a house and other stuff each keep: parts, sizes, and how routine maintenance is done.
 
-/** How many videos and documents routine maintenance has. */
-export const Attached = ({ r }: { r: { links: unknown[]; files: number } }) =>
-  r.links.length + r.files > 0 && (
-    <span className="meta has">
-      <Paperclip aria-hidden />
-      {[r.links.length && plural(r.links.length, 'link'), r.files && plural(r.files, 'document')]
-        .filter(Boolean)
-        .join(' · ')}
-    </span>
-  );
-/** The rooms and appliances of a house to choose one of. */
+/** A table in a card. A heading that starts with ~ is only read out, and one that ends with # is over numbers. */
+export const Rows = ({ of, className = '', children }: { of: string[]; className?: string; children: ReactNode }) => (
+  <div className="card clip">
+    <div className="table-wrap">
+      <table className={`adapt autos ${className}`}>
+        <thead>
+          <tr>
+            {of.map((x) => (
+              <th key={x} className={x.endsWith('#') ? 'num' : ''}>
+                {x.startsWith('~') ? <span className="sr">{x.slice(1)}</span> : x.replace('#', '')}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  </div>
+);
+export const None = ({ icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) => (
+  <div className="card">
+    <Empty icon={icon} title={title}>
+      {children}
+    </Empty>
+  </div>
+);
+export const AddButton = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
+  <button type="button" className="btn" onClick={onClick}>
+    <Plus aria-hidden />
+    {children}
+  </button>
+);
+/** The rooms of a house, and what is in it, to choose one of. */
 export const whereFields = (h: Pick<House, 'rooms' | 'appliances'>): FieldSpec[] => [
   ...(h.rooms.length
     ? [
@@ -75,22 +93,6 @@ export const whereFields = (h: Pick<House, 'rooms' | 'appliances'>): FieldSpec[]
       ]
     : []),
 ];
-/** Where a piece of routine maintenance is. */
-export const State = ({ r }: { r: { state: RoutineState } }) =>
-  r.state === 'late' ? (
-    <Badge tint="rose" icon={TriangleAlert}>
-      Overdue
-    </Badge>
-  ) : r.state === 'soon' ? (
-    <Badge tint="amber" icon={Clock}>
-      Due soon
-    </Badge>
-  ) : (
-    <Badge tint="green" icon={Check}>
-      {r.state === 'done' ? 'Done' : 'On track'}
-    </Badge>
-  );
-
 export const stepsOf = (r: { steps: string }): string[] =>
   r.steps
     .split('\n')
@@ -104,40 +106,9 @@ export const Steps = ({ steps }: { steps: string[] }) => (
     ))}
   </ol>
 );
-/** Videos and pages about something. They open where they are: nothing of theirs is loaded here. */
-export const LinkFact = ({ l, end }: { l: { title: string; url: string }; end?: ReactNode }) => (
-  <Fact icon={isVideo(l.url) ? CirclePlay : Link2} meta={l.title && siteOf(l.url)} end={end}>
-    <a href={l.url} target="_blank" rel="noreferrer">
-      {linkName(l)}
-    </a>
-  </Fact>
-);
 // ── Parts ────────────────────────────────────────────────────────────────────────────
-type Kinds = Car['kinds'] | House['kinds'];
-type AnyPart = Kinds[number]['parts'][number];
-/** The car or the house whose parts these are. */
-interface Shop {
-  type: 'auto' | 'house';
-  id: string;
-  kinds: Kinds;
-  appliances?: House['appliances'];
-}
-const DO = {
-  auto: {
-    create: 'autos.create_part',
-    update: 'autos.update_part',
-    remove: 'autos.delete_part',
-    rename: 'autos.rename_part_kind',
-    removeKind: 'autos.delete_part_kind',
-  },
-  house: {
-    create: 'house.create_supply',
-    update: 'house.update_supply',
-    remove: 'house.delete_supply',
-    rename: 'house.rename_supply_kind',
-    removeKind: 'house.delete_supply_kind',
-  },
-} as const;
+/** The car, the house or the other thing whose parts these are. */
+type Shop = Pick<Thing, 'id' | 'kind' | 'kinds'> & Partial<Pick<House, 'appliances'>>;
 export const Shelf = ({ n, need = 1 }: { n: number; need?: number }) =>
   n >= need ? (
     <Badge tint="green" icon={Check}>
@@ -148,7 +119,7 @@ export const Shelf = ({ n, need = 1 }: { n: number; need?: number }) =>
       {n ? `Only ${n} of ${need}` : 'None left'}
     </Badge>
   );
-export const StoreLinks = ({ stores }: { stores: AnyPart['stores'] }) =>
+export const StoreLinks = ({ stores }: { stores: Part['stores'] }) =>
   stores.length > 0 && (
     <span className="stores">
       {stores.map((s) => (
@@ -160,6 +131,45 @@ export const StoreLinks = ({ stores }: { stores: AnyPart['stores'] }) =>
       ))}
     </span>
   );
+interface ToBuyOf {
+  kindId: string;
+  kind: string;
+  quantity: number;
+  onHand: number;
+  part: { name: string; partNo: string; stores: Part['stores'] } | null;
+}
+/** What isn't on the shelf for the maintenance that is `due`. Two can want the same part: it is bought once. */
+export function ToBuy({
+  due,
+}: {
+  due: { of: { id: string; kind: AssetKind; name: string }; r: { name: string; toBuy: ToBuyOf[] } }[];
+}) {
+  const buy = [
+    ...Map.groupBy(
+      due.flatMap(({ of, r }) => r.toBuy.map((n) => ({ of, r, ...n }))),
+      (n) => n.kindId,
+    ).values(),
+  ].map((l) => l[0]!);
+  return (
+    buy.length > 0 && (
+      <Block title="Buy before you start">
+        {buy.map((n) => (
+          <div className="to-buy" key={n.kindId}>
+            <Fact
+              icon={ShoppingCart}
+              meta={`${n.of.name}: ${n.r.name} · ${n.onHand ? `only ${n.onHand} of ${n.quantity}` : 'none'} on the shelf`}
+            >
+              <Link to={thingPath(n.of.kind, n.of.id, 'parts')}>
+                {n.part ? `${n.kind}: ${partName(n.part)}` : n.kind}
+              </Link>
+            </Fact>
+            {n.part && <StoreLinks stores={n.part.stores} />}
+          </div>
+        ))}
+      </Block>
+    )
+  );
+}
 /** The name of a kind that was picked, or of a new one that was typed. */
 export const kindName = (kinds: Kind[], picked: string): string =>
   picked.startsWith(NEW) ? picked.slice(NEW.length) : kinds.find((k) => k.id === picked)!.name;
@@ -179,7 +189,7 @@ export function PartForm({
   onClose,
 }: {
   of: Shop;
-  part?: AnyPart | undefined;
+  part?: Part | undefined;
   kindId?: string | undefined;
   /** What a new one is for. */
   applianceId?: string | undefined;
@@ -187,7 +197,7 @@ export function PartForm({
 }) {
   const act = useAct(),
     go = useDo(),
-    house = of.type === 'house',
+    house = of.kind === 'house',
     what = house ? 'supply' : 'part',
     [renaming, setRenaming] = useState(false),
     kind = of.kinds.find((k) => k.id === kindId),
@@ -199,7 +209,7 @@ export function PartForm({
     );
   const set = (at: string, to: Partial<StoreDraft>) =>
     setStores((all) => all.map((s) => (s.key === at ? { ...s, ...to } : s)));
-  if (renaming && kind) return <RenameKind of={of} kind={kind} onClose={onClose} />;
+  if (renaming && kind) return <RenameKind kind={kind} onClose={onClose} />;
   return (
     <FormDialog
       title={part ? `Edit ${what}` : `Add a ${what}`}
@@ -219,7 +229,7 @@ export function PartForm({
               type="button"
               className="link danger"
               onClick={() =>
-                void go(DO[of.type].remove, { id: part.id }, house ? 'Supply deleted' : 'Part deleted').then(onClose)
+                void go('parts.delete', { id: part.id }, house ? 'Supply deleted' : 'Part deleted').then(onClose)
               }
             >
               <Trash2 aria-hidden />
@@ -326,13 +336,9 @@ export function PartForm({
           stores: part?.stores.map(({ id: _i, ...x }) => x),
         };
         await (part
-          ? act(DO[of.type].update, { id: part.id, ...changed(was, input) })
+          ? act('parts.update', { id: part.id, ...changed(was, input) })
           : // Not ticked isn't no: the first of its kind is the usual one until another is.
-            act(DO[of.type].create, {
-              [house ? 'homeId' : 'autoId']: of.id,
-              ...input,
-              isUsual: v['isUsual'] || undefined,
-            } as unknown as ActionInput<'autos.create_part'> & ActionInput<'house.create_supply'>));
+            act('parts.create', { assetId: of.id, ...input, isUsual: v['isUsual'] || undefined } as never));
       }}
     />
   );
@@ -341,7 +347,7 @@ interface Kind {
   id: string;
   name: string;
 }
-const RenameKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClose: () => void }) => {
+const RenameKind = ({ kind, onClose }: { kind: Kind; onClose: () => void }) => {
   const act = useAct();
   return (
     <FormDialog
@@ -351,7 +357,7 @@ const RenameKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClose: () =
       onClose={onClose}
       initial={kind}
       fields={[{ name: 'name', label: 'What it is', required: true, max: 120 }]}
-      onSubmit={(v) => act(DO[of.type].rename, { id: kind.id, name: String(v['name']) })}
+      onSubmit={(v) => act('parts.rename_kind', { id: kind.id, name: String(v['name']) })}
     />
   );
 };
@@ -362,9 +368,9 @@ const DeleteKind = ({ of, kind, onClose }: { of: Shop; kind: Kind; onClose: () =
       title={`Delete ${kind.name}`}
       action="Delete"
       onClose={onClose}
-      onConfirm={() => go(DO[of.type].removeKind, { id: kind.id }, 'Deleted')}
+      onConfirm={() => go('parts.delete_kind', { id: kind.id }, 'Deleted')}
     >
-      Every {of.type === 'house' ? 'supply' : 'part'} of this kind goes with it, and routine maintenance stops asking
+      Every {of.kind === 'house' ? 'supply' : 'part'} of this kind goes with it, and routine maintenance stops asking
       for it. The history keeps what was used.
     </Confirm>
   );
@@ -392,7 +398,7 @@ export function KindButtons({ of, kind, add, onAdd }: { of: Shop; kind: Kind; ad
           <Icon aria-hidden />
         </button>
       ))}
-      {open === 'rename' && <RenameKind of={of} kind={kind} onClose={() => setOpen(null)} />}
+      {open === 'rename' && <RenameKind kind={kind} onClose={() => setOpen(null)} />}
       {open === 'delete' && <DeleteKind of={of} kind={kind} onClose={() => setOpen(null)} />}
     </span>
   );
@@ -425,23 +431,18 @@ const STARTERS = {
     ['Heating and cooling', ['Filter sizes', 'Furnace', 'Air conditioner']],
     ['Around the house', ['Roof', 'Siding', 'Septic tank']],
   ],
-  appliance: [
+  stuff: [
     ['Connections', ['Breaker', 'Water shut-off', 'Gas shut-off']],
     ['Sizes', ['Width', 'Height', 'Filter']],
   ],
-} satisfies Record<string, Starter>;
+} satisfies Record<AssetKind, Starter>;
 const ABOUT = {
   auto: 'Oil, sockets, torque and pressures, so you don’t look them up again',
   house: 'Shut-offs, breakers and filter sizes, so you don’t look for them again',
-  appliance: 'Its breaker, its shut-off and its sizes, so you don’t look for them again',
+  stuff: 'Its breaker, its shut-off and its sizes, so you don’t look for them again',
 };
-/** The car, the house or the appliance whose sizes these are. */
-interface Measured {
-  type: keyof typeof STARTERS;
-  id: string;
-  specs: Car['specs'];
-  specsVersion: string;
-}
+/** The car, the house or the other thing whose sizes these are. */
+type Measured = Pick<Thing, 'id' | 'kind' | 'specs' | 'specsVersion'>;
 const blank = (cards: Starter): CardDraft[] =>
   cards.map(([name, lines]) => ({
     key: key(),
@@ -453,25 +454,9 @@ export function Specs({ of: c, can }: { of: Measured; can: boolean }) {
   if (editing) return <SpecsEdit of={c} start={editing} onDone={() => setEditing(null)} />;
   const edit = () =>
     setEditing(c.specs.map((s) => ({ ...s, key: s.id, lines: s.lines.map((l) => ({ ...l, key: l.id })) })));
-  // On a purchase it is one card among others, so an empty one takes little room.
-  if (c.type === 'appliance' && !c.specs.length)
-    return (
-      <section className="card pad stack sm">
-        <div className="row between wrap">
-          <h2>Sizes and specs</h2>
-          {can && (
-            <button type="button" className="link" onClick={() => setEditing(blank(STARTERS[c.type]))}>
-              <Plus aria-hidden />
-              Add some
-            </button>
-          )}
-        </div>
-        <p className="muted">{ABOUT[c.type]}.</p>
-      </section>
-    );
   return (
     <>
-      <SectionHead title="Sizes and specs" sub={ABOUT[c.type]}>
+      <SectionHead title="Sizes and specs" sub={ABOUT[c.kind]}>
         {can && (
           <button type="button" className="btn" onClick={edit}>
             <Pencil aria-hidden />
@@ -485,7 +470,7 @@ export function Specs({ of: c, can }: { of: Measured; can: boolean }) {
             Your own cards and lines, whatever you want to keep.
             {can && (
               <p>
-                <button type="button" className="btn" onClick={() => setEditing(blank(STARTERS[c.type]))}>
+                <button type="button" className="btn" onClick={() => setEditing(blank(STARTERS[c.kind]))}>
                   Start with the usual ones
                 </button>
               </p>
@@ -514,7 +499,7 @@ export function Specs({ of: c, can }: { of: Measured; can: boolean }) {
 }
 function SpecsEdit({ of: c, start, onDone }: { of: Measured; start: CardDraft[]; onDone: () => void }) {
   const act = useAct(),
-    auto = c.type === 'auto',
+    auto = c.kind === 'auto',
     others = (useAction('autos.list', {}, auto).data?.cars ?? []).filter((x) => x.id !== c.id),
     // The one these were opened from: what someone else saves meanwhile is never written over.
     [version] = useState(c.specsVersion),
@@ -548,9 +533,7 @@ function SpecsEdit({ of: c, start, onDone }: { of: Measured; start: CardDraft[];
             .map((l) => ({ ...(l.id ? { id: l.id } : {}), name: l.name.trim(), value: l.value.trim() })),
         })),
       };
-      await (auto
-        ? act('autos.save_specs', { autoId: c.id, ...input })
-        : act('purchases.save_specs', { purchaseId: c.id, ...input }));
+      await act('specs.save', { assetId: c.id, ...input });
       toast('Saved');
       onDone();
     } catch (e) {

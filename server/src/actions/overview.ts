@@ -1,12 +1,11 @@
-import { addDays, addMonths, daysBetween, toUtc } from '@lp/shared';
+import { addDays, addMonths, daysBetween, toUtc, type AssetKind } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, date, like, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
-import { turnsOf } from '../services/autos.ts';
-import { isHome } from '../services/house.ts';
+import { endedByMiles, turnsOf } from '../services/maintenance.ts';
 import { tasksOnHold } from '../services/planning.ts';
 import { listIds } from './library.ts';
 import { trips } from './plans.ts';
@@ -19,19 +18,16 @@ export interface CalendarItem {
   kind: (typeof CALENDAR_KINDS)[number];
   title: string;
   done: boolean;
-  type: 'task' | 'trip' | 'contact' | 'person' | 'purchase' | 'document' | 'project' | 'visit';
+  type: 'task' | 'trip' | 'contact' | 'person' | 'document' | 'project' | 'visit' | AssetKind;
   id: string;
   time: string | null;
   until: string | null;
   /** Whose it is: a task's assignee, or the person an ID or a visit belongs to. */
   memberId: string | null;
 }
-/**
- * A task `t` by its name, and the car it is for when it is routine maintenance: two cars each want their oil changed. So do
- * two houses their gutters cleaned, where there are two.
- */
-const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join autos a on a.id = r.auto_id where r.id = t.routine_id),
-  (select ' · ' || h.item from routines r join purchases h on h.id = r.purchase_id where r.id = t.routine_id and (select count(distinct purchase_id) from routines) > 1), '')`;
+/** A task `t` by its name, and what it is for when it is routine maintenance: two cars each want their oil changed. */
+const taskName = sql`t.title || coalesce((select ' · ' || a.name from routines r join assets a on a.id = r.asset_id where r.id = t.routine_id
+  and (a.kind <> 'house' or (select count(*) from assets h where h.kind = 'house' and h.deleted_at is null) > 1)), '')`;
 /** Every dated thing in the app, in one query. Row-level security leaves out what this person may not see. */
 export async function calendarItems(
   from: string,
@@ -39,7 +35,8 @@ export async function calendarItems(
   kinds: readonly string[] = CALENDAR_KINDS,
 ): Promise<CalendarItem[]> {
   // What is on hold waits: its open tasks, and its own target, aren't coming up.
-  const held = await tasksOnHold();
+  const held = await tasksOnHold(),
+    ended = await endedByMiles();
   const { rows } = await sql<CalendarItem>`
     with range as (select ${from}::date as a, ${to}::date as b)
     select * from (
@@ -51,7 +48,7 @@ export async function calendarItems(
             c.display_name || ' · ' || coalesce(nullif(d.label, ''), replace(d.kind, '-', ' ')) as title
           from contact_dates d join contacts c on c.id = d.contact_id, range, generate_series(extract(year from a), extract(year from b)) y where c.deleted_at is null and c.status = 'active' and d.notify) d, range where d.on_day between a and b
       union all select i.expires_on, 'expiry', m.name || ' · ' || replace(i.type, '_', ' ') || ' expires', false, 'person', i.member_id, null, null, i.member_id from identity_documents i join members m on m.id = i.member_id, range where i.deleted_at is null and i.expires_on between a and b
-      union all select w.covered_until, 'expiry', p.item || ' · ' || w.name || ' ends', false, 'purchase', p.id, null, null, null from warranties w join purchases p on p.id = w.purchase_id, range where p.deleted_at is null and w.covered_until between a and b
+      union all select w.covered_until, 'expiry', a.name || ' · ' || w.name || ' ends', false, a.kind, a.id, null, null, null from warranties w join assets a on a.id = w.asset_id, range where a.deleted_at is null and a.status <> 'gone' and w.covered_until between a and b and w.id <> all(${ended}::uuid[])
       union all select d.expires_on, 'expiry', d.name || ' expires', false, 'document', d.id, null, null, null from documents d, range where d.deleted_at is null and d.identity_document_id is null and d.expires_on between a and b
       union all select v.visit_on, 'health', m.name || ' · ' || replace(v.kind, '_', ' ') || coalesce(' with ' || p.name, ''), v.status = 'done', 'visit', v.id, v.visit_time, null, v.member_id from health_visits v join members m on m.id = v.member_id left join health_providers p on p.id = v.provider_id, range where v.deleted_at is null and v.status in ('planned', 'done') and v.visit_on between a and b
       union all select p.target_date, 'project', p.name || ' · target', p.status = 'done', 'project', p.id, null, null, null from projects p, range where p.deleted_at is null and p.status <> 'on_hold' and p.target_date between a and b
@@ -148,11 +145,14 @@ async function needsAttention(ctx: Ctx) {
             on: (i as { expiresOn: string }).expiresOn,
             daysLeft: daysBetween(now, (i as { expiresOn: string }).expiresOn),
           }));
+  const ended = await endedByMiles();
   const warranties = await db()
     .selectFrom('warranties as w')
-    .innerJoin('purchases as p', 'p.id', 'w.purchaseId')
-    .select(['p.id', 'p.item', 'w.name', 'w.coveredUntil'])
-    .where('p.deletedAt', 'is', null)
+    .innerJoin('assets as a', 'a.id', 'w.assetId')
+    .select(['w.id as warrantyId', 'a.id', 'a.kind as type', 'a.name as item', 'w.name', 'w.coveredUntil'])
+    .$narrowType<{ type: AssetKind }>()
+    .where('a.deletedAt', 'is', null)
+    .where('a.status', '!=', 'gone')
     .where('w.coveredUntil', '>=', now)
     .where('w.coveredUntil', '<=', addDays(now, 90))
     .execute();
@@ -166,13 +166,15 @@ async function needsAttention(ctx: Ctx) {
     .execute();
   return [
     ...ids,
-    ...warranties.map((w) => ({
-      type: 'purchase' as const,
-      id: w.id,
-      title: `${w.item}: ${w.name}`,
-      on: w.coveredUntil as unknown as string,
-      daysLeft: daysBetween(now, w.coveredUntil as unknown as string),
-    })),
+    ...warranties
+      .filter((w) => !ended.includes(w.warrantyId))
+      .map((w) => ({
+        type: w.type,
+        id: w.id,
+        title: `${w.item}: ${w.name}`,
+        on: w.coveredUntil as unknown as string,
+        daysLeft: daysBetween(now, w.coveredUntil as unknown as string),
+      })),
     ...papers.map((d) => ({
       type: 'document' as const,
       id: d.id,
@@ -204,12 +206,13 @@ export const overview = {
           ? null
           : ((await trips['trips.list'].run(ctx, {})).find((t) => t.status === 'upcoming') ?? null);
       const recent = await sql<{
-        type: 'purchase' | 'document' | 'contact' | 'project' | 'trip';
+        type: 'purchase' | 'document' | 'contact' | 'project' | 'trip' | AssetKind;
         id: string;
         title: string;
         createdAt: Date;
       }>`select * from (
         (select 'purchase' as type, id, item as title, created_at from purchases where deleted_at is null order by created_at desc limit 5) union all
+        (select kind, id, name, created_at from assets where deleted_at is null order by created_at desc limit 5) union all
         (select 'document', id, name, created_at from documents where deleted_at is null and identity_document_id is null order by created_at desc limit 5) union all
         (select 'contact', id, display_name, created_at from contacts where deleted_at is null and status = 'active' order by created_at desc limit 5) union all
         (select 'project', id, name, created_at from projects where deleted_at is null order by created_at desc limit 5) union all
@@ -246,7 +249,7 @@ export const overview = {
   }),
   'search.all': action({
     summary:
-      'Search everything: tasks, projects, trips, purchases, cars, houses and their rooms, contacts, documents and folders',
+      'Search everything: tasks, projects, trips, purchases, cars, stuff, houses and their rooms, contacts, documents and folders',
     area: null,
     effect: 'read',
     mcp: 'open',
@@ -255,7 +258,7 @@ export const overview = {
       const q = like(i.search.trim()),
         turns = await turnsOf();
       const { rows } = await sql<{
-        type: 'task' | 'project' | 'trip' | 'purchase' | 'auto' | 'house' | 'room' | 'contact' | 'document' | 'folder';
+        type: 'task' | 'project' | 'trip' | 'purchase' | AssetKind | 'room' | 'contact' | 'document' | 'folder';
         id: string;
         /** The house, of a room. */
         homeId: string | null;
@@ -265,13 +268,14 @@ export const overview = {
         (select 'task' as type, t.id, null::uuid as home_id, ${taskName} as title, case when t.completed_at is null then '' else 'Done' end as detail from tasks t where t.deleted_at is null and (t.title ilike ${q} or t.notes ilike ${q}) order by t.completed_at nulls first, t.rank limit 10) union all
         (select 'project', id, null, name, '' from projects where deleted_at is null and (name ilike ${q} or notes ilike ${q}) limit 10) union all
         (select 'trip', id, null, name, destination from trips where deleted_at is null and (name ilike ${q} or destination ilike ${q}) limit 10) union all
-        (select 'purchase', id, null, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or serial ilike ${q} or model ilike ${q}) limit 10) union all
-        (select 'auto', a.id, null, a.name, a.description from autos a where a.deleted_at is null and (a.name ilike ${q} or a.description ilike ${q} or exists (select 1 from routines r where r.auto_id = a.id and r.steps ilike ${q} and exists (select 1 from tasks t where t.routine_id = r.id and t.id = any(${turns}::uuid[])))
-          or exists (select 1 from parts p where p.owner_id = a.id and (p.name ilike ${q} or p.part_no ilike ${q})) or exists (select 1 from spec_lines l where l.owner_id = a.id and (l.name ilike ${q} or l.value ilike ${q}))) limit 10) union all
-        (select case when ${isHome} then 'house' else 'purchase' end, p.id, null, p.item, p.location from purchases p where p.deleted_at is null and not (p.item ilike ${q} or p.store ilike ${q} or p.serial ilike ${q} or p.model ilike ${q})
-          and (p.location ilike ${q} and ${isHome} or p.id in (select r.purchase_id from routines r join tasks t on t.routine_id = r.id where r.purchase_id is not null and r.steps ilike ${q} and t.id = any(${turns}::uuid[])
-            union all select x.owner_id from parts x where x.name ilike ${q} or x.part_no ilike ${q} union all select l.owner_id from spec_lines l where l.name ilike ${q} or l.value ilike ${q})) limit 10) union all
-        (select 'room', r.id, h.id, r.name, h.item from rooms r join purchases h on h.id = r.home_id where h.deleted_at is null and (r.name ilike ${q} or r.notes ilike ${q}
+        (select 'purchase', id, null, item, store from purchases where deleted_at is null and (item ilike ${q} or store ilike ${q} or order_no ilike ${q}) limit 10) union all
+        (select a.kind, a.id, null, a.name, coalesce(nullif(a.description, ''), nullif(concat_ws(' ', nullif(a.make, ''), nullif(a.model, '')), ''), a.place) from assets a where a.deleted_at is null
+          and (a.name ilike ${q} or a.description ilike ${q} or a.make ilike ${q} or a.model ilike ${q} or a.serial ilike ${q} or a.place ilike ${q} or a.notes ilike ${q}
+            or a.id in (select r.asset_id from routines r join tasks t on t.routine_id = r.id where r.steps ilike ${q} and t.id = any(${turns}::uuid[])
+              union all select h.asset_id from asset_history h where h.other ilike ${q} or h.notes ilike ${q}
+              union all select j.asset_id from parts j where j.name ilike ${q} or j.part_no ilike ${q} union all select l.asset_id from spec_lines l where l.name ilike ${q} or l.value ilike ${q}))
+          order by a.status = 'gone', a.name limit 20) union all
+        (select 'room', r.id, h.id, r.name, h.name from rooms r join assets h on h.id = r.home_id where h.deleted_at is null and (r.name ilike ${q} or r.notes ilike ${q}
           or exists (select 1 from paints p where p.room_id = r.id and (p.brand ilike ${q} or p.color ilike ${q} or p.code ilike ${q}))) limit 10) union all
         (select 'contact', c.id, null, c.display_name, coalesce(c.nickname, '') from contacts c where c.deleted_at is null and c.status <> 'merged' and (c.display_name ilike ${q} or c.nickname ilike ${q} or c.notes ilike ${q} or exists (select 1 from contact_methods m where m.contact_id = c.id and m.value ilike ${q})) limit 10) union all
         (select 'document', id, null, name, kind from documents where deleted_at is null and identity_document_id is null and name ilike ${q} limit 10) union all

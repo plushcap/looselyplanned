@@ -71,6 +71,8 @@ const SECTION_ICON: Record<string, typeof Files | undefined> = {
   contacts: TYPE_ICON['contact'],
   purchases: TYPE_ICON['purchase'],
   autos: TYPE_ICON['auto'],
+  house: TYPE_ICON['house'],
+  stuff: TYPE_ICON['stuff'],
   family: TYPE_ICON['person'],
   health: HeartPulse,
 };
@@ -88,6 +90,8 @@ const CALLED: Record<string, string | undefined> = {
   contact: 'contact',
   purchase: 'purchase',
   auto: 'car',
+  house: 'house',
+  stuff: 'page',
   person: 'person',
 };
 const whatIs = (f: DocFile): string =>

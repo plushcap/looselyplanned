@@ -1,7 +1,8 @@
 import type { RoutineDue } from '@lp/shared';
 import { describe, expect, it } from 'vitest';
-import { about, carPath, isVideo, leftText, milesOf, rhythm, siteOf } from './autos.ts';
+import { carPath, milesOf } from './autos.ts';
 import { changed } from './changed.ts';
+import { about, isVideo, leftText, rhythm, seriesOf, siteOf, thingPath, type Line } from './things.ts';
 
 const due = (d: Partial<RoutineDue>): RoutineDue => ({
   state: 'ok',
@@ -14,7 +15,7 @@ const due = (d: Partial<RoutineDue>): RoutineDue => ({
   used: 0,
   ...d,
 });
-describe('a car’s routine maintenance in words', () => {
+describe('upkeep in words', () => {
   it('say how often they come round', () => {
     const r = { everyMiles: null, repeat: null, onceMiles: null };
     expect(rhythm({ ...r, everyMiles: 5000, repeat: { every: 6, unit: 'month' } })).toBe('Every 5,000 mi or 6 months');
@@ -30,7 +31,10 @@ describe('a car’s routine maintenance in words', () => {
     );
     expect(leftText(due({ milesLeft: -1500 }))).toBe('1,500 mi over');
     expect(leftText(due({ milesLeft: 0 }))).toBe('Due now');
-    expect(leftText(due({}))).toBe('No mileage yet');
+    expect(leftText(due({ milesLeft: null, dueMiles: 9000 }))).toBe('No mileage yet');
+    expect(leftText(due({}))).toBe('No date');
+    expect(leftText(due({ state: 'late', daysLeft: -19 }))).toBe('19 days over');
+    expect(leftText(due({ state: 'soon', daysLeft: 0 }))).toBe('Due today');
     expect(leftText(due({ state: 'done' }))).toBe('Done');
   });
   it('say whether a mileage is a guess', () => {
@@ -42,6 +46,24 @@ describe('a car’s routine maintenance in words', () => {
     expect(about({ miles: 5000, milesGuessed: false })).toBe('5,000 mi');
   });
 });
+describe('the history', () => {
+  const line = (id: string, more: object): Line =>
+    ({ id, jobs: [], other: '', purchases: [], costCents: null, ...more }) as unknown as Line;
+  it('puts together what came round, and leaves the rest as it was done', () => {
+    const job = { routineId: 'r', taskId: 't', name: 'Filter' };
+    const list = [
+      line('a', { jobs: [job] }),
+      line('b', { jobs: [{ ...job, routineId: null, name: 'Drain' }] }),
+      line('c', { jobs: [job], other: 'and the belt' }),
+      line('d', { jobs: [job] }),
+    ];
+    expect(seriesOf(list).map((s) => [s.name, s.lines.map((l) => l.id)])).toEqual([
+      ['Filter', ['a', 'd']],
+      ['Drain', ['b']],
+      ['Filter, and the belt', ['c']],
+    ]);
+  });
+});
 describe('links', () => {
   it('are named by their site', () => {
     expect(siteOf('https://www.walmart.com/ip/1')).toBe('walmart.com');
@@ -50,9 +72,10 @@ describe('links', () => {
     expect(isVideo('https://youtu.be/x')).toBe(true);
     expect(isVideo('https://notyoutube.com/x')).toBe(false);
   });
-  it('to a car name its tab and what is open in it', () => {
+  it('to a page name its tab and what is open in it', () => {
     expect(carPath('a')).toBe('/autos/a');
     expect(carPath('a', 'maintenance', 'b')).toBe('/autos/a/maintenance/b');
+    expect(thingPath('stuff', 'a')).toBe('/stuff/a');
   });
 });
 

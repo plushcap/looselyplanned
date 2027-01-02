@@ -51,8 +51,8 @@ const contact = async (who: Ctx, displayName: string, more: object = {}): Promis
 const store = (n: number) => ({ name: `Store ${n}`, url: `https://a.example/${n}` }),
   part = async (stores: object[]): Promise<string> =>
     (
-      await run(owner, 'autos.create_part', {
-        autoId: (await run(owner, 'autos.create', { name: 'Wagon' })).id,
+      await run(owner, 'parts.create', {
+        assetId: (await run(owner, 'autos.create', { name: 'Wagon' })).id,
         kind: 'Bulb',
         name: 'H7',
         stores,
@@ -81,16 +81,16 @@ describe('a request', () => {
   it('says how much of a list would go', async () => {
     const agent = await agentFor(owner),
       id = await part([store(1), store(2)]);
-    const asked = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    const asked = await asks(agent, 'parts.update', { id, stores: [store(1)] });
     expect(asked.reason).toBe('Removes 1 of 2 stores.');
     expect(asked.details[0]).toEqual(['Removes', '“https://a.example/2”']);
     expect(Object.fromEntries(asked.details)['Stores']).toContain('https://a.example/1');
-    expect((await asks(agent, 'autos.update_part', { id, stores: [] })).details).toContainEqual(['Stores', 'none']);
+    expect((await asks(agent, 'parts.update', { id, stores: [] })).details).toContainEqual(['Stores', 'none']);
   });
   it('keeps the agent’s words from looking like ours', async () => {
     const agent = await agentFor(owner),
       id = await part([store(1)]);
-    const asked = await asks(agent, 'autos.update_part', {
+    const asked = await asks(agent, 'parts.update', {
       id,
       stores: [],
       notes: `Fine\nVisibility: only the person\u202E${'x'.repeat(900)}`,
@@ -118,7 +118,7 @@ describe('a request', () => {
     );
     // Joins, logs and settings: no tool takes the id of one.
     const UNNAMED = new Set(
-      `agent_activity agents approvals audit_log auto_routine_specs auto_service_parts auto_service_routines contact_tags date_wishes document_links files_to_reseal health_deleted_import_keys health_device_connections health_exercises health_imported_records health_loinc health_readings health_workout_exercises health_workouts journal_declined journal_entries journal_reviews journals mcp_clients milestone_members part_stores project_autos project_contacts project_members project_purchases project_rooms project_trips push_subscriptions routine_parts task_autos task_contacts task_parts task_people task_projects task_purchases task_ranks task_rooms task_trips task_waits trip_contacts trip_members web_link_items`.split(
+      `agent_activity agents approvals audit_log asset_history_jobs asset_history_parts asset_history_purchases asset_purchases contact_tags date_wishes document_links files_to_reseal health_deleted_import_keys health_device_connections health_exercises health_imported_records health_loinc health_readings health_workout_exercises health_workouts journal_declined journal_entries journal_reviews journals mcp_clients milestone_members part_stores project_assets project_contacts project_members project_purchases project_rooms project_trips push_subscriptions routine_parts routine_specs task_assets task_contacts task_people task_projects task_purchases task_ranks task_rooms task_trips task_waits trip_contacts trip_members web_link_items`.split(
         /\s+/,
       ),
     );
@@ -242,9 +242,9 @@ describe('what a request says', () => {
       { id } = await run(owner, 'autos.create', { name: 'Wagon' }),
       { specsVersion } = await run(owner, 'autos.get', { id });
     const lines = Array.from({ length: 25 }, (_, n) => ({ name: `Size “${n}”`, value: 'M8' }));
-    await run(owner, 'autos.save_specs', { autoId: id, version: specsVersion, cards: [{ name: 'Bolts', lines }] });
+    await run(owner, 'specs.save', { assetId: id, version: specsVersion, cards: [{ name: 'Bolts', lines }] });
     const { specsVersion: version } = await run(owner, 'autos.get', { id });
-    const asked = await asks(agent, 'autos.save_specs', { autoId: id, version, cards: [] });
+    const asked = await asks(agent, 'specs.save', { assetId: id, version, cards: [] });
     expect(asked.reason).toBe('Removes 25 of 25 sizes, and 1 of 1 cards of sizes.');
     const [label, value] = asked.details[0]!;
     expect(label).toBe('Removes');
@@ -288,17 +288,17 @@ describe('what a request says', () => {
   it('has to be what it still does when it is approved', async () => {
     const agent = await agentFor(owner),
       id = await part([store(1), store(2)]),
-      keep = (...n: number[]) => run(owner, 'autos.update_part', { id, stores: n.map(store) });
-    const asked = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+      keep = (...n: number[]) => run(owner, 'parts.update', { id, stores: n.map(store) });
+    const asked = await asks(agent, 'parts.update', { id, stores: [store(1)] });
     await keep(1, 2, 3, 4);
     await refused(decideApproval(owner, asked.id, true), 409);
     // The same number of others isn't the same either.
     await keep(1, 2);
-    const one = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    const one = await asks(agent, 'parts.update', { id, stores: [store(1)] });
     await keep(1, 5);
     await refused(decideApproval(owner, one.id, true), 409);
     await keep(1, 2, 3, 4);
-    const again = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    const again = await asks(agent, 'parts.update', { id, stores: [store(1)] });
     expect(again.reason).toMatch(/^Removes 3 of 4/);
     expect(await decideApproval(owner, again.id, true)).toEqual({ status: 'approved' });
   });
@@ -472,7 +472,11 @@ describe('what a request says', () => {
   });
   it('holds the car of a task before the task, as a change of the car does', async () => {
     const { id: autoId } = await run(owner, 'autos.create', { name: 'Wagon', miles: 100 }),
-      { id: routineId } = await run(owner, 'autos.create_routine', { autoId, name: 'Oil', everyMiles: 5000 }),
+      { id: routineId } = await run(owner, 'maintenance.create_routine', {
+        assetId: autoId,
+        name: 'Oil',
+        everyMiles: 5000,
+      }),
       find = () =>
         system(() =>
           db()
@@ -486,27 +490,34 @@ describe('what a request says', () => {
       { id } = await find();
     let approving: Promise<unknown> | undefined;
     await system(async () => {
-      await sql`select from autos where id = ${autoId} for no key update`.execute(db());
+      await sql`select from assets where id = ${autoId} for no key update`.execute(db());
       approving = as(owner, () => holdNamed({ id }));
       await new Promise((r) => setTimeout(r, 300));
       // Free still: with the task held first, each would wait for the other.
       await sql`select from tasks where id = ${id} for update nowait`.execute(db());
     });
     await approving;
-    // What someone put on the next turn is said before the work that made it is taken back.
-    const agent = await agentFor(owner),
-      work = await run(owner, 'autos.log_work', { autoId, miles: 200, routineIds: [routineId] });
-    expect((await asks(agent, 'autos.delete_work', { id: work.id })).reason).toBe('');
+    // What someone put on the next turn is said before the one that made it is opened again.
+    const agent = await agentFor(owner);
+    await run(owner, 'tasks.complete', { id });
     const next = await find();
     await run(owner, 'tasks.link', { id: next.id, to: { type: 'contact', id: await contact(owner, 'Mechanic') } });
-    for (const [name, more] of [
-      ['autos.delete_work', {}],
-      ['autos.update_work', { routineIds: [], other: 'Washed' }],
-    ] as const) {
-      const { reason, details } = await asks(agent, name, { id: work.id, ...more });
-      expect(reason, name).toContain('Deletes the next task of its routine maintenance');
-      expect(details[0]![1], name).toContain('“Oil');
-    }
+    const { reason, details } = await asks(agent, 'tasks.reopen', { id });
+    expect(reason).toContain('Deletes the next');
+    expect(details.some(([, v]) => v.includes('“Oil'))).toBe(true);
+    await clear();
+  });
+  it('tells of what was typed in the history before the task is opened again', async () => {
+    const agent = await agentFor(owner),
+      { id: mower } = await run(owner, 'stuff.create', { name: 'Mower' }),
+      { id } = await run(owner, 'tasks.create', { title: 'New blade', links: [{ type: 'stuff', id: mower }] }),
+      { history } = await run(owner, 'tasks.complete', { id });
+    // Nothing was typed yet, so nothing would be lost.
+    expect(await run(agent, 'tasks.reopen', { id })).not.toHaveProperty('approvalId');
+    const again = (await run(owner, 'tasks.complete', { id })).history[0].id;
+    expect(again).not.toBe(history[0].id);
+    await run(owner, 'maintenance.update_history', { id: again, notes: 'Left-hand thread' });
+    expect((await asks(agent, 'tasks.reopen', { id })).reason).toContain('history');
     await clear();
   });
   it('can be about what is left of something deleted', async () => {
@@ -551,7 +562,7 @@ describe('what a request says', () => {
     const agent = await agentFor(owner),
       id = await part([store(1)]),
       said = async (notes: string) =>
-        Object.fromEntries((await asks(agent, 'autos.update_part', { id, stores: [], notes })).details)['Notes'];
+        Object.fromEntries((await asks(agent, 'parts.update', { id, stores: [], notes })).details)['Notes'];
     expect(await said('none')).toBe('“none”');
     expect(await said('unchanged')).toBe('“unchanged”');
     expect(await said('Shared with nobody')).toBe('“Shared with nobody”');

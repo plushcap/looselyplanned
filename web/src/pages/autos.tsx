@@ -1,16 +1,13 @@
 import { byUrgency, daysBetween, mi } from '@lp/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Camera,
   Car,
   CircleGauge,
   FileText,
   House,
-  Package,
   Pencil,
   Plus,
   RefreshCw,
-  ShoppingCart,
   Trash2,
   TriangleAlert,
   Wrench,
@@ -20,21 +17,20 @@ import { Link, useNavigate, useParams } from 'react-router';
 import type { ActionInput } from '@lp/server/api';
 import { SharedLinks } from '../shared-links.tsx';
 import { DocumentBrowser } from '../documents-browser.tsx';
-import { Specs, StoreLinks } from '../kept.tsx';
+import { Specs, ToBuy } from '../kept.tsx';
 import { errorText, refresh, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
-import { carPath, leftText, milesOf, partName, sourceText, type Car as OneCar, type CarLine } from '../lib/autos.ts';
+import { carPath, milesOf, sourceText, type Car as OneCar, type CarLine } from '../lib/autos.ts';
+import { leftText, tone } from '../lib/things.ts';
 import { changed } from '../lib/changed.ts';
-import { findPurchases } from '../lib/choices.ts';
 import { ago, fullDate, money, plural, shortDate } from '../lib/format.ts';
 import { useWide } from '../lib/layout.ts';
 import { Block, CloseLink, Fact, Panes, Related } from '../panes.tsx';
-import { LANDSCAPE, PhotoCrop } from '../photo-crop.tsx';
 import { Choose } from '../picker.tsx';
 import {
   Back,
-  Confirm,
   Empty,
   Folder,
+  GearButton,
   Form,
   FormDialog,
   Loading,
@@ -45,35 +41,28 @@ import {
   fileHref,
   toast,
 } from '../ui.tsx';
-import { History, Maintenance, RoutinePage, WorkPage } from './auto-routines.tsx';
-import { Parts } from './auto-parts.tsx';
+import { Maintenance } from './maintenance.tsx';
+import { Parts } from './thing-parts.tsx';
+import { BoughtFor, DeleteThing, EditIntro, ThingHead, ThingPhoto, Warranties } from './thing-tabs.tsx';
 
 const TABS = [
   ['maintenance', 'Maintenance'],
   ['parts', 'Parts'],
   ['specs', 'Sizes and specs'],
-  ['history', 'History'],
+  ['purchases', 'Purchases'],
+  ['warranty', 'Warranty'],
   ['documents', 'Documents'],
   ['links', 'Links'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 /** A mileage typed in by hand is asked for again after this many days. */
 const STALE = 21;
-const tone = (state: string): string => (state === 'late' ? 'danger' : state === 'soon' ? 'warning' : '');
-
-/** The car's photo, or a drawing of a car until there is one. Its version is in the address, so a new one shows at once. */
-const Photo = ({ c, small, alt = '' }: { c: { id: string; photo: string | null }; small?: boolean; alt?: string }) =>
-  c.photo ? (
-    <img src={`/api/autos/${c.id}/photo?${small ? 'size=small&' : ''}v=${c.photo}`} alt={alt} />
-  ) : (
-    <Car aria-hidden />
-  );
 function Line({ c, on }: { c: CarLine; on: boolean }) {
   const next = c.routines.find((r) => r.state !== 'done');
   return (
     <Link className="line tall auto-line" to={carPath(c.id)} aria-current={on ? 'true' : undefined}>
       <span className="car-thumb">
-        <Photo c={c} small />
+        <ThingPhoto s={c} icon={Car} small />
       </span>
       <span className="grow">
         <span className="title">{c.name}</span>
@@ -96,10 +85,6 @@ function Overview({ cars }: { cars: CarLine[] }) {
       .toSorted((a, b) => byUrgency(a.r, b.r)),
     near = all.filter((x) => x.r.state !== 'ok'),
     later = all.filter((x) => x.r.state === 'ok').slice(0, 6),
-    // Two can want the same filter: it is bought once.
-    buy = near
-      .flatMap(({ c, r }) => r.toBuy.map((n) => ({ c, r, ...n })))
-      .filter((n, i, list) => list.findIndex((x) => x.kindId === n.kindId) === i),
     papers = cars
       .flatMap((c) => c.papers.map((p) => ({ c, ...p })))
       .toSorted((a, b) => a.expiresOn!.localeCompare(b.expiresOn!))
@@ -131,21 +116,7 @@ function Overview({ cars }: { cars: CarLine[] }) {
           {near.map(row)}
           {!near.length && <p className="muted">Nothing is due soon.</p>}
         </Block>
-        {buy.length > 0 && (
-          <Block title="Buy before you start">
-            {buy.map((n) => (
-              <div className="to-buy" key={n.kindId}>
-                <Fact
-                  icon={ShoppingCart}
-                  meta={`${n.c.name}: ${n.r.name} · ${n.onHand ? `only ${n.onHand} of ${n.quantity}` : 'none'} on the shelf`}
-                >
-                  <Link to={carPath(n.c.id, 'parts')}>{n.part ? `${n.kind}: ${partName(n.part)}` : n.kind}</Link>
-                </Fact>
-                {n.part && <StoreLinks stores={n.part.stores} />}
-              </div>
-            ))}
-          </Block>
-        )}
+        <ToBuy due={near.map(({ c, r }) => ({ of: c, r }))} />
         {later.length > 0 && <Block title="After that">{later.map(row)}</Block>}
         {papers.length > 0 && (
           <Block title="Documents that run out">
@@ -158,7 +129,7 @@ function Overview({ cars }: { cars: CarLine[] }) {
           <Block title="Spent this year">
             {spent.map((c) => (
               <Fact key={c.id} meta={plural(c.timesThisYear, 'time')} end={money(c.spentCents)}>
-                <Link to={carPath(c.id, 'history')}>{c.name}</Link>
+                <Link to={carPath(c.id, 'maintenance')}>{c.name}</Link>
               </Fact>
             ))}
           </Block>
@@ -231,38 +202,19 @@ function Side({ c, papers }: { c: OneCar; papers: CarLine['papers'] }) {
           ))}
         </Related>
       )}
-      {c.purchase && (
-        <Related title="Goes with">
-          <Fact icon={Package} meta="Purchase">
-            <Link to={`/purchases/${c.purchase.id}`}>{c.purchase.name}</Link>
-          </Fact>
-        </Related>
-      )}
     </>
   );
 }
 function CarForm({ c, onClose }: { c?: OneCar; onClose: (id?: string) => void }) {
   const act = useAct(),
-    go = useDo(),
-    nav = useNavigate(),
-    { access } = useMe(),
     // As it was opened, whatever is loaded meanwhile.
     [was] = useState(c),
     [deleting, setDeleting] = useState(false);
   if (deleting && c)
     return (
-      <Confirm
-        title={`Delete the ${c.name}`}
-        action="Delete"
-        files={access.documents !== 'none'}
-        onClose={() => onClose()}
-        onConfirm={async (files) => {
-          await nav('/autos');
-          await go('autos.delete', { id: c.id, files }, `${c.name} deleted`);
-        }}
-      >
+      <DeleteThing s={c} name={`the ${c.name}`} onClose={onClose}>
         Its routine maintenance and the tasks for it, parts, sizes and history go with it.
-      </Confirm>
+      </DeleteThing>
     );
   return (
     <FormDialog
@@ -270,25 +222,7 @@ function CarForm({ c, onClose }: { c?: OneCar; onClose: (id?: string) => void })
       submit={c ? 'Save' : 'Add car'}
       onClose={() => onClose()}
       initial={c ?? {}}
-      intro={
-        c && (
-          <span className="row wrap">
-            {c.photo && (
-              <button
-                type="button"
-                className="link"
-                onClick={() => void go('autos.set_photo', { id: c.id, imageBase64: null }, 'Photo removed')}
-              >
-                Remove photo
-              </button>
-            )}
-            <button type="button" className="link danger" onClick={() => setDeleting(true)}>
-              <Trash2 aria-hidden />
-              Delete this car
-            </button>
-          </span>
-        )
-      }
+      intro={c && <EditIntro s={c} name="this car" onDelete={() => setDeleting(true)} />}
       fields={[
         { name: 'name', label: 'What you call it', required: true, max: 60, placeholder: 'CR-V' },
         { name: 'description', label: 'Year, make and model', max: 200, placeholder: '2022 Honda CR-V Hybrid' },
@@ -302,16 +236,8 @@ function CarForm({ c, onClose }: { c?: OneCar; onClose: (id?: string) => void })
                 half: true,
               } as const,
             ]),
-        ...(access.purchases === 'none'
-          ? []
-          : [
-              {
-                name: 'purchaseId',
-                label: 'The purchase it goes with',
-                type: 'pick',
-                pick: { find: findPurchases, none: 'None', current: c?.purchase?.name },
-              } as const,
-            ]),
+        { name: 'serial', label: 'VIN', max: 100, half: true },
+        { name: 'notes', label: 'Notes', type: 'textarea' },
       ]}
       onSubmit={async ({ miles, ...v }) => {
         if (was) await act('autos.update', { id: was.id, ...changed(was, v) });
@@ -567,28 +493,17 @@ function Gear({ c, onClose }: { c: OneCar; onClose: () => void }) {
 function CarPage({ c, can }: { c: OneCar; can: boolean }) {
   const { tab: asked, part } = useParams(),
     { access, today } = useMe(),
-    act = useAct(),
     wide = useWide(),
     [open, setOpen] = useState<'gear' | 'edit' | 'miles' | null>(null),
-    [picked, setPicked] = useState<File | null>(null),
     tab: Tab = TABS.find(([t]) => t === asked)?.[0] ?? 'maintenance',
     close = () => setOpen(null),
-    routine = tab === 'maintenance' ? c.routines.find((r) => r.id === part) : undefined,
-    work = tab === 'history' ? c.history.find((h) => h.id === part) : undefined,
     old = !c.mileage || daysBetween(c.mileage.readOn, today) >= STALE,
     ask = can && !c.haEntity && old && tab === 'maintenance' && !part;
   let body: ReactNode;
-  if (part && (tab === 'maintenance' || tab === 'history') && !routine && !work)
-    body = (
-      <Empty icon={Wrench} title="That isn’t here any more">
-        <Link to={carPath(c.id, tab)}>Back to {tab === 'history' ? 'the history' : 'maintenance'}</Link>
-      </Empty>
-    );
-  else if (routine) body = <RoutinePage key={routine.id} c={c} r={routine} can={can} />;
-  else if (work) body = <WorkPage key={work.id} c={c} h={work} can={can} />;
-  else if (tab === 'parts') body = <Parts c={c} can={can} />;
-  else if (tab === 'specs') body = <Specs of={{ type: 'auto', ...c }} can={can} />;
-  else if (tab === 'history') body = <History c={c} can={can} />;
+  if (tab === 'parts') body = <Parts c={c} can={can} />;
+  else if (tab === 'specs') body = <Specs of={c} can={can} />;
+  else if (tab === 'purchases') body = <BoughtFor s={c} can={can} />;
+  else if (tab === 'warranty') body = <Warranties s={c} can={can} />;
   else if (tab === 'documents')
     body = (
       <DocumentBrowser
@@ -597,50 +512,49 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
       />
     );
   else if (tab === 'links') body = <SharedLinks of={{ type: 'auto', id: c.id }} links={c.links} can={can} />;
-  else body = <Maintenance c={c} can={can} onGear={() => setOpen('gear')} />;
+  else
+    body = (
+      <>
+        <Maintenance
+          thing={c}
+          can={can}
+          part={part}
+          gear={can && <GearButton label="Mileage and reminders" onClick={() => setOpen('gear')} />}
+        />
+        {!part && c.notes && (
+          <section className="card pad stack sm">
+            <h2>Notes</h2>
+            <p className="pre">{c.notes}</p>
+          </section>
+        )}
+      </>
+    );
   return (
     <>
       {!wide && <Back to="/autos">Autos</Back>}
-      <div className={`car-head ${part ? 'inside' : ''}`}>
-        <span className="car-photo">
-          <Photo c={c} alt={c.description || c.name} />
-          {can && (
-            <label className="icon-btn" title={c.photo ? 'Change the photo' : 'Add a photo'}>
-              <Camera aria-hidden />
-              <span className="sr">{c.photo ? 'Change the photo' : 'Add a photo'}</span>
-              <input
-                className="sr"
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) setPicked(f);
-                }}
-              />
-            </label>
-          )}
-        </span>
-        <div className="grow">
-          <PageHead big title={c.name} sub={[c.description, milesOf(c.mileage)].filter(Boolean).join(' · ')}>
-            {can && (
-              <>
-                {!ask && (
-                  <button type="button" className="btn" onClick={() => setOpen('miles')}>
-                    <CircleGauge aria-hidden />
-                    Update mileage
-                  </button>
-                )}
-                <button type="button" className="btn" onClick={() => setOpen('edit')}>
-                  <Pencil aria-hidden />
-                  Edit
-                </button>
-              </>
+      <ThingHead
+        s={c}
+        icon={Car}
+        can={can}
+        inside={!!part}
+        sub={[c.description, milesOf(c.mileage)].filter(Boolean).join(' · ')}
+      >
+        {can && (
+          <>
+            {!ask && (
+              <button type="button" className="btn" onClick={() => setOpen('miles')}>
+                <CircleGauge aria-hidden />
+                Update mileage
+              </button>
             )}
-            <CloseLink to="/autos" />
-          </PageHead>
-        </div>
-      </div>
+            <button type="button" className="btn" onClick={() => setOpen('edit')}>
+              <Pencil aria-hidden />
+              Edit
+            </button>
+          </>
+        )}
+        <CloseLink to="/autos" />
+      </ThingHead>
       {ask && <ByHand c={c} />}
       {can && c.haEntity && c.haProblem && old && (
         <p className="note t-amber">
@@ -653,7 +567,10 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
       <Folder
         label={`The ${c.name}`}
         value={tab}
-        tabs={TABS.filter(([t]) => t !== 'documents' || access.documents !== 'none').map(([id, name]) => ({
+        tabs={TABS.filter(
+          ([t]) =>
+            (t !== 'documents' || access.documents !== 'none') && (t !== 'purchases' || access.purchases !== 'none'),
+        ).map(([id, name]) => ({
           id,
           name,
           to: carPath(c.id, id),
@@ -665,14 +582,6 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
       {open === 'gear' && <Gear c={c} onClose={close} />}
       {open === 'edit' && <CarForm c={c} onClose={close} />}
       {open === 'miles' && <MileageForm c={c} onClose={close} />}
-      {picked && (
-        <PhotoCrop
-          file={picked}
-          shape={LANDSCAPE}
-          onClose={() => setPicked(null)}
-          onSave={(imageBase64) => act('autos.set_photo', { id: c.id, imageBase64 })}
-        />
-      )}
     </>
   );
 }

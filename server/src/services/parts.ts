@@ -7,11 +7,16 @@ import { conflict, invalid } from '../core/errors.ts';
 import { db } from '../db/db.ts';
 
 /**
- * What a car or a purchase keeps of its own: the parts it takes, its sizes and specs, and what a piece of routine
- * maintenance uses. A house is a purchase, and so is each of its appliances. Whoever calls these has held the owner.
+ * What a car, a house or other stuff keeps of its own: the parts it takes, its sizes and specs, and what a piece of routine
+ * maintenance uses. Whoever calls these has held it.
  */
-export type Keeper = { autoId: string } | { purchaseId: string };
-const idOf = (o: Keeper): string => ('autoId' in o ? o.autoId : o.purchaseId);
+export interface Keeper {
+  id: string;
+  /** The house it is in. The parts of what is in a house are on the house's shelf, where they are bought and kept. */
+  homeId: string | null;
+}
+/** Where its parts may be: with it, or in the house it is in. */
+const shelvesOf = (o: Keeper): string[] => (o.homeId ? [o.id, o.homeId] : [o.id]);
 
 /** A page to open, never anything a browser would run. */
 export const url = z
@@ -51,28 +56,29 @@ export const specFields = {
 export const lower = (s: string): string => s.trim().toLowerCase();
 
 // ── Parts ────────────────────────────────────────────────────────────────────────────
-/** A kind of part by its name, added if it is new. */
-async function kindNamed(o: Keeper, kind: string): Promise<string> {
+/** A kind of part by its name, one of its own before the house's. Added to the shelf if it is new. */
+async function kindNamed(o: Keeper, kind: string): Promise<{ id: string; assetId: string }> {
   const find = () =>
     db()
       .selectFrom('partKinds')
-      .select('id')
-      .where('ownerId', '=', idOf(o))
+      .select(['id', 'assetId'])
+      .where('assetId', 'in', shelvesOf(o))
       .where(sql`lower(name)`, '=', lower(kind))
+      .orderBy(sql`asset_id = ${o.id}`, 'desc')
       .executeTakeFirst();
   const there = await find();
-  if (there) return there.id;
+  if (there) return there;
   await db()
     .insertInto('partKinds')
-    .values({ ...o, name: kind })
+    .values({ assetId: o.homeId ?? o.id, name: kind })
     .onConflict((oc) => oc.doNothing())
     .execute();
-  return (await find())!.id;
+  return (await find())!;
 }
 /** Whether routine maintenance takes any parts or supplies. */
 export const usesParts = async (routineId: string): Promise<boolean> =>
   !!(await db().selectFrom('routineParts').select('id').where('routineId', '=', routineId).limit(1).executeTakeFirst());
-/** The kinds of part a routine uses, and in a house where each goes. */
+/** The kinds of part a routine uses, and where each goes. */
 export async function setNeeds(
   o: Keeper,
   routineId: string,
@@ -82,7 +88,7 @@ export async function setNeeds(
   await db().deleteFrom('routineParts').where('routineId', '=', routineId).execute();
   const rows = new Map<string, { kindId: string; place: string; quantity: number }>();
   for (const p of list) {
-    const kindId = await kindNamed(o, p.kind),
+    const kindId = (await kindNamed(o, p.kind)).id,
       place = p.place?.trim() ?? '';
     const key = `${kindId} ${place}`,
       quantity = Math.min(MOST, p.quantity + (rows.get(key)?.quantity ?? 0));
@@ -91,11 +97,11 @@ export async function setNeeds(
   if (rows.size)
     await db()
       .insertInto('routineParts')
-      .values([...rows.values()].map((r) => ({ ownerId: idOf(o), routineId, ...r })))
+      .values([...rows.values()].map((r) => ({ routineId, ...r })))
       .execute();
 }
 /** What routines need of each kind of part, and how many there are of it. */
-export const needsOf = async (ownerIds: string[]) =>
+export const needsOf = async (routineIds: string[]) =>
   (
     await db()
       .selectFrom('routineParts as l')
@@ -112,7 +118,7 @@ export const needsOf = async (ownerIds: string[]) =>
           .whereRef('p.kindId', '=', 'k.id')
           .as('onHand'),
       ])
-      .where('l.ownerId', 'in', ownerIds)
+      .where('l.routineId', 'in', routineIds)
       .orderBy('l.id')
       .execute()
   ).map((n) => ({ ...n, onHand: Number(n.onHand ?? 0) }));
@@ -130,7 +136,7 @@ export const needKeys = async (routineId: string): Promise<string[]> =>
   ).map(needKey);
 
 async function setStores(
-  ownerId: string,
+  assetId: string,
   partId: string,
   stores: { name: string; url: string; priceCents: number | null }[] | undefined,
 ): Promise<void> {
@@ -139,7 +145,7 @@ async function setStores(
   if (stores.length)
     await db()
       .insertInto('partStores')
-      .values(stores.map((s, position) => ({ ownerId, partId, ...s, position })))
+      .values(stores.map((s, position) => ({ assetId, partId, ...s, position })))
       .execute();
 }
 export const storeUrls = async (partId: string): Promise<string[]> =>
@@ -154,33 +160,42 @@ const clearUsual = (kindId: string, but: string | null) =>
     .$if(!!but, (q) => q.where('id', '!=', but!))
     .execute();
 type Fields = { [K in keyof typeof partFields]?: z.output<(typeof partFields)[K]> | undefined } & {
-  /** What a house's part is for. */
+  /** The thing in the house that a part on its shelf is for. */
   applianceId?: string | null | undefined;
 };
 export async function createPart(
   o: Keeper,
   { kind, stores, ...i }: Fields & { kind: string; name: string },
 ): Promise<{ id: string }> {
-  const kindId = await kindNamed(o, kind);
+  const { id: kindId, assetId } = await kindNamed(o, kind);
   const others = await db().selectFrom('parts').select('id').where('kindId', '=', kindId).limit(1).executeTakeFirst();
   // The first of its kind is the usual one until another is.
   const isUsual = i.isUsual ?? !others;
   if (isUsual) await clearUsual(kindId, null);
   const row = await db()
     .insertInto('parts')
-    .values({ ...given(i), ownerId: idOf(o), kindId, name: i.name, isUsual })
+    .values({
+      ...given(i),
+      assetId,
+      kindId,
+      name: i.name,
+      isUsual,
+      // One on the house's shelf says which of its things it is for.
+      ...(assetId === o.id ? {} : { applianceId: o.id }),
+    })
     .returning('id')
     .executeTakeFirstOrThrow();
-  await setStores(idOf(o), row.id, stores);
+  await setStores(assetId, row.id, stores);
   return row;
 }
-export async function updatePart(o: Keeper, partId: string, { kind, stores, ...i }: Fields): Promise<void> {
+/** It stays on the shelf it is on. */
+export async function updatePart(partId: string, { kind, stores, ...i }: Fields): Promise<void> {
   const was = await db()
     .selectFrom('parts')
-    .select(['kindId', 'isUsual'])
+    .select(['assetId', 'kindId', 'isUsual'])
     .where('id', '=', partId)
     .executeTakeFirstOrThrow();
-  const kindId = kind === undefined ? was.kindId : await kindNamed(o, kind),
+  const kindId = kind === undefined ? was.kindId : (await kindNamed({ id: was.assetId, homeId: null }, kind)).id,
     isUsual = i.isUsual ?? (kindId === was.kindId && was.isUsual);
   if (isUsual) await clearUsual(kindId, partId);
   await db()
@@ -188,41 +203,74 @@ export async function updatePart(o: Keeper, partId: string, { kind, stores, ...i
     .set({ ...given(i), kindId, isUsual })
     .where('id', '=', partId)
     .execute();
-  await setStores(idOf(o), partId, stores);
+  await setStores(was.assetId, partId, stores);
 }
-/** The parts of a kind someone would buy: the usual first, with where to get each. */
-export async function partsOf(ownerIds: string[]) {
-  if (!ownerIds.length) return [];
+/** Something leaves a house, and takes what the house's shelf had for it: its parts, and the kinds its maintenance needs. */
+export async function takeParts(assetId: string, homeId: string): Promise<void> {
+  const mine = sql`select id from routines where asset_id = ${assetId}`;
+  const { rows: kinds } = await sql<{
+    id: string;
+    name: string;
+  }>`select k.id, k.name from part_kinds k where k.asset_id = ${homeId} and (
+      exists (select 1 from parts p where p.kind_id = k.id and p.appliance_id = ${assetId})
+      or exists (select 1 from routine_parts n where n.kind_id = k.id and n.routine_id in (${mine}))) order by k.id`.execute(
+    db(),
+  );
+  for (const k of kinds) {
+    const { id: own } = await kindNamed({ id: assetId, homeId: null }, k.name);
+    await sql`update parts set asset_id = ${assetId}, kind_id = ${own}, appliance_id = null,
+        is_usual = is_usual and not exists (select 1 from parts u where u.kind_id = ${own} and u.is_usual)
+      where kind_id = ${k.id} and appliance_id = ${assetId}`.execute(db());
+    await sql`update routine_parts n set kind_id = ${own} where n.kind_id = ${k.id} and n.routine_id in (${mine})
+      and not exists (select 1 from routine_parts x where x.routine_id = n.routine_id and x.kind_id = ${own} and x.place = n.place)`.execute(
+      db(),
+    );
+    await sql`delete from part_kinds k where k.id = ${k.id} and not exists (select 1 from parts where kind_id = k.id)
+      and not exists (select 1 from routine_parts where kind_id = k.id)`.execute(db());
+  }
+}
+/** The parts of these kinds someone would buy: the usual first, with where to get each. */
+export async function partsOf(kindIds: string[]) {
+  if (!kindIds.length) return [];
   const parts = await db()
-    .selectFrom('parts')
-    .select(['id', 'ownerId', 'kindId', 'name', 'partNo', 'notes', 'onHand', 'isUsual', 'applianceId'])
-    .where('ownerId', 'in', ownerIds)
-    .orderBy('isUsual', 'desc')
-    .orderBy('id')
-    .execute();
-  const stores = await db()
-    .selectFrom('partStores')
-    .select(['id', 'partId', 'name', 'url', 'priceCents'])
-    .where('ownerId', 'in', ownerIds)
-    .orderBy('position')
-    .execute();
+      .selectFrom('parts')
+      .select(['id', 'assetId', 'kindId', 'name', 'partNo', 'notes', 'onHand', 'isUsual', 'applianceId'])
+      .where('kindId', 'in', kindIds)
+      .orderBy('isUsual', 'desc')
+      .orderBy('id')
+      .execute(),
+    stores = await db()
+      .selectFrom('partStores as s')
+      .innerJoin('parts as p', 'p.id', 's.partId')
+      .select(['s.id', 's.partId', 's.name', 's.url', 's.priceCents'])
+      .where('p.kindId', 'in', kindIds)
+      .orderBy('s.position')
+      .execute();
   return parts.map((p) => ({
     ...p,
     stores: stores.filter((s) => s.partId === p.id).map(({ partId: _p, ...s }) => s),
   }));
 }
-/** Every kind of part, by name, with those that are of it. */
-export async function kindsOf(ownerId: string) {
-  const kinds = await db()
-      .selectFrom('partKinds')
-      .select(['id', 'name'])
-      .where('ownerId', '=', ownerId)
-      .orderBy(sql`lower(name)`)
-      .execute(),
-    parts = await partsOf([ownerId]);
+/**
+ * Every kind of part, by name, with those that are of it: a house's with those of what is in it, and for a thing in a
+ * house, what the house has for it too.
+ */
+export async function kindsOf(o: Keeper & { kind: string }) {
+  const { rows: kinds } = await sql<{ id: string; assetId: string; name: string }>`
+      select k.id, k.asset_id as "assetId", k.name from part_kinds k where k.asset_id = ${o.id}
+      ${
+        o.kind === 'house'
+          ? sql`or k.asset_id in (select id from assets where home_id = ${o.id} and deleted_at is null)`
+          : sql`or (k.asset_id = ${o.homeId}::uuid and (
+              exists (select 1 from parts p where p.kind_id = k.id and p.appliance_id = ${o.id})
+              or exists (select 1 from routine_parts n join routines r on r.id = n.routine_id where n.kind_id = k.id and r.asset_id = ${o.id})))`
+      } order by lower(k.name), k.id`.execute(db()),
+    parts = await partsOf(kinds.map((k) => k.id));
   return kinds.map((k) => ({
     ...k,
-    parts: parts.filter((p) => p.kindId === k.id).map(({ ownerId: _o, kindId: _k, ...p }) => p),
+    parts: parts
+      .filter((p) => p.kindId === k.id && (o.kind === 'house' || !p.applianceId || p.applianceId === o.id))
+      .map(({ kindId: _k, assetId: _a, ...p }) => p),
   }));
 }
 /**
@@ -230,7 +278,7 @@ export async function kindsOf(ownerId: string) {
  * is taken off it or put back. The answer is what to write.
  */
 export async function settleShelf(
-  ownerId: string,
+  o: Keeper,
   were: { id: string; partId: string | null; place?: string; quantity: number; taken: number }[],
   list: { partId: string; place?: string; quantity: number }[],
 ) {
@@ -246,13 +294,20 @@ export async function settleShelf(
   if (!ids.length) return { gone, changed, added };
   const parts = await db()
     .selectFrom('parts')
-    .select(['id', 'name', 'partNo', 'onHand'])
-    .where('ownerId', '=', ownerId)
+    .select(['id', 'assetId', 'name', 'partNo', 'onHand'])
     .where('id', 'in', ids)
     .orderBy('id')
     .forNoKeyUpdate()
     .execute();
-  if (list.some((x) => !parts.some((p) => p.id === x.partId))) throw invalid("One of those parts isn't here any more.");
+  const shelves = shelvesOf(o);
+  // One it used before stays, wherever the thing has been moved since.
+  if (
+    list.some(
+      (x) =>
+        !parts.some((p) => p.id === x.partId && (shelves.includes(p.assetId) || were.some((w) => w.partId === p.id))),
+    )
+  )
+    throw invalid("One of those parts isn't here any more.");
   const shelf = new Map(parts.map((p) => [p.id, p.onHand]));
   const settle = (partId: string, was: { quantity: number; taken: number } | undefined, quantity: number): number => {
     const had = was?.taken ?? 0,
@@ -313,12 +368,12 @@ const versionOf = (cards: CardRow[], lines: LineRow[]): string =>
     )
     .digest('base64url')
     .slice(0, 16);
-const specRows = async (ownerId: string) => ({
-  cards: await db().selectFrom('specCards').selectAll().where('ownerId', '=', ownerId).orderBy('position').execute(),
-  lines: await db().selectFrom('specLines').selectAll().where('ownerId', '=', ownerId).orderBy('position').execute(),
+const specRows = async (assetId: string) => ({
+  cards: await db().selectFrom('specCards').selectAll().where('assetId', '=', assetId).orderBy('position').execute(),
+  lines: await db().selectFrom('specLines').selectAll().where('assetId', '=', assetId).orderBy('position').execute(),
 });
-export async function specsOf(ownerId: string) {
-  const { cards, lines } = await specRows(ownerId);
+export async function specsOf(assetId: string) {
+  const { cards, lines } = await specRows(assetId);
   return {
     specsVersion: versionOf(cards, lines),
     specs: cards.map((c) => ({
@@ -330,22 +385,21 @@ export async function specsOf(ownerId: string) {
 }
 type Cards = z.output<typeof specFields.cards>;
 /** What a save of these cards would have to name to keep, for `dropsAny`. */
-export const specsKept = (ownerId: string, cards: Cards): WholeList[] => {
+export const specsKept = (assetId: string, cards: Cards): WholeList[] => {
   const there = (table: 'specLines' | 'specCards') => async () =>
-    (await db().selectFrom(table).select('id').where('ownerId', '=', ownerId).execute()).map((x) => x.id);
+    (await db().selectFrom(table).select('id').where('assetId', '=', assetId).execute()).map((x) => x.id);
   return [
     ['sizes', cards.flatMap((c) => c.lines.map((l) => l.id ?? '')), there('specLines')],
     ['cards of sizes', cards.map((c) => c.id ?? ''), there('specCards')],
   ];
 };
 /** Save every card and line, in order. Any that is left out is deleted. */
-export async function saveSpecs(o: Keeper, i: { version: string; cards: Cards }): Promise<void> {
-  const ownerId = idOf(o),
-    sent = {
+export async function saveSpecs(assetId: string, i: { version: string; cards: Cards }): Promise<void> {
+  const sent = {
       cards: i.cards.map((c) => c.id).filter((x) => x !== undefined),
       lines: i.cards.flatMap((c) => c.lines.map((l) => l.id)).filter((x) => x !== undefined),
     },
-    { cards, lines } = await specRows(ownerId);
+    { cards, lines } = await specRows(assetId);
   if (i.version !== versionOf(cards, lines))
     throw conflict('Someone changed these since you opened them. Open them again.');
   for (const [ids, there] of [
@@ -365,7 +419,7 @@ export async function saveSpecs(o: Keeper, i: { version: string; cards: Cards })
       cardId = (
         await db()
           .insertInto('specCards')
-          .values({ ...o, name: c.name, position })
+          .values({ assetId, name: c.name, position })
           .returning('id')
           .executeTakeFirstOrThrow()
       ).id;
@@ -377,7 +431,7 @@ export async function saveSpecs(o: Keeper, i: { version: string; cards: Cards })
       if (old && (Object.keys(l) as (keyof typeof l)[]).some((k) => old[k] !== l[k]))
         await db().updateTable('specLines').set(l).where('id', '=', old.id).execute();
     }
-    const made = now.filter((l) => !l.id).map(({ id: _i, ...l }) => ({ ...l, ownerId }));
+    const made = now.filter((l) => !l.id).map(({ id: _i, ...l }) => ({ ...l, assetId }));
     if (made.length) await db().insertInto('specLines').values(made).execute();
   }
   await sql`delete from spec_lines where id = any(${gone(lines, sent.lines)}::uuid[])`.execute(db());

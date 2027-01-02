@@ -288,7 +288,29 @@ describe('a connection given one area, to read', () => {
       project = { type: 'project', id: (await run(owner, 'projects.create', { name: 'Zed project' })).id },
       link = await run(owner, 'links.add', { on, url: 'https://example.com/zed' });
     await run(owner, 'links.put_on', { id: link.id, on: project });
+    // Each of these asks for the area of what it is about: a car, a house or something else.
+    const { id: assetId } = await run(owner, 'stuff.create', { name: 'Zed mower' }),
+      routine = await run(owner, 'maintenance.create_routine', { assetId, name: 'Oil', repeat: { unit: 'year' } }),
+      line = await run(owner, 'maintenance.add_history', { assetId, doneOn: '2026-01-01', other: 'New blade' }),
+      part = await run(owner, 'parts.create', { assetId, kind: 'Blade', name: '21 inch' }),
+      { kinds, specsVersion: version } = await run(owner, 'stuff.get', { id: assetId }),
+      cover = await run(owner, 'warranties.add', { assetId, name: 'Engine', coveredUntil: '2030-01-01' });
     const inputs: Record<string, unknown> = {
+      'maintenance.create_routine': { assetId, name: 'x', repeat: { unit: 'year' } },
+      'maintenance.update_routine': { id: routine.id, steps: 'x' },
+      'maintenance.delete_routine': { id: routine.id },
+      'maintenance.add_history': { assetId, doneOn: '2026-01-01', other: 'x' },
+      'maintenance.update_history': { id: line.id, notes: 'x' },
+      'maintenance.delete_history': { id: line.id },
+      'parts.create': { assetId, kind: 'x', name: 'x' },
+      'parts.update': { id: part.id, name: 'x' },
+      'parts.delete': { id: part.id },
+      'parts.rename_kind': { id: kinds[0].id, name: 'x' },
+      'parts.delete_kind': { id: kinds[0].id },
+      'specs.save': { assetId, version, cards: [] },
+      'warranties.add': { assetId, name: 'x', coveredUntil: '2030-01-01' },
+      'warranties.update': { id: cover.id, name: 'x' },
+      'warranties.remove': { id: cover.id },
       'links.add': { on, url: 'https://example.com/x' },
       'links.put_on': { id: link.id, on },
       'links.update': { id: link.id, title: 'x' },
@@ -471,7 +493,8 @@ describe('repeating tasks', () => {
     const feb = await run(kid, 'tasks.complete', t),
       mar = await run(kid, 'tasks.complete', { id: feb.nextId });
     expect([feb.nextDueOn, mar.nextDueOn]).toEqual(['2027-02-28', '2027-03-31']);
-    expect((await run(owner, 'tasks.get', { id: mar.nextId })).links).toHaveLength(2);
+    // What was bought stays with the time it was bought for.
+    expect((await run(owner, 'tasks.get', { id: mar.nextId })).links).toMatchObject([{ type: 'person' }]);
   });
 });
 

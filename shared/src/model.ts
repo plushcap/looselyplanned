@@ -11,6 +11,7 @@ export const AREAS = {
   trips: 'Trips',
   purchases: 'Purchases',
   autos: 'Autos',
+  stuff: 'House and Stuff',
   shared_contacts: 'Contacts',
   documents: 'Documents',
   family: 'Family details and IDs',
@@ -38,8 +39,6 @@ export const ID_TYPES = {
 } as const;
 export type IdType = keyof typeof ID_TYPES;
 export const DEFAULT_CATEGORIES = ['Household', 'Work', 'Trips', 'Errands', 'School', 'Health'] as const;
-/** What a purchase category holds: a property has an address and closing papers, where an item has a serial number and a receipt. */
-export const PURCHASE_KINDS = ['item', 'property'] as const;
 export const PURCHASE_ICONS = [
   'package',
   'house',
@@ -59,16 +58,26 @@ export const PURCHASE_ICONS = [
   'paw-print',
 ] as const;
 export type PurchaseIcon = (typeof PURCHASE_ICONS)[number];
-/** The purchase categories a new household starts with. */
+/** The categories a new household starts with, for its purchases and its stuff alike. */
 export const DEFAULT_PURCHASE_CATEGORIES = [
-  ['Homes', 'house', 'property'],
-  ['Vehicles', 'car', 'item'],
-  ['Appliances', 'refrigerator', 'item'],
-  ['Electronics', 'laptop', 'item'],
-  ['Furniture', 'sofa', 'item'],
-  ['Tools', 'wrench', 'item'],
-  ['Outdoor', 'trees', 'item'],
-] as const satisfies readonly (readonly [string, PurchaseIcon, (typeof PURCHASE_KINDS)[number]])[];
+  ['Appliances', 'refrigerator'],
+  ['Electronics', 'laptop'],
+  ['Furniture', 'sofa'],
+  ['Tools', 'wrench'],
+  ['Outdoor', 'trees'],
+  ['Vehicles', 'car'],
+] as const satisfies readonly (readonly [string, PurchaseIcon])[];
+/** What a household keeps and looks after. They are one table, and each has pages of its own. */
+export const ASSET_KINDS = ['auto', 'house', 'stuff'] as const;
+export type AssetKind = (typeof ASSET_KINDS)[number];
+/** Where the page of each is. */
+export const ASSET_PATHS = { auto: '/autos', house: '/house', stuff: '/stuff' } as const satisfies Record<
+  AssetKind,
+  string
+>;
+/** Where a thing is now: in use, put away, or sold, given or thrown away. */
+export const ASSET_STATUSES = { in_use: 'In use', stored: 'Stored', gone: 'Gone' } as const;
+export type AssetStatus = keyof typeof ASSET_STATUSES;
 /** What a person or an agent may say a file is. ID scans and health files are set apart by where they are added. */
 export const FILE_KINDS = [
   'receipt',
@@ -132,6 +141,7 @@ export const MENU = [
   'trips',
   'purchases',
   'autos',
+  'stuff',
   'house',
   'contacts',
   'documents',

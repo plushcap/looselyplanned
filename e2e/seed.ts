@@ -227,7 +227,7 @@ function seedWorkouts(me: string, on: (days: number) => string) {
 }
 /** Eleven weeks of a journal, looked over but for today, with a tag that goes with a bad night and one that doesn't. */
 /** Two cars, made up: one with everything on it, and one typed in by hand a while ago. */
-async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: number) => string) {
+async function seedAutos(page: Page, me: string, on: (days: number) => string) {
   const sharp = createRequire(new URL('../server/package.json', import.meta.url))('sharp') as typeof import('sharp'),
     photo = (color: string) =>
       sharp(
@@ -242,7 +242,7 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
   const car = await make('autos.create', {
       name: 'Wagon',
       description: '2022 Example Wagon Hybrid',
-      purchaseId,
+      serial: '1EXMPL00000000000',
     }),
     truck = await make('autos.create', { name: 'Truck', description: '2016 Example Pickup' });
   await act(page, 'autos.set_photo', { id: car, imageBase64: await photo('#7c2d12') });
@@ -257,8 +257,8 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
     await act(page, 'autos.set_mileage', { id: car, miles, on: on(day) });
   await act(page, 'autos.set_mileage', { id: truck, miles: 118_000, on: on(-200) });
   await act(page, 'autos.set_mileage', { id: truck, miles: 121_000, on: on(-40) });
-  await act(page, 'autos.save_specs', {
-    autoId: car,
+  await act(page, 'specs.save', {
+    assetId: car,
     version: (await act(page, 'autos.get', { id: car })).specsVersion,
     cards: [
       {
@@ -283,8 +283,8 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
   });
   const { specs } = await act(page, 'autos.get', { id: car }),
     lines = (specs as { lines: { id: string }[] }[])[0]!.lines.map((l) => l.id);
-  const { id: oilChange, taskId: oilTask } = await act(page, 'autos.create_routine', {
-    autoId: car,
+  const { id: oilChange, taskId: oilTask } = await act(page, 'maintenance.create_routine', {
+    assetId: car,
     name: 'Change the oil and filter',
     everyMiles: 5000,
     repeat: { every: 12, unit: 'month' },
@@ -298,8 +298,8 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
     parts: [{ kind: 'Oil filter' }, { kind: 'Oil', quantity: 5 }],
     specs: lines,
   });
-  const filter = await make('autos.create_part', {
-    autoId: car,
+  const filter = await make('parts.create', {
+    assetId: car,
     kind: 'Oil filter',
     name: 'Example Maker',
     partNo: '90915-EXMPL',
@@ -316,52 +316,65 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
     ['Oil', 'Full synthetic 0W-20, 1 qt', '', 1],
     ['Engine air filter', 'Example Maker', '17801-EXMPL', 0],
   ] as const)
-    await make('autos.create_part', {
-      autoId: car,
+    await make('parts.create', {
+      assetId: car,
       kind,
       name,
       partNo,
       onHand,
       stores: [{ name: 'Amazon', url: 'https://www.amazon.com/dp/example-2', priceCents: 1249 }],
     });
-  const airFilter = await make('autos.create_routine', {
-    autoId: car,
+  const airFilter = await make('maintenance.create_routine', {
+    assetId: car,
     name: 'Replace the engine air filter',
     everyMiles: 30_000,
     sinceMiles: 5000,
     sinceOn: on(-900),
     parts: [{ kind: 'Engine air filter' }],
   });
-  await make('autos.create_routine', { autoId: car, name: 'Replace the coolant', onceMiles: 100_000 });
-  await make('autos.create_routine', { autoId: car, name: 'Rotate the tires', everyMiles: 5000, sinceMiles: 34_400 });
-  await make('autos.create_routine', {
-    autoId: truck,
+  await make('maintenance.create_routine', { assetId: car, name: 'Replace the coolant', onceMiles: 100_000 });
+  await make('maintenance.create_routine', {
+    assetId: car,
+    name: 'Rotate the tires',
+    everyMiles: 5000,
+    sinceMiles: 34_400,
+  });
+  await make('maintenance.create_routine', {
+    assetId: truck,
     name: 'Change the oil and filter',
     everyMiles: 5000,
     repeat: { every: 6, unit: 'month' },
     sinceMiles: 116_500,
     sinceOn: on(-230),
   });
-  await make('autos.log_work', {
-    autoId: car,
+  await make('maintenance.add_history', {
+    assetId: car,
     doneOn: on(-200),
     miles: 32_800,
-    routineIds: [oilChange],
+    routineId: oilChange,
     memberId: me,
     costCents: 3895,
     parts: [{ partId: filter, quantity: 1 }],
   });
-  const shopWork = await make('autos.log_work', {
-    autoId: car,
+  const shopWork = await make('maintenance.add_history', {
+    assetId: car,
     doneOn: on(-90),
     miles: 34_900,
-    routineIds: [],
     other: 'Brake fluid and an inspection',
     atShop: true,
     shop: 'Lakeside Garage',
     costCents: 21_400,
     notes: 'Front pads have about half left.',
   });
+  const tires = await make('purchases.create', {
+    item: 'Four tires',
+    store: 'Example Tires',
+    purchasedOn: on(-150),
+    priceCents: 64_000,
+    assetIds: [car],
+  });
+  await act(page, 'warranties.add', { assetId: car, name: 'Powertrain', coveredUntil: on(700), endsMiles: 60_000 });
+  await act(page, 'warranties.add', { assetId: car, name: 'Tires', purchaseId: tires, lengthMonths: 60 });
   await act(page, 'tasks.create', {
     title: 'Renew the Wagon’s registration',
     dueOn: on(40),
@@ -372,7 +385,7 @@ async function seedAutos(page: Page, me: string, purchaseId: string, on: (days: 
   return { car, truck, oilChange, oilTask, airFilter, shopWork };
 }
 /** A house, made up: rooms and their paint, filters in three places, appliances, and work that was done. */
-async function seedHouse(page: Page, home: string, dishwasher: string, on: (days: number) => string) {
+async function seedHouse(page: Page, me: string, home: string, dishwasher: string, on: (days: number) => string) {
   const make = async (name: string, input: object = {}) => (await act(page, name, input)).id as string;
   const kitchen = await make('house.create_room', { homeId: home, name: 'Kitchen' }),
     basement = await make('house.create_room', { homeId: home, name: 'Basement' }),
@@ -393,27 +406,16 @@ async function seedHouse(page: Page, home: string, dishwasher: string, on: (days
       paintedOn: on(-600),
       leftOver: 'A quart, on the garage shelf',
     });
-  const furnace = await make('purchases.create', {
-    item: 'Furnace',
-    model: 'EX-90',
-    store: 'Example Heating',
-    purchasedOn: on(-900),
-    homeId: home,
-    roomId: basement,
-  });
-  await act(page, 'purchases.update', {
-    id: dishwasher,
-    homeId: home,
-    roomId: kitchen,
-  });
+  const furnace = await make('stuff.create', { name: 'Furnace', model: 'EX-90', homeId: home, roomId: basement });
+  await act(page, 'stuff.update', { id: dishwasher, homeId: home, roomId: kitchen });
   const cleaning = await act(page, 'links.add', {
-    on: { type: 'purchase', id: dishwasher },
+    on: { type: 'stuff', id: dishwasher },
     title: 'How to clean its filter',
     url: 'https://www.youtube.com/watch?v=example',
   });
-  await act(page, 'links.put_on', { id: cleaning.id, on: { type: 'purchase', id: home } });
-  const large = await make('house.create_supply', {
-    homeId: home,
+  await act(page, 'links.put_on', { id: cleaning.id, on: { type: 'house', id: home } });
+  const large = await make('parts.create', {
+    assetId: home,
     kind: 'Furnace filter 16 x 25 x 1',
     name: 'Example MERV 11',
     partNo: 'EX1625',
@@ -423,61 +425,59 @@ async function seedHouse(page: Page, home: string, dishwasher: string, on: (days
       { name: 'Amazon', url: 'https://www.example.com/amazon/16x25', priceCents: 1599 },
     ],
   });
-  const small = await make('house.create_supply', {
-    homeId: home,
+  const small = await make('parts.create', {
+    assetId: home,
     kind: 'Furnace filter 20 x 25 x 1',
     name: 'Example MERV 11',
     onHand: 1,
     stores: [{ name: 'Walmart', url: 'https://www.example.com/20x25', priceCents: 1597 }],
   });
-  await make('house.create_supply', {
-    homeId: home,
+  await make('parts.create', {
+    assetId: home,
     kind: 'Dishwasher rack wheel',
     name: 'Example wheels, 8 pack',
     applianceId: dishwasher,
   });
-  const { id: filters, taskId: filterTask } = await act(page, 'house.create_routine', {
-    homeId: home,
+  const { id: filters, taskId: filterTask } = await act(page, 'maintenance.create_routine', {
+    assetId: furnace,
     name: 'Change the furnace filters',
     repeat: { unit: 'day', every: 90 },
-    lastDoneOn: on(-190),
+    sinceOn: on(-190),
     dueOn: on(-100),
-    roomIds: [basement],
-    applianceIds: [furnace],
     steps: 'Turn the furnace off at the switch.\nSlide the old filter out.\nPoint the arrow toward the furnace.',
     links: [{ title: 'Changing a furnace filter', url: 'https://www.youtube.com/watch?v=example' }],
-    supplies: [
+    parts: [
       { kind: 'Furnace filter 16 x 25 x 1', place: 'Furnace' },
       { kind: 'Furnace filter 16 x 25 x 1', place: 'Upstairs hall' },
       { kind: 'Furnace filter 20 x 25 x 1', place: 'Living room' },
     ],
   });
-  await act(page, 'house.log_routine', {
-    id: filters,
+  await act(page, 'maintenance.add_history', {
+    assetId: furnace,
+    routineId: filters,
     doneOn: on(-84),
     notes: 'The hall one is tight: tilt it in.',
-    supplies: [
+    parts: [
       { partId: large, place: 'Furnace' },
       { partId: large, place: 'Upstairs hall' },
       { partId: small, place: 'Living room' },
     ],
   });
-  await act(page, 'house.create_routine', {
-    homeId: home,
-    name: 'Clean the dishwasher filter',
+  await act(page, 'maintenance.create_routine', {
+    assetId: dishwasher,
+    name: 'Clean the filter',
     repeat: { unit: 'month', every: 1 },
-    lastDoneOn: on(-50),
-    applianceIds: [dishwasher],
+    sinceOn: on(-50),
   });
-  await act(page, 'house.create_routine', {
-    homeId: home,
+  await act(page, 'maintenance.create_routine', {
+    assetId: home,
     name: 'Clean the gutters',
     repeat: { unit: 'year', every: 1 },
-    lastDoneOn: on(-60),
+    sinceOn: on(-60),
     roomIds: [outside],
   });
-  await act(page, 'purchases.save_specs', {
-    purchaseId: home,
+  await act(page, 'specs.save', {
+    assetId: home,
     version: (await act(page, 'house.get', { id: home })).specsVersion,
     cards: [
       {
@@ -496,15 +496,57 @@ async function seedHouse(page: Page, home: string, dishwasher: string, on: (days
     targetDate: on(-39),
     notes: 'Two screws are behind the kick plate.',
     links: [
-      { type: 'purchase', id: home, about: true },
-      { type: 'purchase', id: dishwasher, about: true },
+      { type: 'house', id: home },
+      { type: 'stuff', id: dishwasher },
       { type: 'room', id: kitchen },
     ],
     webLinks: [{ title: 'Pump replacement', url: 'https://www.youtube.com/watch?v=example' }],
   });
+  // A repair that took a purchase, done, and one still to do.
+  const repair = await make('tasks.create', {
+    title: 'Fix the drain',
+    notes: 'The pump was blocked. Turn the water off first.',
+    assigneeId: me,
+    links: [{ type: 'stuff', id: dishwasher }],
+  });
+  const pump = await make('purchases.create', {
+    item: 'Drain pump',
+    store: 'Example Parts',
+    purchasedOn: on(-20),
+    priceCents: 4250,
+  });
+  await act(page, 'tasks.link', { id: repair, to: { type: 'purchase', id: pump } });
+  await act(page, 'links.add', {
+    on: { type: 'task', id: repair },
+    title: 'Replacing the drain pump',
+    url: 'https://www.youtube.com/watch?v=example-2',
+  });
+  await act(page, 'tasks.complete', { id: repair, doneOn: on(-18) });
+  const drip = await make('tasks.create', {
+    title: 'Stop the door dripping',
+    dueOn: on(5),
+    assigneeId: me,
+    links: [{ type: 'stuff', id: dishwasher }],
+  });
+  const roof = await make('maintenance.add_history', {
+    assetId: home,
+    doneOn: on(-700),
+    other: 'New roof',
+    atShop: true,
+    shop: 'Example Roofing',
+    costCents: 980_000,
+    notes: 'Thirty-year shingles.',
+  });
   // What was just logged leaves another task in its place.
-  const now = (await act(page, 'house.get', { id: home })) as { routines: { id: string; taskId: string }[] };
-  return { kitchen, filterTask: now.routines.find((r) => r.id === filters)?.taskId ?? filterTask };
+  const now = (await act(page, 'stuff.get', { id: furnace })) as { routines: { id: string; taskId: string }[] };
+  return {
+    kitchen,
+    furnace,
+    repair,
+    drip,
+    roof,
+    filterTask: now.routines.find((r) => r.id === filters)?.taskId ?? filterTask,
+  };
 }
 async function seedJournal(page: Page, me: string, on: (days: number) => string) {
   await act(page, 'journal.start');
@@ -693,16 +735,25 @@ export async function seed(page: Page, today: string) {
     await act(page, 'purchases.create', {
       item: 'Dishwasher',
       categoryId: kept('Appliances'),
-      location: 'Kitchen',
       store: 'Harbor Home',
       purchasedOn: on(-340),
       priceCents: 84900,
-      model: 'DW80',
-      serial: 'SN4471B902',
       orderNo: 'HH-20931',
     })
   ).id as string;
-  await act(page, 'purchases.add_warranty', {
+  const dishwasher = (
+    await act(page, 'stuff.create', {
+      name: 'Dishwasher',
+      categoryId: kept('Appliances'),
+      make: 'Example',
+      model: 'DW80',
+      serial: 'SN4471B902',
+      notes: 'The breaker is the third one down.',
+    })
+  ).id as string;
+  await act(page, 'purchases.update', { id: purchase, assetIds: [dishwasher] });
+  await act(page, 'warranties.add', {
+    assetId: dishwasher,
     purchaseId: purchase,
     name: 'Manufacturer, parts and labor',
     lengthMonths: 12,
@@ -716,15 +767,15 @@ export async function seed(page: Page, today: string) {
     priceCents: 12900,
   });
   const home = (
-    await act(page, 'purchases.create', {
-      item: 'The house on Alder Street',
-      categoryId: kept('Homes'),
-      location: '18 Alder Street, Dover, DE 19904',
-      store: 'The Marsh family',
-      purchasedOn: on(-900),
-      priceCents: 41250000,
-    })
+    await act(page, 'house.create', { name: 'The house on Alder Street', place: '18 Alder Street, Dover, DE 19904' })
   ).id as string;
+  await act(page, 'purchases.create', {
+    item: 'The house on Alder Street',
+    store: 'The Marsh family',
+    purchasedOn: on(-900),
+    priceCents: 41250000,
+    assetIds: [home],
+  });
   await act(page, 'purchases.create', { item: 'Piano stool', purchasedOn: on(-60), priceCents: 8000 });
   const task = async (input: object) => (await act(page, 'tasks.create', input)).id as string;
   const first = await task({
@@ -857,7 +908,7 @@ export async function seed(page: Page, today: string) {
     deep = await folder(name, { parentId: deep });
   await file('Recycling calendar.pdf');
   const policy = await file('Homeowners policy.pdf', { folderId: policies, kind: 'insurance' });
-  const ofHome = { for: { type: 'purchase', id: home } },
+  const ofHome = { for: { type: 'house', id: home } },
     closing = await folder('Closing', ofHome),
     deeds = await folder('Deeds and title', { parentId: closing });
   await act(page, 'documents.link', { id: quote, to: ofHome.for });
@@ -1074,8 +1125,8 @@ export async function seed(page: Page, today: string) {
   await seedFitness(page, me, on);
   await seedWeighIns(page, me, on);
   const lateCoffee = await seedJournal(page, me, on);
-  const autos = await seedAutos(page, me, purchase, on);
-  const house = await seedHouse(page, home, purchase, on);
+  const autos = await seedAutos(page, me, on);
+  const house = await seedHouse(page, me, home, dishwasher, on);
   const { lifted, tracked, walked, bench } = seedWorkouts(me, on);
   return {
     ...autos,
@@ -1097,6 +1148,7 @@ export async function seed(page: Page, today: string) {
     circuits,
     work,
     purchase,
+    dishwasher,
     home,
     first,
     draw,

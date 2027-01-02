@@ -9,7 +9,7 @@ import { notify } from './notify.ts';
 export type WaitRef = { type: 'task' | 'milestone'; id: string };
 
 /**
- * Open tasks whose project is on hold, unless another they are in is still going. An agent may not see the project, but
+ * Open tasks whose project is on hold, unless another they are in is still going, and the routine maintenance of what is gone. An agent may not see the project, but
  * its tasks leave its list as well, so this looks at every one. Only ever used to leave tasks out: never answer with it.
  */
 export const tasksOnHold = (): Promise<string[]> =>
@@ -17,9 +17,9 @@ export const tasksOnHold = (): Promise<string[]> =>
     const { rows } = await sql<{ id: string }>`
       select l.task_id as id from task_projects l join projects p on p.id = l.project_id join tasks t on t.id = l.task_id
       where p.deleted_at is null and t.completed_at is null and t.deleted_at is null
-      group by l.task_id having bool_or(p.status = 'on_hold') and not bool_or(p.status in ('planned', 'active'))`.execute(
-      db(),
-    );
+      group by l.task_id having bool_or(p.status = 'on_hold') and not bool_or(p.status in ('planned', 'active'))
+      union select t.id from tasks t join routines r on r.id = t.routine_id join assets a on a.id = r.asset_id
+      where a.status = 'gone' and t.completed_at is null and t.deleted_at is null`.execute(db());
     return rows.map((r) => r.id);
   });
 

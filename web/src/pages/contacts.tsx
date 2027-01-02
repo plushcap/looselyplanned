@@ -1020,7 +1020,7 @@ function ContactPanel({ id }: { id: string }) {
     links = [
       ...c.trips.map((x) => ({ type: 'trip', ...x })),
       ...c.projects.map((x) => ({ type: 'project', ...x })),
-      ...c.purchases.map((x) => ({ type: 'purchase', ...x })),
+      ...c.covers,
     ];
   const subtitle = [
     c.provider ? TYPES[c.provider.kind] : c.kind === 'organization' ? 'Organization' : '',

@@ -1,64 +1,45 @@
 import type { ActionInput } from '@lp/server/api';
-import { everyText } from '@lp/shared';
 import {
-  Camera,
   DoorOpen,
   FileText,
   House as HouseIcon,
   Layers,
-  Package,
+  Minus,
   Pencil,
   Plus,
   Refrigerator,
   ShoppingCart,
   Trash2,
-  Wrench,
 } from 'lucide-react';
 import { Fragment, useState, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { DocumentBrowser } from '../documents-browser.tsx';
 import { ItemFiles } from '../files.tsx';
-import { Attached, KindButtons, PartForm, Specs, State, StoreLinks, whereFields } from '../kept.tsx';
-import { refresh, uploadFile, useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { AddButton as Add, KindButtons, None, PartForm, Rows, Specs, StoreLinks } from '../kept.tsx';
+import { useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
-import { NEW, findPurchases } from '../lib/choices.ts';
-import { fullDate, money, plural, shortDate } from '../lib/format.ts';
+import { fullDate, money, shortDate } from '../lib/format.ts';
 import {
   WHOLE,
   housePath,
-  leftText,
   linesOf,
   placesOf,
   type Appliance,
   type House,
   type HouseLine,
-  type Line,
   type Paint,
   type Room,
-  type Routine,
+  type Supply,
 } from '../lib/house.ts';
 import { useWide } from '../lib/layout.ts';
+import { leftText, mayMaintain, thingPath } from '../lib/things.ts';
 import { SharedLinks } from '../shared-links.tsx';
-import { Bar, Fact, Panes, Related } from '../panes.tsx';
-import { LANDSCAPE, PhotoCrop } from '../photo-crop.tsx';
-import {
-  Back,
-  Badge,
-  Confirm,
-  Empty,
-  Folder,
-  FormDialog,
-  Loading,
-  PageHead,
-  Problem,
-  SectionHead,
-  fileHref,
-  usePeople,
-  type FieldSpec,
-} from '../ui.tsx';
-import { Count, DoneForm, NeedRows, canMaintain, needsFrom, type Need } from './house-cards.tsx';
+import { Fact, Panes, Related } from '../panes.tsx';
+import { Back, Badge, Confirm, Empty, Folder, FormDialog, Loading, PageHead, Problem, SectionHead } from '../ui.tsx';
+import { AddMaintenance, ComingUp, Maintenance } from './maintenance.tsx';
 import { ProjectForm, STATUS } from './projects.tsx';
-import { LinkedTasks } from './tasks.tsx';
+import { StuffForm } from './stuff.tsx';
+import { BoughtFor, DeleteThing, EditIntro, ThingHead, ThingPhoto, Warranties } from './thing-tabs.tsx';
 
 const TABS = [
   ['maintenance', 'Maintenance'],
@@ -66,20 +47,17 @@ const TABS = [
   ['supplies', 'Supplies'],
   ['appliances', 'Appliances'],
   ['rooms', 'Rooms and paint'],
+  ['purchases', 'Purchases'],
+  ['warranty', 'Warranty'],
   ['documents', 'Documents'],
   ['links', 'Links'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
-/** The house's newest photo, or a drawing until there is one this person can see. */
-function Photo({ id, alt = '' }: { id: string | null; alt?: string }) {
-  const { access } = useMe();
-  return id && access.documents !== 'none' ? <img src={fileHref(id)} alt={alt} /> : <HouseIcon aria-hidden />;
-}
 const HouseRow = ({ h, on }: { h: HouseLine; on: boolean }) => (
   <Link className="line tall auto-line" to={housePath(h.id)} aria-current={on ? 'true' : undefined}>
     <span className="car-thumb house">
-      <Photo id={h.photoId} />
+      <ThingPhoto s={h} icon={HouseIcon} small />
     </span>
     <span className="grow">
       <span className="title">{h.name}</span>
@@ -93,216 +71,37 @@ const HouseRow = ({ h, on }: { h: HouseLine; on: boolean }) => (
 );
 function HouseForm({ h, onClose }: { h?: House; onClose: (id?: string) => void }) {
   const act = useAct(),
-    me = useMe(),
     [was] = useState(h),
-    { data: categories, error } = useAction('purchases.list_categories', {}, !h),
-    home = categories?.find((c) => c.kind === 'property');
-  if (!h && !categories) return error ? <Problem error={error} /> : null;
-  if (!h && !home)
+    [deleting, setDeleting] = useState(false);
+  if (deleting && h)
     return (
-      <Confirm title="Add a house" action="Close" onClose={() => onClose()} onConfirm={() => Promise.resolve()}>
-        A house is a purchase in a category for homes and land, and there is none yet. The Owner can add one in
-        Purchases.
-      </Confirm>
+      <DeleteThing s={h} onClose={onClose}>
+        Its rooms, paint, upkeep and history go with it. Its appliances stay in Stuff, and its purchases in Purchases.
+      </DeleteThing>
     );
   return (
     <FormDialog
       title={h ? `Edit ${h.name}` : 'Add a house'}
       submit={h ? 'Save' : 'Add house'}
       onClose={() => onClose()}
-      initial={h ? { item: h.name, location: h.address, purchasedOn: h.purchasedOn } : { purchasedOn: me.today }}
-      intro={!h && 'It is kept in Purchases too, where its price and closing papers go.'}
+      initial={h ?? {}}
+      intro={
+        h ? (
+          <EditIntro s={h} name="this house" onDelete={() => setDeleting(true)} />
+        ) : (
+          'What it cost goes under its Purchases next.'
+        )
+      }
       fields={[
-        { name: 'item', label: 'What you call it', required: true, max: 160, placeholder: 'The lake house' },
-        { name: 'location', label: 'Address', max: 120 },
-        { name: 'purchasedOn', label: 'Bought', type: 'date', required: true },
-      ]}
-      onSubmit={async (v) => {
-        if (was)
-          await act('purchases.update', {
-            id: was.id,
-            ...changed({ item: was.name, location: was.address, purchasedOn: was.purchasedOn }, v),
-          });
-        else
-          onClose(
-            (await act('purchases.create', { ...v, categoryId: home!.id } as ActionInput<'purchases.create'>)).id,
-          );
-      }}
-    />
-  );
-}
-
-const Heads = ({ of }: { of: string[] }) => (
-  <thead>
-    <tr>
-      {of.map((x) => (
-        <th key={x}>{x.startsWith('~') ? <span className="sr">{x.slice(1)}</span> : x}</th>
-      ))}
-    </tr>
-  </thead>
-);
-const Rows = ({ of, className = '', children }: { of: string[]; className?: string; children: ReactNode }) => (
-  <div className="card clip">
-    <div className="table-wrap">
-      <table className={`adapt autos ${className}`}>
-        <Heads of={of} />
-        <tbody>{children}</tbody>
-      </table>
-    </div>
-  </div>
-);
-const Add = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
-  <button type="button" className="btn" onClick={onClick}>
-    <Plus aria-hidden />
-    {children}
-  </button>
-);
-
-// ── Routine maintenance ──────────────────────────────────────────────────────────────
-function RoutineForm({ h, roomId, onClose }: { h: House; roomId?: string | undefined; onClose: () => void }) {
-  const act = useAct(),
-    { member } = useMe(),
-    people = usePeople(),
-    [rows, setRows] = useState<Need[]>([]);
-  return (
-    <FormDialog
-      title="Add routine maintenance"
-      submit="Add"
-      onClose={onClose}
-      initial={{ every: 3, unit: 'month', repeatAnchor: 'done', assigneeId: member.id, roomId }}
-      fields={[
-        { name: 'name', label: 'What to do', required: true, max: 200, placeholder: 'Change the furnace filters' },
-        { name: 'every', label: 'Repeats every', type: 'number', required: true, half: true },
-        {
-          name: 'unit',
-          label: 'Counted in',
-          type: 'select',
-          half: true,
-          options: [
-            ['day', 'Days'],
-            ['week', 'Weeks'],
-            ['month', 'Months'],
-            ['year', 'Years'],
-          ],
-        },
-        {
-          name: 'repeatAnchor',
-          label: 'The next one counts from',
-          type: 'select',
-          options: [
-            ['done', 'The day it is marked done'],
-            ['due', 'The day it was due'],
-          ],
-        },
-        {
-          name: 'lastDoneOn',
-          label: 'Last done on, if you know',
-          type: 'date',
-          half: true,
-          help: 'It is first due that long after. Without one, that long from today.',
-        },
-        {
-          name: 'assigneeId',
-          label: 'Whose task it is',
-          type: 'select',
-          half: true,
-          options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
-        },
-        ...whereFields(h),
-        { name: 'steps', label: 'How to do it, a step on each line', type: 'textarea' },
+        { name: 'name', label: 'What you call it', required: true, max: 160, placeholder: 'The lake house' },
+        { name: 'place', label: 'Address', max: 120 },
         { name: 'notes', label: 'Notes', type: 'textarea' },
       ]}
-      more={<NeedRows h={h} rows={rows} set={setRows} />}
-      onSubmit={({ every, unit, lastDoneOn, roomId: room, applianceId, ...v }) =>
-        act('house.create_routine', {
-          ...v,
-          homeId: h.id,
-          repeat: { every, unit },
-          ...(lastDoneOn ? { lastDoneOn } : {}),
-          roomIds: room ? [room] : [],
-          applianceIds: applianceId ? [applianceId] : [],
-          supplies: needsFrom(h, rows),
-        } as ActionInput<'house.create_routine'>)
-      }
+      onSubmit={async (v) => {
+        if (was) await act('house.update', { id: was.id, ...changed(was, v) });
+        else onClose((await act('house.create', v as ActionInput<'house.create'>)).id);
+      }}
     />
-  );
-}
-function Routines({ h, list, can }: { h: House; list: Routine[]; can: boolean }) {
-  const { today } = useMe(),
-    [done, setDone] = useState<Routine | null>(null);
-  return (
-    <>
-      <Rows
-        className="routines upkeep"
-        of={['Task', 'Repeats', 'Last done', 'Next due', 'Status', ...(can ? ['~Mark done'] : [])]}
-      >
-        {list.map((r) => (
-          <tr key={r.id} className="go">
-            <td data-label="" className="lead">
-              <Link className="title" to={`/tasks/${r.taskId}`}>
-                {r.name}
-              </Link>
-              <span className="meta">{placesOf(h, r) || WHOLE}</span>
-              <Attached r={r} />
-            </td>
-            <td data-label="Repeats">{r.repeat ? everyText({ everyMiles: null, repeat: r.repeat }) : 'Once'}</td>
-            <td data-label="Last done">
-              {r.lastDoneOn ? fullDate(r.lastDoneOn) : <span className="muted">Not logged yet</span>}
-            </td>
-            <td data-label="Next due">
-              {r.state === 'done' ? (
-                <span className="muted">Not again</span>
-              ) : (
-                <span className="used">
-                  <span>{r.dueOn ? shortDate(r.dueOn, today) : 'No date'}</span>
-                  <Bar value={r.used} of={1} tone={r.state === 'ok' ? '' : 'warn'} />
-                  {r.dueOn && <span className="meta">{leftText(r)}</span>}
-                </span>
-              )}
-            </td>
-            <td data-label="Status" className={r.state === 'ok' ? 'calm' : ''}>
-              <State r={r} />
-            </td>
-            {can && (
-              <td data-label="">
-                {r.state !== 'done' && (
-                  <button type="button" className="link" aria-label={`Mark ${r.name} done`} onClick={() => setDone(r)}>
-                    Mark done
-                  </button>
-                )}
-              </td>
-            )}
-          </tr>
-        ))}
-      </Rows>
-      {done && <DoneForm h={h} r={done} onClose={() => setDone(null)} />}
-    </>
-  );
-}
-function Maintenance({ h }: { h: House }) {
-  const me = useMe(),
-    can = canMaintain(me),
-    [adding, setAdding] = useState(false);
-  return (
-    <>
-      <SectionHead
-        title="Routine maintenance"
-        sub="Repeating tasks for the house. Each shows in Tasks when it is nearly due"
-      >
-        {can && <Add onClick={() => setAdding(true)}>Add routine maintenance</Add>}
-      </SectionHead>
-      {h.routines.length ? (
-        <Routines h={h} list={h.routines} can={can} />
-      ) : (
-        <div className="card">
-          <Empty icon={Wrench} title="No routine maintenance yet">
-            Add what comes round, such as changing the furnace filters every 90 days.
-          </Empty>
-        </div>
-      )}
-      <LinkedTasks tasks={h.tasks} link={{ type: 'purchase', id: h.id }} name={h.name} title="Other tasks" />
-      {adding && <RoutineForm h={h} onClose={() => setAdding(false)} />}
-    </>
   );
 }
 
@@ -351,11 +150,9 @@ function Projects({ h }: { h: House }) {
       {h.projects.length ? (
         <ProjectRows h={h} list={h.projects} />
       ) : (
-        <div className="card">
-          <Empty icon={Layers} title="No projects yet">
-            Add one for a repair or an improvement, with what was bought for it and notes for next time.
-          </Empty>
-        </div>
+        <None icon={Layers} title="No projects yet">
+          Add one for a repair or an improvement, with what was bought for it and notes for next time.
+        </None>
       )}
       {adding && (
         <ProjectForm
@@ -370,10 +167,52 @@ function Projects({ h }: { h: House }) {
   );
 }
 
+/** How many are on hand: used one, bought some, changed where it is read. */
+function Count({ line, can }: { line: Supply; can: boolean }) {
+  const go = useDo(),
+    s = line.supply,
+    [busy, setBusy] = useState(false);
+  if (!s) return <span className="muted">None added yet</span>;
+  const set = (onHand: number) => {
+    setBusy(true);
+    void go('parts.update', { id: s.id, onHand }).finally(() => setBusy(false));
+  };
+  const name = `${line.kind}, ${s.name}`;
+  return (
+    <span className="count">
+      {can && (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={`One fewer ${name}`}
+          disabled={busy || s.onHand === 0}
+          onClick={() => set(s.onHand - 1)}
+        >
+          <Minus aria-hidden />
+        </button>
+      )}
+      <b className={line.short ? 'warning' : ''}>{s.onHand}</b>
+      {can && (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={`One more ${name}`}
+          disabled={busy}
+          onClick={() => set(s.onHand + 1)}
+        >
+          <Plus aria-hidden />
+        </button>
+      )}
+      <span className={`meta ${line.short ? 'warning' : ''}`}>
+        {line.short ? `Buy ${line.short} more` : line.need ? `Uses ${line.need} each time` : ''}
+      </span>
+    </span>
+  );
+}
+
 // ── Supplies ─────────────────────────────────────────────────────────────────────────
 function Supplies({ h, can }: { h: House; can: boolean }) {
-  const of = { type: 'house' as const, id: h.id, kinds: h.kinds, appliances: h.appliances },
-    [open, setOpen] = useState<{ line?: Line } | null>(null),
+  const [open, setOpen] = useState<{ line?: Supply } | null>(null),
     lines = linesOf(h),
     groups = [...new Set(lines.map((l) => l.group))],
     heads = ['Supply', 'Used for', 'On hand', 'Where to buy', ...(can ? ['~Change'] : [])];
@@ -411,13 +250,13 @@ function Supplies({ h, can }: { h: House; can: boolean }) {
                       <span>
                         {l.uses.map((u) => (
                           <span className="use" key={u.routine.id}>
-                            <Link to={`/tasks/${u.routine.taskId}`}>{u.routine.name}</Link>
+                            <Link to={housePath(h.id, 'maintenance', u.routine.taskId)}>{u.routine.name}</Link>
                             {u.places.length > 0 && <span className="meta">{u.places.join(', ')}</span>}
                           </span>
                         ))}
                         {l.appliance && (
                           <span className="use">
-                            <Link to={`/purchases/${l.appliance.id}`}>{l.appliance.name}</Link>
+                            <Link to={thingPath('stuff', l.appliance.id)}>{l.appliance.name}</Link>
                           </span>
                         )}
                         {!l.uses.length && !l.appliance && <span className="muted">Nothing yet</span>}
@@ -446,7 +285,7 @@ function Supplies({ h, can }: { h: House; can: boolean }) {
                           </button>
                         ) : (
                           <KindButtons
-                            of={of}
+                            of={h}
                             kind={{ id: l.kindId, name: l.kind }}
                             add="Add"
                             onAdd={() => setOpen({ line: l })}
@@ -460,16 +299,14 @@ function Supplies({ h, can }: { h: House; can: boolean }) {
           ))}
         </Rows>
       ) : (
-        <div className="card">
-          <Empty icon={ShoppingCart} title="No supplies yet">
-            Add the filters, bulbs and parts the house takes, how many you have, and links to where you buy them.
-          </Empty>
-        </div>
+        <None icon={ShoppingCart} title="No supplies yet">
+          Add the filters, bulbs and parts the house takes, how many you have, and links to where you buy them.
+        </None>
       )}
-      <Specs of={{ type: 'house', ...h }} can={can} />
+      <Specs of={h} can={can} />
       {open && (
         <PartForm
-          of={of}
+          of={h}
           part={open.line?.supply ?? undefined}
           kindId={open.line?.kindId}
           onClose={() => setOpen(null)}
@@ -480,51 +317,6 @@ function Supplies({ h, can }: { h: House; can: boolean }) {
 }
 
 // ── Appliances ───────────────────────────────────────────────────────────────────────
-function ApplianceForm({ h, roomId, onClose }: { h: House; roomId?: string | undefined; onClose: () => void }) {
-  const act = useAct(),
-    { today } = useMe(),
-    isNew = (v: Record<string, unknown>) => String(v['what'] ?? '').startsWith(NEW);
-  return (
-    <FormDialog
-      title="Add an appliance"
-      submit="Add"
-      onClose={onClose}
-      initial={{ roomId, purchasedOn: today }}
-      fields={[
-        {
-          name: 'what',
-          label: 'What it is',
-          type: 'pick',
-          required: true,
-          max: 160,
-          help: 'Choose it from your purchases, or type its name to add it there.',
-          pick: { find: findPurchases, add: true },
-        },
-        { name: 'model', label: 'Model', max: 100, half: true, when: isNew },
-        { name: 'store', label: 'Store', max: 120, half: true, when: isNew },
-        { name: 'purchasedOn', label: 'Bought', type: 'date', required: true, half: true, when: isNew },
-        ...(h.rooms.length
-          ? [
-              {
-                name: 'roomId',
-                label: 'Room',
-                type: 'select',
-                half: true,
-                options: [['', 'No room'], ...h.rooms.map((r) => [r.id, r.name] as const)],
-              } satisfies FieldSpec,
-            ]
-          : []),
-      ]}
-      onSubmit={({ what, roomId: room = null, ...v }) => {
-        const id = String(what),
-          at = { homeId: h.id, roomId: room as string | null };
-        return id.startsWith(NEW)
-          ? act('purchases.create', { ...v, ...at, item: id.slice(NEW.length) })
-          : act('purchases.update', { id, ...at });
-      }}
-    />
-  );
-}
 const COVER = { covered: '', ends_soon: 'warning', ended: 'muted', none: 'muted' } as const;
 const coverText = (a: Appliance): string =>
   a.coverage === 'none'
@@ -532,48 +324,56 @@ const coverText = (a: Appliance): string =>
     : a.coverage === 'ended'
       ? `Ended ${fullDate(a.coveredUntil)}`
       : `To ${fullDate(a.coveredUntil)}`;
+/** When one last had something done, as the history of the house with what is in it says. */
+const lastWork = (h: House, a: Appliance): string | undefined => h.history.find((x) => x.assetId === a.id)?.doneOn;
 const ApplianceRows = ({ h, list }: { h: House; list: Appliance[] }) => (
-  <Rows of={['Appliance', 'Room', 'Bought', 'Warranty', 'Work done']}>
+  <Rows of={['Appliance', 'Room', 'Warranty', 'Last worked on']}>
     {list.map((a) => {
-      const n = h.projects.filter((p) => p.status === 'done' && p.applianceIds.includes(a.id)).length;
+      const last = lastWork(h, a);
       return (
         <tr key={a.id} className="go">
           <td data-label="" className="lead">
-            <Link className="title" to={`/purchases/${a.id}`}>
+            <Link className="title" to={thingPath('stuff', a.id)}>
               {a.name}
             </Link>
-            <span className="meta">{[a.model, a.store].filter(Boolean).join(' · ')}</span>
+            <span className="meta">{[a.make, a.model].filter(Boolean).join(' · ')}</span>
           </td>
           <td data-label="Room">
             {h.rooms.find((r) => r.id === a.roomId)?.name ?? <span className="muted">No room</span>}
           </td>
-          <td data-label="Bought">{fullDate(a.purchasedOn)}</td>
           <td data-label="Warranty" className={COVER[a.coverage]}>
             {coverText(a)}
           </td>
-          <td data-label="Work done">{n ? plural(n, 'project') : <span className="muted">None</span>}</td>
+          <td data-label="Last worked on">{last ? fullDate(last) : <span className="muted">Not yet</span>}</td>
         </tr>
       );
     })}
   </Rows>
 );
 function Appliances({ h, can }: { h: House; can: boolean }) {
-  const [adding, setAdding] = useState(false);
+  const nav = useNavigate(),
+    [adding, setAdding] = useState(false);
   return (
     <>
-      <SectionHead title="Appliances" sub="Your purchases that are part of the house">
+      <SectionHead title="Appliances" sub="What is in the house. Each has its own page, in Stuff too">
         {can && <Add onClick={() => setAdding(true)}>Add an appliance</Add>}
       </SectionHead>
       {h.appliances.length ? (
         <ApplianceRows h={h} list={h.appliances} />
       ) : (
-        <div className="card">
-          <Empty icon={Refrigerator} title="No appliances yet">
-            Add the furnace, the dishwasher and the rest from your purchases, to keep their parts and repairs with them.
-          </Empty>
-        </div>
+        <None icon={Refrigerator} title="No appliances yet">
+          Add the furnace, the dishwasher and the rest, to keep their parts, warranties and repairs with them.
+        </None>
       )}
-      {adding && <ApplianceForm h={h} onClose={() => setAdding(false)} />}
+      {adding && (
+        <StuffForm
+          start={{ homeId: h.id }}
+          onClose={(id) => {
+            setAdding(false);
+            if (id) void nav(thingPath('stuff', id));
+          }}
+        />
+      )}
     </>
   );
 }
@@ -717,11 +517,9 @@ function Rooms({ h, can }: { h: House; can: boolean }) {
           })}
         </div>
       ) : (
-        <div className="card">
-          <Empty icon={DoorOpen} title="No rooms yet">
-            Add the rooms and the outside, to keep their paint colors and what is done there.
-          </Empty>
-        </div>
+        <None icon={DoorOpen} title="No rooms yet">
+          Add the rooms and the outside, to keep their paint colors and what is done there.
+        </None>
       )}
       {adding && (
         <RoomForm
@@ -742,7 +540,10 @@ function RoomPage({ h, r, can }: { h: House; r: Room; can: boolean }) {
     nav = useNavigate(),
     [open, setOpen] = useState<'edit' | 'delete' | 'project' | 'routine' | 'appliance' | 'paint' | Paint | null>(null),
     close = () => setOpen(null),
-    routines = h.routines.filter((x) => x.roomIds.includes(r.id)),
+    busy =
+      h.routines.some((x) => x.state !== 'done' && x.roomIds.includes(r.id)) ||
+      h.tasks.some((t) => t.links.some((l) => l.id === r.id)),
+    may = mayMaintain(me, 'house'),
     appliances = h.appliances.filter((a) => a.roomId === r.id),
     projects = h.projects.filter((p) => p.roomIds.includes(r.id));
   /** What is in the room, under its name, with a way to add to it. */
@@ -821,11 +622,7 @@ function RoomPage({ h, r, can }: { h: House; r: Room; can: boolean }) {
           <p className="muted">Write down each color with its code, to match it when it needs a touch-up.</p>
         )}
       </section>
-      {part(
-        'Routine maintenance',
-        routines.length > 0 && <Routines h={h} list={routines} can={canMaintain(me)} />,
-        canMaintain(me) && { name: 'Add', to: 'routine' },
-      )}
+      {part('Maintenance', busy && <ComingUp s={h} of={r.id} />, may && { name: 'Add', to: 'routine' })}
       {part(
         'Appliances',
         appliances.length > 0 && <ApplianceRows h={h} list={appliances} />,
@@ -840,7 +637,7 @@ function RoomPage({ h, r, can }: { h: House; r: Room; can: boolean }) {
       <ItemFiles
         of={{ type: 'room', id: r.id }}
         folder={h.folder}
-        root="Purchases"
+        root="House"
         hint="Drop photos of the room, or anything about it"
       />
       {can && (
@@ -850,8 +647,8 @@ function RoomPage({ h, r, can }: { h: House; r: Room; can: boolean }) {
         </button>
       )}
       {open === 'edit' && <RoomForm h={h} room={r} onClose={close} />}
-      {open === 'routine' && <RoutineForm h={h} roomId={r.id} onClose={close} />}
-      {open === 'appliance' && <ApplianceForm h={h} roomId={r.id} onClose={close} />}
+      {open === 'routine' && <AddMaintenance s={h} roomId={r.id} onClose={close} />}
+      {open === 'appliance' && <StuffForm start={{ homeId: h.id, roomId: r.id }} onClose={close} />}
       {open === 'project' && <ProjectForm house={h} initial={{ roomId: r.id }} onClose={close} />}
       {open === 'paint' && <PaintForm room={r} onClose={close} />}
       {open && typeof open === 'object' && <PaintForm room={r} paint={open} onClose={close} />}
@@ -900,42 +697,34 @@ function Side({ h }: { h: House }) {
         <Related title="Warranties ending">
           {ending.map((a) => (
             <Fact key={a.id} icon={Refrigerator} end={shortDate(a.coveredUntil!, today)}>
-              <Link to={`/purchases/${a.id}`}>{a.name}</Link>
+              <Link to={thingPath('stuff', a.id)}>{a.name}</Link>
             </Fact>
           ))}
         </Related>
       )}
-      <Related title="Goes with">
-        <Fact icon={Package} meta="Purchase">
-          <Link to={`/purchases/${h.id}`}>{h.name}</Link>
-        </Fact>
-        {h.folder && (
+      {h.folder && (
+        <Related title="Goes with">
           <Fact icon={FileText} meta="Documents">
             <Link to={`/documents/${h.folder.id}`}>{h.folder.name}</Link>
           </Fact>
-        )}
-      </Related>
+        </Related>
+      )}
     </>
   );
 }
 function OneHouse({ h, back }: { h: House; back: boolean }) {
   const { tab: asked, part } = useParams(),
     { access } = useMe(),
-    can = access.purchases === 'all',
+    can = access.stuff === 'all',
     [editing, setEditing] = useState(false),
-    [picked, setPicked] = useState<File | null>(null),
-    tabs = TABS.filter(([t]) => (t !== 'documents' && t !== 'projects') || access[t] !== 'none'),
+    tabs = TABS.filter(([t]) => (t !== 'documents' && t !== 'projects' && t !== 'purchases') || access[t] !== 'none'),
     tab: Tab = tabs.find(([t]) => t === asked)?.[0] ?? 'maintenance',
-    room = tab === 'rooms' ? h.rooms.find((r) => r.id === part) : undefined,
-    routine = tab === 'maintenance' && part ? h.routines.find((r) => r.id === part) : undefined,
-    adds = can && access.documents === 'all';
-  // A piece of routine maintenance is its task, which has everything about it.
-  if (routine) return <Navigate replace to={`/tasks/${routine.taskId}`} />;
+    room = tab === 'rooms' ? h.rooms.find((r) => r.id === part) : undefined;
   let body: ReactNode;
-  if (part && (tab === 'rooms' || tab === 'maintenance') && !room)
+  if (part && tab === 'rooms' && !room)
     body = (
       <Empty icon={HouseIcon} title="That isn’t here any more">
-        <Link to={housePath(h.id, tab)}>Back to {tab === 'rooms' ? 'the rooms' : 'maintenance'}</Link>
+        <Link to={housePath(h.id, tab)}>Back to the rooms</Link>
       </Empty>
     );
   else if (room) body = <RoomPage key={room.id} h={h} r={room} can={can} />;
@@ -947,50 +736,25 @@ function OneHouse({ h, back }: { h: House; back: boolean }) {
     body = (
       <DocumentBrowser
         property
-        of={{ type: 'purchase', id: h.id }}
+        of={{ type: 'house', id: h.id }}
         hint="Drop surveys, permits, plans or anything about the house"
       />
     );
-  else if (tab === 'links') body = <SharedLinks of={{ type: 'purchase', id: h.id }} links={h.links} can={can} />;
-  else body = <Maintenance h={h} />;
+  else if (tab === 'links') body = <SharedLinks of={{ type: 'house', id: h.id }} links={h.links} can={can} />;
+  else if (tab === 'purchases') body = <BoughtFor s={h} can={can} />;
+  else if (tab === 'warranty') body = <Warranties s={h} can={can} />;
+  else body = <Maintenance thing={h} can={can} part={part} />;
   return (
     <>
       {back && <Back to="/house">Houses</Back>}
-      <div className={`car-head house ${part ? 'inside' : ''}`}>
-        <span className="car-photo">
-          <Photo id={h.photoId} alt={h.name} />
-          {adds && (
-            <label className="icon-btn" title={h.photoId ? 'Change the photo' : 'Add a photo'}>
-              <Camera aria-hidden />
-              <span className="sr">{h.photoId ? 'Change the photo' : 'Add a photo'}</span>
-              <input
-                className="sr"
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) setPicked(f);
-                }}
-              />
-            </label>
-          )}
-        </span>
-        <div className="grow">
-          <PageHead
-            big
-            title={h.name}
-            sub={[h.address, `bought ${fullDate(h.purchasedOn)}`].filter(Boolean).join(' · ')}
-          >
-            {can && (
-              <button type="button" className="btn" onClick={() => setEditing(true)}>
-                <Pencil aria-hidden />
-                Edit
-              </button>
-            )}
-          </PageHead>
-        </div>
-      </div>
+      <ThingHead s={h} icon={HouseIcon} can={can} inside={!!part} sub={h.place}>
+        {can && (
+          <button type="button" className="btn" onClick={() => setEditing(true)}>
+            <Pencil aria-hidden />
+            Edit
+          </button>
+        )}
+      </ThingHead>
       <Folder
         label={h.name}
         value={tab}
@@ -1000,21 +764,6 @@ function OneHouse({ h, back }: { h: House; back: boolean }) {
         {body}
       </Folder>
       {editing && <HouseForm h={h} onClose={() => setEditing(false)} />}
-      {picked && (
-        <PhotoCrop
-          file={picked}
-          shape={LANDSCAPE}
-          onClose={() => setPicked(null)}
-          onSave={async (base64) => {
-            const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-            await uploadFile(new File([bytes], `${h.name}.jpg`, { type: 'image/jpeg' }), {
-              kind: 'photo',
-              for: { type: 'purchase', id: h.id },
-            });
-            await refresh();
-          }}
-        />
-      )}
     </>
   );
 }
@@ -1023,7 +772,7 @@ export default function HousePage() {
     { access } = useMe(),
     nav = useNavigate(),
     wide = useWide(),
-    can = access.purchases === 'all',
+    can = access.stuff === 'all',
     { data: houses, error } = useAction('house.list', {}),
     one = useAction('house.get', { id: id ?? '' }, !!id),
     [adding, setAdding] = useState(false),
@@ -1040,7 +789,8 @@ export default function HousePage() {
         head={
           <div className="house-list">
             <PageHead title={id ? 'Houses' : 'House'} second={!!id}>
-              {can && (
+              {/* Once the first house is known: going on to it would empty a form that is open. */}
+              {can && houses && (
                 <button
                   type="button"
                   className="icon-btn"

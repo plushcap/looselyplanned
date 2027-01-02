@@ -61,15 +61,6 @@ export const CategoryTile = ({ icon, tint, big }: { icon: string; tint?: Tint; b
 const FIELDS: FieldSpec[] = [
   { name: 'name', label: 'Name', required: true, max: 40, placeholder: 'Musical instruments' },
   { name: 'icon', label: 'Icon', type: 'select', options: PURCHASE_ICONS.map((i) => [i, ICONS[i][1]]) },
-  {
-    name: 'kind',
-    label: 'What goes in it',
-    type: 'select',
-    options: [
-      ['item', 'Things, with a receipt and serial number'],
-      ['property', 'Homes or land, with an address and closing papers'],
-    ],
-  },
 ];
 /** Settings › Purchase categories: the Owner's. */
 export default function PurchaseCategories() {
@@ -96,7 +87,7 @@ export default function PurchaseCategories() {
             can
             mayEmpty
             icon={(c) => <CategoryTile icon={c.icon} />}
-            meta={(c) => `${plural(c.purchases, 'purchase')}${c.kind === 'property' ? ' · Homes or land' : ''}`}
+            meta={(c) => `${plural(c.purchases, 'purchase')}${c.stuff ? ` · ${c.stuff} in Stuff` : ''}`}
             onMove={(id, after) => void go('purchases.rank_category', { id, after })}
             onEdit={(id) => setOpen({ id, mode: 'edit' })}
             onDelete={(id) => setOpen({ id, mode: 'delete' })}

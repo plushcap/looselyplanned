@@ -1,14 +1,14 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { PRIORITIES, mi, type RepeatRule } from '@lp/shared';
-import { ArrowDown, ArrowUp, Check, Link2, Plus, Repeat, SquareCheck, Trash2, X } from 'lucide-react';
-import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
+import { PRIORITIES, type RepeatRule } from '@lp/shared';
+import { ArrowDown, ArrowUp, Check, Link2, Plus, Repeat, Layers, SquareCheck, Trash2, X } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useAct, useAction, useActionPages, useDo, useMe, type LinkRef } from '../lib/api.ts';
-import { carPath } from '../lib/autos.ts';
 import { findContacts, findEach, findPurchases } from '../lib/choices.ts';
 import { byDue } from '../lib/days.ts';
 import { dueText, fullDate, moment, plural, shortDate } from '../lib/format.ts';
 import { useKept, useWide } from '../lib/layout.ts';
+import { mayChange, useThings } from '../lib/things.ts';
 import { CloseLink, LAYOUTS, LayoutSwitch, Panes, SortTable, type Column } from '../panes.tsx';
 import { Choose, FindWindow } from '../picker.tsx';
 import {
@@ -19,6 +19,7 @@ import {
   Chip,
   Confirm,
   Empty,
+  Folder,
   FormDialog,
   ItemRow,
   Loading,
@@ -40,11 +41,13 @@ import {
   type FieldSpec,
   type TaskLine,
 } from '../ui.tsx';
+import { ItemFiles } from '../files.tsx';
+import { SharedLinks } from '../shared-links.tsx';
+import { TaskDone, TaskRoutine } from './maintenance.tsx';
 import { AssigneeSelect, MilestoneRows, TaskDates, TaskPlan } from './task-plan.tsx';
 import { TaskSide, TasksOverview } from './tasks-overview.tsx';
+import { Purchases } from './thing-tabs.tsx';
 
-const TaskHouse = lazy(() => import('./house-cards.tsx').then((m) => ({ default: m.TaskHouse })));
-const TaskRoutine = lazy(() => import('./auto-routines.tsx').then((m) => ({ default: m.TaskRoutine })));
 type LinkType = LinkRef['type'];
 /** Pick something to link: searched by name, people listed. */
 export function LinkPicker({
@@ -64,8 +67,11 @@ export function LinkPicker({
       all: true,
     }),
     trips = useAction('trips.list', {}, can('trip', access.trips !== 'none')).data ?? [],
-    cars = useAction('autos.list', {}, can('auto', access.autos !== 'none')).data?.cars ?? [],
-    houses = useAction('house.list', {}, can('room', access.purchases !== 'none')).data ?? [],
+    { cars, houses, stuff } = useThings({
+      auto: types.includes('auto'),
+      house: types.includes('house') || types.includes('room'),
+      stuff: types.includes('stuff'),
+    }),
     people = usePeople();
   const options = [
     ...(types.includes('person') ? people : []).map((p) => ({ id: `person:${p.id}`, name: p.name, group: 'Family' })),
@@ -82,13 +88,25 @@ export function LinkPicker({
       meta: [t.destination, t.startDate && fullDate(t.startDate)].filter(Boolean).join(' · '),
       group: 'Trips',
     })),
-    ...(can('auto', access.autos !== 'none') ? cars : []).map((c) => ({
+    ...cars.map((c) => ({
       id: `auto:${c.id}`,
       name: c.name,
       meta: c.description,
       group: 'Autos',
     })),
-    ...(can('room', access.purchases !== 'none') ? houses : []).flatMap((h) =>
+    ...(types.includes('house') ? houses : []).map((h) => ({
+      id: `house:${h.id}`,
+      name: h.name,
+      meta: h.place,
+      group: 'Houses',
+    })),
+    ...stuff.map((x) => ({
+      id: `stuff:${x.id}`,
+      name: x.name,
+      meta: [x.home?.name, x.room?.name].filter(Boolean).join(' · '),
+      group: 'Stuff',
+    })),
+    ...(types.includes('room') ? houses : []).flatMap((h) =>
       h.rooms.map((r) => ({ id: `room:${r.id}`, name: r.name, meta: h.name, group: 'Rooms' })),
     ),
   ];
@@ -358,47 +376,43 @@ function RepeatEditor({
     </div>
   );
 }
-/**
- * Routine maintenance on its task, for whoever doesn't set how often here: a car's, with how to do it and what it takes, which
- * is set on the car's page, or a house's that this person can't change.
- */
-function OfRoutine({ t }: { t: ActionOutput<'tasks.get'> }) {
-  const r = t.routine;
-  return (
-    <div className="stack">
-      <h3 className="overline">
-        <Repeat aria-hidden />
-        Routine maintenance
-      </h3>
-      <p>{repeatsText(t) ?? (t.dueMiles === null ? 'Doesn’t come round again' : `Once, at ${mi(t.dueMiles)}`)}</p>
-      {r && (
-        <>
-          <Suspense>
-            <TaskRoutine autoId={r.autoId} id={r.id} />
-          </Suspense>
-          <Link className="link" to={carPath(r.autoId, 'maintenance', r.id)}>
-            Open it on the {r.autoName}
-          </Link>
-        </>
-      )}
-    </div>
-  );
-}
-function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mine' | 'everyone' }) {
+const TABS = [
+  ['details', 'Details'],
+  ['purchases', 'Purchases'],
+  ['documents', 'Documents'],
+  ['links', 'Links'],
+] as const;
+/** One task, with tabs of its own. */
+export function TaskPanel({
+  id,
+  order,
+  list,
+  back = { to: '/tasks', name: 'Tasks' },
+}: {
+  id: string;
+  order: string[];
+  list: 'mine' | 'everyone';
+  /** Where it was opened from, which closing it goes back to. */
+  back?: { to: string; name: string };
+}) {
   const { data: t, error } = useAction('tasks.get', { id }),
     me = useMe(),
     go = useDo(),
+    act = useAct(),
     nav = useNavigate(),
     complete = useComplete(),
-    categories = useAction('categories.list', {}).data ?? [];
+    categories = useAction('categories.list', {}).data ?? [],
+    sees = me.access.documents !== 'none',
+    files = useAction('documents.of_item', { for: { type: 'task', id } }, sees).data?.files.length;
   const mine = t?.id === id ? t : undefined,
     [title, setTitle] = useDraft(mine?.title),
     [notes, setNotes] = useDraft(mine?.notes),
-    [open, setOpen] = useState<'link' | 'delete' | 'reopen' | null>(null);
+    [tab, setTab] = useState<(typeof TABS)[number][0]>('details'),
+    [open, setOpen] = useState<'link' | 'delete' | 'project' | null>(null);
   if (!t || t.id !== id)
     return error ? (
       <div className="stack">
-        <Back to="/tasks">Tasks</Back>
+        <Back to={back.to}>{back.name}</Back>
         <Problem error={error} />
       </div>
     ) : (
@@ -409,27 +423,175 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
     at = order.indexOf(id),
     readOnly = me.access.tasks === 'view',
     repeats = repeatsText(t),
-    // A car's routine maintenance: when it is due is worked out from the car.
-    ofCar = !!t.routine,
-    // Routine maintenance goes with the car's or the house's area too.
-    itsArea = t.house ? me.access.purchases : t.routine ? me.access.autos : 'none',
-    // How often routine maintenance comes round goes with the car or the house, and only a house's is set here.
-    setsRepeat = !t.routineId || (!!t.house && itsArea === 'all'),
-    keeps = !t.currentTurn || itsArea === 'all';
+    // The routine maintenance this is, with what each time of it needs.
+    of = t.maintenance,
+    ofCar = of?.type === 'auto',
+    // Routine maintenance goes with the area of what it is for too.
+    keeps = !t.routineId || (!!of && mayChange(me, of.type)),
+    // How often a car's comes round goes by its mileage as well, and is set with how it is done.
+    setsRepeat = keeps && !ofCar,
+    // Its links are for every time, until it is done.
+    shared = !!of && t.currentTurn,
+    links = shared ? of.links : t.webLinks,
+    counts = { details: 0, purchases: t.purchases.length, documents: files ?? 0, links: links.length },
+    tabs = TABS.filter(
+      ([x]) => (x !== 'documents' || sees) && (x !== 'purchases' || me.access.purchases !== 'none'),
+    ).map(([x, name]) => ({ id: x, name: counts[x] ? `${name} (${counts[x]})` : name }));
   const move = (by: -1 | 1) =>
     void go('tasks.rank', by < 0 ? { id, list, before: order[at - 1]! } : { id, list, after: order[at + 1]! });
+  const details = (
+    <fieldset disabled={readOnly} className="stack">
+      <section className="card clip">
+        <div className="kv lines">
+          {t.doneOn && (
+            <div>
+              <label htmlFor="t-done" className="muted">
+                Done on
+              </label>
+              <input
+                id="t-done"
+                className="input slim"
+                type="date"
+                max={me.today}
+                key={t.doneOn}
+                defaultValue={t.doneOn}
+                onBlur={(e) => e.target.value && e.target.value !== t.doneOn && save({ doneOn: e.target.value })}
+              />
+            </div>
+          )}
+          <div>
+            <label htmlFor="t-cat" className="muted">
+              Category
+            </label>
+            <Choose
+              id="t-cat"
+              className="slim"
+              label="Category"
+              value={t.categoryId}
+              onChange={(categoryId) => save({ categoryId })}
+              options={categories.map((c) => [c.id, c.name] as const)}
+            />
+          </div>
+          <div>
+            <span className="muted">Priority</span>
+            <Segmented
+              label="Priority"
+              value={t.priority}
+              onChange={(priority) => save({ priority })}
+              options={[
+                ['low', 'Low'],
+                ['medium', 'Medium'],
+                ['high', 'High'],
+              ]}
+            />
+          </div>
+          <TaskDates t={t} id="t" save={change} />
+          <div>
+            <label htmlFor="t-who" className="muted">
+              Assigned to
+            </label>
+            <AssigneeSelect id="t-who" t={t} />
+          </div>
+          <MilestoneRows t={t} />
+        </div>
+      </section>
+      {t.history.map((h) => (
+        <TaskDone key={h.id} type={h.type} assetId={h.assetId} id={h.id} name={h.name} />
+      ))}
+      <section className="card pad stack sm">
+        <h2>
+          <label htmlFor="t-notes">Notes</label>
+        </h2>
+        <textarea
+          id="t-notes"
+          className="input"
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          onBlur={() => notes !== t.notes && save({ notes })}
+        />
+        {!t.completedAt && repeats && <p className="meta">These come along to the next time.</p>}
+      </section>
+      {of && <TaskRoutine type={of.type} assetId={of.assetId} id={of.id} taskId={id} />}
+      <section className="card clip">
+        <div className="task-more">
+          {!t.completedAt && (
+            <>
+              {setsRepeat && (
+                <>
+                  <RepeatEditor t={t} save={save} />
+                  <hr className="hr" />
+                </>
+              )}
+              <TaskPlan t={t} readOnly={readOnly} />
+              <hr className="hr" />
+            </>
+          )}
+          <div className="stack">
+            <h3 className="overline">Linked to</h3>
+            {t.links.some((l) => l.type !== 'purchase') && (
+              <div className="list flush" style={{ margin: '0 -16px' }}>
+                {t.links
+                  .filter((l) => l.type !== 'purchase')
+                  .map((l) => (
+                    <div key={l.type + l.id} style={{ padding: 0 }}>
+                      <div className="grow list">
+                        <ItemRow
+                          type={l.type}
+                          id={l.id}
+                          of={l.of}
+                          title={l.name}
+                          meta={l.milestone ? `${TYPE_NAME[l.type]} · ${l.milestone.name}` : TYPE_NAME[l.type]}
+                          end={<span />}
+                        />
+                      </div>
+                      {!readOnly && l.id !== of?.assetId && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Unlink ${l.name}`}
+                          onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } as LinkRef })}
+                        >
+                          <X aria-hidden />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            )}
+            {!readOnly && (
+              <button type="button" className="btn soft full" onClick={() => setOpen('link')}>
+                <Link2 aria-hidden />
+                Link something
+              </button>
+            )}
+          </div>
+          <hr className="hr" />
+          <p className="meta">
+            Added by {t.createdByName ?? 'someone who has left'}
+            {repeats && ` · ${repeats}`}
+          </p>
+          {!readOnly && (!t.currentTurn || keeps) && (
+            <button type="button" className="link danger" onClick={() => setOpen('delete')}>
+              <Trash2 aria-hidden />
+              Delete task
+            </button>
+          )}
+        </div>
+      </section>
+    </fieldset>
+  );
   return (
     <div className="stack">
-      <Back to="/tasks">Tasks</Back>
+      <Back to={back.to}>{back.name}</Back>
       <section className="card clip task-open" aria-label={t.title}>
         <div className="stack" style={{ padding: 20 }}>
-          <div className="row between">
+          <div className="row between wrap">
             <span className="meta">
               Task
               {at >= 0
                 ? ` · rank ${at + 1} of ${order.length}`
                 : t.completedAt
-                  ? ` · done ${moment(t.completedAt)}`
+                  ? ` · done ${t.doneOn ? fullDate(t.doneOn) : moment(t.completedAt)}`
                   : ''}
             </span>
             <div className="row">
@@ -455,11 +617,22 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                   </button>
                 </>
               )}
+              {!t.completedAt &&
+                !t.routineId &&
+                !t.repeatRule &&
+                !readOnly &&
+                me.access.projects === 'all' &&
+                !t.links.some((l) => l.type === 'project') && (
+                  <button type="button" className="btn" onClick={() => setOpen('project')}>
+                    <Layers aria-hidden />
+                    Make it a project
+                  </button>
+                )}
               <button
                 type="button"
-                className="btn"
+                className={t.completedAt ? 'btn' : 'btn primary'}
                 disabled={readOnly}
-                onClick={() => (t.completedAt && t.house?.filledIn ? setOpen('reopen') : void complete(t))}
+                onClick={() => void complete(t)}
               >
                 {t.completedAt ? (
                   'Reopen'
@@ -470,7 +643,7 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
                   </>
                 )}
               </button>
-              <CloseLink to="/tasks" />
+              <CloseLink to={back.to} />
             </div>
           </div>
           <input
@@ -488,129 +661,54 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
             onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           />
         </div>
-        <fieldset disabled={readOnly}>
-          <div className="kv lines">
-            <div>
-              <label htmlFor="t-cat" className="muted">
-                Category
-              </label>
-              <Choose
-                id="t-cat"
-                className="slim"
-                label="Category"
-                value={t.categoryId}
-                onChange={(categoryId) => save({ categoryId })}
-                options={categories.map((c) => [c.id, c.name] as const)}
-              />
-            </div>
-            <div>
-              <span className="muted">Priority</span>
-              <Segmented
-                label="Priority"
-                value={t.priority}
-                onChange={(priority) => save({ priority })}
-                options={[
-                  ['low', 'Low'],
-                  ['medium', 'Medium'],
-                  ['high', 'High'],
-                ]}
-              />
-            </div>
-            <TaskDates t={t} id="t" save={change} />
-            <div>
-              <label htmlFor="t-who" className="muted">
-                Assigned to
-              </label>
-              <AssigneeSelect id="t-who" t={t} />
-            </div>
-            <MilestoneRows t={t} />
-          </div>
-          <hr className="hr" />
-          <div className="task-more">
-            {setsRepeat ? <RepeatEditor t={t} save={save} /> : <OfRoutine t={t} />}
-            <hr className="hr" />
-            <TaskPlan t={t} readOnly={readOnly} />
-            <hr className="hr" />
-            <div className="stack">
-              <h3 className="overline">Linked to</h3>
-              {t.links.length > 0 && (
-                <div className="list flush" style={{ margin: '0 -16px' }}>
-                  {t.links.map((l) => (
-                    <div key={l.type + l.id} style={{ padding: 0 }}>
-                      <div className="grow list">
-                        <ItemRow
-                          type={l.type}
-                          id={l.id}
-                          autoId={l.autoId}
-                          homeId={l.homeId}
-                          title={l.name}
-                          meta={l.milestone ? `${TYPE_NAME[l.type]} · ${l.milestone.name}` : TYPE_NAME[l.type]}
-                          end={<span />}
-                        />
-                      </div>
-                      {!readOnly && !(ofCar && l.type === 'auto') && l.id !== t.house?.homeId && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label={`Unlink ${l.name}`}
-                          onClick={() => void go('tasks.unlink', { id, to: { type: l.type, id: l.id } as LinkRef })}
-                        >
-                          <X aria-hidden />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-              {!readOnly && (
-                <button type="button" className="btn soft full" onClick={() => setOpen('link')}>
-                  <Link2 aria-hidden />
-                  Link something
-                </button>
-              )}
-            </div>
-            <hr className="hr" />
-            <div className="stack">
-              <div className="field">
-                <label htmlFor="t-notes">Notes</label>
-                <textarea
-                  id="t-notes"
-                  className="input"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  onBlur={() => notes !== t.notes && save({ notes })}
-                />
-              </div>
-              <p className="meta">
-                Added by {t.createdByName ?? 'someone who has left'}
-                {repeats && ` · ${repeats}`}
-              </p>
-              {!readOnly && keeps && (
-                <button type="button" className="link danger" onClick={() => setOpen('delete')}>
-                  <Trash2 aria-hidden />
-                  Delete task
-                </button>
-              )}
-            </div>
-          </div>
-        </fieldset>
       </section>
-      {t.house && (
-        <Suspense>
-          <TaskHouse homeId={t.house.homeId} id={t.house.id} />
-        </Suspense>
-      )}
+      <Folder sub label="Parts of the task" value={tab} tabs={tabs} onChange={setTab}>
+        {tab === 'details' ? (
+          details
+        ) : tab === 'purchases' ? (
+          <Purchases
+            bought={t.purchases}
+            can={!readOnly}
+            add={(purchase) => go('tasks.link', { id, to: { type: 'purchase', id: purchase } })}
+            remove={(purchase) => go('tasks.unlink', { id, to: { type: 'purchase', id: purchase } })}
+          />
+        ) : tab === 'documents' ? (
+          <ItemFiles
+            title="Documents"
+            of={{ type: 'task', id }}
+            folder={null}
+            root=""
+            hint="Drop a manual, a photo or the invoice"
+          />
+        ) : (
+          <SharedLinks
+            of={shared ? { type: 'routine', id: of.id } : { type: 'task', id }}
+            links={links}
+            can={!readOnly && keeps}
+          />
+        )}
+      </Folder>
       {open === 'link' && (
         <LinkPicker
-          types={['project', 'trip', 'contact', 'person', 'purchase', 'auto', 'room']}
+          types={['project', 'trip', 'contact', 'person', 'auto', 'house', 'room', 'stuff']}
           onClose={() => setOpen(null)}
           onPick={(to) => go('tasks.link', { id, to })}
         />
       )}
-      {open === 'reopen' && (
-        <Confirm title="Open this again" action="Reopen" onClose={() => setOpen(null)} onConfirm={() => complete(t)}>
-          What was used goes back on the count, and what was written down about this time is cleared.
-        </Confirm>
+      {open === 'project' && (
+        <FormDialog
+          narrow
+          title="Make it a project"
+          intro="The project takes its place, with its notes, links, purchases and documents. Then add the steps as tasks."
+          submit="Make it a project"
+          onClose={() => setOpen(null)}
+          fields={[{ name: 'name', label: 'Name', required: true, max: 100 }]}
+          initial={{ name: t.title.slice(0, 100) }}
+          onSubmit={async (v) => {
+            const made = await act('tasks.make_project', { id, name: String(v['name']) });
+            await nav(`/projects/${made.id}`);
+          }}
+        />
       )}
       {open === 'delete' && (
         <Confirm
@@ -618,15 +716,14 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
           action="Delete"
           onClose={() => setOpen(null)}
           onConfirm={async () => {
+            await nav(back.to);
             await go('tasks.delete', { id }, 'Task deleted');
-            await nav('/tasks');
           }}
         >
           “{t.title}” leaves every list it is on.
-          {t.currentTurn &&
-            (t.house
-              ? ' It won’t come round again, and its steps and links go.'
-              : ' It won’t come round again, and its steps and links go. What was done stays in the car’s history.')}
+          {t.currentTurn && of && ' It won’t come round again, and its steps and links go.'}
+          {(t.history.length > 0 || (t.currentTurn && of)) &&
+            ` What was done stays in the history of ${of?.name ?? t.history[0]!.name}.`}
         </Confirm>
       )}
     </div>

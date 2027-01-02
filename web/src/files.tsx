@@ -204,7 +204,7 @@ export function LinkFile({ f, onClose }: { f: FileLine; onClose: () => void }) {
   const go = useDo();
   return (
     <LinkPicker
-      types={['project', 'trip', 'purchase', 'auto', 'room', 'contact', 'person']}
+      types={['project', 'trip', 'purchase', 'auto', 'house', 'room', 'stuff', 'contact', 'person']}
       onClose={onClose}
       onPick={(to) => go('documents.link', { id: f.id, to }, `${f.name} shows there too`)}
     />

@@ -1,6 +1,6 @@
 import type { ActionInput, ActionName, ActionOutput } from '@lp/server/api';
 export type { ActionOutput };
-import type { AccessLevel, Area, Role } from '@lp/shared';
+import type { AccessLevel, Area, AssetKind, Role } from '@lp/shared';
 import { QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect } from 'react';
 import { toast } from '../ui.tsx';
@@ -194,9 +194,12 @@ export function useDo() {
   );
 }
 /** What tasks and files can be linked to. */
-export type LinkRef = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'auto' | 'room'; id: string };
-/** The same, and the parts of a car or a house that hold files of their own. */
-export type OwnerRef = LinkRef | { type: 'routine' | 'auto_service'; id: string };
+export type LinkRef = {
+  type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | AssetKind | 'room';
+  id: string;
+};
+/** The same, a task, and the parts of a car, a house or other stuff that hold files of their own. */
+export type OwnerRef = LinkRef | { type: 'task' | 'routine' | 'history'; id: string };
 export function uploadFile(
   file: File,
   o: { kind?: string; for?: OwnerRef; folderId?: string; identityDocumentId?: string },

@@ -7,3 +7,4 @@ export * from './sync-schedule.ts';
 export * from './autos.ts';
 export * from './house.ts';
 export * from './workouts.ts';
+export * from './assets.ts';

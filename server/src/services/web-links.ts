@@ -1,4 +1,4 @@
-import type { Area } from '@lp/shared';
+import { ASSET_AREAS, ASSET_KINDS, type Area } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { id, like, text } from '../core/action.ts';
@@ -13,13 +13,10 @@ import { url } from './parts.ts';
  * Videos and pages. Each is kept once, and can be on many things. It shows to whoever sees one of them, and to nobody
  * once it is on none. What a person sees it on is not all it is on: what goes for all of them is settled in `elevate`.
  */
-const TYPES = ['project', 'purchase', 'trip', 'auto', 'routine'] as const;
+const TYPES = ['project', 'purchase', 'trip', 'task', ...ASSET_KINDS, 'routine'] as const;
 type Type = (typeof TYPES)[number];
-/** What a link can be on. A house is a purchase. */
-export const linkPlace = z.strictObject({
-  type: z.enum(TYPES).describe('A house is a purchase.'),
-  id,
-});
+/** What a link can be on. */
+export const linkPlace = z.strictObject({ type: z.enum(TYPES), id });
 type Place = z.output<typeof linkPlace>;
 export const linkFields = { title: text(200).trim().describe('What it is, such as How to change the filter.'), url };
 type Page = { title: string; url: string };
@@ -31,18 +28,27 @@ export const webLinks = z
 /** The most on one thing. */
 const MOST = 100;
 
-const AREA: Record<string, Area> = { project: 'projects', purchase: 'purchases', trip: 'trips', auto: 'autos' };
+const AREA: Record<string, Area> = {
+  project: 'projects',
+  purchase: 'purchases',
+  trip: 'trips',
+  task: 'tasks',
+  ...ASSET_AREAS,
+};
 const TABLE = {
   project: 'projects',
   purchase: 'purchases',
   trip: 'trips',
-  auto: 'autos',
+  task: 'tasks',
+  auto: 'assets',
+  house: 'assets',
+  stuff: 'assets',
   routine: 'routines',
 } as const;
 /** It has to be there, and this person's to change. It stays so until the transaction ends. */
 export async function mayLink(ctx: Ctx, to: Place): Promise<void> {
-  // Routine maintenance is changed by whoever may change its car or its house.
-  requireAccess(ctx, AREA[(await homeOf(to)).type]!, 'change');
+  // Routine maintenance is changed by whoever may change what it is for.
+  requireAccess(ctx, AREA[to.type === 'routine' ? (await homeOf(to))!.type : to.type]!, 'change');
   await assertVisible(to);
   // To hold it takes what it takes to change it, so its policies answer too.
   const { rows } = await sql`select id from ${sql.table(TABLE[to.type])} where id = ${to.id} for no key update`.execute(
@@ -54,7 +60,7 @@ export async function mayLink(ctx: Ctx, to: Place): Promise<void> {
 /** What each of these links is on, of what this person sees: through any of what joins them to it, or only some. */
 const placesOf = (linkIds: string[], joins?: string[]): Promise<Map<string, Chip[]>> =>
   shownOn(
-    sql`(select link_id as what, project_id, purchase_id, trip_id, auto_id, routine_id
+    sql`(select link_id as what, project_id, purchase_id, trip_id, asset_id, task_id, routine_id
       from web_link_items where link_id = any(${linkIds}::uuid[]) ${joins ? sql`and id = any(${joins}::uuid[])` : sql``})`,
     linkIds,
     TYPES,
@@ -93,8 +99,9 @@ export async function savedLinks(i: {
     where exists (select 1 from web_link_items i left join routines r on r.id = i.routine_id where i.link_id = l.id and (
       exists (select 1 from projects x where x.id = i.project_id and x.deleted_at is null)
       or exists (select 1 from trips x where x.id = i.trip_id and x.deleted_at is null)
-      or exists (select 1 from purchases x where x.id in (i.purchase_id, r.purchase_id) and x.deleted_at is null)
-      or exists (select 1 from autos x where x.id in (i.auto_id, r.auto_id) and x.deleted_at is null)))
+      or exists (select 1 from purchases x where x.id = i.purchase_id and x.deleted_at is null)
+      or exists (select 1 from tasks x where x.id = i.task_id and x.deleted_at is null)
+      or exists (select 1 from assets x where x.id in (i.asset_id, r.asset_id) and x.deleted_at is null)))
     and (l.title || ' ' || l.url) ilike all(${words}::text[])
     ${i.notOn ? sql`and not exists (select 1 from web_link_items i join web_links o on o.id = i.link_id where o.url = l.url and o.title = l.title and i.${sql.ref(COLUMN[i.notOn.type])} = ${i.notOn.id})` : sql``}
     order by l.id desc limit ${i.limit} offset ${i.offset}`.execute(db());

@@ -1,19 +1,21 @@
 # Loosely Planned
 
-A private, self-hosted organizer for a household: tasks, projects, trips, purchases and warranties, contacts and
-birthdays, documents, and the family's IDs. Each person can give a named AI agent access over MCP, within limits
+A private, self-hosted organizer for a household: tasks, projects, trips, purchases, cars, houses and what is in
+them, contacts and birthdays, documents, and the family's IDs. Each person can give a named AI agent access over MCP, within limits
 the server enforces.
 
 ## What it does
 
-- **Tasks** with categories, hand ranking, repeats, and links to anything else in the app
+- **Tasks** with categories, hand ranking, repeats, purchases, documents and links, that can grow into a project
 - **Projects** with progress, a budget, people and files
 - **Trips** with an itinerary, packing list, bookings and budget
-- **Purchases** in categories you choose, from homes with their closing papers to appliances with receipts, serial
-  numbers and warranties that warn before they end
-- **Autos** with maintenance by miles or date, how to do it, parts and where to buy them, sizes and specs, and mileage
-  read from Home Assistant
-- **House** with rooms and paint colors, routine maintenance, supplies on hand, appliances and projects
+- **Purchases** in categories you choose, with receipts, each for a car, a house or other stuff, or for nothing in
+  particular
+- **Autos**, **House** and **Stuff** (appliances, tools, gear), which are looked after the same way: repairs and upkeep
+  are tasks, and what was done stays in a history you can print. Each has its parts and where to buy them, purchases and
+  what they cost in all, warranties that warn before they end, documents and links
+- For a car, also upkeep by miles, sizes and specs, and mileage read from Home Assistant. For a house, its rooms and
+  paint colors, supplies on hand and appliances
 - **Contacts**, people and organizations: ways to reach them, addresses, jobs, households,
   relationships, notes, birthdays and reminders
 - **Documents** that file themselves with the item they belong to

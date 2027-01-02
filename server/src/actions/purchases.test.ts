@@ -25,21 +25,20 @@ beforeAll(async () => {
 afterAll(() => pool.end());
 
 describe('purchase categories', () => {
-  it('start with a set every new household gets, homes first', async () => {
+  it('start with a set every new household gets', async () => {
     expect((await categories()).map((c) => c.name)).toEqual([
-      'Homes',
-      'Vehicles',
       'Appliances',
       'Electronics',
       'Furniture',
       'Tools',
       'Outdoor',
+      'Vehicles',
     ]);
   });
   it('are read by everyone, and changed only by the Owner', async () => {
     const id = await idOf('Tools');
     for (const who of [adult, teen]) {
-      expect(await run(who, 'purchases.list_categories')).toHaveLength(7);
+      expect(await run(who, 'purchases.list_categories')).toHaveLength(6);
       await refused(run(who, 'purchases.create_category', { name: 'Mine' }));
       await refused(run(who, 'purchases.update_category', { id, name: 'Mine' }));
       await refused(run(who, 'purchases.rank_category', { id, after: null }));
@@ -69,11 +68,11 @@ describe('purchase categories', () => {
     await refused(run(await agentFor(owner, ['trips:read']), 'purchases.list_categories'));
   });
   it('move, and refuse a name already there', async () => {
-    await run(owner, 'purchases.rank_category', { id: await idOf('Outdoor'), after: await idOf('Homes') });
-    expect((await categories()).map((c) => c.name).slice(0, 3)).toEqual(['Homes', 'Outdoor', 'Vehicles']);
+    await run(owner, 'purchases.rank_category', { id: await idOf('Outdoor'), after: await idOf('Appliances') });
+    expect((await categories()).map((c) => c.name).slice(0, 3)).toEqual(['Appliances', 'Outdoor', 'Electronics']);
     await run(owner, 'purchases.rank_category', { id: await idOf('Outdoor'), after: null });
     expect((await categories())[0]!.name).toBe('Outdoor');
-    await refused(run(owner, 'purchases.create_category', { name: 'homes' }), 409);
+    await refused(run(owner, 'purchases.create_category', { name: 'appliances' }), 409);
     await Promise.all(['Q1', 'Q2', 'Q3'].map((name) => run(owner, 'purchases.create_category', { name })));
     const ranks = await as(owner, () => db().selectFrom('purchaseCategories').select('rank').execute());
     expect(new Set(ranks.map((r) => r.rank)).size).toBe(ranks.length);
@@ -108,39 +107,27 @@ describe('purchase categories', () => {
 });
 
 describe('the list of purchases', () => {
-  it('goes by category, and never asks a home for a receipt', async () => {
-    const homes = await idOf('Homes'),
-      appliances = await idOf('Appliances');
+  it('goes by category, and says which have no receipt', async () => {
+    const appliances = await idOf('Appliances');
     const add = (item: string, categoryId: string | null, purchasedOn: string, priceCents: number) =>
       run(adult, 'purchases.create', { item, categoryId, purchasedOn, priceCents });
     await add('Stool', null, '2026-12-01', 5_000);
     await add('Old oven', appliances, '2024-01-01', 60_000);
     await add('New oven', appliances, '2026-01-01', 90_000);
-    const house = await add('The house', homes, '2020-06-01', 45_000_000);
     const all = await run(teen, 'purchases.list');
-    expect(all.purchases.map((p: { item: string }) => p.item)).toEqual(['The house', 'New oven', 'Old oven', 'Stool']);
+    expect(all.purchases.map((p: { item: string }) => p.item)).toEqual(['New oven', 'Old oven', 'Stool']);
     expect(all.categories.filter((c: { count: number }) => c.count)).toMatchObject([
-      { name: 'Homes', kind: 'property', count: 1, valueCents: 45_000_000 },
       { name: 'Appliances', count: 2, valueCents: 150_000 },
       { id: null, name: 'No category', count: 1 },
     ]);
-    expect(all.totals).toMatchObject({ noReceipt: 3, valueCents: 45_155_000 });
+    expect(all.totals).toMatchObject({ noReceipt: 3, valueCents: 155_000 });
     const missing = await run(adult, 'purchases.list', { status: 'no_receipt' });
     expect(missing.purchases).toHaveLength(3);
     // One category, or those in none, with totals of its own.
     const some = await run(adult, 'purchases.list', { categoryId: appliances });
     expect(some).toMatchObject({ total: 2, totals: { valueCents: 150_000, noReceipt: 2 } });
     expect((await run(adult, 'purchases.list', { categoryId: null })).purchases).toMatchObject([{ item: 'Stool' }]);
-    // Closing papers count, those one can't open included.
-    expect(all.purchases[0].hasClosingPapers).toBe(false);
-    await run(owner, 'documents.upload', {
-      name: 'closing.pdf',
-      contentBase64: Buffer.from('%PDF-1.7 closing').toString('base64'),
-      kind: 'closing',
-      for: { type: 'purchase', id: house.id },
-    });
-    expect((await run(teen, 'purchases.list', { categoryId: homes })).purchases[0].hasClosingPapers).toBe(true);
-    // So does one filed elsewhere and linked here.
+    // A receipt filed elsewhere and linked here counts.
     const stool = (await run(adult, 'purchases.list', { categoryId: null })).purchases[0];
     const receipt = await run(owner, 'documents.upload', {
       name: 'stool.pdf',
@@ -149,5 +136,20 @@ describe('the list of purchases', () => {
     });
     await run(owner, 'documents.link', { id: receipt.id, to: { type: 'purchase', id: stool.id } });
     expect((await run(adult, 'purchases.list', { categoryId: null })).purchases[0].hasReceipt).toBe(true);
+  });
+  it('says what each was for, and adds it up there', async () => {
+    const mower = await run(adult, 'stuff.create', { name: 'Mower' }),
+      saw = await run(adult, 'stuff.create', { name: 'Saw' });
+    const oil = await run(adult, 'purchases.create', { item: 'Oil', priceCents: 900, assetIds: [mower.id, saw.id] });
+    expect((await run(teen, 'purchases.get', oil)).for).toMatchObject([
+      { type: 'stuff', id: mower.id, name: 'Mower' },
+      { type: 'stuff', id: saw.id, name: 'Saw' },
+    ]);
+    expect(await run(teen, 'stuff.get', mower)).toMatchObject({ spentCents: 900, purchases: [{ id: oil.id }] });
+    await run(adult, 'purchases.update', { id: oil.id, assetIds: [mower.id] });
+    expect(await run(teen, 'stuff.get', saw)).toMatchObject({ spentCents: 0, purchases: [] });
+    // What it was for stays when the money spent on it is deleted.
+    await run(owner, 'purchases.delete', { id: oil.id, files: 'keep' });
+    expect(await run(teen, 'stuff.get', mower)).toMatchObject({ spentCents: 0, purchases: [] });
   });
 });

@@ -23,7 +23,7 @@ import {
 export const links = {
   'links.list': action({
     summary:
-      'Saved videos and pages, newest first, and the projects, trips, purchases, cars and maintenance each is on',
+      'Saved videos and pages, newest first, and the projects, trips, tasks, purchases, cars, houses, stuff and maintenance each is on',
     area: null,
     effect: 'read',
     mcp: 'open',
@@ -35,7 +35,8 @@ export const links = {
     run: async (_ctx, i) => ({ links: await savedLinks(i) }),
   }),
   'links.add': action({
-    summary: 'Save a video or a page on a project, trip, purchase, house, car or piece of routine maintenance',
+    summary:
+      'Save a video or a page on a project, trip, task, purchase, car, house, something else or a piece of routine maintenance, whose links show each time it comes round',
     area: null,
     effect: 'write',
     mcp: 'open',

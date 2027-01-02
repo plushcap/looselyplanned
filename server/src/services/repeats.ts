@@ -8,6 +8,11 @@ import { TASK_LINKS } from './links.ts';
 import { releaseWork, tellReady } from './planning.ts';
 
 export type Task = Selectable<Tasks>;
+/** The tables of what a task is for, but projects, which have a milestone, and what was bought, which stays with one time. */
+const carried = () => {
+  const { project: _p, purchase: _u, house: _h, stuff: _s, ...others } = TASK_LINKS;
+  return Object.values(others);
+};
 
 /**
  * When a turn starts to show once it is due on another day: as long before that as it did. Routine maintenance that shows
@@ -58,16 +63,7 @@ export async function finishTask(
 }
 /** The task that comes after a done one, as it is given: an open copy, with every link and place it had. */
 export async function addTurn(t: Task): Promise<string | null> {
-  const {
-    id: _id,
-    createdAt: _c,
-    updatedAt: _u,
-    completedAt: _d,
-    completedBy: _b,
-    sourceKey: _s,
-    doneNotes: _n,
-    ...copy
-  } = t;
+  const { id: _id, createdAt: _c, updatedAt: _u, completedAt: _d, completedBy: _b, sourceKey: _s, ...copy } = t;
   // previous_id is unique, so one completion never makes two.
   const next = await db()
     .insertInto('tasks')
@@ -88,11 +84,14 @@ export async function addTurn(t: Task): Promise<string | null> {
       from task_projects l left join milestones m on m.id = l.milestone_id and m.completed_at is null where l.task_id = ${t.id}`.execute(
       db(),
     );
-    const { project: _p, ...others } = TASK_LINKS;
-    for (const { table, column } of Object.values(others))
+    for (const { table, column } of carried())
       await sql`insert into ${sql.table(table)} (task_id, ${sql.ref(column)}) select ${next.id}::uuid, ${sql.ref(column)} from ${sql.table(table)} where task_id = ${t.id}`.execute(
         db(),
       );
+    // The videos and pages about it too. What was bought for it and its files stay with the time they were for.
+    await sql`insert into web_link_items (link_id, task_id) select link_id, ${next.id}::uuid from web_link_items where task_id = ${t.id}`.execute(
+      db(),
+    );
     // It keeps its place in every list, each person's Mine included.
     await sql`insert into task_ranks (task_id, member_id, rank) select ${next.id}::uuid, member_id, rank from task_ranks where task_id = ${t.id}`.execute(
       db(),
@@ -117,7 +116,6 @@ export async function losesNext(t: Task, next: Task): Promise<boolean> {
   // What was changed on routine maintenance is kept, by `reopenTask`.
   if (!next.routineId && next.updatedAt.getTime() !== next.createdAt.getTime()) return true;
   return elevate('system', async () => {
-    const { project: _p, ...others } = TASK_LINKS;
     // Put on it, taken off or moved: it no longer has what it was made with, by `nextOf`.
     const changed = [
       sql`exists (select 1 from work_items where task_id = ${next.id})`,
@@ -132,7 +130,14 @@ export async function losesNext(t: Task, next: Task): Promise<boolean> {
           and n.milestone_id is distinct from l.milestone_id
           and (n.milestone_id is not null or m.completed_at is null
             or m.completed_at > (select created_at from tasks where id = ${next.id})))`,
-      ...Object.values(others).map(({ table, column }) => {
+      // None was bought for it when it was made.
+      sql`exists (select 1 from task_purchases where task_id = ${next.id})`,
+      differ(
+        sql`select link_id from web_link_items where task_id = ${next.id}`,
+        sql`select link_id from web_link_items where task_id = ${t.id}`,
+      ),
+      sql`exists (select 1 from document_links where task_id = ${next.id})`,
+      ...carried().map(({ table, column }) => {
         const of = (id: string) => sql`select ${sql.ref(column)} from ${sql.table(table)} where task_id = ${id}`;
         return differ(of(next.id), of(t.id));
       }),

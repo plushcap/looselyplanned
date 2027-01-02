@@ -12,26 +12,32 @@ let owner: Ctx, adult: Ctx, teen: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status: number) => expect(p).rejects.toMatchObject({ status });
 const system = <T>(fn: () => Promise<T>) => withScope({ kind: 'system', householdId: owner.householdId }, fn);
-type Type = 'project' | 'purchase' | 'trip' | 'auto' | 'routine';
+type Type = 'project' | 'purchase' | 'trip' | 'auto' | 'house' | 'stuff' | 'task' | 'routine';
 type Place = { type: Type; id: string };
+const areaOf = (t: Type) => (t === 'house' || t === 'stuff' ? t : `${t}s`);
 const make = async (type: Type, name: string = type): Promise<Place> => ({
   type,
   id:
     type === 'routine'
       ? (
-          await run(owner, 'autos.create_routine', {
-            autoId: (await make('auto', 'Van')).id,
+          await run(owner, 'maintenance.create_routine', {
+            assetId: (await make('auto', 'Van')).id,
             name,
             repeat: { every: 6, unit: 'month' },
           })
         ).id
-      : (await run(owner, `${type}s.create`, type === 'purchase' ? { item: name } : { name })).id,
+      : (
+          await run(owner, `${areaOf(type)}.create`, {
+            [type === 'purchase' ? 'item' : type === 'task' ? 'title' : 'name']: name,
+          })
+        ).id,
 });
 let n = 0;
 const page = () => `https://a.example/${++n}`;
 const add = async (on: Place, more: object = {}, who = owner): Promise<string> =>
   (await run(who, 'links.add', { on, url: page(), ...more })).id;
-const linksOf = async ({ type, id }: Place, who = owner) => (await run(who, `${type}s.get`, { id })).links;
+const linksOf = async ({ type, id }: Place, who = owner) =>
+  (await run(who, `${areaOf(type)}.get`, { id }))[type === 'task' ? 'webLinks' : 'links'];
 const stored = () => system(async () => (await db().selectFrom('webLinks').select('id').execute()).map((l) => l.id));
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
@@ -40,7 +46,9 @@ beforeAll(async () => {
 
 describe('a link', () => {
   it('is kept once, on anything, and changed on all of it', async () => {
-    const on = await Promise.all((['project', 'purchase', 'trip', 'auto'] as const).map((t) => make(t, `My ${t}`))),
+    const on = await Promise.all(
+        (['project', 'purchase', 'trip', 'auto', 'house', 'stuff', 'task'] as const).map((t) => make(t, `My ${t}`)),
+      ),
       id = await add(on[0]!, { title: ' How to ', url: 'youtu.be/abc' });
     for (const x of on.slice(1)) await run(owner, 'links.put_on', { id, on: x });
     // Put there twice, it is there once.
@@ -50,17 +58,29 @@ describe('a link', () => {
       const [l, ...more] = await linksOf(x);
       expect(more).toEqual([]);
       expect(l).toMatchObject({ id, title: 'Start to finish', url: 'https://youtu.be/abc' });
-      expect(l.on.map((o: any) => o.name).toSorted()).toEqual(['My auto', 'My project', 'My purchase', 'My trip']);
+      expect(l.on.map((o: any) => o.name).toSorted()).toEqual([
+        'My auto',
+        'My house',
+        'My project',
+        'My purchase',
+        'My stuff',
+        'My task',
+        'My trip',
+      ]);
     }
   });
   it('shows on a house and on routine maintenance', async () => {
-    const { id } = await run(owner, 'purchases.create', { item: 'Maple house' });
+    const { id } = await make('house', 'Maple house');
     const routine = await make('routine', 'Change the oil'),
       l = await add(routine, { title: 'Oil' });
-    await run(owner, 'links.put_on', { id: l, on: { type: 'purchase', id } });
-    const [there] = await linksOf({ type: 'purchase', id });
+    await run(owner, 'links.put_on', { id: l, on: { type: 'house', id } });
+    const [there] = await linksOf({ type: 'house', id });
     expect(there.on).toContainEqual(
-      expect.objectContaining({ type: 'routine', name: 'Van · Change the oil', autoId: expect.any(String) }),
+      expect.objectContaining({
+        type: 'routine',
+        name: 'Van · Change the oil',
+        of: { type: 'auto', id: expect.any(String) },
+      }),
     );
   });
   it('is the one saved already when it is the same page with the same title', async () => {

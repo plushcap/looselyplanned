@@ -25,7 +25,7 @@ test('a contact is chosen by searching, however many there are', async ({ page }
       RETURNING household_id, id, right(display_name, 3)::int + 1000 AS line)
     INSERT INTO contact_methods (household_id, contact_id, kind, value, value_normalized, is_primary)
     SELECT household_id, id, 'phone', '843-555-' || line, '+1843555' || line, true FROM shops;`);
-  await page.goto('/purchases');
+  await page.goto('/stuff');
   await page
     .getByRole('link', { name: /Dishwasher/ })
     .first()
@@ -39,6 +39,8 @@ test('a contact is chosen by searching, however many there are', async ({ page }
     found = window.getByRole('option');
   await form.getByLabel('Coverage').fill('Parts');
   await form.getByLabel('Length in months').fill('12');
+  const bought = form.getByLabel('Came with this purchase');
+  await bought.selectOption(await bought.locator('option', { hasText: 'Dishwasher' }).getAttribute('value'));
   // Escape closes only the search.
   await field.click();
   await expect(search).toBeFocused();

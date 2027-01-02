@@ -1,25 +1,25 @@
-import { addDays, daysBetween, type RepeatRule } from '@lp/shared';
+import { ASSET_KINDS, addDays, daysBetween, type AssetKind, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
+import { action, byId, cents, date, drops, given, id, name, page, text } from '../core/action.ts';
 import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
-import { homes, isWorkedOn } from '../services/house.ts';
 import { addLinks, linksOn, webLinks } from '../services/web-links.ts';
-import { assertVisible, type LinkType } from '../services/links.ts';
+import { assertVisible, TASK_LINKS, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
   lateness,
   lockRanks,
   lockWaits,
+  waitsOf,
   requireTasks,
   rollUp,
   type Roll,
 } from '../services/planning.ts';
 import { dropsFiles, findFolder, lockFolders, renameFolder, settleFiles } from '../services/folders.ts';
 import { milestonesOf, spending } from './milestones.ts';
-import { endRanks, listTasks, usualAssignee } from './tasks.ts';
+import { endRanks, getTask, listTasks, usualAssignee } from './tasks.ts';
 
 export const files = z
   .enum(['keep', 'delete'])
@@ -103,7 +103,7 @@ export const allTasksOf = async (
   ctx: Parameters<typeof listTasks>[0],
   type: LinkType,
   itemId: string,
-  more: { limit?: number; but?: 'routines' } = {},
+  more: { limit?: number; but?: 'routines'; open?: boolean } = {},
 ) =>
   ctx.access.tasks === 'none'
     ? []
@@ -143,33 +143,37 @@ const rolled = (p: { status: string; targetDate: string | null }, r: Roll, now: 
   dueOn: r.dueOn,
   late: lateness(p.targetDate, r.openDueOn, now, p.status === 'on_hold' || p.status === 'done'),
 });
-const projectLink = z.strictObject({ type: z.enum(['contact', 'trip', 'purchase', 'auto', 'room']), id });
-const about = z
-  .boolean()
-  .optional()
-  .describe('Of a purchase: the work is on it, so its price isn’t spent here. A house always is.');
+const projectLink = z.strictObject({ type: z.enum(['contact', 'trip', 'purchase', ...ASSET_KINDS, 'room']), id });
 const PROJECT_LINKS = {
   contact: { table: 'projectContacts', column: 'contactId' },
   trip: { table: 'projectTrips', column: 'tripId' },
   purchase: { table: 'projectPurchases', column: 'purchaseId' },
-  auto: { table: 'projectAutos', column: 'autoId' },
+  auto: { table: 'projectAssets', column: 'assetId' },
+  house: { table: 'projectAssets', column: 'assetId' },
+  stuff: { table: 'projectAssets', column: 'assetId' },
   room: { table: 'projectRooms', column: 'roomId' },
 } as const;
 /** The rooms, or the outside, that projects work on, each with its house. */
-const projectRooms = (ids: string[]) =>
+const projectRooms = async (ids: string[]) =>
+  (
+    await db()
+      .selectFrom('projectRooms as l')
+      .innerJoin('rooms as x', 'x.id', 'l.roomId')
+      .select(['l.projectId', 'x.id', 'x.name', 'x.homeId'])
+      .where('l.projectId', 'in', [...ids, sql<string>`null`])
+      .execute()
+  ).map(({ homeId, ...r }) => ({ ...r, of: { type: 'house' as const, id: homeId } }));
+/** The cars, houses and things that projects are about. */
+const projectAssets = (ids: string[]) =>
   db()
-    .selectFrom('projectRooms as l')
-    .innerJoin('rooms as x', 'x.id', 'l.roomId')
-    .select(['l.projectId', 'x.id', 'x.name', 'x.homeId'])
-    .where('l.projectId', 'in', [...ids, sql<string>`null`])
-    .execute();
-const projectCars = (ids: string[]) =>
-  db()
-    .selectFrom('projectAutos as l')
-    .innerJoin('autos as x', 'x.id', 'l.autoId')
-    .select(['l.projectId', 'x.id', 'x.name'])
+    .selectFrom('projectAssets as l')
+    .innerJoin('assets as x', 'x.id', 'l.assetId')
+    .select(['l.projectId', 'x.id', 'x.kind as type', 'x.name'])
+    .$narrowType<{ type: AssetKind }>()
     .where('x.deletedAt', 'is', null)
     .where('l.projectId', 'in', [...ids, sql<string>`null`])
+    .orderBy('x.name')
+    .orderBy('x.id')
     .execute();
 /** n ids that sort in the order made, for rows that name each other. */
 const newIds = async (n: number): Promise<string[]> =>
@@ -363,14 +367,12 @@ async function linkProject(
   projectId: string,
   to: z.infer<typeof projectLink>,
   milestoneId?: string | null,
-  isAbout?: boolean,
 ): Promise<void> {
   if (milestoneId && to.type !== 'purchase') throw invalid('Only a purchase goes in a milestone.');
   await assertInProject(projectId, milestoneId);
   await assertVisible(to);
   if (to.type === 'purchase') {
-    // Written down for a house too, for when it isn't one any more.
-    const set = given({ milestoneId, isAbout: (await homes([to.id])).length ? true : isAbout });
+    const set = given({ milestoneId });
     await db()
       .insertInto('projectPurchases')
       .values({ projectId, purchaseId: to.id, ...set })
@@ -384,6 +386,26 @@ async function linkProject(
       db(),
     );
   }
+}
+/** Only an open task of its own: what comes round stays a task, and a project is in no other. */
+async function mayBeProject(taskId: string): Promise<void> {
+  const t = await getTask(taskId);
+  if (t.completedAt) throw invalid('This is done. Open it again first.');
+  if (t.routineId || t.repeatRule) throw invalid('This comes round again, so it stays a task.');
+  if (await db().selectFrom('taskProjects').select('id').where('taskId', '=', t.id).limit(1).executeTakeFirst())
+    throw invalid('This is in a project already.');
+  const waited = await db()
+    .selectFrom('taskWaits as w')
+    .innerJoin('tasks as x', 'x.id', 'w.taskId')
+    .select('w.id')
+    .where('w.onTaskId', '=', t.id)
+    .where('x.completedAt', 'is', null)
+    .where('x.deletedAt', 'is', null)
+    .limit(1)
+    .executeTakeFirst();
+  // What waits for it would go ahead, with its work still to do.
+  if (waited || (await waitsOf([t.id])).size)
+    throw invalid('This waits for something, or something waits for it. Take that off first.');
 }
 export const projects = {
   'projects.list': action({
@@ -416,10 +438,10 @@ export const projects = {
       const ids = rows.map((r) => r.id);
       const now = await today(),
         roll = await rollUp('project', ids);
-      const [owners, spent, cars, rooms, contacts, trips] = [
+      const [owners, spent, assets, rooms, contacts, trips] = [
         await projectMembers(ids),
         await spending(ids),
-        await projectCars(ids),
+        await projectAssets(ids),
         await projectRooms(ids),
         await db()
           .selectFrom('projectContacts as l')
@@ -446,10 +468,10 @@ export const projects = {
             .filter((x) => x.projectId === r.id)
             .map((x) => ({ type: 'contact' as const, id: x.id, name: x.name })),
           ...trips.filter((x) => x.projectId === r.id).map((x) => ({ type: 'trip' as const, id: x.id, name: x.name })),
-          ...cars.filter((x) => x.projectId === r.id).map((x) => ({ type: 'auto' as const, id: x.id, name: x.name })),
+          ...assets.filter((x) => x.projectId === r.id).map((x) => ({ type: x.type, id: x.id, name: x.name })),
           ...rooms
             .filter((x) => x.projectId === r.id)
-            .map((x) => ({ type: 'room' as const, id: x.id, name: x.name, homeId: x.homeId })),
+            .map((x) => ({ type: 'room' as const, id: x.id, name: x.name, of: x.of })),
         ],
       }));
     },
@@ -481,7 +503,7 @@ export const projects = {
         await db()
           .selectFrom('projectPurchases as l')
           .innerJoin('purchases as p', 'p.id', 'l.purchaseId')
-          .select(['p.id', 'p.item as name', 'p.priceCents', 'l.milestoneId', isWorkedOn.as('isAbout')])
+          .select(['p.id', 'p.item as name', 'p.priceCents', 'l.milestoneId'])
           .where('p.deletedAt', 'is', null)
           .where('l.projectId', '=', p.id)
           .orderBy('p.id')
@@ -500,14 +522,15 @@ export const projects = {
           .execute(),
         budgetLines: lines,
         /** Its lines and what was bought for it. */
-        spentCents: [
-          ...lines.map((l) => l.amountCents),
-          ...purchases.map((x) => (x.isAbout ? 0 : (x.priceCents ?? 0))),
-        ].reduce((a, n) => a + n, 0),
+        spentCents: [...lines.map((l) => l.amountCents), ...purchases.map((x) => x.priceCents ?? 0)].reduce(
+          (a, n) => a + n,
+          0,
+        ),
         contacts,
         trips,
         purchases,
-        autos: (await projectCars([p.id])).map(({ projectId: _p, ...x }) => x),
+        /** What the work is on: a car, a house, or something else. */
+        assets: (await projectAssets([p.id])).map(({ projectId: _p, ...x }) => x),
         rooms: (await projectRooms([p.id])).map(({ projectId: _p, ...x }) => x),
         links: await linksOn('project', p.id),
         tasks: await allTasksOf(ctx, 'project', p.id, { limit: MOST }),
@@ -523,11 +546,7 @@ export const projects = {
     mcp: 'open',
     input: z.strictObject({
       ...z.strictObject(projectFields).partial().required({ name: true }).shape,
-      links: z
-        .array(projectLink.extend({ about }))
-        .max(20)
-        .optional()
-        .describe('What it is for, such as a car, a house or a room.'),
+      links: z.array(projectLink).max(20).optional().describe('What it is for, such as a car, a house or a room.'),
       webLinks: webLinks.optional(),
     }),
     run: async (ctx, { ownerIds, links = [], webLinks: pages, ...i }) => {
@@ -542,8 +561,59 @@ export const projects = {
         .returning('id')
         .executeTakeFirstOrThrow();
       await setMembers('project', row.id, ownerIds ?? [ctx.memberId]);
-      for (const { about: isAbout, ...l } of links) await linkProject(row.id, l, undefined, isAbout);
+      for (const l of links) await linkProject(row.id, l);
       await addLinks({ type: 'project', id: row.id }, pages);
+      return row;
+    },
+  }),
+  'tasks.make_project': action({
+    summary:
+      'Make a task that turned out to be a job with several steps a project. Its notes, links, purchases and documents move to the project, which is for the same car, house or thing, and the task is gone',
+    area: 'projects',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ id, name: name().optional().describe('Defaults to the task’s title.') }),
+    consent: async (ctx, i) => {
+      requireTasks(ctx);
+      await mayBeProject(i.id);
+      return drops('Deletes the task, once a project has what it had.', [i.id]);
+    },
+    run: async (ctx, i) => {
+      requireTasks(ctx);
+      await lockWaits();
+      await mayBeProject(i.id);
+      const t = await getTask(i.id, true),
+        now = await today();
+      const row = await db()
+        .insertInto('projects')
+        .values({
+          name: i.name ?? t.title.slice(0, 120),
+          notes: t.notes,
+          categoryId: t.categoryId,
+          startedOn: now,
+          targetDate: t.dueOn,
+          statusSince: now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const people = await db().selectFrom('taskPeople').select('memberId').where('taskId', '=', t.id).execute();
+      await setMembers('project', row.id, [t.assigneeId ?? ctx.memberId, ...people.map((p) => p.memberId)]);
+      // Whole rows, not what this person sees of them: nothing it had may be left on a task that is gone.
+      await elevate('system', async () => {
+        // Houses and stuff are in the same table as cars.
+        const { house: _h, stuff: _s, ...each } = PROJECT_LINKS;
+        for (const [type, { table, column }] of Object.entries(each)) {
+          const from = sql.table(TASK_LINKS[type as keyof typeof each].table);
+          await sql`insert into ${sql.table(table)} (project_id, ${sql.ref(column)}) select ${row.id}::uuid, ${sql.ref(column)}
+            from ${from} where task_id = ${t.id} on conflict do nothing`.execute(db());
+          await sql`delete from ${from} where task_id = ${t.id}`.execute(db());
+        }
+        for (const table of ['documentLinks', 'webLinkItems'] as const)
+          await sql`update ${sql.table(table)} set project_id = ${row.id}, task_id = null where task_id = ${t.id}`.execute(
+            db(),
+          );
+      });
+      await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', t.id).execute();
       return row;
     },
   }),
@@ -607,7 +677,7 @@ export const projects = {
         'projectContacts',
         'projectTrips',
         'projectPurchases',
-        'projectAutos',
+        'projectAssets',
         'projectRooms',
       ] as const)
         await db().deleteFrom(t).where('projectId', '=', i.id).execute();
@@ -616,7 +686,7 @@ export const projects = {
   }),
   'projects.link': action({
     summary:
-      'Link a project to a contact, trip, purchase, car or room. A purchase’s price counts as spent, unless the work is about it',
+      'Link a project to a contact, trip, purchase, car, house, room or something else it is about. A purchase’s price counts as spent',
     area: 'projects',
 
     effect: 'write',
@@ -625,12 +695,11 @@ export const projects = {
       id,
       to: projectLink,
       milestoneId: id.nullable().optional().describe('Of a purchase: the milestone its price counts in.'),
-      about,
     }),
 
     run: async (_ctx, i) => {
       await getProject(i.id);
-      await linkProject(i.id, i.to, i.milestoneId, i.about);
+      await linkProject(i.id, i.to, i.milestoneId);
     },
   }),
   'projects.unlink': action({
