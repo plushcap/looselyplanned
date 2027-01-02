@@ -53,11 +53,13 @@ The window and "Upload log.txt" say what came of each new or changed file:
                    uploaded. To upload it as well, give it another name.
    Deleted         it was in Loosely Planned, and was deleted there. It isn't uploaded again, even if
                    you change it. "Send deleted files again" asks which to upload after all.
-   Refused         it can't be taken: it is a shortcut, a damaged picture, or larger than 10 MB (the
-                   app itself takes larger ones). It is tried again only once the file changes.
+   Refused         it can't be taken: it is a shortcut or a damaged picture. It is tried again only
+                   once the file changes.
    Left            it couldn't be sent now: Loosely Planned was down, the file was open, its
                    folder was moved there, the file is straight in Projects or another of the app's own
-                   folders, or Settings.txt ignores the folder it goes to there.
+                   folders, Settings.txt ignores the folder it goes to there, or it is larger than
+                   Loosely Planned takes: 200 MB, unless its MAX_UPLOAD_MB says otherwise, and 10 MB
+                   from this script before the release that came with it.
                    Every run tries it again; the schedule does once an hour.
 A file that hasn't changed since the last run is skipped without asking Loosely Planned about it.
 Loosely Planned stores a picture in a size of its own, so for a picture that the script didn't send,

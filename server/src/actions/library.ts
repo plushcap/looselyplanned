@@ -384,6 +384,19 @@ export async function readDocument(
   return openDocument(d);
 }
 
+/** documents.upload, however its file comes: in what the tool is sent, or as the body of a request. */
+const uploading = {
+  summary: 'Add a file to an item or a folder. An item’s folder is made for it',
+  area: 'documents',
+  effect: 'write',
+  mcp: 'open',
+  consent: async (ctx: Ctx, i: Adding) => (await mayAdd(ctx, i), null),
+  run: addDocument,
+} as const;
+/** For a file larger than a tool call carries. `open` reads and checks it. */
+export const uploadOfBody = (open: () => Promise<Upload>) =>
+  action({ ...uploading, input: z.strictObject({ name: name(200), folderId: id.optional() }), prepare: open });
+
 export const documents = {
   'documents.folder': action({
     summary: 'See a folder: its folders and files. Leave the id out for the top',
@@ -506,10 +519,7 @@ export const documents = {
     },
   }),
   'documents.upload': action({
-    summary: 'Add a file to an item or a folder. An item’s folder is made for it',
-    area: 'documents',
-    effect: 'write',
-    mcp: 'open',
+    ...uploading,
     input: z
       .strictObject({
         name: name(200),
@@ -520,10 +530,7 @@ export const documents = {
         expiresOn: date.optional(),
       })
       .refine((i) => !i.folderId || !i.for, { message: ONE_PLACE }),
-
-    consent: async (ctx, i) => (await mayAdd(ctx, i), null),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
-    run: addDocument,
   }),
   'documents.of_item': action({
     summary:

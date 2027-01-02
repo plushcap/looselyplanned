@@ -9,7 +9,7 @@ import { pinoHttp } from 'pino-http';
 import { z } from 'zod';
 import * as auth from '../auth/service.ts';
 import { registry } from '../actions/registry.ts';
-import { addDocument, readDocument } from '../actions/library.ts';
+import { addDocument, readDocument, uploadOfBody } from '../actions/library.ts';
 import { setCardPhoto } from '../actions/health-insurance.ts';
 import { addHealthDocument, healthDocumentInput, type FileRecord } from '../actions/health.ts';
 import * as backups from '../backup/service.ts';
@@ -22,7 +22,7 @@ import * as withings from '../services/withings.ts';
 import { readAgeHeader } from '../backup/format.ts';
 import { s3Commands } from '../backup/s3.ts';
 import { askS3, checkBackup, makeBackup } from '../backup/worker-client.ts';
-import { date, runAction, timeZone } from '../core/action.ts';
+import { date, runAction, timeZone, type Action } from '../core/action.ts';
 import { config, isProduction, mcpUrl } from '../core/config.ts';
 import { requireAccess, type Ctx } from '../core/context.ts';
 import { sameText } from '../core/crypto.ts';
@@ -215,14 +215,78 @@ export function createApp(): express.Express {
     }
   });
 
+  // ── Files as bytes ────────────────────────────────────────────────────────────────
+  const rawBody = express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024, inflate: false });
+  const tooMany = () => new AppError(429, 'TOO_MANY_REQUESTS', 'Too many files at once. Try again in a minute.');
+  /**
+   * Each file is held whole, so one person has only so many going at once: the rest wait, unread. A turn lasts until the
+   * work is over and the answer has gone, even when whoever asked has left.
+   */
+  const turnsOf = (most: number) => {
+    const take = turns(most, 100, tooMany);
+    return (handler: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
+      async (req, res) => {
+        // One that left while who they are was looked up has closed already, and never says so again.
+        if (res.closed) return;
+        const closed = new Promise<void>((done) => res.once('close', done));
+        const free = await take(ctxOf(req).memberId, (leave) => void closed.then(leave));
+        try {
+          await handler(req, res);
+        } finally {
+          void closed.then(free);
+        }
+      };
+  };
+  /** express.raw gives a Buffer; anything else (an array, a parsed object) is refused. A view, not a copy: it is large. */
+  const bodyBytes = (req: Request): Buffer => {
+    const body: unknown = req.body;
+    if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
+    return Buffer.from(body.buffer, body.byteOffset, body.length);
+  };
+  const uploads = turnsOf(3),
+    downloads = turnsOf(4);
+  /**
+   * For a file sent as the body, up to the upload limit, by whoever `who` finds: they are looked up again once it is in.
+   * `open` checks and prepares it, once what was asked for is known to be allowed.
+   */
+  const uploadsOf = (who: RequestHandler) => {
+    const read = thenAgain(rawBody, who);
+    return (fn: (req: Request, open: () => Promise<Upload>) => Promise<unknown>): RequestHandler =>
+      uploads(async (req, res) => {
+        const going = await new Promise<boolean>((done, fail) => {
+          // Refused by `who`, which answers by itself, or gone before it was all in.
+          res.once('close', () => done(false));
+          void read(req, res, (e?: unknown) => (e ? fail(e as Error) : done(true)));
+        });
+        if (going) res.json(await fn(req, () => prepareUpload(ctxOf(req), bodyBytes(req))));
+      });
+  };
+
   // ── OAuth and MCP: bearer tokens, never cookies ──────────────────────────────────
   app.use(metadataRouter());
   const mcpPath = new URL(config().MCP_URL ?? '/mcp', config().APP_URL).pathname;
+  const callsAMinute = limiter(600, 1);
+  const withToken = bearer();
+  // A tool call carries a file of 10 MB or so. A larger one comes here, as it is, under the same rules as the tool's.
+  app
+    .route(`${mcpPath.replace(/\/$/, '')}/files`)
+    .all(callsAMinute, withToken)
+    .get((_req, res) => void res.json({ maxMb: config().MAX_UPLOAD_MB }))
+    .post(
+      uploadsOf(withToken)((req, open) =>
+        runAction(
+          { 'documents.upload': uploadOfBody(open) as unknown as Action },
+          ctxOf(req),
+          'documents.upload',
+          req.query,
+        ),
+      ),
+    );
   app.use(
     mcpPath,
-    limiter(600, 1),
-    bearer(),
-    thenAgain(express.json({ limit: '15mb' }), bearer()),
+    callsAMinute,
+    withToken,
+    thenAgain(express.json({ limit: '15mb' }), withToken),
     oneMessage,
     mcpHandler(),
   );
@@ -551,45 +615,7 @@ export function createApp(): express.Express {
     const ctx = ctxOf(req);
     return withScope({ kind: 'member', householdId: ctx.householdId, memberId: ctx.memberId }, () => fn(ctx));
   };
-  /** A file's bytes as the body, up to the upload limit. */
-  const rawBody = thenAgain(
-    express.raw({ type: () => true, limit: config().MAX_UPLOAD_MB * 1024 * 1024, inflate: false }),
-    whoAsks,
-  );
-  const tooMany = () => new AppError(429, 'TOO_MANY_REQUESTS', 'Too many files at once. Try again in a minute.');
-  /**
-   * Each file is held whole, so one person has only so many going at once: the rest wait, unread. A turn lasts until the
-   * work is over and the answer has gone, even when whoever asked has left.
-   */
-  const turnsOf = (most: number) => {
-    const take = turns(most, 100, tooMany);
-    return (handler: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
-      async (req, res) => {
-        // One that left while who they are was looked up has closed already, and never says so again.
-        if (res.closed) return;
-        const closed = new Promise<void>((done) => res.once('close', done));
-        const free = await take(ctxOf(req).memberId, (leave) => void closed.then(leave));
-        try {
-          await handler(req, res);
-        } finally {
-          void closed.then(free);
-        }
-      };
-  };
-  /** express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out. */
-  const bodyBytes = (req: Request): Buffer => {
-    const body: unknown = req.body;
-    if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
-    return Buffer.from(body);
-  };
-  const uploads = turnsOf(3),
-    downloads = turnsOf(4);
-  /** A file sent as the body. `open` checks and prepares it, once what was asked for is known to be allowed. */
-  const upload = (fn: (req: Request, open: () => Promise<Upload>) => Promise<unknown>): RequestHandler =>
-    uploads(async (req, res) => {
-      await new Promise<void>((done, fail) => rawBody(req, res, (e?: unknown) => (e ? fail(e as Error) : done())));
-      res.json(await fn(req, () => prepareUpload(ctxOf(req), bodyBytes(req))));
-    });
+  const upload = uploadsOf(whoAsks);
   api.post(
     '/files',
     upload(async (r, open) => {

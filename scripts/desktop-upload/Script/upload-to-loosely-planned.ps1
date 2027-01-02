@@ -2,7 +2,8 @@
 # Projects, Purchases and so on in it) to Documents in Loosely Planned. One way only: it never moves,
 # changes or deletes a file here, nor replaces or deletes one there. README.txt says how to use it. It
 # needs nothing but the PowerShell Windows comes with (5.1), and calls only the MCP tools that a token
-# reaches (Settings > MCP connections, with Documents on "See and change").
+# reaches (Settings > MCP connections, with Documents on "See and change"), and the address beside them
+# that takes a large file.
 #
 #   Upload to Loosely Planned.cmd  runs it in a window that stays open
 #   -Preview                       says what a run would do, and sends, saves and makes nothing
@@ -39,9 +40,9 @@ if ([Net.ServicePointManager]::SecurityProtocol -ne 0) { [Net.ServicePointManage
 
 # One for each person who signs in to this computer: Windows keeps everyone's tasks in one list.
 $TaskName = "Upload to Loosely Planned ($env:USERNAME)"
-# What a tool call can carry (documents.upload takes 14,000,000 characters of base64), less than the app
-# itself does. Checked here first, so a file it would refuse isn't sent.
-$MaxBytes = 10MB
+# What a tool call can carry (documents.upload takes 14,000,000 characters of base64). A larger file is
+# sent as it is, where Loosely Planned is new enough to take it.
+$CallBytes = 10MB
 # The names of files and folders, and how deep folders go (folders.ts).
 $MaxName = 200
 $MaxDepth = 20
@@ -339,10 +340,11 @@ function Connect-LooselyPlanned($Settings) {
     if ($script:Api) { $script:Api.Dispose() }
     # Redirects aren't followed, so the token goes to the address given and nowhere else.
     $handler = New-Object Net.Http.HttpClientHandler -Property @{ AllowAutoRedirect = $false; UseCookies = $false }
-    $script:Api = New-Object Net.Http.HttpClient($handler) -Property @{ BaseAddress = [Uri]$Settings.Address; Timeout = [TimeSpan]::FromMinutes(5) }
+    $script:Api = New-Object Net.Http.HttpClient($handler) -Property @{ BaseAddress = [Uri]$Settings.Address; Timeout = [TimeSpan]::FromMinutes(15) }
     foreach ($type in 'application/json', 'text/event-stream') { $script:Api.DefaultRequestHeaders.Accept.ParseAdd($type) }
     $script:Api.DefaultRequestHeaders.Authorization = New-Object Net.Http.Headers.AuthenticationHeaderValue('Bearer', (Get-PlainText $Settings.Token))
     # Read again from the Loosely Planned this is now.
+    $script:MaxBytes = $null
     Clear-Library
 }
 
@@ -351,13 +353,25 @@ function Clear-Library {
     $script:Documents = $null
 }
 
-# One call of a tool, such as documents_tree. $Arguments is its JSON. Answers @{ Code; Body; Reason }: Code
-# is '' when it was done, else the refusal's own. What no file can be blamed for stops the run (SignIn,
-# Unreachable), and a server error leaves the file for later.
-function Invoke-Tool([string]$Name, [string]$Arguments) {
+# The largest file Loosely Planned takes, asked once: the server's own limit, or what a tool call carries
+# where it is too old to say.
+function Get-MaxBytes {
+    if ($null -eq $script:MaxBytes) {
+        $script:MaxBytes = $CallBytes
+        try {
+            $most = Get-Field (ConvertFrom-Json ($script:Api.GetStringAsync("$($script:Api.BaseAddress)/files").GetAwaiter().GetResult())) 'maxMb'
+            if ($most) { $script:MaxBytes = $most * 1MB }
+        } catch { Write-Verbose $_.Exception.Message }
+    }
+    $script:MaxBytes
+}
+
+# Send one request and read its answer: @{ Status; Message; Text }. $Content makes the body, again for each
+# try. What no file can be blamed for stops the run (SignIn, Unreachable), and one too large goes no further.
+function Send-Request([string]$Address, [scriptblock]$Content) {
     for ($try = 1; ; $try++) {
-        $request = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::Post, $script:Api.BaseAddress)
-        $request.Content = New-Object Net.Http.StringContent(('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"' + $Name + '","arguments":' + $Arguments + '}}'), [Text.Encoding]::UTF8, 'application/json')
+        $request = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::Post, $Address)
+        $request.Content = & $Content
         try {
             $response = $script:Api.SendAsync($request).GetAwaiter().GetResult()
             $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -387,38 +401,65 @@ function Invoke-Tool([string]$Name, [string]$Arguments) {
             try { $one = ConvertFrom-Json $json } catch { $one = $null }
             if ($one) { $message = $one }
         }
-        if ($status -ne 200) {
+        $reason = [string](Get-Field $message 'error')
+        if ($status -eq 413) {
             # Loosely Planned always gives a code; what is in front of it, which may dislike one file, doesn't.
-            $code = Get-Field $message 'code'
-            $reason = [string](Get-Field $message 'error')
-            if ($status -eq 413) {
-                if ($code) { Stop-As Refused 'Loosely Planned says it is too large' }
-                Stop-As Later 'something in front of Loosely Planned says it is too large'
-            }
-            if ($status -eq 429 -or $status -in 502, 503, 504) { Stop-As Unreachable ("Loosely Planned can't answer now (status $status). $reason".Trim()) }
-            if ($status -ge 500 -or $status -in 408, 425) { Stop-As Later ("Loosely Planned had a problem (status $status). $reason".Trim()) }
-            if ($status -eq 404) { Stop-As SignIn "Loosely Planned doesn't answer at $($script:Api.BaseAddress). Use the address in Settings > MCP connections." }
-            Stop-As Unreachable ("something refused it (status $status). $reason".Trim())
+            if (Get-Field $message 'code') { Stop-As Refused 'Loosely Planned says it is too large' }
+            Stop-As Later 'something in front of Loosely Planned says it is too large'
         }
-        # A tool's answer is JSON in the text of its result. A call it can't read gets an error of the protocol's own.
-        $result = Get-Field $message 'result'
-        $failed = Get-Field $message 'error'
-        if ($failed) { return @{ Code = 'INVALID'; Body = $null; Reason = [string](Get-Field $failed 'message') } }
-        $said = [string](Get-Field (@(Get-Field $result 'content') | Select-Object -First 1) 'text')
-        if (-not $said) {
-            if ($text -like '*<html*') { Stop-As SignIn "Something else than Loosely Planned answers at $($script:Api.BaseAddress)." }
-            Stop-As Later "Loosely Planned's answer was cut short"
-        }
-        try { $body = ConvertFrom-Json $said } catch { $body = $null }
-        if (Get-Field $result 'isError') {
-            $code = [string](Get-Field $body 'code')
-            $reason = [string](Get-Field $body 'error')
-            if (-not $code) { $code = 'INVALID'; $reason = $said }
-            return @{ Code = $code; Body = $body; Reason = $reason }
-        }
-        if ($null -eq $body) { Stop-As Later "Loosely Planned's answer wasn't the one expected" }
-        return @{ Code = ''; Body = $body; Reason = '' }
+        if ($status -eq 429 -or $status -in 502, 503, 504) { Stop-As Unreachable ("Loosely Planned can't answer now (status $status). $reason".Trim()) }
+        return @{ Status = $status; Message = $message; Text = $text }
     }
+}
+
+# One call of a tool, such as documents_tree. $Arguments is its JSON. Answers @{ Code; Body; Reason }: Code
+# is '' when it was done, else the refusal's own. A server error leaves the file for later.
+function Invoke-Tool([string]$Name, [string]$Arguments) {
+    $answer = Send-Request $script:Api.BaseAddress {
+        New-Object Net.Http.StringContent(('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"' + $Name + '","arguments":' + $Arguments + '}}'), [Text.Encoding]::UTF8, 'application/json')
+    }
+    $status = $answer.Status
+    $message = $answer.Message
+    if ($status -ne 200) {
+        $reason = [string](Get-Field $message 'error')
+        if ($status -ge 500 -or $status -in 408, 425) { Stop-As Later ("Loosely Planned had a problem (status $status). $reason".Trim()) }
+        if ($status -eq 404) { Stop-As SignIn "Loosely Planned doesn't answer at $($script:Api.BaseAddress). Use the address in Settings > MCP connections." }
+        Stop-As Unreachable ("something refused it (status $status). $reason".Trim())
+    }
+    # A tool's answer is JSON in the text of its result. A call it can't read gets an error of the protocol's own.
+    $result = Get-Field $message 'result'
+    $failed = Get-Field $message 'error'
+    if ($failed) { return @{ Code = 'INVALID'; Body = $null; Reason = [string](Get-Field $failed 'message') } }
+    $said = [string](Get-Field (@(Get-Field $result 'content') | Select-Object -First 1) 'text')
+    if (-not $said) {
+        if ($answer.Text -like '*<html*') { Stop-As SignIn "Something else than Loosely Planned answers at $($script:Api.BaseAddress)." }
+        Stop-As Later "Loosely Planned's answer was cut short"
+    }
+    try { $body = ConvertFrom-Json $said } catch { $body = $null }
+    if (Get-Field $result 'isError') {
+        $code = [string](Get-Field $body 'code')
+        $reason = [string](Get-Field $body 'error')
+        if (-not $code) { $code = 'INVALID'; $reason = $said }
+        return @{ Code = $code; Body = $body; Reason = $reason }
+    }
+    if ($null -eq $body) { Stop-As Later "Loosely Planned's answer wasn't the one expected" }
+    @{ Code = ''; Body = $body; Reason = '' }
+}
+
+# documents_upload for a file larger than a tool call carries, sent as it is. $About is what the tool is
+# told of it. Answers as Invoke-Tool does.
+function Send-Bytes([Collections.IDictionary]$About, [byte[]]$Bytes) {
+    $query = @($About.Keys | ForEach-Object { "$_=$([Uri]::EscapeDataString($About[$_]))" }) -join '&'
+    $answer = Send-Request "$($script:Api.BaseAddress)/files?$query" {
+        $content = New-Object Net.Http.ByteArrayContent(, $Bytes)
+        $content.Headers.ContentType = 'application/octet-stream'
+        $content
+    }
+    if ($answer.Status -eq 200) { return @{ Code = ''; Body = $answer.Message; Reason = '' } }
+    $code = [string](Get-Field $answer.Message 'code')
+    $reason = [string](Get-Field $answer.Message 'error')
+    if ($code -and ($answer.Status -lt 500 -or $code -eq 'DISK_FULL')) { return @{ Code = $code; Body = $answer.Message; Reason = $reason } }
+    Stop-As Later ("Loosely Planned had a problem (status $($answer.Status)). $reason".Trim())
 }
 
 # A field of an answer, or null: strict mode refuses one that isn't there.
@@ -431,11 +472,14 @@ function Get-Field($Object, [string]$Name) {
 # The tools this may call, and which of them change something.
 $Changes = 'documents_upload', 'documents_create_folder'
 
-# A call that is refused refuses the file; but a folder that went or changed since the library was read
+# What a call was for, done. One that is refused refuses the file; but a folder that went or changed since the library was read
 # only makes it wait, and the library is read again.
 function Get-Answer([string]$Name, [string]$Arguments) {
     if ($Preview -and $Name -in $Changes) { throw 'A preview tried to change something in Loosely Planned.' }
-    $answer = Invoke-Tool $Name $Arguments
+    Read-Answer $Name (Invoke-Tool $Name $Arguments)
+}
+
+function Read-Answer([string]$Name, $Answer) {
     switch ($answer.Code) {
         '' {
             # Nothing was done: a person who needs an adult's yes for each change would be asked for every file.
@@ -675,7 +719,12 @@ function Read-Records {
     $rows = @(ConvertFrom-Csv $text)
     # Spoiled, or saved by another program in its own way: every file is only looked at again.
     if ($rows.Count -and @($RecordFields | Where-Object { -not $rows[0].PSObject.Properties[$_] }).Count) { return $records }
-    foreach ($row in $rows) { $records[$row.path] = $row; Add-Found $row }
+    foreach ($row in $rows) {
+        # Refused by an earlier version of this script, whatever the server took: it is looked at again.
+        if ($row.result -eq 'Refused' -and $row.note -like 'larger than *') { $row.result = 'Left' }
+        $records[$row.path] = $row
+        Add-Found $row
+    }
     $records
 }
 
@@ -830,7 +879,8 @@ function Find-Earlier($File, [string]$Hash, $Folder, $Sent, $Records, $Record) {
 # Upload one file, or say why not. Answers @{ What; Note; Hash; Document }.
 function Send-File($File, [string]$Subfolder, $Sent, $Records, $Record) {
     if ($File.Extension -in $Shortcuts) { Stop-As Refused 'a shortcut, not a file' }
-    if ($File.Length -gt $MaxBytes) { Stop-As Refused "larger than $($MaxBytes / 1MB) MB; add it in Loosely Planned itself, which takes larger ones" }
+    # Later, not Refused: an update or a setting of the server can raise it.
+    if ($File.Length -gt $CallBytes -and $File.Length -gt (Get-MaxBytes)) { Stop-As Later "larger than $((Get-MaxBytes) / 1MB) MB, the most this Loosely Planned takes from here" }
     if ($File.Name.Length -gt $MaxName) { Stop-As Refused "its name is longer than $MaxName characters" }
     # What a download makes before its first byte.
     if ($File.Length -eq 0) { Stop-As Later 'it is empty' }
@@ -867,12 +917,17 @@ function Send-File($File, [string]$Subfolder, $Sent, $Records, $Record) {
         $id = "new $hash"
         if (-not $Preview) {
             New-Folder (Get-Library) $folder
-            # The base64 is put in by hand: base64 needs no escaping, and ConvertTo-Json is slow over megabytes.
             $about = @{ name = [string]$File.Name }
             if ($folder) { $about.folderId = $folder.id }
-            $head = (ConvertTo-Json -Compress -InputObject $about).TrimEnd('}')
             Save-Sent $Sent $hash "sending $([DateTimeOffset]::UtcNow.ToString('o')) $(Get-NameKey $folder $File.Name)"
-            try { $body = Get-Answer 'documents_upload' ($head + ',"contentBase64":"' + [Convert]::ToBase64String($bytes) + '"}') }
+            try {
+                if ($File.Length -gt $CallBytes) { $body = Read-Answer 'documents_upload' (Send-Bytes $about $bytes) }
+                else {
+                    # The base64 is put in by hand: base64 needs no escaping, and ConvertTo-Json is slow over megabytes.
+                    $head = (ConvertTo-Json -Compress -InputObject $about).TrimEnd('}')
+                    $body = Get-Answer 'documents_upload' ($head + ',"contentBase64":"' + [Convert]::ToBase64String($bytes) + '"}')
+                }
+            }
             catch {
                 if ((Get-Kind $_) -eq 'Refused') { Save-Sent $Sent $hash $null }
                 throw

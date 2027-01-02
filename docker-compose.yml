@@ -93,7 +93,7 @@ services:
       WORKER_URL: http://worker:8081
       DB_HOST: db
       BACKUP_KEEP_DAYS: "${BACKUP_KEEP_DAYS:-30}"
-      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-100}"
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-200}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
     secrets: [data_encryption_key, token_hash_key, db_app_password]
     volumes: ["files:/data/files", "backups:/data/backups"]

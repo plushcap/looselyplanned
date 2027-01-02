@@ -110,8 +110,9 @@ export function buildServer(ctx: Ctx): McpServer {
 }
 
 const invalidToken = () => new OAuthError('invalid_token', 'Connect this client again.');
-export const bearer = (): RequestHandler =>
-  requireBearerAuth({
+/** Whose token this is, as `req.ctx`. */
+export const bearer = (): RequestHandler => {
+  const check = requireBearerAuth({
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(new URL(mcpUrl())),
     verifier: {
       async verifyAccessToken(token) {
@@ -128,6 +129,12 @@ export const bearer = (): RequestHandler =>
       },
     },
   });
+  return (req, res, next) =>
+    void check(req, res, (error?: unknown) => {
+      req.ctx = req.auth?.extra?.['ctx'] as Ctx | undefined;
+      next(error);
+    });
+};
 /** One message a request. A list of them, which the protocol no longer has, would count as one to the limiter. */
 export const oneMessage: RequestHandler = (req, res, next) => {
   if (!Array.isArray(req.body)) {

@@ -7,6 +7,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from 'node:crypto';
+import type { FileHandle } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { secret } from './config.ts';
 
@@ -60,8 +61,16 @@ export function openSealed(sealed: string, context: string): Buffer {
   return gcmOpen(dataKey, Buffer.from(body, 'base64url'), `${VERSION}|${context}`);
 }
 /** A file's bytes under its own key, which the documents row keeps sealed. */
-export const sealFile = (key: Buffer, plain: Buffer, storageKey: string): Buffer =>
-  gcmSeal(key, plain, `file|${storageKey}`);
+/** Seal a file as gcmSeal does, written a piece at a time: one can be too large to hold twice. Its tag, known last, goes first. */
+export async function sealFileTo(to: FileHandle, key: Buffer, plain: Buffer, storageKey: string): Promise<void> {
+  const iv = randomBytes(12),
+    cipher = createCipheriv('aes-256-gcm', key, iv).setAAD(Buffer.from(`file|${storageKey}`)),
+    piece = 1024 * 1024;
+  await to.writeFile(Buffer.alloc(28));
+  for (let at = 0; at < plain.length; at += piece) await to.writeFile(cipher.update(plain.subarray(at, at + piece)));
+  await to.writeFile(cipher.final());
+  await to.write(Buffer.concat([iv, cipher.getAuthTag()]), 0, 28, 0);
+}
 export const openFile = (key: Buffer, sealed: Buffer, storageKey: string): Buffer =>
   gcmOpen(key, sealed, `file|${storageKey}`);
 
