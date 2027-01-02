@@ -153,6 +153,13 @@ client can only reach a server that is on the internet with a public certificate
 Whichever way it connects, an agent never sees ID numbers, scans, birth places, Social Security records or passwords,
 deletes wait for your approval unless the Owner turns that off, and everything it does is in **Agent activity**.
 
+## Upload a folder from Windows
+
+Copy `scripts/desktop-upload/Script` into a folder of its own on a Windows computer. It copies what you put there to
+Documents, folder for folder, when you run it or every 15 minutes. It goes one way, and never changes or deletes
+anything on either side. It uses a token from **Settings › MCP connections**. Its
+[README.txt](./scripts/desktop-upload/Script/README.txt) has the steps.
+
 ## Develop
 
 Needs Node 26 and Docker.

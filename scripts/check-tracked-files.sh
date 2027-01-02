@@ -7,6 +7,11 @@ bad=0
 while IFS= read -r -d '' path; do
   case "$(tr '[:upper:]' '[:lower:]' <<<"$path")" in
     server/.env.test | .env.example) ;;
+    # Run from a checkout, the Windows uploader has someone's own files beside its Script folder.
+    "scripts/desktop-upload/script/upload log.txt" | scripts/desktop-upload/script/settings.txt)
+      echo "must not be tracked: $path"; bad=1 ;;
+    scripts/desktop-upload/script/*) ;;
+    scripts/desktop-upload/*) echo "must not be tracked: $path"; bad=1 ;;
     secrets/* | */secrets/* | data/* | */data/* | backups/* | */backups/* | *.env | *.env.* | .env* | */.env* \
       | *.age | *.partial | *.dump | *.sql.gz | *.pem | *.key | *.p12 | *.pfx | *.crt | *.csv | *.har | *.pgpass | *.netrc | *zone.identifier | */settings.local.json)
       echo "must not be tracked: $path"; bad=1 ;;
