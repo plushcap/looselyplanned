@@ -809,7 +809,8 @@ export default function HousePage() {
         head={
           <div className="house-list">
             <PageHead title={id ? 'Houses' : 'House'} second={!!id}>
-              {can && (
+              {/* Once the first house is known: going on to it would empty a form that is open. */}
+              {can && houses && (
                 <button
                   type="button"
                   className="icon-btn"

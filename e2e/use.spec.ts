@@ -1098,6 +1098,7 @@ test('the Owner keeps the categories, and a purchase says what it was for and ke
   await expect(form.getByLabel('Category')).toHaveValue(/./);
   await form.getByLabel('What was bought').fill('Cabin on the ridge');
   // A menu while there are few, and a search past a dozen.
+  await expect(form.getByLabel(/^What it was for/)).toBeVisible();
   const menu = form.locator('select').and(form.getByLabel('What it was for'));
   if (await menu.count()) await menu.selectOption({ label: 'The house on Alder Street' });
   else await pick(page, 'What it was for', 'The house on Alder Street');

@@ -91,9 +91,7 @@ export async function setup(
       .execute();
     await db()
       .insertInto('purchaseCategories')
-      .values(
-        DEFAULT_PURCHASE_CATEGORIES.map(([name, icon], i) => ({ name, icon, rank: purchaseRanks[i]! })),
-      )
+      .values(DEFAULT_PURCHASE_CATEGORIES.map(([name, icon], i) => ({ name, icon, rank: purchaseRanks[i]! })))
       .execute();
     await db()
       .insertInto('contactTags')
