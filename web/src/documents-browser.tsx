@@ -25,7 +25,6 @@ import {
   KIND_ICON,
   KIND_NAME,
   LinkFile,
-  WHO,
   added,
   kindOptions,
   uploadAll,
@@ -191,9 +190,7 @@ function Browser({
     tell = useDo(),
     me = useMe(),
     people = usePeople(),
-    level = me.access.documents,
-    // Another person's papers are for whoever has everyone's.
-    can = level === 'all' || (level === 'own' && (of?.type !== 'person' || of.id === me.member.id)),
+    can = me.access.documents === 'all',
     ofItem = of ? { for: of } : {},
     { data, error } = useAction('documents.tree', ofItem),
     [kept, keep] = useState<Place>('all'),
@@ -214,6 +211,7 @@ function Browser({
       | { do: 'edit' | 'link'; f: DocFile }
       | { do: 'move'; files: DocFile[] }
       | { do: 'delete'; files: DocFile[] }
+      | { do: 'leave' | 'enter'; files: DocFile[]; to: string | null }
       | { do: 'library' }
       | null
     >(null),
@@ -296,7 +294,18 @@ function Browser({
     keep(p);
     onAt?.(p);
   };
-  const move = async (list: DocFile[], to: string | null) => {
+  const move = async (list: DocFile[], to: string | null, sure = false) => {
+    // Out of a person's Health folder, a file forgets which visits and results it was about.
+    const from = list.map((f) => healthOf(f.folderId)).find((x) => x && x !== healthOf(to));
+    if (from && !sure) {
+      setOpen({ do: 'leave', files: list, to });
+      return;
+    }
+    // Into one, it is no longer a warranty or a manual, and has no day it expires.
+    if (!sure && healthOf(to) && list.some((f) => f.kind !== 'health' && (f.kind !== 'other' || f.expiresOn))) {
+      setOpen({ do: 'enter', files: list, to });
+      return;
+    }
     const ids = list.filter((f) => f.folderId !== (to ?? home)).map((f) => f.id);
     if (!ids.length) return;
     try {
@@ -379,18 +388,15 @@ function Browser({
     const row = beside(on).filter((n) => n.f.id !== dragging);
     return { parent, before: zone === 'before' ? key : (row[row.findIndex((n) => n.f.id === key) + 1]?.f.id ?? null) };
   };
-  /** Whether files can go there: a health file stays with its person, and nothing else goes with them. */
-  const mayHold = (files: DocFile[], to: string | null): boolean => {
-    const health = healthOf(to);
-    return !(to && byId.get(to)?.f.root) && files.every((f) => healthOf(f.folderId) === health);
-  };
+  /** Whether files can go there: a section holds folders, never a file. */
+  const mayHold = (to: string | null): boolean => !(to && byId.get(to)?.f.root);
   /** A list of files, not a place to put one. */
   const isList = (key: string) => key === 'all' || key === 'elsewhere';
   const takes = (key: string, what: 'files' | 'upload') =>
     !isList(key) &&
-    // Files from another window aren't known here, so where they may go isn't either.
+    // Files from another window aren't known here.
     (what === 'upload' || carrying.length > 0) &&
-    mayHold(what === 'files' ? carrying : [], key === 'loose' ? null : key);
+    mayHold(key === 'loose' ? null : key);
   /** What isn't a folder leaves a file from the computer to the page, which puts it in the folder chosen there. */
   const passes = (key: string, what: string) => what === 'upload' && isList(key);
   const dropOn = (key: string) =>
@@ -493,9 +499,7 @@ function Browser({
           <>
             {item(<Pencil aria-hidden />, 'Edit details', () => setOpen({ do: 'edit', f }))}
             {!f.linked && item(<FolderInput aria-hidden />, 'Move to…', () => setOpen({ do: 'move', files: [f] }))}
-            {/* Health files are linked to health records, on their Healthcare page. */}
-            {f.kind !== 'health' &&
-              item(<Link2 aria-hidden />, 'Show on another item', () => setOpen({ do: 'link', f }))}
+            {item(<Link2 aria-hidden />, 'Show on another item', () => setOpen({ do: 'link', f }))}
             {f.linked && of
               ? item(<Link2Off aria-hidden />, 'Stop showing it here', () => void unlink(f, of))
               : item(<Trash2 aria-hidden />, 'Delete', () => setOpen({ do: 'delete', files: [f] }), true)}
@@ -559,7 +563,7 @@ function Browser({
       <Link className="btn" to={`/healthcare/documents?p=${whole.id}`}>
         Open in Healthcare
       </Link>
-    ) : whole && called && (whole.type !== 'person' || whole.id === me.member.id || me.access.family === 'all') ? (
+    ) : whole && called ? (
       <Link className="btn" to={pathOf(whole.type, whole.id)}>
         Open the {called}
       </Link>
@@ -599,13 +603,11 @@ function Browser({
               {section === 'family' && (
                 <div className="stack sm">
                   <p className="muted">A person’s papers go in their own folder.</p>
-                  {people
-                    .filter((p) => p.id === me.member.id || me.access.family === 'all')
-                    .map((p) => (
-                      <Link key={p.id} className="btn" to={`/family/${p.id}`}>
-                        {p.name}
-                      </Link>
-                    ))}
+                  {people.map((p) => (
+                    <Link key={p.id} className="btn" to={`/family/${p.id}`}>
+                      {p.name}
+                    </Link>
+                  ))}
                 </div>
               )}
               <div className="field">
@@ -619,8 +621,7 @@ function Browser({
               </div>
               {health ? (
                 <p className="muted">
-                  Files added here are health records, shown to the person and adults unless you change that on the
-                  Healthcare page.
+                  Files added here are health records, and show on the person’s Healthcare page too.
                 </p>
               ) : (
                 <div className="field">
@@ -783,7 +784,7 @@ function Browser({
                   ))}
                   {shown.map((f) => {
                     const I = KIND_ICON[f.kind] ?? KIND_ICON['other']!,
-                      more = [WHO[f.visibility], f.expiresOn && `Expires ${fullDate(f.expiresOn)}`].filter(Boolean),
+                      more = f.expiresOn && `Expires ${fullDate(f.expiresOn)}`,
                       movable = can && !f.linked,
                       inFolder = !f.linked && f.folderId !== at && byId.get(f.folderId ?? '')?.f.name;
                     return (
@@ -838,7 +839,7 @@ function Browser({
                               <span className="meta small-only">
                                 {[whatIs(f), added(f), fileSize(f.sizeBytes).replace(' ', '\u00a0')].join(' · ')}
                               </span>
-                              {more.length > 0 && <span className="meta">{more.join(' · ')}</span>}
+                              {more && <span className="meta">{more}</span>}
                               {inFolder && <span className="meta where">In {inFolder}</span>}
                             </span>
                           </a>
@@ -855,9 +856,7 @@ function Browser({
                                 <Chip
                                   key={l.type + l.id}
                                   link={l}
-                                  {...(can && f.kind !== 'health'
-                                    ? { onRemove: () => void unlink(f, { type: l.type, id: l.id }) }
-                                    : {})}
+                                  {...(can ? { onRemove: () => void unlink(f, { type: l.type, id: l.id }) } : {})}
                                 />
                               ))}
                             </span>
@@ -944,24 +943,46 @@ function Browser({
           }
           label="Search folders"
           options={[
-            ...((open.do === 'move' ? mayHold(open.files, null) : mayGo(open.f.id, null) && parentOf(open.f))
+            ...(open.do === 'move' || (mayGo(open.f.id, null) && parentOf(open.f))
               ? [{ id: '-', name: of ? 'No folder' : 'Documents, in no folder' }]
               : []),
             ...nodes
               .filter((n) =>
-                open.do === 'move'
-                  ? mayHold(open.files, n.f.id)
-                  : n.f.id !== open.f.parentId && mayGo(open.f.id, n.f.id),
+                open.do === 'move' ? mayHold(n.f.id) : n.f.id !== open.f.parentId && mayGo(open.f.id, n.f.id),
               )
               .map((n) => ({ id: n.f.id, name: n.path })),
           ]}
           onPick={(c) => {
             const to = byId.has(c.id) ? c.id : null;
-            void (open.do === 'move' ? move(open.files, to) : moveFolder(open.f.id, { parent: to }));
             setOpen(null);
+            void (open.do === 'move' ? move(open.files, to) : moveFolder(open.f.id, { parent: to }));
           }}
           onClose={() => setOpen(null)}
         />
+      )}
+      {open?.do === 'leave' && (
+        <Confirm
+          title="Move out of Health"
+          action="Move"
+          onClose={() => setOpen(null)}
+          onConfirm={() => move(open.files, open.to, true)}
+        >
+          {open.files.length === 1 ? 'It stops' : 'They stop'} being a health record of this person, and the links to
+          their visits and results are removed.
+        </Confirm>
+      )}
+      {open?.do === 'enter' && (
+        <Confirm
+          title="Move into Health"
+          action="Move"
+          onClose={() => setOpen(null)}
+          onConfirm={() => move(open.files, open.to, true)}
+        >
+          {open.files.length === 1 ? 'It becomes a health record' : 'They become health records'} of this person. What
+          kind of file{' '}
+          {open.files.length === 1 ? 'it was, and the day it expires, are' : 'each was, and the day it expires, are'}{' '}
+          removed.
+        </Confirm>
       )}
       {open?.do === 'delete' && (
         <Confirm

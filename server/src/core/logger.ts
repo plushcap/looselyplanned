@@ -3,7 +3,6 @@ import { config } from './config.ts';
 
 const SENSITIVE = [
   'password',
-  'pin',
   'code',
   'token',
   'number',

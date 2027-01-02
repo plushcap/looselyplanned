@@ -21,8 +21,8 @@ import { copy } from './settings.tsx';
 type Client = ActionOutput<'agents.clients'>[number];
 type Made = ActionOutput<'agents.create_token'>;
 
-/** The areas a client can be given: everything but the agent itself and settings, which stay with people. */
-const CLIENT_AREAS = (Object.keys(AREAS) as Area[]).filter((a) => a !== 'agent' && a !== 'settings');
+/** The areas a client can be given: everything but settings, which stay with people. */
+const CLIENT_AREAS = (Object.keys(AREAS) as Area[]).filter((a) => a !== 'settings');
 const REACH_WORDS: Record<Reach, string> = { none: 'Nothing', read: 'See', write: 'See and change' };
 const LIFETIMES = [
   [30, '30 days'],
@@ -119,7 +119,7 @@ function AreaChoices({
     <div>
       {shown.map((a) => (
         <div className="row between area-choice" key={a}>
-          <label htmlFor={`reach-${a}`}>{AREAS[a].label}</label>
+          <label htmlFor={`reach-${a}`}>{AREAS[a]}</label>
           <select
             id={`reach-${a}`}
             className="input slim"

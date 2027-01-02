@@ -7,26 +7,27 @@ not in a public issue. Say what an attacker could do and how to reproduce it. Ne
 
 ## How it protects a household
 
-**Access.** PostgreSQL row-level security decides who sees each row, by household, role, person and, for an agent,
+**Access.** PostgreSQL row-level security decides who sees each row, by household, person and, for an agent,
 the areas its connection was given. The app connects as a role that can't bypass it, and won't start as one that can. A
-request reads its person's role and access once, as its transaction starts: a change to them applies from the next request.
+request reads who its person is once, as its transaction starts: a change to them applies from the next request.
 
-**Signing in.** Passkeys, or a password with an authenticator app. Owners and Adults must have a second factor.
-Passwords are hashed with Argon2id and a secret pepper. Kids use a PIN, only on devices an adult has approved, and only
-while that person is still an adult of the household. Ending a device ends the kid's sign-in on it. Sensitive steps,
+**Who sees what.** Everyone in a household sees and changes everything in it, people's health, IDs and documents included:
+invite only people you would show all of it to. A journal is the exception. It is its person's alone until they open it to
+the household, and a tag or number in it marked Just me stays theirs even then. The Owner looks after the settings,
+backups, the purchase categories and who is in the household, and sees no more of anyone's journal than others do.
+
+**Signing in.** Passkeys, or a password with an authenticator app. Everyone must have a second factor: someone who joins
+reaches nothing until they set one up. Passwords are hashed with Argon2id and a secret pepper. Sensitive steps,
 such as showing an ID number or downloading a backup, ask again who you are. Signing out, or changing a password, also
 ends the notifications the device gets. A device left idle has to sign in again, but gets them until that sign-in runs
 out or is ended.
 
-**Account recovery.** Someone with Settings, the Owner by default, can make a new invitation for a person who has lost
-their way in. Using it replaces that person's password, passkeys and authenticator app, so it also lets whoever made
-it sign in as them and see what is theirs alone. The app asks before making one, tells the person, and logs it and its
-use in the security log. That holds after a change of role that ended their sign-in too. The address it is emailed to
-is only theirs, or someone with Settings', to change, or an adult's for a Kid, never an agent's. One an adult gave a
-Kid stays when they become a Teen, until it is changed. Changing a password ends an invitation nobody used.
+**Account recovery.** The Owner can make a new invitation for a person who has lost their way in. Using it replaces that
+person's password, passkeys and authenticator app, so it also lets whoever made it sign in as them and see their journal.
+The app asks before making one, tells the person, and logs it and its use in the security log. The address it is emailed
+to is only theirs or the Owner's to change, never an agent's. Changing a password ends an invitation nobody used.
 
-**The security log.** The Owner reads it. Of an ID that is only its person's, it says that one was added, changed, shown
-or deleted, never which or of what kind. What was logged while others could see the ID stays.
+**The security log.** The Owner reads it. It says that an ID was added, changed, shown or deleted, and by whom.
 
 **Guessing.** Five wrong passwords for one name from one address are refused for 15 minutes. An account waits, up to
 15 minutes, only from its tenth wrong password, and one is forgotten every two minutes (but not a wrong code after the
@@ -35,7 +36,7 @@ on trying. Someone who does know it can keep the account waiting with wrong code
 changing the password stops it. Every address gets 30 sign-in tries in 15 minutes, and a signed-in person gets their
 own 30 for confirming it is them. A right password with a second step still to come says so, as is usual, and doesn't
 count as a wrong one unless the account is waiting already: a reused password can be confirmed this way, but not used
-without the second factor. Wrong PINs are not forgotten with time: a kid's waits grow until the right one.
+without the second factor.
 
 **Encryption at rest.** Every file has its own AES-256-GCM key. Those keys, ID numbers, and stored credentials are
 sealed with a key derived from the `data_encryption_key` secret, and tied to the row they belong to. Other fields,
@@ -73,22 +74,18 @@ confirming it is them, and the client follows either change on its next call. A 
 sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.
 The member number and photos of an insurance card are kept from agents the same way. A person who may see the card sees
 both without signing in again, unlike an ID's number, because a card is there to be shown at a front desk.
-A journal is seen by nobody but its person until they share it with the adults and whoever may see their health, and only
-they and their agent write in it. A tag or number marked Just me stays its person's even then: the database leaves it out
-for everyone else, their agent included, which is not told that there is one.
-An agent reaches only its own person's
-health, and that of people who gave its person access on their page in Family, never more of it than its person sees.
-Nobody has that access at first. Each person gives it for themselves, and an adult also for a Teen or a Kid, after
-confirming it is them; an agent never can. It also opens the records to a Teen, who otherwise sees only their own. A change
-of role ends it. Deletes and sharing something private wait for a person's approval, unless the Owner turns that off. The request names
+An agent reaches what its person sees in the areas it was given, other people's health in Healthcare and Fitness included,
+with two exceptions: only its own person's journal, even when others are open, and never what Withings brings in. Only a
+person and their agent write in their journal. What is marked Just me is left out by the database for everyone else, their
+agent included, which is not told that there is any. Deletes, and changes that drop something along the way, wait for the
+person's approval, unless the Owner turns that off. The request names
 everything it would change, and an agent can have only so many waiting. What agents do is recorded for 90 days.
 
 **Photos.** JPEG, PNG and WebP files are saved again without their metadata, so no photo says where it was taken. HEIC files
 and PDFs are kept as they come, whatever is in them.
 
 **On your devices.** The lists and items last opened are kept in the browser, so they can be read offline. ID numbers, files,
-family details, private contacts' phone numbers, emails and notes, full serial and order numbers, settings and backups
-never are. A private contact's name and dates can be, as they show on the calendar. What is kept is encrypted
+family details, health, full serial and order numbers, settings and backups never are. What is kept is encrypted
 with a key the browser makes and can't export, and it can be read offline for three days after the device last reached the
 server. Signing out, or the server saying the session ended, deletes it. Someone holding an unlocked device can still read it
 in that time, so end a lost device's session and lock the device.

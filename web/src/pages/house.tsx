@@ -38,6 +38,7 @@ import {
   type Routine,
 } from '../lib/house.ts';
 import { useWide } from '../lib/layout.ts';
+import { SharedLinks } from '../shared-links.tsx';
 import { Bar, Fact, Panes, Related } from '../panes.tsx';
 import { LANDSCAPE, PhotoCrop } from '../photo-crop.tsx';
 import {
@@ -66,6 +67,7 @@ const TABS = [
   ['appliances', 'Appliances'],
   ['rooms', 'Rooms and paint'],
   ['documents', 'Documents'],
+  ['links', 'Links'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -159,7 +161,7 @@ const Add = ({ onClick, children }: { onClick: () => void; children: ReactNode }
 // ── Routine maintenance ──────────────────────────────────────────────────────────────
 function RoutineForm({ h, roomId, onClose }: { h: House; roomId?: string | undefined; onClose: () => void }) {
   const act = useAct(),
-    { member, access } = useMe(),
+    { member } = useMe(),
     people = usePeople(),
     [rows, setRows] = useState<Need[]>([]);
   return (
@@ -199,17 +201,13 @@ function RoutineForm({ h, roomId, onClose }: { h: House; roomId?: string | undef
           half: true,
           help: 'It is first due that long after. Without one, that long from today.',
         },
-        ...(access.tasks === 'own'
-          ? []
-          : [
-              {
-                name: 'assigneeId',
-                label: 'Whose task it is',
-                type: 'select',
-                half: true,
-                options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
-              } satisfies FieldSpec,
-            ]),
+        {
+          name: 'assigneeId',
+          label: 'Whose task it is',
+          type: 'select',
+          half: true,
+          options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
+        },
         ...whereFields(h),
         { name: 'steps', label: 'How to do it, a step on each line', type: 'textarea' },
         { name: 'notes', label: 'Notes', type: 'textarea' },
@@ -930,7 +928,7 @@ function OneHouse({ h, back }: { h: House; back: boolean }) {
     tab: Tab = tabs.find(([t]) => t === asked)?.[0] ?? 'maintenance',
     room = tab === 'rooms' ? h.rooms.find((r) => r.id === part) : undefined,
     routine = tab === 'maintenance' && part ? h.routines.find((r) => r.id === part) : undefined,
-    adds = can && (access.documents === 'all' || access.documents === 'own');
+    adds = can && access.documents === 'all';
   // A piece of routine maintenance is its task, which has everything about it.
   if (routine) return <Navigate replace to={`/tasks/${routine.taskId}`} />;
   let body: ReactNode;
@@ -953,6 +951,7 @@ function OneHouse({ h, back }: { h: House; back: boolean }) {
         hint="Drop surveys, permits, plans or anything about the house"
       />
     );
+  else if (tab === 'links') body = <SharedLinks of={{ type: 'purchase', id: h.id }} links={h.links} can={can} />;
   else body = <Maintenance h={h} />;
   return (
     <>

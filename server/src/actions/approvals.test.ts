@@ -47,13 +47,23 @@ const file = async (ctx: Ctx, input: object, name = 'note.pdf') => {
 };
 const contact = async (who: Ctx, displayName: string, more: object = {}): Promise<string> =>
   (await run(who, 'contacts.create', { displayName, ...more })).id;
-const mine = { visibility: 'only_me' } as const;
+/** A part of a car, sold at these stores. */
+const store = (n: number) => ({ name: `Store ${n}`, url: `https://a.example/${n}` }),
+  part = async (stores: object[]): Promise<string> =>
+    (
+      await run(owner, 'autos.create_part', {
+        autoId: (await run(owner, 'autos.create', { name: 'Wagon' })).id,
+        kind: 'Bulb',
+        name: 'H7',
+        stores,
+      })
+    ).id;
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  adult = await addMember(owner, 'Alex', 'adult');
-  teen = await addMember(owner, 'Theo', 'teen');
-  kid = await addMember(owner, 'Kit', 'kid');
+  adult = await addMember(owner, 'Alex');
+  teen = await addMember(owner, 'Theo');
+  kid = await addMember(owner, 'Kit');
 });
 
 describe('a request', () => {
@@ -67,73 +77,36 @@ describe('a request', () => {
         ['Files', '“keep”'],
       ],
     });
-    const hidden = await contact(owner, 'Kept quiet', mine);
-    const share = await asks(agent, 'contacts.update', {
-      id: hidden,
-      firstName: 'A',
-      middleName: 'B',
-      lastName: 'C',
-      prefix: 'D',
-      suffix: 'E',
-      nickname: 'F',
-      notes: 'G',
-      status: 'active',
-      source: 'manual',
-      isFavorite: true,
-      phone: '555 0100',
-      email: 'a@example.com',
-      visibility: 'everyone',
-    });
-    expect(share.reason).toBe('Shows this private contact, with everything on it, to everyone.');
-    expect(share.details.slice(0, 2)).toEqual([
-      ['Contact', '“Kept quiet” (contact)'],
-      ['Visibility', 'everyone in the household'],
-    ]);
-    expect(share.details).toHaveLength(14);
   });
   it('says how much of a list would go', async () => {
     const agent = await agentFor(owner),
-      { id } = await run(owner, 'projects.create', {
-        name: 'Deck',
-        webLinks: [
-          { url: 'https://a.example/1', title: 'Plans' },
-          { url: 'https://a.example/2', title: 'Wood' },
-        ],
-      });
-    const asked = await asks(agent, 'projects.update', {
-      id,
-      webLinks: [{ url: 'https://a.example/1', title: 'Plans' }],
-    });
-    expect(asked.reason).toBe('Removes 1 of 2 links.');
+      id = await part([store(1), store(2)]);
+    const asked = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    expect(asked.reason).toBe('Removes 1 of 2 stores.');
     expect(asked.details[0]).toEqual(['Removes', '“https://a.example/2”']);
-    expect(Object.fromEntries(asked.details)['Web links']).toContain('https://a.example/1');
-    expect((await asks(agent, 'projects.update', { id, webLinks: [] })).details).toContainEqual(['Web links', 'none']);
+    expect(Object.fromEntries(asked.details)['Stores']).toContain('https://a.example/1');
+    expect((await asks(agent, 'autos.update_part', { id, stores: [] })).details).toContainEqual(['Stores', 'none']);
   });
   it('keeps the agent’s words from looking like ours', async () => {
     const agent = await agentFor(owner),
-      id = await contact(owner, 'Plain', mine);
-    const asked = await asks(agent, 'contacts.update', {
+      id = await part([store(1)]);
+    const asked = await asks(agent, 'autos.update_part', {
       id,
-      visibility: 'everyone',
+      stores: [],
       notes: `Fine\nVisibility: only the person\u202E${'x'.repeat(900)}`,
     });
     const notes = Object.fromEntries(asked.details)['Notes']!;
     expect(notes).toMatch(/^“Fine Visibility: only the person x+… \(93\d characters in all\)”$/);
   });
-  it('tells an adult no name they can’t see', async () => {
+  it('is only its own person’s to read or answer', async () => {
     const agent = await agentFor(teen),
-      crush = await contact(teen, 'Secret crush'),
       { id } = await run(owner, 'trips.create', { name: 'Lake' });
-    expect(JSON.stringify(await asks(agent, 'trips.link_contact', { id, contactId: crush }, adult))).toContain('crush');
-    // Made private since: whoever was asked before no longer reads who it is, and it isn't theirs to answer.
-    await run(teen, 'contacts.update', { id: crush, ...mine });
-    const [left] = await run(adult, 'approvals.list');
-    expect(JSON.stringify(left)).not.toContain('crush');
-    await refused(decideApproval(adult, left.id, true), 409);
-    // What joins something to what is private shows only to its person, so it takes nobody's yes.
-    await run(agent, 'trips.link_contact', { id, contactId: crush });
-    expect(JSON.stringify(await run(adult, 'trips.get', { id }))).not.toContain('crush');
-    await clear();
+    const asked = await asks(agent, 'trips.delete', { id }, teen);
+    for (const who of [owner, adult]) {
+      expect(JSON.stringify(await run(who, 'approvals.list'))).not.toContain(asked.id);
+      await refused(decideApproval(who, asked.id, true), 404);
+    }
+    expect(await decideApproval(teen, asked.id, true)).toEqual({ status: 'approved' });
   });
   it('covers every table a tool can point at', async () => {
     const { rows } = await system(() =>
@@ -145,7 +118,7 @@ describe('a request', () => {
     );
     // Joins, logs and settings: no tool takes the id of one.
     const UNNAMED = new Set(
-      `agent_activity agents approvals approved_devices audit_log auto_routine_specs auto_service_parts auto_service_routines contact_tags date_wishes document_links files_to_reseal health_deleted_import_keys health_device_connections health_document_links health_exercises health_imported_records health_loinc health_readings health_workout_exercises health_workouts journal_declined journal_entries journal_reviews journals mcp_clients member_health_access milestone_members part_stores project_autos project_contacts project_members project_purchases project_rooms project_trips push_subscriptions role_access routine_parts task_autos task_contacts task_parts task_people task_projects task_purchases task_ranks task_rooms task_trips task_waits trip_contacts trip_members web_links`.split(
+      `agent_activity agents approvals audit_log auto_routine_specs auto_service_parts auto_service_routines contact_tags date_wishes document_links files_to_reseal health_deleted_import_keys health_device_connections health_exercises health_imported_records health_loinc health_readings health_workout_exercises health_workouts journal_declined journal_entries journal_reviews journals mcp_clients milestone_members part_stores project_autos project_contacts project_members project_purchases project_rooms project_trips push_subscriptions routine_parts task_autos task_contacts task_parts task_people task_projects task_purchases task_ranks task_rooms task_trips task_waits trip_contacts trip_members web_link_items`.split(
         /\s+/,
       ),
     );
@@ -156,7 +129,7 @@ describe('a request', () => {
 
 describe('an agent', () => {
   it('that sends the same request again is told of the one there, and can’t fill the list', async () => {
-    const who = await addMember(owner, 'Busy', 'adult'),
+    const who = await addMember(owner, 'Busy'),
       agent = await agentFor(who),
       ids: string[] = [];
     for (let i = 0; i < 21; i++) ids.push((await run(who, 'tasks.create', { title: `Task ${i}` })).id);
@@ -196,82 +169,7 @@ describe('an agent', () => {
   });
 });
 
-describe('sharing', () => {
-  it('a hidden task by giving it to someone else is its person’s to approve', async () => {
-    const agent = await agentFor(owner),
-      { id: categoryId } = await run(owner, 'categories.create', { name: 'Surprises', visibility: 'owner' }),
-      { id } = await run(owner, 'tasks.create', { title: 'Party', categoryId });
-    const asked = await asks(agent, 'tasks.update', { id, assigneeId: adult.memberId });
-    expect(asked.reason).toBe('Shows this hidden task, with any work items in it, to the person it is given to.');
-    expect(asked.details).toContainEqual(['Assignee', '“Alex” (person)']);
-    expect((await run(agent, 'tasks.update', { id, assigneeId: owner.memberId })).ok).toBe(true);
-    const theirs = await run(teen, 'tasks.create', { title: 'Mine' });
-    await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', theirs.id).execute());
-    await asks(await agentFor(teen), 'tasks.update', { id: theirs.id, assigneeId: adult.memberId }, teen);
-  });
-  it('a health record any wider is asked, whoever’s it is', async () => {
-    const agent = await agentFor(owner);
-    const note = async (visibility: string) =>
-      (await run(owner, 'health.save_note', { noteType: 'observation', notedOn: '2026-03-03', body: 'x', visibility }))
-        .id as string;
-    for (const [from, to] of [
-      ['adults', 'person_and_adults'],
-      ['person_and_adults', 'everyone'],
-      ['only_me', 'adults'],
-    ] as const)
-      await asks(agent, 'health.save_note', { id: await note(from), visibility: to });
-    // Narrower hides it from who sees it now, so that is asked too, and says so.
-    const hides = await asks(agent, 'health.save_note', { id: await note('everyone'), visibility: 'adults' });
-    expect(hides.reason).toMatch(/^Hides this record/);
-    const same = await run(agent, 'health.save_note', { id: await note('adults'), visibility: 'adults' });
-    expect(same.status).toBeUndefined();
-  });
-  it('a file any wider, or out of a private folder, is asked', async () => {
-    const agent = await agentFor(owner),
-      adults = await file(owner, { visibility: 'adults' });
-    await asks(agent, 'documents.update', { id: adults.id, visibility: 'everyone' });
-    expect((await run(agent, 'documents.update', { id: adults.id, visibility: 'adults', name: 'a.pdf' })).ok).toBe(
-      true,
-    );
-    const open = await file(owner, { visibility: 'everyone' }),
-      less = await asks(agent, 'documents.update', { id: open.id, visibility: 'adults' });
-    expect(less.reason).toBe('Hides this file from people who see it now.');
-    const c = await contact(owner, 'Hidden', mine),
-      inside = await file(owner, { for: { type: 'contact', id: c }, visibility: 'everyone' });
-    const asked = await asks(agent, 'documents.update', { id: inside.id, folderId: null });
-    expect(asked.reason).toBe('Moves this file out of a private folder, so others can see it.');
-    expect((await run(agent, 'documents.update', { id: inside.id, folderId: null, visibility: 'only_me' })).ok).toBe(
-      true,
-    );
-  });
-});
-
 describe('what would be lost', () => {
-  const hiddenWithWork = async () => {
-    const { id: projectId } = await run(owner, 'projects.create', { name: 'Shed' }),
-      { id } = await run(owner, 'tasks.create', {
-        title: 'Hidden part',
-        assigneeId: kid.memberId,
-        links: [{ type: 'project', id: projectId }],
-      });
-    await run(owner, 'work_items.create', { projectId, title: 'Cut', taskId: id });
-    await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', id).execute());
-    return { id, projectId };
-  };
-  it('with a hidden task’s link to a project is asked, and takes someone who can change projects', async () => {
-    const { id, projectId } = await hiddenWithWork(),
-      to = { type: 'project', id: projectId };
-    const asked = await asks(await agentFor(owner), 'tasks.unlink', { id, to });
-    expect(asked.reason).toBe('Deletes 1 work item of this hidden task for good.');
-    const reader = await agentFor(owner, ['tasks:write', 'projects:read']);
-    await refused(run(reader, 'tasks.unlink', { id, to }));
-    await refused(run(reader, 'tasks.delete', { id }));
-    await refused(run(kid, 'tasks.delete', { id }));
-    const left = await system(() => db().selectFrom('workItems').select('id').where('taskId', '=', id).execute());
-    expect(left).toHaveLength(1);
-    await decideApproval(owner, asked.id, true);
-    expect((await run(owner, 'projects.get', { id: projectId })).name).toBe('Shed');
-  });
   it('by opening a done task again is asked once someone changed the next one', async () => {
     const agent = await agentFor(owner),
       task = async () => {
@@ -293,19 +191,6 @@ describe('what would be lost', () => {
     const waits = await task();
     await run(owner, 'tasks.wait_for', { id: waits.nextId, on: { type: 'task', id: linked.nextId } });
     await asks(agent, 'tasks.reopen', { id: waits.id });
-    // A Teen's hidden one is asked of the Teen, and still says what it would do.
-    const { id } = await run(teen, 'tasks.create', {
-      title: 'Bins',
-      dueOn: '2027-01-04',
-      repeat: { unit: 'week', every: 1 },
-    });
-    await system(() =>
-      db().updateTable('tasks').set({ private: true, assigneeId: adult.memberId }).where('id', '=', id).execute(),
-    );
-    const { nextId } = await run(teen, 'tasks.complete', { id });
-    await run(teen, 'tasks.update', { id: nextId, notes: 'Both bins' });
-    const { reason } = await asks(await agentFor(teen), 'tasks.reopen', { id }, teen);
-    expect(reason).toMatch(/next task it made.*only you are asked/);
     await clear();
   });
   it('of a photo that is there is asked, for a contact and a car', async () => {
@@ -351,89 +236,6 @@ describe('what would be lost', () => {
   });
 });
 
-describe('a Teen’s private things', () => {
-  it('are never put to the adults, whichever end of what joins them is private', async () => {
-    const agent = await agentFor(teen),
-      shared = await contact(owner, 'Shared person'),
-      friend = await contact(teen, 'Friend', mine),
-      club = await contact(teen, 'Club', { kind: 'organization', ...mine }),
-      firm = await contact(owner, 'Firm', { kind: 'organization' }),
-      diary = await file(teen, mine, 'diary.pdf');
-    const [type] = await run(teen, 'contacts.list_relationship_types');
-    await clear();
-    const rel = await run(agent, 'contacts.relate', {
-      fromContactId: shared,
-      toContactId: friend,
-      typeId: type.id,
-      notes: 'Ours',
-    });
-    expect((await run(agent, 'contacts.update_relationship', { id: rel.id, notes: 'Still ours' })).ok).toBe(true);
-    const job = await run(agent, 'contacts.add_job', { contactId: shared, organizationId: club, jobTitle: 'Coach' });
-    expect((await run(agent, 'contacts.update_job', { id: job.id, notes: 'Quiet' })).ok).toBe(true);
-    const at = await run(agent, 'contacts.attach_document', { contactId: shared, kind: 'other', documentId: diary.id });
-    expect((await run(agent, 'contacts.update_document', { id: at.id, title: 'My diary' })).ok).toBe(true);
-    for (const [name, id] of [
-      ['contacts.unrelate', rel.id],
-      ['contacts.remove_job', job.id],
-      ['contacts.detach_document', at.id],
-    ])
-      await asks(agent, name, { id }, teen);
-    expect(await run(adult, 'approvals.list')).toEqual([]);
-    // A job others see that would go from them is for nobody to say.
-    const seen = await run(owner, 'contacts.add_job', { contactId: shared, organizationId: firm });
-    await refused(run(agent, 'contacts.update_job', { id: seen.id, organizationId: club }));
-    expect(await run(teen, 'approvals.list')).toHaveLength(3);
-    await asks(agent, 'contacts.update_job', { id: seen.id, jobTitle: 'Boss' }, adult);
-    await clear();
-  });
-  it('are the folders of a private contact too', async () => {
-    const agent = await agentFor(teen),
-      c = await contact(teen, 'Pen pal', mine);
-    await file(teen, { for: { type: 'contact', id: c }, ...mine });
-    const { id: parentId } = await system(() =>
-      db().selectFrom('folders').select('id').where('contactId', '=', c).executeTakeFirstOrThrow(),
-    );
-    const { id } = await run(agent, 'documents.create_folder', { name: 'Letters', parentId });
-    expect(id).toBeTruthy();
-    expect((await run(agent, 'documents.rename_folder', { id, name: 'Old letters' })).ok).toBe(true);
-    await asks(agent, 'documents.delete_folder', { id }, teen);
-    expect(await run(adult, 'approvals.list')).toEqual([]);
-  });
-  it('never make the Teen the one who answers for what is shared', async () => {
-    const agent = await agentFor(teen),
-      shared = await contact(owner, 'Neighbor'),
-      friend = await contact(teen, 'Pen pal', mine),
-      doc = await file(teen, { visibility: 'everyone' }, 'map.pdf'),
-      diary = await file(teen, mine, 'diary.pdf');
-    await clear();
-    // Only a link to a page is there, for everyone to see, and it would go from them.
-    const { id } = await run(owner, 'contacts.attach_document', {
-      contactId: shared,
-      kind: 'document',
-      sourceUrl: 'https://a.example',
-    });
-    await refused(run(agent, 'contacts.update_document', { id, documentId: diary.id }));
-    expect((await run(agent, 'documents.link', { id: doc.id, to: { type: 'contact', id: friend } })).ok).toBe(true);
-    // Nor by naming something private where it means nothing.
-    const { id: job } = await run(owner, 'tasks.create', { title: 'Gutters', assigneeId: adult.memberId }),
-      { id: hidden } = await run(owner, 'categories.create', { name: 'Theirs', visibility: 'owner' });
-    await system(() =>
-      db().updateTable('taskCategories').set({ createdBy: teen.memberId }).where('id', '=', hidden).execute(),
-    );
-    const asked = await asks(agent, 'tasks.update', { id: job, notes: friend }, adult);
-    expect(asked.details).toContainEqual(['Notes', `“${friend}”`]);
-    await refused(run(agent, 'tasks.update', { id: job, categoryId: hidden, assigneeId: teen.memberId }));
-    await refused(run(agent, 'contacts.merge', { keepId: friend, mergeId: shared }), 400);
-    await clear();
-    // A surprise for one adult, made by another and given to the Teen, goes back to who made it.
-    const { id: categoryId } = await run(owner, 'categories.create', { name: 'Presents', visibility: 'owner' }),
-      { id: party } = await run(owner, 'tasks.create', { title: 'Party', categoryId, assigneeId: teen.memberId });
-    await asks(agent, 'tasks.update', { id: party, assigneeId: owner.memberId, notes: 'Cake' }, teen);
-    expect(await run(adult, 'approvals.list')).toEqual([]);
-    await clear();
-  });
-});
-
 describe('what a request says', () => {
   it('names each thing that would go, however many', async () => {
     const agent = await agentFor(owner),
@@ -474,37 +276,6 @@ describe('what a request says', () => {
     expect(seen).toBeGreaterThan(100);
     expect(missed).toEqual([]);
   });
-  it('is that something is hidden from everyone else, whichever tool hides it', async () => {
-    const agent = await agentFor(owner),
-      id = await contact(owner, 'Open'),
-      f = await file(owner, { visibility: 'everyone' }),
-      { id: hidden } = await run(owner, 'categories.create', { name: 'Closed', visibility: 'owner' }),
-      { id: open } = await run(owner, 'categories.create', { name: 'Seen' }),
-      { id: task } = await run(owner, 'tasks.create', { title: 'Seen', categoryId: open });
-    for (const [name, input] of [
-      ['contacts.update', { id, ...mine }],
-      ['documents.update', { id: f.id, ...mine }],
-      ['categories.update', { id: open, visibility: 'owner' }],
-      ['tasks.update', { id: task, categoryId: hidden }],
-    ] as const)
-      expect((await asks(agent, name, input)).reason).toMatch(/^Hides this .* from everyone else/);
-    await clear();
-  });
-  it('never tells the adults of a next task they can’t see', async () => {
-    const { id } = await run(owner, 'tasks.create', {
-        title: 'Bins',
-        dueOn: '2027-01-04',
-        repeat: { unit: 'week', every: 1 },
-      }),
-      { nextId } = await run(owner, 'tasks.complete', { id });
-    await run(owner, 'tasks.update', { id: nextId, notes: 'Both bins' });
-    await system(() =>
-      db().updateTable('tasks').set({ private: true, createdBy: teen.memberId }).where('id', '=', nextId).execute(),
-    );
-    await refused(run(await agentFor(teen), 'tasks.reopen', { id }));
-    expect(await run(adult, 'approvals.list')).toEqual([]);
-    await clear();
-  });
   it('names an item however its id is written, and knows it again', async () => {
     const agent = await agentFor(owner),
       { id } = await run(owner, 'tasks.create', { title: 'Named' });
@@ -514,67 +285,27 @@ describe('what a request says', () => {
     expect(await run(owner, 'approvals.list')).toHaveLength(1);
     await clear();
   });
-  it('counts the work items that go with a hidden task', async () => {
-    const agent = await agentFor(owner),
-      { id: categoryId } = await run(owner, 'categories.create', { name: 'Quiet', visibility: 'owner' }),
-      { id: projectId } = await run(owner, 'projects.create', { name: 'Shed' }),
-      task = { categoryId, links: [{ type: 'project', id: projectId }] };
-    const { id } = await run(owner, 'tasks.create', { title: 'Roof', ...task });
-    for (const title of ['Felt', 'Nails']) await run(owner, 'work_items.create', { projectId, taskId: id, title });
-    expect((await asks(agent, 'tasks.delete', { id })).reason).toMatch(/^Deletes 2 work items/);
-    expect((await asks(agent, 'tasks.make_work_item', { id, projectId })).reason).toMatch(/Deletes 2 work items/);
-    // The next turn's go when a done one is opened again.
-    const { id: turn } = await run(owner, 'tasks.create', {
-        title: 'Sweep',
-        dueOn: '2027-01-04',
-        repeat: { unit: 'week', every: 1 },
-        ...task,
-      }),
-      { nextId } = await run(owner, 'tasks.complete', { id: turn });
-    await run(owner, 'work_items.create', { projectId, taskId: nextId, title: 'Broom' });
-    expect((await asks(agent, 'tasks.reopen', { id: turn })).reason).toMatch(/Deletes 1 work item /);
-    await clear();
-  });
-  it('gives each reason there is, and only true ones', async () => {
-    const agent = await agentFor(owner),
-      { id: categoryId } = await run(owner, 'categories.create', { name: 'Den', visibility: 'owner' }),
-      [open, other] = (await run(owner, 'categories.list')).filter(
-        (c: { visibility: string }) => c.visibility !== 'owner',
-      );
-    const { id } = await run(owner, 'tasks.create', { title: 'Renew', categoryId: open.id });
-    await system(() => db().updateTable('tasks').set({ private: true }).where('id', '=', id).execute());
-    expect((await run(agent, 'tasks.update', { id, categoryId: other.id })).ok).toBe(true);
-    expect((await asks(agent, 'tasks.update', { id, categoryId: open.id, assigneeId: adult.memberId })).reason).toBe(
-      'Shows this hidden task, with any work items in it, to the person it is given to.',
-    );
-    const { id: both } = await run(owner, 'tasks.create', { title: 'Both', categoryId });
-    expect(
-      (await asks(agent, 'tasks.update', { id: both, categoryId: open.id, assigneeId: adult.memberId })).reason,
-    ).toMatch(/^Takes this task out .* Shows this hidden task/);
-    await clear();
-  });
   it('has to be what it still does when it is approved', async () => {
     const agent = await agentFor(owner),
-      link = (n: number) => ({ title: `Link ${n}`, url: `https://a.example/${n}` }),
-      { id } = await run(owner, 'projects.create', { name: 'Links', webLinks: [link(1), link(2)] });
-    const asked = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
-    await run(owner, 'projects.update', { id, webLinks: [1, 2, 3, 4].map(link) });
+      id = await part([store(1), store(2)]),
+      keep = (...n: number[]) => run(owner, 'autos.update_part', { id, stores: n.map(store) });
+    const asked = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    await keep(1, 2, 3, 4);
     await refused(decideApproval(owner, asked.id, true), 409);
-    expect((await run(owner, 'projects.get', { id })).links).toHaveLength(4);
     // The same number of others isn't the same either.
-    await run(owner, 'projects.update', { id, webLinks: [link(1), link(2)] });
-    const one = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
-    await run(owner, 'projects.update', { id, webLinks: [link(1), link(5)] });
+    await keep(1, 2);
+    const one = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
+    await keep(1, 5);
     await refused(decideApproval(owner, one.id, true), 409);
-    await run(owner, 'projects.update', { id, webLinks: [1, 2, 3, 4].map(link) });
-    const again = await asks(agent, 'projects.update', { id, webLinks: [link(1)] });
+    await keep(1, 2, 3, 4);
+    const again = await asks(agent, 'autos.update_part', { id, stores: [store(1)] });
     expect(again.reason).toMatch(/^Removes 3 of 4/);
     expect(await decideApproval(owner, again.id, true)).toEqual({ status: 'approved' });
   });
   it('names the files that go with a deleted item, and holds to them', async () => {
     const agent = await agentFor(owner),
       { id } = await run(owner, 'projects.create', { name: 'Shed' }),
-      in_ = { for: { type: 'project', id }, visibility: 'everyone' };
+      in_ = { for: { type: 'project', id } };
     const { id: plan } = await file(owner, in_, 'plan.pdf');
     await file(owner, in_, 'quote.pdf');
     expect((await asks(agent, 'projects.delete', { id })).reason).toBe('');
@@ -606,7 +337,7 @@ describe('what a request says', () => {
     expect((await asks(agent, 'health.delete_test', { id })).reason).toBe('Deletes every result of it too.');
     await clear();
   });
-  it('is of the photo that was there, and of the tasks that were', async () => {
+  it('is of the photo that was there', async () => {
     const agent = await agentFor(owner),
       imageBase64 = await png(),
       id = await contact(owner, 'New face');
@@ -619,55 +350,7 @@ describe('what a request says', () => {
     ]);
     await run(owner, 'contacts.set_photo', { id, imageBase64 });
     await refused(decideApproval(owner, photo.id, true), 409);
-    const { id: categoryId } = await run(owner, 'categories.create', { name: 'Under wraps', visibility: 'owner' });
-    await run(owner, 'tasks.create', { title: 'One', categoryId });
-    const show = await asks(agent, 'categories.update', { id: categoryId, visibility: 'everyone' });
-    await run(owner, 'tasks.create', { title: 'Two', categoryId });
-    await refused(decideApproval(owner, show.id, true), 409);
     await clear();
-  });
-  it('is that tasks are hidden with the category they move to', async () => {
-    const agent = await agentFor(owner),
-      { id } = await run(owner, 'categories.create', { name: 'Old' }),
-      { id: open } = await run(owner, 'categories.create', { name: 'Open' }),
-      { id: hidden } = await run(owner, 'categories.create', { name: 'Shut', visibility: 'owner' });
-    expect((await asks(agent, 'categories.delete', { id, moveTo: open })).reason).toBe('');
-    expect((await asks(agent, 'categories.delete', { id, moveTo: hidden })).reason).toMatch(/^Hides the tasks in it/);
-    await clear();
-  });
-  it('is that a work item is hidden by the task it goes to', async () => {
-    const agent = await agentFor(owner),
-      { id: hidden } = await run(owner, 'categories.create', { name: 'Covert', visibility: 'owner' }),
-      { id: open } = await run(owner, 'categories.create', { name: 'Overt' }),
-      { id: secret } = await run(owner, 'tasks.create', { title: 'Secret', categoryId: hidden }),
-      { id: plain } = await run(owner, 'tasks.create', { title: 'Plain', categoryId: open }),
-      { id: projectId } = await run(owner, 'projects.create', { name: 'Porch', categoryId: hidden }),
-      item = async (title: string) => (await run(owner, 'work_items.create', { projectId, title })).id as string;
-    for (const id of [secret, plain]) await run(owner, 'tasks.link', { id, to: { type: 'project', id: projectId } });
-    const id = await item('Sand');
-    expect((await run(agent, 'work_items.update', { id, taskId: plain })).ok).toBe(true);
-    expect((await asks(agent, 'work_items.update', { id, taskId: secret })).reason).toMatch(/^Hides this work item/);
-    expect((await asks(agent, 'work_items.make_task', { id: await item('Paint') })).reason).toMatch(/^Hides this work/);
-    // Hidden before and after, but for someone else to do, who would see it.
-    const given = await item('Varnish');
-    await run(owner, 'work_items.update', { id: given, taskId: secret });
-    const gives = await asks(agent, 'work_items.make_task', { id: given, assigneeId: adult.memberId });
-    expect(gives.reason).toMatch(/^Shows this work item, which is hidden, to someone else/);
-    expect((await run(agent, 'work_items.make_task', { id: given })).status).toBeUndefined();
-    await clear();
-  });
-  it('is asked of nobody when a Teen’s agent would add something private to what is shared', async () => {
-    const agent = await agentFor(teen),
-      keepId = await contact(owner, 'Coach'),
-      mergeId = await contact(teen, 'Coach two', mine),
-      club = await contact(teen, 'Quiet club', { kind: 'organization', ...mine }),
-      { id: job } = await run(teen, 'contacts.add_job', { contactId: keepId, organizationId: club });
-    await clear();
-    await refused(run(agent, 'contacts.merge', { keepId, mergeId }));
-    const firm = await contact(owner, 'Open firm', { kind: 'organization' });
-    await refused(run(agent, 'contacts.update_job', { id: job, organizationId: firm }));
-    expect(await run(teen, 'approvals.list')).toEqual([]);
-    expect(await run(adult, 'approvals.list')).toEqual([]);
   });
   it('is never about what isn’t there, or text that can’t be kept', async () => {
     const agent = await agentFor(owner);
@@ -695,39 +378,6 @@ describe('what a request says', () => {
     await Promise.all(others);
     expect(done[0]).toBe('approved');
     expect(done).toHaveLength(3);
-  });
-  it('is that a work item goes to the first category when its project has none, hidden or not', async () => {
-    const agent = await agentFor(owner),
-      { id: projectId } = await run(owner, 'projects.create', { name: 'Loose' }),
-      { id } = await run(owner, 'work_items.create', { projectId, title: 'Bolt' });
-    await system(() => db().updateTable('projects').set({ categoryId: null }).where('id', '=', projectId).execute());
-    const [first] = await run(owner, 'categories.list');
-    await system(() =>
-      db()
-        .updateTable('taskCategories')
-        .set({ visibility: 'owner', createdBy: owner.memberId })
-        .where('id', '=', first.id)
-        .execute(),
-    );
-    expect((await asks(agent, 'work_items.make_task', { id })).reason).toMatch(/^Hides this work item/);
-    await clear();
-  });
-  it('is that a record is hidden by what it is put on', async () => {
-    const agent = await agentFor(owner),
-      { id: visitId } = await run(owner, 'health.save_visit', { visitOn: '2026-05-05', ...mine }),
-      { id } = await run(owner, 'health.save_test', { collectedOn: '2026-05-05', visibility: 'everyone' }),
-      { id: note } = await run(owner, 'health.save_note', {
-        noteType: 'observation',
-        notedOn: '2026-05-05',
-        body: 'x',
-        visibility: 'everyone',
-      });
-    for (const [name, on] of [
-      ['health.save_test', id],
-      ['health.save_note', note],
-    ])
-      expect((await asks(agent, name!, { id: on, visitId })).reason).toMatch(/^Hides this record, with what is on it/);
-    await clear();
   });
   it('says how long is left, the same request sent again too', async () => {
     const agent = await agentFor(owner),
@@ -774,28 +424,6 @@ describe('what a request says', () => {
     await asks(agent, 'tasks.reopen', { id: less.id });
     await clear();
   });
-  it('is that a hidden work item or task has other people who see it', async () => {
-    const agent = await agentFor(owner),
-      { id: categoryId } = await run(owner, 'categories.create', { name: 'Between us', visibility: 'owner' }),
-      { id: projectId } = await run(owner, 'projects.create', { name: 'Surprise' }),
-      task = async (assigneeId: string) => {
-        const { id } = await run(owner, 'tasks.create', { title: 'Hush', categoryId, assigneeId });
-        await run(owner, 'tasks.link', { id, to: { type: 'project', id: projectId } });
-        return id as string;
-      },
-      [alex, theo, mineOnly] = [await task(adult.memberId), await task(teen.memberId), await task(owner.memberId)],
-      { id } = await run(owner, 'work_items.create', { projectId, title: 'Cake', taskId: alex });
-    expect((await asks(agent, 'work_items.update', { id, taskId: theo })).reason).toMatch(
-      /^Hides this work item from people.* Shows this work item, which is hidden, to someone else/,
-    );
-    expect((await asks(agent, 'work_items.update', { id, taskId: mineOnly })).reason).toMatch(/^Hides[^.]*\.$/);
-    for (const assigneeId of [null, owner.memberId])
-      expect((await asks(agent, 'tasks.update', { id: alex, assigneeId })).reason).toMatch(
-        /from the person who has it/,
-      );
-    expect((await run(agent, 'tasks.update', { id: mineOnly, assigneeId: null })).ok).toBe(true);
-    await clear();
-  });
   it('is held to what is in it while something is deleted', async () => {
     const { id } = await run(owner, 'projects.create', { name: 'Going' }),
       done: string[] = [];
@@ -811,7 +439,7 @@ describe('what a request says', () => {
   });
   it('takes no more files into a folder that is about to go', async () => {
     const { id } = await run(owner, 'projects.create', { name: 'Full' }),
-      on = { for: { type: 'project', id }, visibility: 'everyone' },
+      on = { for: { type: 'project', id } },
       { id: first } = await file(owner, on, 'first.pdf'),
       approved = { ...owner, approved: {} } as Ctx,
       done: string[] = [];
@@ -827,7 +455,7 @@ describe('what a request says', () => {
   });
   it('deletes only the files a request named', async () => {
     const { id } = await run(owner, 'projects.create', { name: 'Two files' }),
-      on = { for: { type: 'project', id }, visibility: 'everyone' },
+      on = { for: { type: 'project', id } },
       { id: named } = await file(owner, on, 'named.pdf'),
       { id: other } = await file(owner, on, 'other.pdf');
     const approved = { ...owner, approved: { goes: { gone: [named], same: '' } } } as unknown as Ctx;
@@ -881,28 +509,13 @@ describe('what a request says', () => {
     }
     await clear();
   });
-  it('says nothing else about what its reader can’t see', async () => {
-    const agent = await agentFor(teen),
-      id = await contact(teen, 'Friend');
-    await asks(agent, 'contacts.update', { id, notes: 'Met at the lake' }, adult);
-    await asks(agent, 'contacts.add_note', { contactId: id, body: 'Met at the lake' }, adult);
-    await run(teen, 'contacts.update', { id, ...mine });
-    const left = await run(adult, 'approvals.list');
-    expect(left.map((a: { details: unknown }) => a.details)).toEqual(
-      expect.arrayContaining(
-        ['Item', 'Contact'].map((what) => [[what, 'something you can’t see, or that isn’t here any more']]),
-      ),
-    );
-    expect(JSON.stringify(left)).not.toContain('lake');
-    await clear();
-  });
   it('can be about what is left of something deleted', async () => {
     const agent = await agentFor(teen),
       contactId = await contact(owner, 'Worker'),
       organizationId = await contact(owner, 'Old shop', { kind: 'organization' }),
       { id } = await run(owner, 'contacts.add_job', { contactId, organizationId });
     await run(owner, 'contacts.delete', { id: organizationId, files: 'keep' });
-    expect((await asks(agent, 'contacts.remove_job', { id }, adult)).details).toHaveLength(1);
+    expect((await asks(agent, 'contacts.remove_job', { id }, teen)).details).toHaveLength(1);
     await clear();
   });
   it('is not that a next turn left a milestone that is complete by now', async () => {
@@ -921,12 +534,9 @@ describe('what a request says', () => {
   });
   it('is never made for what would be refused', async () => {
     const agent = await agentFor(owner),
-      keepId = await contact(owner, 'Hidden one', mine),
-      mergeId = await contact(owner, 'Shared one'),
-      { id } = await file(adult, {}, 'theirs.pdf');
+      keepId = await contact(owner, 'Only one');
     await clear();
-    await refused(run(agent, 'contacts.merge', { keepId, mergeId }), 400);
-    await refused(run(agent, 'documents.update', { id, ...mine }));
+    await refused(run(agent, 'contacts.merge', { keepId, mergeId: keepId }), 400);
     // Nor about what is deleted.
     const gone = await contact(owner, 'Gone');
     await run(owner, 'contacts.delete', { id: gone, files: 'keep' });
@@ -939,11 +549,9 @@ describe('what a request says', () => {
   });
   it('puts what the agent wrote in quotes, and nothing over them', async () => {
     const agent = await agentFor(owner),
-      id = await contact(owner, 'Quoted', mine),
+      id = await part([store(1)]),
       said = async (notes: string) =>
-        Object.fromEntries((await asks(agent, 'contacts.update', { id, visibility: 'everyone', notes })).details)[
-          'Notes'
-        ];
+        Object.fromEntries((await asks(agent, 'autos.update_part', { id, stores: [], notes })).details)['Notes'];
     expect(await said('none')).toBe('“none”');
     expect(await said('unchanged')).toBe('“unchanged”');
     expect(await said('Shared with nobody')).toBe('“Shared with nobody”');

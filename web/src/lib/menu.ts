@@ -38,7 +38,7 @@ const PAGES: Record<MenuPage, Page> = {
   purchases: { to: '/purchases', name: 'Purchases', icon: Receipt, areas: ['purchases'] },
   autos: { to: '/autos', name: 'Autos', icon: Car, areas: ['autos'] },
   house: { to: '/house', name: 'House', icon: Hammer, areas: ['purchases'] },
-  contacts: { to: '/contacts', name: 'Contacts', icon: Users, areas: ['shared_contacts', 'private_contacts'] },
+  contacts: { to: '/contacts', name: 'Contacts', icon: Users, areas: ['shared_contacts'] },
   documents: { to: '/documents', name: 'Documents', icon: FileText, areas: ['documents'] },
   family: { to: '/family', name: 'Family', icon: User, areas: ['family'] },
   health: { to: '/healthcare', name: 'Healthcare', icon: HeartPulse, areas: ['health'] },

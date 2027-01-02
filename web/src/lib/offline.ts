@@ -6,7 +6,7 @@ import { toast } from '../ui.tsx';
 /** How long what was kept can be read with no connection. */
 export const OFFLINE_FOR_MS = 3 * 86_400_000;
 /** Moves on when an answer that is kept changes shape, so a new page never reads an old one. */
-const SHAPE = 9;
+const SHAPE = 11;
 interface Plain {
   shape: number;
   at: number;
@@ -59,18 +59,14 @@ async function deviceKey(): Promise<CryptoKey> {
   return key;
 }
 
-type Seen = { visibility?: string }[];
-type Contacts = { contacts?: Seen };
 type Calendar = { items?: { kind?: string; type?: string }[] };
-type Home = { birthdays?: Seen; dates?: Seen; needsAttention?: { type?: string }[]; recent?: { type?: string }[] };
-const open = (d: { visibility?: string }): boolean => d.visibility !== 'only_me';
-const shared = (page: Contacts): Contacts => (page.contacts ? { ...page, contacts: page.contacts.filter(open) } : page);
+type Home = { needsAttention?: { type?: string }[]; recent?: { type?: string }[] };
 /** An answer with nothing to leave out. */
 const whole = (data: never): unknown => data;
 /**
  * The lists and items last looked at, kept in this browser so they can be read without a
- * connection. Never IDs, files, people's details or health, private contacts' details, full serial numbers, settings
- * or backups. They are encrypted with a key the browser can't export, are readable offline for
+ * connection. Never IDs, files, people's details or health, full serial numbers, settings or
+ * backups. They are encrypted with a key the browser can't export, are readable offline for
  * three days after this device last reached the server, and signing out deletes them.
  * Each says what it leaves out. An ID that expires is listed under its person.
  */
@@ -83,14 +79,11 @@ const KEPT: Record<string, (data: never) => unknown> = {
   }),
   'home.get': (d: Home) => ({
     ...d,
-    birthdays: d.birthdays?.filter(open),
-    dates: d.dates?.filter(open),
     needsAttention: d.needsAttention?.filter((i) => i.type !== 'person' && i.type !== 'document'),
-    recent: d.recent?.filter((i) => i.type !== 'contact' && i.type !== 'document'),
+    recent: d.recent?.filter((i) => i.type !== 'document'),
   }),
-  'dates.upcoming': (d: Seen) => d.filter(open),
-  'contacts.list': (d: Contacts & { pages?: Contacts[] }) =>
-    d.pages ? { ...d, pages: d.pages.map(shared) } : shared(d),
+  'dates.upcoming': whole,
+  'contacts.list': whole,
   'tasks.list': whole,
   'tasks.get': whole,
   'projects.list': whole,
@@ -102,8 +95,8 @@ const KEPT: Record<string, (data: never) => unknown> = {
   'categories.list': whole,
 };
 export const mayKeep = (key: readonly unknown[]): boolean => Object.hasOwn(KEPT, String(key[0]));
-/** Private contacts' own entries stay out of what is kept, as one person's alone, and so do files, IDs and health visits. */
-export const withoutPrivate = (state: DehydratedState): DehydratedState => ({
+/** Files, IDs and health visits stay out of what is kept. */
+export const forOffline = (state: DehydratedState): DehydratedState => ({
   ...state,
   queries: state.queries.map((q) => {
     const clean = KEPT[String(q.queryKey[0])];
@@ -125,7 +118,7 @@ export function keepForOffline(): void {
         shape: SHAPE,
         at: Date.now(),
         session: { ...session, csrf: '' },
-        state: withoutPrivate(
+        state: forOffline(
           dehydrate(queryClient, { shouldDehydrateQuery: (q) => q.state.status === 'success' && mayKeep(q.queryKey) }),
         ),
       };

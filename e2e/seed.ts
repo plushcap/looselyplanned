@@ -211,17 +211,17 @@ function seedWorkouts(me: string, on: (days: number) => string) {
     );
     if (n % 2) workout('whoop', 100 + n, null, 'walking', day - 1, body(n));
   }
-  inDatabase(`INSERT INTO health_exercises (id, household_id, member_id, source, external_id, name, measure, muscle, other_muscles, visibility)
-    SELECT v.i::uuid, m.household_id, m.id, 'hevy', v.n, v.n, v.me, v.mu, v.o::text[], 'only_me' FROM members m,
+  inDatabase(`INSERT INTO health_exercises (id, household_id, member_id, source, external_id, name, measure, muscle, other_muscles)
+    SELECT v.i::uuid, m.household_id, m.id, 'hevy', v.n, v.n, v.me, v.mu, v.o::text[] FROM members m,
       (VALUES ${exercises.map(([n, me_, mu, o], i) => `('${uuid(3, i + 1)}', '${n}', '${me_}', '${mu}', '${o}')`).join(',')}) AS v (i, n, me, mu, o)
     WHERE m.id = '${me}';
     INSERT INTO health_workouts (id, household_id, member_id, source, external_id, title, sport, measured_on, started_at, ended_at,
-      strain, energy_kcal, average_heart_rate, max_heart_rate, zone_seconds, weight_unit, visibility)
+      strain, energy_kcal, average_heart_rate, max_heart_rate, zone_seconds, weight_unit)
     SELECT v.i::uuid, m.household_id, m.id, v.s, v.x, v.t, v.sp, v.d::date, v.a::timestamptz, v.b::timestamptz, v.st::numeric, v.k::numeric,
-      v.h::int, v.mh::int, v.z::integer[], CASE v.s WHEN 'hevy' THEN 'lb' END, 'only_me'
+      v.h::int, v.mh::int, v.z::integer[], CASE v.s WHEN 'hevy' THEN 'lb' END
     FROM members m, (VALUES ${workouts.join(',')}) AS v (i, s, x, t, sp, d, a, b, st, k, h, mh, z) WHERE m.id = '${me}';
-    INSERT INTO health_workout_exercises (household_id, member_id, workout_id, exercise_id, position, sets, visibility)
-    SELECT m.household_id, m.id, v.w::uuid, v.e::uuid, v.p, v.s::jsonb, 'only_me'
+    INSERT INTO health_workout_exercises (household_id, member_id, workout_id, exercise_id, position, sets)
+    SELECT m.household_id, m.id, v.w::uuid, v.e::uuid, v.p, v.s::jsonb
     FROM members m, (VALUES ${done.join(',')}) AS v (w, e, p, s) WHERE m.id = '${me}';`);
   return { lifted: uuid(1, 0), tracked: uuid(2, 0), walked: uuid(2, 101), bench: uuid(3, 1) };
 }
@@ -405,8 +405,13 @@ async function seedHouse(page: Page, home: string, dishwasher: string, on: (days
     id: dishwasher,
     homeId: home,
     roomId: kitchen,
-    links: [{ title: 'How to clean its filter', url: 'https://www.youtube.com/watch?v=example' }],
   });
+  const cleaning = await act(page, 'links.add', {
+    on: { type: 'purchase', id: dishwasher },
+    title: 'How to clean its filter',
+    url: 'https://www.youtube.com/watch?v=example',
+  });
+  await act(page, 'links.put_on', { id: cleaning.id, on: { type: 'purchase', id: home } });
   const large = await make('house.create_supply', {
     homeId: home,
     kind: 'Furnace filter 16 x 25 x 1',
@@ -537,8 +542,8 @@ async function seedJournal(page: Page, me: string, on: (days: number) => string)
     UPDATE health_readings r SET value = r.value - 18 FROM health_biomarkers b, journal_entries e
     WHERE b.id = r.biomarker_id AND b.key = 'recovery-score' AND e.item_id = '${ids.get('Late coffee')}'
       AND r.measured_on = e.entry_date + 1;`);
-  inDatabase(`INSERT INTO health_workouts (household_id, member_id, source, external_id, sport, measured_on, started_at, ended_at, visibility)
-    SELECT m.household_id, m.id, 'whoop', 'e2e:run', 'running', '${on(0)}', '${on(0)}T07:00Z', '${on(0)}T07:42Z', 'only_me'
+  inDatabase(`INSERT INTO health_workouts (household_id, member_id, source, external_id, sport, measured_on, started_at, ended_at)
+    SELECT m.household_id, m.id, 'whoop', 'e2e:run', 'running', '${on(0)}', '${on(0)}T07:00Z', '${on(0)}T07:42Z'
     FROM members m WHERE m.id = '${me}';`);
   await act(page, 'journal.save_note', { body: 'Long afternoon in the garage, finished the shelves.' });
   return ids.get('Late coffee')!;
@@ -548,11 +553,10 @@ export async function seed(page: Page, today: string) {
   const on = (days: number): string => addDays(today, days),
     monthDay = (d: string) => ({ month: Number(d.slice(5, 7)), day: Number(d.slice(8)) });
   const me = (await act(page, 'family.list'))[0].id as string;
-  const person = async (name: string, role: string, tint: number) =>
-    (await act(page, 'members.create', { name, role, tint })).id as string;
-  const sam = await person('Sam', 'adult', 1),
-    noah = await person('Noah', 'teen', 2),
-    ellie = await person('Ellie', 'kid', 3);
+  const person = async (name: string, tint: number) => (await act(page, 'members.create', { name, tint })).id as string;
+  const sam = await person('Sam', 1),
+    noah = await person('Noah', 2),
+    ellie = await person('Ellie', 3);
   await act(page, 'agents.save', { memberId: me, name: 'Atlas' });
   await act(page, 'agents.save', { memberId: noah, name: 'Scout' });
   const categories = await act(page, 'categories.list');
@@ -603,8 +607,8 @@ export async function seed(page: Page, today: string) {
     (t: { key: string }) => t.key === 'spouse-of',
   ).id;
   await act(page, 'contacts.relate', { fromContactId: gran, toContactId: grandpa, typeId: spouse });
-  await act(page, 'contacts.add_note', { contactId: gran, noteType: 'gift-idea', body: 'Loves crossword books' });
-  await contact({ displayName: 'A private friend', tags: ['friends'], visibility: 'only_me' });
+  await act(page, 'notes.save', { contactId: gran, noteType: 'gift_idea', body: 'Loves crossword books' });
+  await contact({ displayName: 'Robin Hale-Park', tags: ['friends'] });
   await act(page, 'contacts.add_date', {
     contactId: gran,
     kind: 'birthday',
@@ -672,6 +676,17 @@ export async function seed(page: Page, today: string) {
   ).id as string;
   await act(page, 'projects.link', { id: project, to: { type: 'contact', id: plumber } });
   await act(page, 'projects.add_budget_line', { id: project, name: 'Lumber', amountCents: 213050 });
+  const framing = await act(page, 'links.add', {
+    on: { type: 'project', id: project },
+    title: 'Framing a basement wall',
+    url: 'https://www.youtube.com/watch?v=example-framing',
+  });
+  await act(page, 'links.put_on', { id: framing.id, on: { type: 'trip', id: trip } });
+  await act(page, 'links.add', {
+    on: { type: 'project', id: project },
+    title: '',
+    url: 'https://permits.example.org/how-to-apply-for-a-residential-basement-permit',
+  });
   const kinds: { id: string; name: string }[] = await act(page, 'purchases.list_categories');
   const kept = (name: string) => kinds.find((c) => c.name === name)!.id;
   const purchase = (
@@ -806,14 +821,12 @@ export async function seed(page: Page, today: string) {
     expiresOn: on(50),
     issuedOn: on(-3600),
     remindMonthsBefore: 9,
-    visibility: 'person_and_adults',
     fields: { form: 'book', country: 'United States', surname: 'Alder', givenNames: 'Alex', placeOfBirth: 'Dover' },
   });
   await act(page, 'ids.create', {
     memberId: me,
     type: 'social_security',
     number: '123456789',
-    visibility: 'only_me',
     fields: {},
   });
   await act(page, 'family.update_profile', {
@@ -843,7 +856,7 @@ export async function seed(page: Page, today: string) {
   for (const name of ['Quotes from the contractors', 'Cabinets and countertops', 'Second round of revisions'])
     deep = await folder(name, { parentId: deep });
   await file('Recycling calendar.pdf');
-  const policy = await file('Homeowners policy.pdf', { folderId: policies, kind: 'insurance', visibility: 'adults' });
+  const policy = await file('Homeowners policy.pdf', { folderId: policies, kind: 'insurance' });
   const ofHome = { for: { type: 'purchase', id: home } },
     closing = await folder('Closing', ofHome),
     deeds = await folder('Deeds and title', { parentId: closing });
@@ -950,7 +963,7 @@ export async function seed(page: Page, today: string) {
       axis: 90,
       pdDistance: 63,
     });
-  await act(page, 'health.save_note', {
+  await act(page, 'notes.save', {
     notedOn: on(-3),
     noteType: 'question_for_doctor',
     body: 'Should the dose change now that LDL is under 90?',
@@ -1006,7 +1019,7 @@ export async function seed(page: Page, today: string) {
   ).id as string;
   await act(page, 'health.save_test', { collectedOn: on(-5), name: 'In-office panel', visitId: past });
   const asked = (
-    await act(page, 'health.save_note', {
+    await act(page, 'notes.save', {
       notedOn: on(-20),
       noteType: 'question_for_doctor',
       body: 'Is the vitamin D dose still right?',

@@ -9,16 +9,8 @@ import { db, elevate, today } from '../db/db.ts';
 import { dropRoutines } from '../services/autos.ts';
 import { dropsFiles, findFolder, foldersOf, lockFolders, renameFolder, settleFiles } from '../services/folders.ts';
 import { holdPlace, homes, placeIn, routineIdsOf } from '../services/house.ts';
-import {
-  linksKept,
-  saveSpecs,
-  setWebLinks,
-  specFields,
-  specsKept,
-  specsOf,
-  webLinks,
-  webLinksOf,
-} from '../services/parts.ts';
+import { saveSpecs, specFields, specsKept, specsOf } from '../services/parts.ts';
+import { addLinks, linksOn, webLinks } from '../services/web-links.ts';
 import { rankAfter } from '../services/rank.ts';
 import { allTasksOf, files } from './plans.ts';
 
@@ -39,7 +31,6 @@ const purchaseFields = {
     .describe('The house it is in, from house.list, when it is an appliance or another part of one.'),
   roomId: id.nullable().describe('The room it is in. Its house follows.'),
 };
-const purchaseLinks = webLinks.optional().describe('Videos and pages about it. The whole list, in order.');
 const warrantyFields = {
   name: name(),
   lengthMonths: z.number().int().min(1).max(1200).nullable(),
@@ -272,7 +263,7 @@ export const purchases = {
           ? ((await db().selectFrom('rooms').select(['id', 'name']).where('id', '=', p.roomId).executeTakeFirst()) ??
             null)
           : null,
-        links: (await webLinksOf('purchaseId', [p.id])).map(({ of: _o, ...l }) => l),
+        links: await linksOn('purchase', p.id),
         ...(await specsOf(p.id)),
         /** The projects it was bought for, or that worked on it. */
         projects: await db()
@@ -299,12 +290,12 @@ export const purchases = {
   'purchases.create': action({
     summary: 'Add a purchase',
     area: 'purchases',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
       ...z.strictObject(purchaseFields).partial().required({ item: true }).shape,
-      links: purchaseLinks,
+      links: webLinks.optional(),
     }),
     run: async (_ctx, { links, ...i }) => {
       await holdPlace(i);
@@ -319,25 +310,23 @@ export const purchases = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      await setWebLinks('purchaseId', row.id, links);
+      await addLinks({ type: 'purchase', id: row.id }, links);
       return row;
     },
   }),
   'purchases.update': action({
     summary: 'Change a purchase',
     area: 'purchases',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape, links: purchaseLinks }),
-    consent: (ctx, i) => dropsAny(ctx, [linksKept('purchaseId', i.id, i.links)]),
-    run: async (_ctx, { id: pid, links, ...i }) => {
+    input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape }),
+    run: async (_ctx, { id: pid, ...i }) => {
       await holdPlace(i);
       await getPurchase(pid, true);
       await checkCategory(i.categoryId);
       const set = { ...given(i), ...(await placeIn(pid, i)) };
       if (Object.keys(set).length) await db().updateTable('purchases').set(set).where('id', '=', pid).execute();
-      await setWebLinks('purchaseId', pid, links);
       if (i.item || i.purchasedOn) await renameFolder({ type: 'purchase', id: pid });
     },
   }),
@@ -345,7 +334,7 @@ export const purchases = {
     summary:
       'Delete a purchase. Its tasks stay. A house takes its rooms, paint, supplies and routine maintenance with it, and an agent needs to be allowed to change tasks too',
     area: 'purchases',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
@@ -372,7 +361,7 @@ export const purchases = {
     summary:
       'Save the sizes and specs of an appliance or a house: every card and line, in order. Send the ids of those that stay: any left out is deleted',
     area: 'purchases',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ purchaseId: id, ...specFields }),
@@ -385,7 +374,7 @@ export const purchases = {
   'purchases.add_warranty': action({
     summary: 'Add a warranty. Give its end date, or its length from the purchase date',
     area: 'purchases',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -407,7 +396,7 @@ export const purchases = {
   'purchases.update_warranty': action({
     summary: 'Change a warranty',
     area: 'purchases',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(warrantyFields).partial().shape }),
@@ -437,7 +426,7 @@ export const purchases = {
   'purchases.remove_warranty': action({
     summary: 'Remove a warranty',
     area: 'purchases',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -468,7 +457,7 @@ export const purchases = {
   'purchases.create_category': action({
     summary: 'Add a purchase category, last in the order',
     area: 'purchases',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject(categoryFields).partial().required({ name: true }),
@@ -489,7 +478,7 @@ export const purchases = {
   'purchases.update_category': action({
     summary: 'Rename a purchase category, or change its icon or what it holds',
     area: 'purchases',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(categoryFields).partial().shape }),
@@ -504,7 +493,7 @@ export const purchases = {
   'purchases.rank_category': action({
     summary: 'Move a purchase category to just after another, or first',
     area: 'purchases',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, after: id.nullable() }),
@@ -522,7 +511,7 @@ export const purchases = {
   'purchases.delete_category': action({
     summary: 'Delete a purchase category. Its purchases move to another, or to none',
     area: 'purchases',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, moveTo: id.nullable() }),

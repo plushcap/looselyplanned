@@ -1,16 +1,15 @@
 import { addDays, daysBetween, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, dropsAny, given, id, name, page, text } from '../core/action.ts';
-import { forbidden, invalid, notFound } from '../core/errors.ts';
+import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
+import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { homes, isWorkedOn } from '../services/house.ts';
-import { linksKept, setWebLinks, webLinks, webLinksOf } from '../services/parts.ts';
-import { assertVisible, isPrivateContact, isPrivateLink, type LinkType } from '../services/links.ts';
+import { addLinks, linksOn, webLinks } from '../services/web-links.ts';
+import { assertVisible, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
-  hiddenTasks,
   lateness,
   lockRanks,
   lockWaits,
@@ -180,32 +179,6 @@ const newIds = async (n: number): Promise<string[]> =>
 /** A yearly task comes back on its due date, so a copy on other days doesn't keep the old one. */
 const onItsDay = ({ day, ...rule }: RepeatRule): RepeatRule =>
   day === undefined || rule.unit === 'year' ? rule : { ...rule, day };
-/** The IDs and visits that a project's tasks were made for, held as they are until this is done. In elevate: only their ids. */
-const holdMadeFor = (projectId: string): Promise<string[]> =>
-  elevate('system', async () => {
-    const ids: string[] = [];
-    for (const [table, column] of [
-      ['identityDocuments', 'identityDocumentId'],
-      ['healthVisits', 'healthVisitId'],
-    ] as const) {
-      const held = await db()
-        .selectFrom(table as 'identityDocuments')
-        .select('id')
-        .where('id', 'in', (eb) =>
-          eb
-            .selectFrom('taskProjects as l')
-            .innerJoin('tasks as t', 't.id', 'l.taskId')
-            .select(`t.${column}`)
-            .where('l.projectId', '=', projectId)
-            .where('t.deletedAt', 'is', null),
-        )
-        .orderBy('id')
-        .forShare()
-        .execute();
-      ids.push(...held.map((r) => r.id));
-    }
-    return ids;
-  });
 async function copyProject(
   ctx: Ctx,
   i: {
@@ -246,8 +219,6 @@ async function copyProject(
   const stones = new Map<string, string>(),
     tasks = new Map<string, string>();
   if (i.tasks) {
-    // An ID or a visit is hidden before its task is copied, or after, when the copy is hidden with it.
-    const madeFor = await holdMadeFor(was.id);
     // What is in which milestone, and what waits for what, as they are at one moment: read apart, they could make a circle.
     await lockRanks();
     await lockWaits();
@@ -293,11 +264,6 @@ async function copyProject(
       .where('t.deletedAt', 'is', null)
       // The car or the house has that already.
       .where('t.routineId', 'is', null)
-      // One made for something only since then came too late.
-      .where(
-        sql<boolean>`(num_nonnulls(t.identity_document_id, t.health_visit_id) = 0
-          or coalesce(t.identity_document_id, t.health_visit_id) = any(${madeFor}::uuid[]))`,
-      )
       .orderBy('t.id')
       .limit(MOST * 5)
       .execute();
@@ -325,17 +291,9 @@ async function copyProject(
             notes: t.notes,
             categoryId: t.categoryId,
             priority: t.priority,
-            private: t.private,
-            identityDocumentId: t.identityDocumentId,
-            healthVisitId: t.healthVisitId,
             startOn: moved(t.startOn),
             dueOn: moved(t.dueOn),
-            assigneeId:
-              ctx.access.tasks === 'own'
-                ? ctx.memberId
-                : i.people && (!t.assigneeId || here.has(t.assigneeId))
-                  ? t.assigneeId
-                  : usual,
+            assigneeId: i.people && (!t.assigneeId || here.has(t.assigneeId)) ? t.assigneeId : usual,
             repeatRule: t.repeatRule && JSON.stringify(by ? onItsDay(t.repeatRule as RepeatRule) : t.repeatRule),
             repeatAnchor: t.repeatAnchor,
             repeatUntil: moved(t.repeatUntil),
@@ -366,15 +324,11 @@ async function copyProject(
       .limit(MOST + 1)
       .execute();
     if (from.length > MOST) throw invalid(`A project with more than ${MOST} work items can’t be copied.`);
-    // Those of a hidden task go only where it goes: on their own they would show to everyone.
-    const left = [...new Set(from.flatMap((w) => (w.taskId && !tasks.has(w.taskId) ? [w.taskId] : [])))],
-      hidden = await hiddenTasks(left),
-      kept = from.filter((w) => !w.taskId || !hidden.has(w.taskId));
-    if (kept.length)
+    if (from.length)
       await db()
         .insertInto('workItems')
         .values(
-          kept.map((w) => ({
+          from.map((w) => ({
             projectId: pid,
             title: w.title,
             details: w.details,
@@ -555,7 +509,7 @@ export const projects = {
         purchases,
         autos: (await projectCars([p.id])).map(({ projectId: _p, ...x }) => x),
         rooms: (await projectRooms([p.id])).map(({ projectId: _p, ...x }) => x),
-        links: (await webLinksOf('projectId', [p.id])).map(({ of: _o, ...l }) => l),
+        links: await linksOn('project', p.id),
         tasks: await allTasksOf(ctx, 'project', p.id, { limit: MOST }),
         folder: (await findFolder({ type: 'project', id: p.id })) ?? null,
       };
@@ -564,7 +518,7 @@ export const projects = {
   'projects.create': action({
     summary: 'Add a project',
     area: 'projects',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -589,19 +543,18 @@ export const projects = {
         .executeTakeFirstOrThrow();
       await setMembers('project', row.id, ownerIds ?? [ctx.memberId]);
       for (const { about: isAbout, ...l } of links) await linkProject(row.id, l, undefined, isAbout);
-      await setWebLinks('projectId', row.id, pages);
+      await addLinks({ type: 'project', id: row.id }, pages);
       return row;
     },
   }),
   'projects.update': action({
     summary: 'Change a project',
     area: 'projects',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape, webLinks: webLinks.optional() }),
-    consent: (ctx, i) => dropsAny(ctx, [linksKept('projectId', i.id, i.webLinks)]),
-    run: async (_ctx, { id: pid, ownerIds, webLinks: pages, ...i }) => {
+    input: z.strictObject({ id, ...z.strictObject(projectFields).partial().shape }),
+    run: async (_ctx, { id: pid, ownerIds, ...i }) => {
       const was = await getProject(pid, true);
       const set = {
         ...given(i),
@@ -609,7 +562,6 @@ export const projects = {
       };
       if (Object.keys(set).length) await db().updateTable('projects').set(set).where('id', '=', pid).execute();
       if (ownerIds) await setMembers('project', pid, ownerIds);
-      await setWebLinks('projectId', pid, pages);
       if (i.name || i.startedOn) await renameFolder({ type: 'project', id: pid });
     },
   }),
@@ -617,7 +569,7 @@ export const projects = {
     summary:
       'Copy a project with its dates moved. Everything starts not done. Spending, notes, files and other links stay behind',
     area: 'projects',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -634,7 +586,7 @@ export const projects = {
   'projects.delete': action({
     summary: 'Delete a project. Its tasks stay',
     area: 'projects',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
@@ -666,7 +618,7 @@ export const projects = {
     summary:
       'Link a project to a contact, trip, purchase, car or room. A purchase’s price counts as spent, unless the work is about it',
     area: 'projects',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -675,7 +627,7 @@ export const projects = {
       milestoneId: id.nullable().optional().describe('Of a purchase: the milestone its price counts in.'),
       about,
     }),
-    ownOnly: (_ctx, i) => isPrivateLink(i.to),
+
     run: async (_ctx, i) => {
       await getProject(i.id);
       await linkProject(i.id, i.to, i.milestoneId, i.about);
@@ -684,11 +636,11 @@ export const projects = {
   'projects.unlink': action({
     summary: 'Remove a link from a project',
     area: 'projects',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: projectLink }),
-    ownOnly: (_ctx, i) => isPrivateLink(i.to),
+
     run: async (_ctx, i) => {
       const { table, column } = PROJECT_LINKS[i.to.type];
       await sql`delete from ${sql.table(table)} where project_id = ${i.id} and ${sql.ref(column)} = ${i.to.id}`.execute(
@@ -699,7 +651,7 @@ export const projects = {
   'projects.add_budget_line': action({
     summary: 'Record money spent on a project. Linked purchases count already',
     area: 'projects',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(), amountCents: cents, milestoneId: id.nullable().optional() }),
@@ -716,7 +668,7 @@ export const projects = {
   'projects.update_budget_line': action({
     summary: 'Change a project budget line, or put it in a milestone',
     area: 'projects',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -742,7 +694,7 @@ export const projects = {
   'projects.remove_budget_line': action({
     summary: 'Remove a project budget line',
     area: 'projects',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -819,7 +771,7 @@ export const trips = {
     },
   }),
   'trips.get': action({
-    summary: 'See a trip: itinerary, packing, bookings, budget and tasks',
+    summary: 'See a trip: itinerary, packing, bookings, budget, tasks and links',
     area: 'trips',
     effect: 'read',
     mcp: 'open',
@@ -858,6 +810,7 @@ export const trips = {
         contacts,
         budgetLines: lines,
         spentCents: lines.reduce((a, l) => a + l.amountCents, 0),
+        links: await linksOn('trip', t.id),
         tasks: await allTasksOf(ctx, 'trip', t.id),
         folder: (await findFolder({ type: 'trip', id: t.id })) ?? null,
       };
@@ -866,7 +819,7 @@ export const trips = {
   'trips.create': action({
     summary: 'Add a trip',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject(tripFields).partial().required({ name: true }),
@@ -883,7 +836,7 @@ export const trips = {
   'trips.update': action({
     summary: 'Change a trip',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(tripFields).partial().shape }),
@@ -898,13 +851,12 @@ export const trips = {
   'trips.delete': action({
     summary: 'Delete a trip. Its tasks stay',
     area: 'trips',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files }),
     consent: dropsFiles('trip'),
     run: async (ctx, i) => {
-      if (ctx.role === 'kid') throw forbidden('Kids can change trips but not delete them.');
       // Before it is held, as whoever adds a file to it does.
       await lockFolders();
       await getTrip(i.id, true);
@@ -917,7 +869,7 @@ export const trips = {
   'trips.add_itinerary_item': action({
     summary: 'Add a plan to a day of a trip',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -936,7 +888,7 @@ export const trips = {
   'trips.update_itinerary_item': action({
     summary: 'Change an itinerary item',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(itemFields).partial().shape }),
@@ -952,7 +904,7 @@ export const trips = {
   'trips.remove_itinerary_item': action({
     summary: 'Remove an itinerary item',
     area: 'trips',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -963,7 +915,7 @@ export const trips = {
   'trips.add_packing_item': action({
     summary: 'Add something to a trip’s packing list',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ tripId: id, name: name(), memberId: id.nullable().optional() }),
@@ -979,7 +931,7 @@ export const trips = {
   'trips.set_packed': action({
     summary: 'Tick or untick a packing item',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, packed: z.boolean() }),
@@ -998,7 +950,7 @@ export const trips = {
   'trips.remove_packing_item': action({
     summary: 'Remove a packing item',
     area: 'trips',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -1009,7 +961,7 @@ export const trips = {
   'trips.add_budget_line': action({
     summary: 'Record money spent on a trip',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(), amountCents: cents }),
@@ -1025,7 +977,7 @@ export const trips = {
   'trips.remove_budget_line': action({
     summary: 'Remove a trip budget line',
     area: 'trips',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -1036,11 +988,11 @@ export const trips = {
   'trips.link_contact': action({
     summary: 'Link a contact to a trip',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
-    ownOnly: (_ctx, i) => isPrivateContact(i.contactId),
+
     run: async (_ctx, i) => {
       await getTrip(i.id);
       await assertVisible({ type: 'contact', id: i.contactId });
@@ -1054,11 +1006,11 @@ export const trips = {
   'trips.unlink_contact': action({
     summary: 'Unlink a contact from a trip',
     area: 'trips',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, contactId: id }),
-    ownOnly: (_ctx, i) => isPrivateContact(i.contactId),
+
     run: async (_ctx, i) => {
       await db().deleteFrom('tripContacts').where('tripId', '=', i.id).where('contactId', '=', i.contactId).execute();
     },

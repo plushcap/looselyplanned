@@ -15,7 +15,7 @@ import {
   momentOf,
   NeedsReconnect,
   system,
-  visibilityNow,
+  stillConnected,
   type DeviceConnection,
 } from './devices.ts';
 
@@ -49,7 +49,7 @@ const hevy = device({
   },
   read: (householdId, c) => readAndWrite(householdId, c),
 });
-export const { setVisibility, setSchedule, syncNow, syncDue, settled, forgetTries, halt } = hevy;
+export const { setSchedule, syncNow, syncDue, settled, forgetTries, halt } = hevy;
 export const myStatus = (ctx: Ctx) => system(ctx.householdId, () => hevy.status(ctx));
 export const disconnect = (ctx: Ctx): Promise<void> => hevy.disconnect(ctx);
 
@@ -118,8 +118,6 @@ export async function connect(ctx: Ctx, key: string): Promise<void> {
         .insertInto('healthDeviceConnections')
         .values({ id: rowId, memberId: ctx.memberId, provider: 'hevy', externalUserId, ...values })
         .execute();
-      // A new connection starts private, and what an earlier one left shared would say otherwise.
-      await hevy.cover(ctx.memberId, 'only_me');
     }
     await audit('hevy.connected', ctx);
     return rowId;
@@ -320,7 +318,7 @@ async function readAndWrite(householdId: string, c: DeviceConnection): Promise<R
   if (!ids) return {};
   for (let i = 0; i < kept.length; i += CHUNK) await save(householdId, c, kept.slice(i, i + CHUNK), ids, unit);
   await system(householdId, async () => {
-    if (!(await visibilityNow(c.id))) return;
+    if (!(await stillConnected(c.id))) return;
     const mine = () =>
       db().deleteFrom('healthWorkouts').where('memberId', '=', c.memberId).where('source', '=', 'hevy');
     if (gone.length) await mine().where('externalId', 'in', gone).execute();
@@ -371,12 +369,11 @@ function saveExercises(
     ];
   });
   return system(householdId, async () => {
-    const visibility = await visibilityNow(c.id);
-    if (!visibility) return null;
+    if (!(await stillConnected(c.id))) return null;
     for (let i = 0; i < rows.length; i += 200)
       await db()
         .insertInto('healthExercises')
-        .values(rows.slice(i, i + 200).map((r) => ({ ...r, memberId: c.memberId, source: 'hevy', visibility })))
+        .values(rows.slice(i, i + 200).map((r) => ({ ...r, memberId: c.memberId, source: 'hevy' })))
         .onConflict((oc) =>
           oc.columns(['memberId', 'source', 'externalId']).doUpdateSet((eb) => ({
             name: eb.ref('excluded.name'),
@@ -384,7 +381,6 @@ function saveExercises(
             muscle: eb.ref('excluded.muscle'),
             otherMuscles: eb.ref('excluded.otherMuscles'),
             equipment: eb.ref('excluded.equipment'),
-            visibility: eb.ref('excluded.visibility'),
           })),
         )
         .execute();
@@ -392,7 +388,7 @@ function saveExercises(
     if (templates.length)
       await db()
         .updateTable('healthExercises')
-        .set({ visibility })
+        .set({ updatedAt: new Date() })
         .where('memberId', '=', c.memberId)
         .where('source', '=', 'hevy')
         .execute();
@@ -414,8 +410,7 @@ const save = (
   weightUnit: WeightUnit,
 ): Promise<void> =>
   system(householdId, async () => {
-    const visibility = await visibilityNow(c.id);
-    if (!visibility) return;
+    if (!(await stillConnected(c.id))) return;
     const saved = await db()
       .insertInto('healthWorkouts')
       .values(
@@ -424,7 +419,6 @@ const save = (
           memberId: c.memberId,
           source: 'hevy',
           weightUnit,
-          visibility,
         })),
       )
       .onConflict((oc) =>
@@ -437,7 +431,6 @@ const save = (
           endedAt: eb.ref('excluded.endedAt'),
           distanceM: eb.ref('excluded.distanceM'),
           weightUnit: eb.ref('excluded.weightUnit'),
-          visibility: eb.ref('excluded.visibility'),
         })),
       )
       .returning(['id', 'externalId'])
@@ -456,7 +449,6 @@ const save = (
         superset: e.superset,
         notes: e.notes,
         sets: JSON.stringify(e.sets),
-        visibility,
       })),
     );
     for (let i = 0; i < rows.length; i += 500)

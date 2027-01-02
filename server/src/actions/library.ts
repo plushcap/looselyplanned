@@ -3,28 +3,13 @@ import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/s
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { recentlyReauthenticated } from '../auth/service.ts';
-import {
-  action,
-  asksPerson,
-  asksToShare,
-  nobodyToAsk,
-  byId,
-  date,
-  drops,
-  given,
-  id,
-  like,
-  name,
-  page,
-  text,
-} from '../core/action.ts';
-import { isAdult, requireWriteScope, type Ctx } from '../core/context.ts';
+import { action, byId, date, given, id, like, name, page, text } from '../core/action.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { openSealed, seal } from '../core/crypto.ts';
 import { conflict, forbidden, invalid, notFound, reauthRequired } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { turnOf } from '../services/autos.ts';
 import { audit } from '../services/audit.ts';
-import { load, prepareUpload, store, type Upload } from '../services/files.ts';
+import { prepareUpload, type Upload } from '../services/files.ts';
 import {
   DOCUMENT_LINK_COLUMN,
   FOLDER_COLUMN,
@@ -35,9 +20,10 @@ import {
   foldersIn,
   holdFolders,
   healthPersonOf,
+  downloadable,
   getDocument,
-  isPrivateFile,
-  isPrivateFolder,
+  insertDocument,
+  openDocument,
   lockFolders,
   placeOf,
   renameFolder,
@@ -47,29 +33,20 @@ import {
   assertVisible,
   homeOf,
   isPart,
-  isPrivateContact,
-  isPrivateLink,
   linkTask,
   ownFolder,
+  shownOn,
   type Chip,
 } from '../services/links.ts';
 import { notify } from '../services/notify.ts';
-import { adultsWhoSee, whoSeesHidden } from '../services/readers.ts';
 import { changeable as changeableContact } from './contacts.ts';
-import {
-  addHealthDocument,
-  refileHealthFile,
-  isHidden,
-  isWider,
-  refuseCardPhoto,
-  requireHealthChange,
-  softDelete,
-} from './health.ts';
+import { auditId, deleteId, lastFour, numberContext } from '../services/ids.ts';
+import { deleteCard } from './health-insurance.ts';
+import { addHealthDocument, dropFileRecords } from './health.ts';
 import { allTasksOf } from './plans.ts';
-import { insertTask, mayHaveTask, takeTasks } from './tasks.ts';
+import { insertTask } from './tasks.ts';
 
 const owner = z.strictObject({ type: z.enum(OWNER_TYPES), id });
-const visibility = z.enum(['everyone', 'adults', 'only_me']);
 const getFolder = async (fid: string) =>
   (await db()
     .selectFrom('folders')
@@ -80,20 +57,12 @@ const getFolder = async (fid: string) =>
   (() => {
     throw notFound('folder');
   })();
-/** What was done with an ID, for the security log. The Owner reads that, so of one that is only its person's it says no more. */
-const auditId = (
-  event: string,
-  ctx: Ctx,
-  d: { id: string; visibility: string },
-  detail: Record<string, unknown> = {},
-): Promise<void> => audit(event, ctx, d.visibility === 'only_me' ? {} : { identityDocumentId: d.id, ...detail });
-/** The task to renew an ID, linked to its holder. It names the ID, so it is no more open than the ID is. */
+/** The task to renew an ID, linked to its holder. */
 async function renewalTask(
   d: {
     id: string;
     memberId: string;
     type: string;
-    visibility: string;
     expiresOn: unknown;
     remindMonthsBefore: number | null;
   },
@@ -103,62 +72,34 @@ async function renewalTask(
   const dueOn = d.expiresOn ? addMonths(d.expiresOn as string, -(d.remindMonthsBefore ?? 2)) : null;
   const taskId = await insertTask(
     { title: `Renew ${holder.name}’s ${ID_TYPES[d.type as IdType].toLowerCase()}`, assigneeId, dueOn },
-    { private: isHidden(d.visibility), identityDocumentId: d.id },
+    { identityDocumentId: d.id },
   );
   await linkTask(taskId, { type: 'person', id: holder.id });
   await db().updateTable('identityDocuments').set({ renewalTaskId: taskId }).where('id', '=', d.id).execute();
   return taskId;
 }
-/** An ID now seen by fewer people takes its notices and its tasks from whoever no longer sees it; when nobody has the task
- * then, the writer gets one. */
-async function hideWhatNamesIt(ctx: Ctx, d: Parameters<typeof renewalTask>[0]): Promise<void> {
-  if (!isHidden(d.visibility)) return;
-  const none = await elevate('system', async () => {
-    const sees = await whoSeesHidden('family', d);
-    await db()
-      .deleteFrom('notifications')
-      .where('sourceKey', 'like', `id:${d.id}:%`)
-      .where('memberId', 'not in', sees)
-      .execute();
-    const { lost, kept } = await takeTasks(ctx, { identityDocumentId: d.id }, d.memberId, sees);
-    if (lost) await db().updateTable('identityDocuments').set({ renewalTaskId: kept }).where('id', '=', d.id).execute();
-    return lost && !kept;
-  });
-  if (none && mayHaveTask(ctx)) await renewalTask(d, ctx.memberId);
-}
 type Doc = Awaited<ReturnType<typeof getDocument>>;
-/** An ID scan is changed on its ID, and an agent changes a health file in Health. */
+/** An ID scan is changed on its ID, and an agent changes a health file in Health, where its client was given that. */
 function mayChange(ctx: Ctx, d: Doc): void {
   if (d.kind === 'id') throw forbidden('Change an ID scan from the ID it belongs to.');
-  if (d.healthDocumentId && ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
-}
-/** Only whoever added a file keeps it from others. */
-function mayHide(ctx: Ctx, d: Doc, visibility: string | undefined): void {
-  if (visibility === 'only_me' && d.createdBy !== ctx.memberId)
-    throw forbidden('Only the person who added this file can make it private.');
+  if (d.healthMemberId && ctx.agent) throw forbidden('An agent changes health files with health.update_document.');
 }
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
 const ONE_PLACE = 'Choose a folder or an item, not both.';
-/** In a private contact's folder, or added for one. */
-const isPrivatePlace = async (folderId: string | undefined, of: z.infer<typeof owner> | undefined): Promise<boolean> =>
-  (await isPrivateFolder(folderId ?? null)) || (!!of && (await isPrivateLink(of)));
 /** Files as the lists show them. ID scans show only on their ID. */
 const fileLines = () =>
   db()
     .selectFrom('documents as d')
     .leftJoin('members as m', 'm.id', 'd.createdBy')
-    // A health file's record says who sees it.
-    .leftJoin('healthDocuments as h', 'h.id', 'd.healthDocumentId')
-    .select((eb) => [
+    .select([
       'd.id',
       'd.name',
       'd.kind',
       'd.mime',
       'd.sizeBytes',
       'd.expiresOn',
-      eb.fn.coalesce('h.visibility', 'd.visibility').as('visibility'),
       'd.folderId',
       'd.createdAt',
       'm.name as addedBy',
@@ -166,39 +107,23 @@ const fileLines = () =>
     .where('d.deletedAt', 'is', null)
     .where('d.identityDocumentId', 'is', null);
 /** Where else each file shows: the items it is linked to that this person sees. */
-export async function linksOf(documentIds: string[]): Promise<Map<string, Chip[]>> {
-  const map = new Map<string, Chip[]>(documentIds.map((d) => [d, []]));
-  if (!documentIds.length) return map;
-  const ids = sql`any(${documentIds}::uuid[])`;
-  const { rows } = await sql<
-    { documentId: string; autoId: string | null; homeId: string | null } & Omit<Chip, 'autoId' | 'homeId'>
-  >`
-    select l.document_id as "documentId", 'project' as type, x.id, x.name, null::uuid as "autoId", null::uuid as "homeId" from document_links l join projects x on x.id = l.project_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'trip', x.id, x.name, null, null from document_links l join trips x on x.id = l.trip_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'purchase', x.id, x.item, null, null from document_links l join purchases x on x.id = l.purchase_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'person', x.id, x.name, null, null from document_links l join members x on x.id = l.member_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'contact', x.id, x.display_name, null, null from contact_documents l join contacts x on x.id = l.contact_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto', x.id, x.name, null, null from document_links l join autos x on x.id = l.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'routine', r.id, coalesce(x.name, h.item) || ' · ' || coalesce((select t.title from tasks t where t.id = ${turnOf('r.id')}), 'Routine maintenance'), x.id, h.id
-      from document_links l join routines r on r.id = l.routine_id left join autos x on x.id = r.auto_id left join purchases h on h.id = r.purchase_id
-      where coalesce(x.id, h.id) is not null and coalesce(x.deleted_at, h.deleted_at) is null and l.document_id = ${ids}
-    union all select l.document_id, 'auto_service', v.id, x.name || ' · ' || coalesce((select string_agg(w.name, ', ' order by w.id) from auto_service_routines w where w.service_id = v.id), nullif(v.other, ''), 'Work done'), x.id, null
-      from document_links l join auto_services v on v.id = l.auto_service_id join autos x on x.id = v.auto_id where x.deleted_at is null and l.document_id = ${ids}
-    union all select l.document_id, 'room', r.id, h.item || ' · ' || r.name, null, h.id from document_links l join rooms r on r.id = l.room_id join purchases h on h.id = r.home_id where h.deleted_at is null and l.document_id = ${ids}
-    order by 2, 4`.execute(db());
-  for (const { documentId, autoId, homeId, ...chip } of rows)
-    map.get(documentId)?.push({ ...chip, ...(autoId ? { autoId } : {}), ...(homeId ? { homeId } : {}) });
-  return map;
-}
+export const linksOf = (documentIds: string[]): Promise<Map<string, Chip[]>> =>
+  shownOn(
+    sql`(select document_id as what, project_id, trip_id, purchase_id, auto_id, routine_id, member_id, auto_service_id, room_id, null::uuid as contact_id
+        from document_links where document_id = any(${documentIds}::uuid[])
+      union all select document_id, null, null, null, null, null, null, null, null, contact_id
+        from contact_documents where document_id = any(${documentIds}::uuid[]))`,
+    documentIds,
+    OWNER_TYPES,
+  );
 const withLinks = async <T extends { id: string }>(files: T[]): Promise<(T & { links: Chip[] })[]> => {
   const links = await linksOf(files.map((f) => f.id));
   return files.map((f) => ({ ...f, links: links.get(f.id) ?? [] }));
 };
-/** A file a person may link to an item: one of their Documents, never an ID scan or a health file. */
+/** A file a person may link to an item: one of their Documents, never an ID scan. */
 async function linkable(ctx: Ctx, did: string, to: z.infer<typeof owner>) {
   const d = await getDocument(did);
   if (d.kind === 'id') throw invalid('An ID scan stays with its ID.');
-  if (d.healthDocumentId) throw invalid('Link a health file to health records, on its Healthcare page.');
   await seesFilesOf(ctx, to);
   if (to.type === 'contact') await changeableContact(ctx, to.id);
   return d;
@@ -206,18 +131,13 @@ async function linkable(ctx: Ctx, did: string, to: z.infer<typeof owner>) {
 /** A folder in a person's Health folder is changed only by whoever may change that person's health records. */
 const healthFolderChange = async (ctx: Ctx, folderId: string | null): Promise<void> => {
   const person = await healthPersonOf(folderId);
-  if (person) await requireHealthChange(ctx, person);
+  if (person) requireAccess(ctx, 'health', 'change');
 };
 type ForItem = z.infer<typeof owner>;
 /** Before anything is added for an item, or shown of it: an agent never reaches a person's own family files. */
 async function seesFilesOf(ctx: Ctx, of: ForItem): Promise<void> {
   if (ctx.agent && of.type === 'person') throw forbidden('Agents can never add or open a person’s own family files.');
   await assertVisible(of);
-}
-async function addsTo(ctx: Ctx, of: ForItem): Promise<void> {
-  await seesFilesOf(ctx, of);
-  // Another person's family papers are for whoever has everyone's.
-  if (of.type === 'person' && ctx.access.documents !== 'all' && of.id !== ctx.memberId) throw forbidden();
 }
 /** The files of an item, by the folders they are in and the links that show them there. A part of a car or a house has only links. */
 async function filesOf(of: ForItem) {
@@ -264,25 +184,42 @@ async function destination(folderId: string | null) {
   await holdFolders();
   if (folderId && (await getFolder(folderId)).root)
     throw invalid('Open an item, or one of your own folders, to add a file there.');
-  return { folderId, healthPerson: await healthPersonOf(folderId), isPrivate: await isPrivateFolder(folderId) };
+  return { folderId, healthPerson: await healthPersonOf(folderId) };
 }
 type Destination = Awaited<ReturnType<typeof destination>>;
 /** Whether a file may go there. Asked before a person is, too, so nobody approves what is then refused. */
 function mayMove(ctx: Ctx, d: Doc, to: Destination): void {
   mayChange(ctx, d);
-  if (d.healthDocumentId) {
-    if (!to.folderId) throw invalid('A health file stays in its person’s Health folder.');
-    return;
-  }
-  if (to.healthPerson) throw invalid('Upload a health file to a Health folder, or add it from Healthcare.');
-  if (to.isPrivate && d.createdBy !== ctx.memberId)
-    throw forbidden('Only the person who added this file can move it to a private folder.');
+  if ((d.healthMemberId ?? null) === to.healthPerson) return;
+  if (ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
+  requireAccess(ctx, 'health', 'change');
 }
-/** Put a file in another folder, or in none. Every way of moving one comes through here. */
+/**
+ * Put a file in another folder, or in none. Every way of moving one comes through here. A file in a person's Health folder
+ * is about their health, so moving it there, or out, makes it theirs or an ordinary file again.
+ */
 async function moveDocument(ctx: Ctx, d: Doc, to: Destination): Promise<void> {
   mayMove(ctx, d, to);
-  if (d.healthDocumentId) return refileHealthFile(d.healthDocumentId, { folderId: to.folderId! });
-  await db().updateTable('documents').set({ folderId: to.folderId }).where('id', '=', d.id).execute();
+  const same = (d.healthMemberId ?? null) === to.healthPerson;
+  // The draws and visits it was about were the other person's, or nobody's now.
+  if (!same && d.healthMemberId) await dropFileRecords(d.id);
+  await db()
+    .updateTable('documents')
+    .set({
+      folderId: to.folderId,
+      ...(same
+        ? {}
+        : to.healthPerson
+          ? {
+              healthMemberId: to.healthPerson,
+              documentType: d.documentType ?? 'other',
+              kind: 'health',
+              expiresOn: null,
+            }
+          : { healthMemberId: null, documentType: null, kind: 'other' }),
+    })
+    .where('id', '=', d.id)
+    .execute();
 }
 /** Folders next to each other: the ones people made in their order, then the ones the app keeps. */
 type Beside = { id: string; name: string; root: string | null; position: number | null } & Record<string, unknown>;
@@ -308,45 +245,31 @@ async function folderMove(ctx: Ctx, i: { id: string; parentId: string | null; be
   const folder = await getFolder(i.id),
     parent = i.parentId ? await getFolder(i.parentId) : null;
   if (folder.root) throw invalid('This is a section of the app, so it stays where it is.');
-  if (ctx.access.documents !== 'all' && folder.createdBy !== ctx.memberId) throw forbidden();
-  const held = await contentsOf(i.id),
-    was = await isPrivateFolder(i.id),
-    // Private itself, it stays so wherever it goes.
-    itself = !!folder.privateTo || (!!folder.contactId && (await isPrivateContact(folder.contactId))),
-    now = itself || (i.parentId === folder.parentId ? was : await isPrivateFolder(i.parentId));
+  const { levels, items } = await contentsOf(i.id);
   if (i.parentId !== folder.parentId) {
     const { rows } = await sql`select 1 where ${i.parentId}::uuid in (${foldersIn(i.id)})`.execute(db());
     if (rows.length) throw invalid('A folder can’t go inside itself.');
-    if (parent) await assertRoomBelow(parent.id, held.levels);
+    if (parent) await assertRoomBelow(parent.id, levels);
     const from = await placeOf(i.id),
       to = parent ? await placeOf(parent.id) : { section: null, inItem: false };
-    if (held.items && (to.section !== from.section || to.inItem))
+    if (items && (to.section !== from.section || to.inItem))
       throw invalid('An item’s folder stays in its section, and outside other items’ folders.');
     const person = await healthPersonOf(i.id);
     if (person !== (await healthPersonOf(i.parentId)) || (to.section === 'health') !== (from.section === 'health'))
       throw invalid('What is in a person’s Health folder stays there, and nothing else is moved in.');
     await healthFolderChange(ctx, i.id);
-    if (now && !was && held.makers.some((m) => m !== ctx.memberId))
-      throw forbidden('Someone else added to this folder, so it can’t go in a private one.');
-    // Where a folder is can decide who sees what is in it, so nobody moves what they can't see into their own.
-    if (ctx.access.documents !== 'all' && held.files.length) {
-      const seen = await db().selectFrom('documents').select('id').where('id', 'in', held.files).execute();
-      if (seen.length < held.files.length)
-        throw forbidden('This folder has files you can’t see. Ask whoever has everyone’s documents to move it.');
-    }
   }
   if (i.before && !isAutomatic(folder)) {
     const next = await elevate('system', () => getFolder(i.before!));
     if (next.id === i.id || next.parentId !== i.parentId || isAutomatic(next)) throw notFound('folder');
   }
   // It is there already, and keeps the place it was given.
-  return { folder, held, was, now, stays: i.parentId === folder.parentId && i.before === undefined };
+  return { folder, stays: i.parentId === folder.parentId && i.before === undefined };
 }
 /** The folder, if this person may rename it. */
 async function toRename(ctx: Ctx, fid: string) {
   const folder = await getFolder(fid);
   if (isAutomatic(folder)) throw invalid('This folder is named after its item. Rename the item instead.');
-  if (ctx.access.documents !== 'all' && folder.createdBy !== ctx.memberId) throw forbidden();
   await healthFolderChange(ctx, fid);
   return folder;
 }
@@ -355,20 +278,14 @@ async function toDelete(ctx: Ctx, fid: string) {
   await lockFolders();
   const folder = await getFolder(fid);
   if (isAutomatic(folder)) throw invalid('This folder belongs to an item.');
-  if (ctx.access.documents !== 'all' && folder.createdBy !== ctx.memberId) throw forbidden();
   await healthFolderChange(ctx, fid);
-  if (folder.privateTo) {
-    const held = await contentsOf(fid);
-    if (held.files.length || held.levels > 1)
-      throw conflict('This folder is private. Move or delete what is in it first.');
-  }
   return folder;
 }
 type Adding = { for?: ForItem | undefined; folderId?: string | undefined };
 /** Whose health file it becomes, if anyone's: what is added to a person's Health folder is kept by Health's rules. */
 async function mayAdd(ctx: Ctx, i: Adding): Promise<string | null> {
   await holdFolders();
-  if (i.for) await addsTo(ctx, i.for);
+  if (i.for) await seesFilesOf(ctx, i.for);
   const person = i.folderId ? (await destination(i.folderId)).healthPerson : null;
   if (person && ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
   return person;
@@ -376,7 +293,7 @@ async function mayAdd(ctx: Ctx, i: Adding): Promise<string | null> {
 /** Refused where a folder can't be added. An item's own may not be made yet. */
 async function mayAddFolder(ctx: Ctx, i: { for?: ForItem | undefined; parentId?: string | undefined }) {
   await lockFolders();
-  if (i.for) await addsTo(ctx, i.for);
+  if (i.for) await seesFilesOf(ctx, i.for);
   const parentId = i.for
     ? (await elevate('system', async () => findFolder(await homeOf(i.for!))))?.id
     : i.parentId && (await getFolder(i.parentId)).id;
@@ -396,7 +313,6 @@ export async function addDocument(
     for?: z.infer<typeof owner> | undefined;
     identityDocumentId?: string | undefined;
     expiresOn?: string | null | undefined;
-    visibility?: 'everyone' | 'adults' | 'only_me' | undefined;
   },
   file: Upload,
 ): Promise<{ id: string }> {
@@ -405,8 +321,9 @@ export async function addDocument(
   if (i.folderId && i.for) throw invalid(ONE_PLACE);
   if (i.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
-    await getId(i.identityDocumentId!);
-  } else if (ctx.access.documents !== 'all' && ctx.access.documents !== 'own') throw forbidden();
+    if ((await getId(i.identityDocumentId!)).type === 'health_insurance')
+      throw invalid('Add a photo of each side of an insurance card on the card.');
+  } else requireAccess(ctx, 'documents', 'change');
   const healthPerson = i.identityDocumentId ? null : await mayAdd(ctx, i),
     folderId = i.for ? await ensureFolder(await homeOf(i.for)) : (i.folderId ?? null);
   if (healthPerson) {
@@ -417,36 +334,26 @@ export async function addDocument(
         name: i.name,
         folderId: folderId!,
         documentType: 'other',
-        ...(i.visibility ? { visibility: i.visibility } : {}),
       },
       file,
     );
   }
-  const { bytes, mime } = file,
-    documentId = randomUUID(),
-    { storageKey, key } = await store(bytes);
-  await db()
-    .insertInto('documents')
-    .values({
-      id: documentId,
+  const made = await insertDocument(
+    {
       folderId,
       identityDocumentId: i.identityDocumentId ?? null,
       name: i.name,
       kind: i.kind ?? 'other',
-      mime,
-      sizeBytes: bytes.length,
-      storageKey,
-      keySealed: seal(key, `documents.key:${documentId}`),
       expiresOn: i.expiresOn ?? null,
-      visibility: i.kind === 'id' ? 'person_and_adults' : (i.visibility ?? 'everyone'),
-    })
-    .execute();
+    },
+    file,
+  );
   if (i.for && isPart(i.for))
     await db()
       .insertInto('documentLinks')
-      .values({ documentId, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })
+      .values({ documentId: made.id, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })
       .execute();
-  return { id: documentId };
+  return made;
 }
 export async function readDocument(
   ctx: Ctx,
@@ -455,16 +362,14 @@ export async function readDocument(
   const d = await getDocument(documentId);
   if (d.kind === 'id') {
     if (ctx.agent) throw forbidden('Agents can never add or open ID scans.');
-    // A scan shows the whole number, so it asks again who you are, as showing the number does.
-    if (!recentlyReauthenticated(ctx)) throw reauthRequired();
-    await auditId('id.scan_opened', ctx, await getId(d.identityDocumentId!), { documentId });
+    // A scan shows the whole number, so it asks again who you are, as showing the number does. An insurance card is there
+    // to be shown at a front desk, and shows its number without.
+    if (!d.cardSide) {
+      if (!recentlyReauthenticated(ctx)) throw reauthRequired();
+      await auditId('id.scan_opened', ctx, d.identityDocumentId!, { documentId });
+    }
   }
-  if (d.healthDocumentId) await refuseCardPhoto(ctx, d.healthDocumentId);
-  return {
-    name: d.name,
-    mime: d.mime,
-    bytes: await load(d.storageKey, openSealed(d.keySealed, `documents.key:${d.id}`)),
-  };
+  return openDocument(d);
 }
 
 export const documents = {
@@ -563,7 +468,7 @@ export const documents = {
           .where('deletedAt', 'is', null)
           .where('identityDocumentId', 'is', null)
           .where('name', 'ilike', like(i.search))
-          .$if(!!of, (q) => q.where('healthDocumentId', 'is', null).where(sql<boolean>`(${of!.shown}) is not true`))
+          .$if(!!of, (q) => q.where(sql<boolean>`(${of!.shown}) is not true`))
           .orderBy('createdAt', 'desc')
           .limit(i.limit)
           .offset(i.offset)
@@ -571,6 +476,13 @@ export const documents = {
         folders: await db()
           .selectFrom('folders')
           .select(['id', 'name'])
+          // A person's Health folder, or one below it: a file moved there becomes a health record.
+          .select(
+            sql<boolean>`exists (with recursive up as (
+              select p.parent_id, p.health_member_id from folders p where p.id = folders.id
+              union all select p.parent_id, p.health_member_id from folders p join up on p.id = up.parent_id)
+              select 1 from up where health_member_id is not null)`.as('inHealth'),
+          )
           .where('deletedAt', 'is', null)
           .where('root', 'is', null)
           .where('name', 'ilike', like(i.search))
@@ -593,10 +505,9 @@ export const documents = {
         for: owner.optional(),
         folderId: id.optional(),
         expiresOn: date.optional(),
-        visibility: visibility.optional(),
       })
       .refine((i) => !i.folderId || !i.for, { message: ONE_PLACE }),
-    ownOnly: async (_ctx, i) => i.visibility === 'only_me' || (await isPrivatePlace(i.folderId, i.for)),
+
     consent: async (ctx, i) => (await mayAdd(ctx, i), null),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
     run: addDocument,
@@ -721,7 +632,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, to: owner }),
-    ownOnly: async (_ctx, i) => (await isPrivateFile(i.id)) || isPrivateLink(i.to),
+
     run: async (ctx, i) => {
       const d = await linkable(ctx, i.id, i.to),
         { kept } = await filesOf(i.to);
@@ -750,7 +661,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, from: owner }),
-    ownOnly: (_ctx, i) => isPrivateFile(i.id),
+
     run: async (ctx, i) => {
       // Taking a file off a contact is a delete there, which waits for a person's approval.
       if (ctx.agent && i.from.type === 'contact')
@@ -778,10 +689,7 @@ export const documents = {
     mcp: 'open',
     input: byId,
     run: async (ctx, i) => {
-      if ((await getDocument(i.id)).sizeBytes > 10 * 1024 * 1024)
-        throw invalid('That file is too large to read this way. Open it in the app.');
-      const d = await readDocument(ctx, i.id);
-      return { name: d.name, mime: d.mime, contentBase64: d.bytes.toString('base64') };
+      return downloadable(await getDocument(i.id), (d) => readDocument(ctx, d.id));
     },
   }),
   'documents.update': action({
@@ -795,43 +703,25 @@ export const documents = {
       kind: z.enum(FILE_KINDS).optional(),
       folderId: id.nullable().optional(),
       expiresOn: date.nullable().optional(),
-      visibility: visibility.optional(),
     }),
-    ownOnly: (_ctx, i) => isPrivateFile(i.id),
-    // Moving a file out of a private folder shares it as much as changing who sees it.
+
+    // Before anyone is asked to approve what would then be refused.
     consent: async (ctx, i) => {
       const d = await getDocument(i.id);
-      // Before anyone is asked to approve what would then be refused.
       mayChange(ctx, d);
-      if (!i.visibility && i.folderId === undefined) return null;
-      mayHide(ctx, d, i.visibility);
       if (i.folderId !== undefined) mayMove(ctx, d, await destination(i.folderId));
-      const was = await isPrivateFile(d.id),
-        now =
-          (i.visibility ?? d.visibility) === 'only_me' ||
-          (await isPrivateFolder(i.folderId === undefined ? d.folderId : i.folderId));
-      if (now && !was) return drops('Hides this file from everyone else.');
-      if (!was && i.visibility && isWider(d.visibility, i.visibility))
-        return drops('Hides this file from people who see it now.');
-      if (!asksToShare(ctx)) return null;
-      if (i.visibility && isWider(i.visibility, d.visibility))
-        return asksPerson('Shows this file to more people than see it now.');
-      return was && !now ? asksPerson('Moves this file out of a private folder, so others can see it.') : null;
+      return null;
     },
     run: async (ctx, { id: did, folderId, ...i }) => {
       const to = folderId === undefined ? undefined : await destination(folderId);
       const d = await getDocument(did);
       mayChange(ctx, d);
-      if (d.healthDocumentId) {
-        if (i.kind || i.expiresOn !== undefined || i.visibility)
-          throw invalid('Change what a health file is, or who sees it, on its Healthcare page.');
-        if (i.name) await refileHealthFile(d.healthDocumentId, { name: i.name });
-      } else {
-        mayHide(ctx, d, i.visibility);
-        const set = given(i);
-        if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
-      }
+      // What a health file is, is said on its Healthcare page. Moved out of it as well, it is a file like any other.
+      if ((to ? to.healthPerson : d.healthMemberId) && (i.kind || i.expiresOn !== undefined))
+        throw invalid('Change what a health file is on its Healthcare page.');
       if (to) await moveDocument(ctx, d, to);
+      const set = given(i);
+      if (Object.keys(set).length) await db().updateTable('documents').set(set).where('id', '=', did).execute();
     },
   }),
   'documents.move': action({
@@ -840,31 +730,13 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ ids: z.array(id).min(1).max(100), folderId: id.nullable() }),
-    ownOnly: async (_ctx, i) => {
-      for (const did of i.ids) if (!(await isPrivateFile(did))) return false;
-      return true;
-    },
+
     consent: async (ctx, i) => {
       // Whoever is asked is shown so many of a list by name, and has to see each.
       if (i.ids.length > 20) throw invalid('An agent moves at most 20 files at a time.');
-      const to = await destination(i.folderId),
-        hides: string[] = [],
-        shows: string[] = [];
-      let secret = 0;
-      for (const did of new Set(i.ids)) {
-        const d = await getDocument(did);
-        mayMove(ctx, d, to);
-        const was = await isPrivateFile(did),
-          now = d.visibility === 'only_me' || to.isPrivate;
-        if (was) secret++;
-        if (was !== now) (now ? hides : shows).push(did);
-      }
-      // A Teen answers for what is private, never for what is shared and moves along with it.
-      if (ctx.access.agent === 'asks' && secret && secret < new Set(i.ids).size) throw nobodyToAsk(ctx);
-      if (hides.length) return drops(`Hides ${hides.length} of these files from everyone else.`, [], hides);
-      return shows.length && asksToShare(ctx)
-        ? asksPerson(`Moves ${shows.length} of these files out of a private folder, so others can see them.`, shows)
-        : null;
+      const to = await destination(i.folderId);
+      for (const did of new Set(i.ids)) mayMove(ctx, await getDocument(did), to);
+      return null;
     },
     run: async (ctx, i) => {
       const to = await destination(i.folderId);
@@ -878,16 +750,11 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: (_ctx, i) => isPrivateFile(i.id),
+
     run: async (ctx, i) => {
       const d = await getDocument(i.id);
       if (d.kind === 'id' && ctx.agent) throw forbidden('Agents can never change ID scans.');
-      if (d.healthDocumentId) {
-        if (ctx.agent) throw forbidden('An agent deletes health files with health.delete_document.');
-        await softDelete('healthDocuments', d.healthDocumentId);
-        await audit('document.deleted', ctx, { documentId: i.id });
-        return;
-      }
+      if (d.healthMemberId && ctx.agent) throw forbidden('An agent deletes health files with health.delete_document.');
       await db().updateTable('documents').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
       await audit('document.deleted', ctx, { documentId: i.id });
     },
@@ -900,7 +767,7 @@ export const documents = {
     input: z
       .strictObject({ name: name(200), parentId: id.optional(), for: owner.optional() })
       .refine((i) => !i.parentId || !i.for, { message: ONE_PLACE }),
-    ownOnly: (_ctx, i) => isPrivatePlace(i.parentId, i.for),
+
     consent: async (ctx, i) => (await mayAddFolder(ctx, i), null),
     run: async (ctx, i) => {
       await mayAddFolder(ctx, i);
@@ -915,16 +782,8 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, parentId: id.nullable(), before: id.nullable().optional() }),
-    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
-    // Out of a private contact's folder, everyone would see it.
-    consent: async (ctx, i) => {
-      const { was, now, held } = await folderMove(ctx, i),
-        all = [...held.files, ...held.folders];
-      if (now && !was) return drops('Hides this folder, with everything in it, from everyone else.', [], all);
-      return was && !now && asksToShare(ctx)
-        ? asksPerson('Moves this folder, with everything in it, out of a private one, so others can see it.', all)
-        : null;
-    },
+
+    consent: async (ctx, i) => (await folderMove(ctx, i), null),
     run: async (ctx, i) => {
       const { folder, stays } = await folderMove(ctx, i);
       if (stays) return;
@@ -936,7 +795,7 @@ export const documents = {
         .execute();
       if (!moved.length) throw forbidden();
       if (i.before === undefined || isAutomatic(folder)) return;
-      // Seen whole, so one this person can't see keeps its place.
+      // Seen whole, so one an agent can't see keeps its place.
       await elevate('system', async () => {
         const beside = (
           await db()
@@ -963,7 +822,7 @@ export const documents = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name(200) }),
-    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
+
     consent: async (ctx, i) => (await toRename(ctx, i.id), null),
     run: async (ctx, i) => {
       await toRename(ctx, i.id);
@@ -976,13 +835,12 @@ export const documents = {
     effect: 'delete',
     mcp: 'open',
     input: byId,
-    ownOnly: (_ctx, i) => isPrivateFolder(i.id),
+
     consent: async (ctx, i) => (await toDelete(ctx, i.id), null),
     run: async (ctx, i) => {
       const folder = await toDelete(ctx, i.id);
       const up = folder.parentId ? await getFolder(folder.parentId) : null;
-      // Whole, so what is hidden from this person moves too. It is as private there: who sees it is decided by the
-      // folders above, which stay the same. All but one kept from a private contact, which is private itself.
+      // Whole: an agent may not see all that is in it.
       await elevate('system', async () => {
         const files = db().updateTable('documents').where('folderId', '=', i.id),
           folders = db().updateTable('folders').where('parentId', '=', i.id);
@@ -997,6 +855,8 @@ export const documents = {
 
 // ── Family and IDs ───────────────────────────────────────────────────────────────────
 const s = text(200).optional();
+/** Every ID but an insurance card, which has a form and actions of its own. */
+type FormId = Exclude<IdType, 'health_insurance'>;
 /** What each ID's form holds besides its number and dates. Sealed as one. */
 export const ID_FIELDS = {
   passport: z.strictObject({
@@ -1019,16 +879,14 @@ export const ID_FIELDS = {
   social_security: z.strictObject({ nameOnCard: s }),
   state_id: z.strictObject({ state: s, realId: z.boolean().optional() }),
   other: z.strictObject({ label: s, issuer: s }),
-} satisfies Record<IdType, z.ZodObject>;
-const idType = z.enum(Object.keys(ID_TYPES) as [IdType, ...IdType[]]);
-const ONLY_HOLDER = 'Only the person an ID belongs to can keep it to themselves.';
+} satisfies Record<FormId, z.ZodObject>;
+const idType = z.enum(Object.keys(ID_FIELDS) as [FormId, ...FormId[]]);
 const idFields = {
   number: text(40).nullable(),
   fields: z.record(z.string(), z.unknown()),
   issuedOn: date.nullable(),
   expiresOn: date.nullable(),
   remindMonthsBefore: z.number().int().min(0).max(24).nullable(),
-  visibility: z.enum(['adults', 'person_and_adults', 'only_me']),
 };
 const getId = async (iid: string) =>
   (await db()
@@ -1040,32 +898,33 @@ const getId = async (iid: string) =>
   (() => {
     throw notFound('ID');
   })();
-/** The ID, held until this is done, so its task and who sees it never change past each other. Not FOR UPDATE: finishing a
+/** The ID, held until this is done, so two never make a task for it at once. Not FOR UPDATE: finishing a
  * task made for it holds its key, for the next turn. */
-const holdId = async (iid: string) => {
-  await getId(iid);
-  await elevate('system', () =>
-    db().selectFrom('identityDocuments').select('id').where('id', '=', iid).forNoKeyUpdate().execute(),
-  );
-  return getId(iid);
-};
-const ctxOf = {
-  number: (i: string) => `identity_documents.number:${i}`,
-  fields: (i: string) => `identity_documents.fields:${i}`,
-};
+const holdId = async (iid: string) =>
+  (await db()
+    .selectFrom('identityDocuments')
+    .selectAll()
+    .where('id', '=', iid)
+    .where('deletedAt', 'is', null)
+    .forNoKeyUpdate()
+    .executeTakeFirst()) ??
+  (() => {
+    throw notFound('ID');
+  })();
+const fieldsContext = (iid: string) => `identity_documents.fields:${iid}`;
 const sealFields = (type: string, iid: string, fields: unknown): string => {
-  const parsed = ID_FIELDS[type as IdType].safeParse(fields);
+  const parsed = ID_FIELDS[type as FormId].safeParse(fields);
   if (!parsed.success)
     throw invalid(
       `Check ${parsed.error.issues[0]!.path.join('.') || 'the details'}: ${parsed.error.issues[0]!.message}`,
     );
-  return seal(JSON.stringify(parsed.data), ctxOf.fields(iid));
+  return seal(JSON.stringify(parsed.data), fieldsContext(iid));
 };
-const sealNumber = (iid: string, number: string | null | undefined) => {
+const sealNumber = (type: string, iid: string, number: string | null | undefined) => {
   const clean = number?.trim();
   // Four characters of a very short number would be most of it.
   return clean
-    ? { numberSealed: seal(clean, ctxOf.number(iid)), numberLast4: clean.length >= 7 ? clean.slice(-4) : null }
+    ? { numberSealed: seal(clean, numberContext(type, iid)), numberLast4: lastFour(clean) }
     : { numberSealed: null, numberLast4: null };
 };
 /** What anyone may read of IDs. For an agent: type, holder and expiry, and for Social Security only that it exists. */
@@ -1074,6 +933,7 @@ export async function listIds(ctx: Ctx, memberId?: string) {
   const rows = await db()
     .selectFrom('identityDocuments as i')
     .innerJoin('members as m', 'm.id', 'i.memberId')
+    .leftJoin('insurancePlans as p', 'p.id', 'i.planId')
     .leftJoin('tasks as t', (j) =>
       j.onRef('t.id', '=', 'i.renewalTaskId').on('t.deletedAt', 'is', null).on('t.completedAt', 'is', null),
     )
@@ -1087,7 +947,7 @@ export async function listIds(ctx: Ctx, memberId?: string) {
       'i.numberSealed',
       'i.fieldsSealed',
       'i.numberLast4',
-      'i.visibility',
+      'p.insurer',
       't.id as renewalTaskId',
       'i.remindMonthsBefore',
     ])
@@ -1098,8 +958,8 @@ export async function listIds(ctx: Ctx, memberId?: string) {
     .orderBy('i.type')
     .execute();
   return rows.map(
-    ({ numberLast4, numberSealed, fieldsSealed, issuedOn, visibility: v, renewalTaskId, remindMonthsBefore, ...r }) => {
-      const label = ID_TYPES[r.type as IdType];
+    ({ numberLast4, numberSealed, fieldsSealed, issuedOn, renewalTaskId, remindMonthsBefore, insurer, ...r }) => {
+      const label = insurer ? `${insurer} ${ID_TYPES.health_insurance.toLowerCase()}` : ID_TYPES[r.type as IdType];
       if (ctx.agent)
         return r.type === 'social_security'
           ? { type: r.type, label, memberId: r.memberId, holder: r.holder }
@@ -1107,14 +967,13 @@ export async function listIds(ctx: Ctx, memberId?: string) {
       // Two 'Other' IDs are told apart by the name they were given.
       const named =
         r.type === 'other' && fieldsSealed
-          ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(r.id)).toString()) as { label?: string }).label
+          ? (JSON.parse(openSealed(fieldsSealed, fieldsContext(r.id)).toString()) as { label?: string }).label
           : undefined;
       return {
         ...r,
         label: named || label,
         hasNumber: !!numberSealed,
         issuedOn,
-        visibility: v,
         renewalTaskId,
         remindMonthsBefore,
         last4: numberLast4,
@@ -1150,14 +1009,13 @@ const isNewEmail = async (memberId: string, email: string | null): Promise<boole
     ?.email ?? null) !== email;
 /**
  * An invitation, which can replace how someone signs in, is sent to this address. So only they change it, or whoever makes
- * invitations; an adult too for a Kid, who can't be invited. Never an agent (the database holds to all of this, too:
+ * invitations. Never an agent (the database holds to all of this, too:
  * `guard_profile_email`). Someone else changing it is logged and told.
  */
-async function changeEmail(ctx: Ctx, m: { id: string; role: string }, email: string | null): Promise<void> {
+async function changeEmail(ctx: Ctx, m: { id: string }, email: string | null): Promise<void> {
   if ((!ctx.agent && m.id === ctx.memberId) || !(await isNewEmail(m.id, email))) return;
   if (ctx.agent) throw forbidden(NOT_BY_AGENT);
-  if (ctx.access.settings !== 'all' && !(m.role === 'kid' && isAdult(ctx)))
-    throw forbidden('Each person changes their own email address, or the Owner does. An adult changes a Kid’s.');
+  if (ctx.access.settings !== 'all') throw forbidden('Each person changes their own email address, or the Owner does.');
   await audit('member.email_changed', ctx, { memberId: m.id });
   await elevate('system', () =>
     notify([m.id], {
@@ -1168,14 +1026,6 @@ async function changeEmail(ctx: Ctx, m: { id: string; role: string }, email: str
     }),
   );
 }
-const seesProfile = (ctx: Ctx, memberId: string): void => {
-  if (
-    ctx.access.family !== 'all' &&
-    ctx.access.family !== 'view' &&
-    (memberId !== ctx.memberId || (ctx.agent && ctx.access.family === 'none'))
-  )
-    throw forbidden();
-};
 export const family = {
   'family.list': action({
     summary: 'The people in the household',
@@ -1200,12 +1050,11 @@ export const family = {
   }),
   'family.get': action({
     summary: 'See a person’s profile, IDs and linked tasks',
-    area: null,
+    area: 'family',
     effect: 'read',
     mcp: 'open',
     input: byId,
     run: async (ctx, i) => {
-      seesProfile(ctx, i.id);
       const m = await getMember(i.id);
       const p = await db().selectFrom('memberProfiles').selectAll().where('memberId', '=', m.id).executeTakeFirst();
       const agent = await db()
@@ -1235,11 +1084,7 @@ export const family = {
         allergies: p?.allergies ?? null,
         emergencyContact: p?.emergencyContact ?? null,
         agent: agent ?? null,
-        // Who else may work with this person's health.
-        healthAccess: (
-          await db().selectFrom('memberHealthAccess').select('givenTo').where('memberId', '=', m.id).execute()
-        ).map((x) => x.givenTo),
-        ids: ctx.access.family === 'none' ? [] : await listIds(ctx, m.id),
+        ids: await listIds(ctx, m.id),
         tasks: await allTasksOf(ctx, 'person', m.id),
         folder: folder ?? null,
       };
@@ -1247,19 +1092,17 @@ export const family = {
   }),
   'family.update_profile': action({
     summary: 'Change a person’s profile',
-    area: null,
+    area: 'family',
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(profileFields).partial().shape }),
-    ownOnly: (ctx, i) => i.id === ctx.memberId,
+
     // Before anyone is asked to approve what would then be refused.
     consent: async (_ctx, i) => {
       if (i.email !== undefined && (await isNewEmail(i.id, i.email))) throw forbidden(NOT_BY_AGENT);
       return null;
     },
     run: async (ctx, { id: mid, name: newName, tint, ...i }) => {
-      requireWriteScope(ctx, 'family');
-      if (ctx.access.family !== 'all' && !(mid === ctx.memberId && ctx.access.family === 'own')) throw forbidden();
       const m = await getMember(mid);
       if (i.email !== undefined) await changeEmail(ctx, m, i.email);
       const shown = given({ name: newName, tint }),
@@ -1291,39 +1134,20 @@ export const family = {
     run: async (ctx, i) => {
       const d = await holdId(i.id);
       if (ctx.agent && d.type === 'social_security') throw forbidden('Agents can never use Social Security records.');
-      // It may be another adult's alone. Only that there is one comes back. One that is private to people who have left is
-      // nobody's any more.
-      const [open, adults] = await elevate('system', async () => [
+      const open =
         d.renewalTaskId &&
-          (await db()
-            .selectFrom('tasks as t')
-            .select('t.id')
-            .where('t.id', '=', d.renewalTaskId)
-            .where('t.deletedAt', 'is', null)
-            .where('t.completedAt', 'is', null)
-            .where((eb) =>
-              eb.or([
-                eb('t.private', '=', false),
-                eb.exists(
-                  eb
-                    .selectFrom('members as m')
-                    .select('m.id')
-                    .where('m.deletedAt', 'is', null)
-                    .where((m) => m.or([m('m.id', '=', m.ref('t.createdBy')), m('m.id', '=', m.ref('t.assigneeId'))])),
-                ),
-              ]),
-            )
-            .executeTakeFirst()),
-        await adultsWhoSee('family'),
-      ]);
+        // An agent may not see tasks. Only that there is one comes back.
+        (await elevate('system', () =>
+          db()
+            .selectFrom('tasks')
+            .select('id')
+            .where('id', '=', d.renewalTaskId)
+            .where('deletedAt', 'is', null)
+            .where('completedAt', 'is', null)
+            .executeTakeFirst(),
+        ));
       if (open) throw conflict('There is already a task to renew this.');
-      const assigneeId = i.assigneeId ?? ctx.memberId;
-      // The task names the ID, so it is no more open than the ID is.
-      if (d.visibility === 'only_me' && assigneeId !== ctx.memberId)
-        throw invalid('This ID is only yours to see, so its task is yours too.');
-      if (d.visibility === 'adults' && !adults.includes(assigneeId))
-        throw invalid('This ID is for adults, so its task is too.');
-      return { id: await renewalTask(d, assigneeId) };
+      return { id: await renewalTask(d, i.assigneeId ?? ctx.memberId) };
     },
   }),
   // The rest of IDs is the app's alone: numbers, details and scans never pass through MCP.
@@ -1336,7 +1160,7 @@ export const family = {
     run: async (_ctx, i) => {
       const { numberSealed, fieldsSealed, ...d } = await getId(i.id);
       const { placeOfBirth, ...rest } = fieldsSealed
-        ? (JSON.parse(openSealed(fieldsSealed, ctxOf.fields(d.id)).toString()) as Record<string, unknown>)
+        ? (JSON.parse(openSealed(fieldsSealed, fieldsContext(d.id)).toString()) as Record<string, unknown>)
         : ({} as Record<string, unknown>);
       const scans = await db()
         .selectFrom('documents')
@@ -1360,8 +1184,6 @@ export const family = {
     mcp: 'app_only',
     input: z.strictObject({ memberId: id, type: idType, ...z.strictObject(idFields).partial().shape }),
     run: async (ctx, i) => {
-      if (ctx.access.family !== 'all' && i.memberId !== ctx.memberId) throw forbidden();
-      if (i.visibility === 'only_me' && i.memberId !== ctx.memberId) throw invalid(ONLY_HOLDER);
       await getMember(i.memberId);
       const iid = randomUUID();
       await db()
@@ -1370,7 +1192,7 @@ export const family = {
           id: iid,
           memberId: i.memberId,
           type: i.type,
-          ...sealNumber(iid, i.number),
+          ...sealNumber(i.type, iid, i.number),
           fieldsSealed: sealFields(i.type, iid, i.fields ?? {}),
           issuedOn: i.issuedOn ?? null,
           expiresOn: i.type === 'social_security' ? null : (i.expiresOn ?? null),
@@ -1382,10 +1204,9 @@ export const family = {
                   ? null
                   : 2
               : i.remindMonthsBefore,
-          visibility: i.visibility ?? 'person_and_adults',
         })
         .execute();
-      await auditId('id.added', ctx, { id: iid, visibility: i.visibility ?? 'person_and_adults' }, { type: i.type });
+      await auditId('id.added', ctx, iid, { type: i.type });
       return { id: iid };
     },
   }),
@@ -1397,18 +1218,15 @@ export const family = {
     input: z.strictObject({ id, ...z.strictObject(idFields).partial().shape }),
     run: async (ctx, { id: iid, number, fields, ...i }) => {
       const d = await holdId(iid);
+      if (d.type === 'health_insurance') throw invalid('Change an insurance card on the card.');
       if (d.type === 'social_security' && i.expiresOn) throw invalid('A Social Security card doesn’t expire.');
-      if (i.visibility === 'only_me' && d.memberId !== ctx.memberId) throw invalid(ONLY_HOLDER);
       const set = {
         ...given(i),
-        ...(number === undefined ? {} : sealNumber(iid, number)),
+        ...(number === undefined ? {} : sealNumber(d.type, iid, number)),
         ...(fields === undefined ? {} : { fieldsSealed: sealFields(d.type, iid, fields) }),
       };
       if (Object.keys(set).length) await db().updateTable('identityDocuments').set(set).where('id', '=', iid).execute();
-      if (i.visibility && i.visibility !== d.visibility)
-        await hideWhatNamesIt(ctx, { ...d, ...given(i), visibility: i.visibility });
-      const hidden = d.visibility === 'only_me' || i.visibility === 'only_me';
-      await auditId('id.changed', ctx, { id: iid, visibility: hidden ? 'only_me' : d.visibility });
+      await auditId('id.changed', ctx, iid);
     },
   }),
   'ids.delete': action({
@@ -1418,14 +1236,8 @@ export const family = {
     mcp: 'app_only',
     input: byId,
     run: async (ctx, i) => {
-      const d = await getId(i.id);
-      await db()
-        .updateTable('documents')
-        .set({ deletedAt: new Date() })
-        .where('identityDocumentId', '=', i.id)
-        .execute();
-      await db().updateTable('identityDocuments').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
-      await auditId('id.deleted', ctx, d);
+      if ((await getId(i.id)).type === 'health_insurance') await deleteCard(ctx, i.id);
+      else await deleteId(ctx, i.id);
     },
   }),
   'ids.reveal': action({
@@ -1438,8 +1250,10 @@ export const family = {
     run: async (ctx, i) => {
       const d = await getId(i.id);
       if (!d.numberSealed) throw notFound('number');
-      await auditId('id.revealed', ctx, d, { type: d.type });
-      return { value: openSealed(d.numberSealed, ctxOf.number(d.id)).toString() };
+      await auditId('id.revealed', ctx, d.id, { type: d.type });
+      return {
+        value: openSealed(d.numberSealed, numberContext(d.type, d.id)).toString(),
+      };
     },
   }),
 };

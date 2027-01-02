@@ -49,7 +49,7 @@ import { CareTeam, Doctors, NextVisits, Reports, Visit, Visits } from './health-
 import { queryClient, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { type Choice } from '../lib/choices.ts';
 import { fileSize, fullDate, plural } from '../lib/format.ts';
-import { VISIBILITY, dayTicks, label, opts, tickLabel } from '../lib/health.ts';
+import { dayTicks, label, opts, tickLabel } from '../lib/health.ts';
 import {
   Back,
   Badge,
@@ -69,9 +69,10 @@ import {
   type FieldSpec,
   type Tint,
   type Values,
+  fileHref,
 } from '../ui.tsx';
 
-export { VISIBILITY, label, opts };
+export { label, opts };
 type Result = ActionOutput<'health.get_test'>['results'][number];
 type HealthPage = 'fitness' | 'healthcare';
 /** The tab that one draw or weigh-in, which has an address of its own, is under. */
@@ -149,7 +150,6 @@ export const valueText = (r: {
 /** The range a lab printed with a result, in the result's own unit. */
 export const labText = (r: { refText: string | null; refLow: number | null; refHigh: number | null }) =>
   rangeText({ low: r.refLow, high: r.refHigh }) || (r.refText ?? '');
-const healthFile = (id: string) => `/api/health-files/${id}?view`;
 
 function usePerson(): [string, (id: string) => void, ActionOutput<'health.people'>] {
   const me = useMe(),
@@ -178,10 +178,7 @@ export default function Health({ page }: { page?: HealthPage }) {
     [memberId, setMember, people] = usePerson(),
     everyone = usePeople(),
     [params] = useSearchParams(),
-    // With only their own health, the people listed are themselves and whoever gave them access.
-    can =
-      me.access.health === 'all' ||
-      (me.access.health === 'own' && (memberId === me.member.id || people.some((p) => p.id === memberId)));
+    can = me.access.health === 'all';
   const now = Object.hasOwn(MOVED, tab) ? MOVED[tab]! : tab;
   if (![...FITNESS_TABS, ...HEALTHCARE_TABS].some(([t]) => t === tabOf(now)))
     return <Navigate replace to={`/${page ?? 'healthcare'}${search}`} />;
@@ -424,7 +421,6 @@ export function testFields(): FieldSpec[] {
     half('accessionNumber', 'Accession number', { max: 80 }),
     half('fasting', 'Fasting', { type: 'check' }),
     f('notes', 'Notes', { type: 'textarea', max: 10_000 }),
-    f('visibility', 'Who sees it', { type: 'select', options: VISIBILITY }),
   ];
 }
 export function MarkerForm({ onClose, edit, initial }: { onClose: () => void; edit?: Values; initial?: Values }) {
@@ -1281,10 +1277,10 @@ export function NoteForm({
         half('followUpOn', 'Look again on', { type: 'date' }),
       ]}
       onSubmit={(v) =>
-        act('health.save_note', {
+        act('notes.save', {
           ...(edit ? { id: edit.id } : { memberId, ...target }),
           ...v,
-        } as ActionInput<'health.save_note'>)
+        } as ActionInput<'notes.save'>)
       }
     />
   );
@@ -1292,7 +1288,7 @@ export function NoteForm({
 function Notes({ memberId, can }: { memberId: string; can: boolean }) {
   const [kind, setKind] = useState<'all' | 'question_for_doctor'>('all'),
     run = useDo(),
-    { data, error } = useAction('health.list_notes', {
+    { data, error } = useAction('notes.list', {
       memberId,
       ...(kind === 'all' ? {} : { noteType: kind, status: 'open' as const }),
     }),
@@ -1334,7 +1330,7 @@ function Notes({ memberId, can }: { memberId: string; can: boolean }) {
                         type="button"
                         className="icon-btn"
                         aria-label="Delete note"
-                        onClick={() => void run('health.delete_note', { id: n.id }, 'Note deleted')}
+                        onClick={() => void run('notes.delete', { id: n.id }, 'Note deleted')}
                       >
                         <Trash2 aria-hidden />
                       </button>
@@ -1389,7 +1385,7 @@ export function DocumentList({ docs, can }: { docs: Doc[]; can: boolean }) {
           <Tile icon={FileText} />
           <span className="grow stack sm">
             <span>
-              <a className="title" href={healthFile(d.id)} target="_blank" rel="noreferrer">
+              <a className="title" href={fileHref(d.id)} target="_blank" rel="noreferrer">
                 {d.title ?? d.name}
               </a>
               <span className="meta">
@@ -1472,7 +1468,6 @@ function FileRecords({ doc, onClose }: { doc: Doc; onClose: () => void }) {
   };
   return (
     <Modal narrow title={`What ${doc.title ?? doc.name} is about`} onClose={onClose}>
-      <p className="muted">A file on any private record is private too.</p>
       {error && <Problem error={error} />}
       {!data ? (
         <Loading />
@@ -1556,7 +1551,7 @@ function Documents({ memberId, can }: { memberId: string; can: boolean }) {
     <div className="stack lg">
       <SectionHead
         title="Documents"
-        sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder, and shows by Healthcare’s rules"
+        sub="Lab reports, exam results and labels. Each is filed in Documents, in the person’s Health folder"
       >
         {can && (
           <button type="button" className="btn primary" onClick={() => setOpen(true)}>

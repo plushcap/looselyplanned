@@ -3,12 +3,11 @@ import type { SyncSchedule } from '@lp/shared';
 import { RefreshCw, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { errorText, send, useAct, useMe } from '../lib/api.ts';
-import { VISIBILITY } from '../lib/health.ts';
 import { Confirm, GearButton, Loading, Modal, Problem, Tile, toast } from '../ui.tsx';
 import { ScheduleDialog, scheduleText } from './tracker-schedule.tsx';
 
 // A person's own connection to a service that brings in health data, the same for each: connect, read now, when it is
-// read, who sees it, delete what it brought in, disconnect. What differs is said by a `Tracker`.
+// read, delete what it brought in, disconnect. What differs is said by a `Tracker`.
 
 /** What GET /api/<path> answers: the signed-in person's own connection. */
 interface TrackerStatus {
@@ -18,7 +17,6 @@ interface TrackerStatus {
   /** Whether it isn't connected any more, and what it brought in is still here. */
   leftBehind?: boolean;
   status: 'active' | 'needs_reconnect' | null;
-  visibility: string;
   lastSyncedAt: string | null;
   /** When anything about the connection last changed, such as a read that ended. */
   changedAt: string | null;
@@ -42,7 +40,7 @@ export interface Tracker {
   errors: Record<string, string>;
   /** Helps to choose when it is read. */
   hint?: string;
-  /** Said under who sees it. */
+  /** Who sees what it brings in, where that isn't everyone and their assistants. */
   seenBy?: string;
   /** What disconnecting here leaves to do there. */
   leaves?: string;
@@ -55,7 +53,7 @@ export interface Tracker {
 /** Whether the page is the person's own, and they may connect a tracker to it. */
 export function useConnects(memberId: string): boolean {
   const me = useMe();
-  return memberId === me.member.id && (me.access.health === 'all' || me.access.health === 'own');
+  return memberId === me.member.id && me.access.health === 'all';
 }
 export const useTracker = (t: Pick<Tracker, 'path'>, enabled = true) =>
   useQuery({
@@ -186,9 +184,7 @@ export function TrackerCard({ t }: { t: Tracker }) {
 function Connection({ t }: { t: Tracker }) {
   const client = useQueryClient(),
     act = useAct(),
-    me = useMe(),
     { data: w, error } = useTracker(t),
-    { busy, run } = useRun(t.path),
     [off, setOff] = useState<'connection' | 'readings' | null>(null),
     [scheduling, setScheduling] = useState(false);
   if (!w) return error ? <Problem error={error} /> : <Loading />;
@@ -244,32 +240,7 @@ function Connection({ t }: { t: Tracker }) {
       {w.connected && (
         <>
           <hr className="hr" />
-          <label className="stack sm">
-            <span className="title">Who sees what {t.name} brings in</span>
-            <select
-              className="input"
-              value={w.visibility}
-              disabled={busy}
-              onChange={(e) => {
-                const visibility = e.target.value;
-                run(async () => {
-                  await send('PUT', `/${t.path}/visibility`, { body: { visibility } });
-                  await seeNew(client);
-                  return 'Saved';
-                });
-              }}
-            >
-              {VISIBILITY.filter(([v]) => v !== 'adults' || ['owner', 'adult'].includes(me.member.role)).map(
-                ([v, name]) => (
-                  <option key={v} value={v}>
-                    {name}
-                  </option>
-                ),
-              )}
-            </select>
-            {t.seenBy && <span className="meta">{t.seenBy}</span>}
-          </label>
-          <hr className="hr" />
+          {t.seenBy && <p className="meta">{t.seenBy}</p>}
           <div className="row between wrap">
             <button type="button" className="link danger" onClick={() => setOff('readings')}>
               Delete what {t.name} brought in

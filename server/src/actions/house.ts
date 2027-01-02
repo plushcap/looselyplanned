@@ -3,30 +3,27 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, date, dropsAny, given, id, name, some, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
-import { forbidden, invalid } from '../core/errors.ts';
+import { invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { deleteRoutine, holdRoutineOf, sharedCategory, turnsOf } from '../services/autos.ts';
+import { deleteRoutine, holdRoutineOf, turnsOf } from '../services/autos.ts';
 import { findFolder, foldersOf } from '../services/folders.ts';
 import { correctTurn, finishTurn, getHome, holdHomeOf, homes, routinesOf, upcomingOf } from '../services/house.ts';
 import { assertMembers, linkTask } from '../services/links.ts';
 import {
   createPart,
   kindsOf,
-  linksKept,
   needKey,
   needKeys,
   needs,
   partFields,
   setNeeds,
-  setWebLinks,
   specsOf,
   storeUrls,
   updatePart,
   used,
-  webLinks,
-  webLinksOf,
 } from '../services/parts.ts';
-import { lockRoutineCategories, requireTasks } from '../services/planning.ts';
+import { addLinks, linksOfEach, linksOn, webLinks } from '../services/web-links.ts';
+import { requireTasks } from '../services/planning.ts';
 import { spending } from './milestones.ts';
 import { allTasksOf, progress } from './plans.ts';
 import { coverage } from './records.ts';
@@ -56,7 +53,6 @@ const paintFields = {
 const place = text(80).default('').describe('Where it goes, when it takes more than one, such as Upstairs hall.');
 const kept = {
   steps: text().describe('How to do it, a step on each line.'),
-  links: webLinks,
   supplies: z
     .array(needs.extend({ place }))
     .max(50)
@@ -84,7 +80,7 @@ async function checkAppliance(homeId: string, applianceId: string | null | undef
     .executeTakeFirst();
   if (!there) throw invalid('That appliance isn’t in this house.');
 }
-const area = { area: 'purchases', need: 'all', mcp: 'open' } as const;
+const area = { area: 'purchases', mcp: 'open' } as const;
 /** Before anyone is asked to approve what would then be refused. */
 const alsoTasks = (ctx: Ctx): null => {
   requireTasks(ctx);
@@ -178,7 +174,7 @@ export const house = {
         .execute();
       const things = [home.id, ...appliances.map((a) => a.id)];
       const [links, taskRooms, taskThings, { rows: files }, paints, projects] = [
-        await webLinksOf('routineId', routineIds),
+        await linksOfEach('routine', routineIds),
         await db()
           .selectFrom('taskRooms')
           .select(['taskId', 'roomId'])
@@ -243,7 +239,7 @@ export const house = {
           applianceIds: taskThings
             .filter((l) => l.taskId === r.taskId && l.purchaseId !== home.id)
             .map((l) => l.purchaseId),
-          links: links.filter((l) => l.of === r.id).map(({ of: _o, ...l }) => l),
+          links: links.get(r.id) ?? [],
           files: filesOn(r.id),
         })),
         kinds: (await kindsOf(home.id)).map((k) => ({
@@ -264,7 +260,8 @@ export const house = {
             .filter((l) => l.projectId === p.id && l.purchaseId !== home.id)
             .map((l) => l.purchaseId),
         })),
-        // Those of its routine maintenance are above.
+        // Those of its routine maintenance are above, with theirs.
+        links: await linksOn('purchase', home.id),
         tasks: await allTasksOf(ctx, 'purchase', home.id, { but: 'routines' }),
         folder:
           ctx.access.documents === 'none' ? null : ((await findFolder({ type: 'purchase', id: home.id })) ?? null),
@@ -377,6 +374,7 @@ export const house = {
       roomIds: z.array(id).max(50).default([]),
       applianceIds: z.array(id).max(50).default([]).describe('The purchases it is for, such as the furnace.'),
       ...some(kept),
+      links: webLinks.optional(),
     }),
     consent: alsoTasks,
     run: async (ctx, { homeId, repeat, roomIds, applianceIds, steps, links, supplies, ...i }) => {
@@ -384,10 +382,7 @@ export const house = {
       const assigneeId = i.assigneeId === undefined ? ctx.memberId : i.assigneeId,
         sinceOn = i.lastDoneOn ?? (await today()),
         dueOn = i.dueOn ?? nextDate(repeat, sinceOn);
-      if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
-        throw forbidden('You can add tasks for yourself only.');
       if (sinceOn > (await today())) throw invalid('Choose a day that has come for when it was last done.');
-      await lockRoutineCategories();
       await getHome(homeId, true);
       const row = await db()
         .insertInto('routines')
@@ -399,7 +394,6 @@ export const house = {
           title: i.name,
           notes: i.notes,
           assigneeId,
-          categoryId: await sharedCategory(),
           dueOn,
           startOn: showsFrom(repeat, dueOn),
         },
@@ -407,7 +401,7 @@ export const house = {
       );
       for (const x of [homeId, ...applianceIds]) await linkTask(taskId, { type: 'purchase', id: x });
       for (const x of roomIds) await linkTask(taskId, { type: 'room', id: x });
-      await setWebLinks('routineId', row.id, links);
+      await addLinks({ type: 'routine', id: row.id }, links);
       await setNeeds({ purchaseId: homeId }, row.id, supplies);
       return { id: row.id, taskId, dueOn };
     },
@@ -415,19 +409,14 @@ export const house = {
   'house.update_routine': action({
     ...area,
     summary:
-      'Change how routine maintenance is done, its videos and links, or what it uses. A list that is sent replaces the whole of the one there. Everything else about it is on its task',
+      'Change how routine maintenance is done, or what it uses. A list that is sent replaces the whole of the one there. Its videos and links are changed with links.add and links.take_off, and everything else about it on its task',
     effect: 'write',
     input: z.strictObject({ id, ...some(kept) }),
-    consent: (ctx, i) =>
-      dropsAny(ctx, [
-        linksKept('routineId', i.id, i.links),
-        ['supplies', i.supplies?.map(needKey), () => needKeys(i.id)],
-      ]),
+    consent: (ctx, i) => dropsAny(ctx, [['supplies', i.supplies?.map(needKey), () => needKeys(i.id)]]),
     run: async (_ctx, i) => {
       const purchaseId = await holdHomeOf('routines', i.id, 'routine maintenance');
       if (i.steps !== undefined)
         await db().updateTable('routines').set({ steps: i.steps }).where('id', '=', i.id).execute();
-      await setWebLinks('routineId', i.id, i.links);
       await setNeeds({ purchaseId }, i.id, i.supplies);
     },
   }),

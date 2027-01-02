@@ -94,7 +94,7 @@ export function LinkPicker({
   ];
   const find = findEach({
     ...(can('purchase', access.purchases !== 'none') && { purchase: ['Purchases', findPurchases] as const }),
-    ...(can('contact', access.shared_contacts !== 'none' || access.private_contacts !== 'none') && {
+    ...(can('contact', access.shared_contacts !== 'none') && {
       contact: ['Contacts', findContacts()] as const,
     }),
   });
@@ -158,17 +158,13 @@ export function AddTask({
           } satisfies FieldSpec,
         ]
       : []),
-    ...(me.access.tasks === 'own'
-      ? []
-      : [
-          {
-            name: 'assigneeId',
-            label: 'Assigned to',
-            type: 'select',
-            half: true,
-            options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
-          } satisfies FieldSpec,
-        ]),
+    {
+      name: 'assigneeId',
+      label: 'Assigned to',
+      type: 'select',
+      half: true,
+      options: [['', 'Nobody yet'], ...people.map((p) => [p.id, p.name] as const)],
+    },
     { name: 'notes', label: 'Notes', type: 'textarea' },
   ];
   return (
@@ -521,14 +517,12 @@ function TaskPanel({ id, order, list }: { id: string; order: string[]; list: 'mi
               />
             </div>
             <TaskDates t={t} id="t" save={change} />
-            {me.access.tasks !== 'own' && (
-              <div>
-                <label htmlFor="t-who" className="muted">
-                  Assigned to
-                </label>
-                <AssigneeSelect id="t-who" t={t} />
-              </div>
-            )}
+            <div>
+              <label htmlFor="t-who" className="muted">
+                Assigned to
+              </label>
+              <AssigneeSelect id="t-who" t={t} />
+            </div>
             <MilestoneRows t={t} />
           </div>
           <hr className="hr" />
@@ -713,7 +707,6 @@ export function Tasks() {
     complete = useComplete(),
     [adding, setAdding] = useState(false),
     [later, setLater] = useState(false),
-    kid = me.access.tasks === 'own',
     readOnly = me.access.tasks === 'view';
   const [view, setView] = useState<'mine' | 'everyone' | 'done'>('mine'),
     [layout, setLayout] = useKept('tasks', LAYOUTS, 'list'),
@@ -760,18 +753,11 @@ export function Tasks() {
       label="Whose tasks"
       value={view}
       onChange={setView}
-      options={
-        kid
-          ? [
-              ['mine', 'Mine'],
-              ['done', 'Done'],
-            ]
-          : [
-              ['mine', 'Mine'],
-              ['everyone', 'Everyone'],
-              ['done', 'Done'],
-            ]
-      }
+      options={[
+        ['mine', 'Mine'],
+        ['everyone', 'Everyone'],
+        ['done', 'Done'],
+      ]}
     />
   );
   const sorting = (

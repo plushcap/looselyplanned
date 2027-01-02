@@ -30,7 +30,6 @@ import {
   photoVersion,
   readingsOf,
   saveReading,
-  sharedCategory,
   turnsLost,
   undoRoutines,
   type Car,
@@ -50,7 +49,6 @@ import { assertMembers, assertVisible, linkTask } from '../services/links.ts';
 import {
   createPart,
   kindsOf,
-  linksKept,
   needKey,
   needKeys,
   needs,
@@ -58,7 +56,6 @@ import {
   partsOf,
   saveSpecs,
   setNeeds,
-  setWebLinks,
   settleShelf,
   specFields,
   specsKept,
@@ -66,10 +63,9 @@ import {
   storeUrls,
   updatePart,
   used,
-  webLinks,
-  webLinksOf,
 } from '../services/parts.ts';
-import { lockRoutineCategories, requireTasks } from '../services/planning.ts';
+import { addLinks, linksOfEach, linksOn, webLinks } from '../services/web-links.ts';
+import { requireTasks } from '../services/planning.ts';
 import { addTurn } from '../services/repeats.ts';
 import { allTasksOf } from './plans.ts';
 import { getTask, insertTask } from './tasks.ts';
@@ -105,7 +101,6 @@ const routineFields = {
   sinceOn: date.describe('And from this day.'),
   steps: text().describe('How to do it, a step on each line.'),
   notes: text(),
-  links: webLinks,
   parts: z
     .array(needs)
     .max(50)
@@ -167,12 +162,10 @@ async function setRoutineLists(
   autoId: string,
   routineId: string,
   i: {
-    links?: { title: string; url: string }[] | undefined;
     parts?: { kind: string; quantity: number }[] | undefined;
     specs?: string[] | undefined;
   },
 ): Promise<void> {
-  await setWebLinks('routineId', routineId, i.links);
   await setNeeds({ autoId }, routineId, i.parts);
   if (i.specs) {
     await db().deleteFrom('autoRoutineSpecs').where('routineId', '=', routineId).execute();
@@ -228,13 +221,11 @@ async function whoDid(i: Who, was?: Who): Promise<Who> {
   if (i.contactId === was?.contactId) return { atShop: true, shop: was.shop, contactId: i.contactId, memberId: null };
   const c = await db()
     .selectFrom('contacts')
-    .select(['displayName', 'visibility'])
+    .select(['displayName'])
     .where('id', '=', i.contactId)
     .where('deletedAt', 'is', null)
     .executeTakeFirst();
   if (!c) throw invalid("That contact isn't here any more.");
-  // Everyone who sees the car sees who worked on it.
-  if (c.visibility !== 'everyone') throw invalid('Choose a contact the household shares, or type the shop’s name.');
   return { atShop: true, shop: c.displayName.slice(0, 120), contactId: i.contactId, memberId: null };
 }
 async function setWorkRoutines(autoId: string, serviceId: string, routineIds: string[]): Promise<void> {
@@ -398,8 +389,8 @@ export const autos = {
       if (!car) throw notFound('car');
       const now = await today();
       const [links, routineSpecs, kinds, specs, work, workRoutines, workParts, { rows: readings }] = await Promise.all([
-        webLinksOf(
-          'routineId',
+        linksOfEach(
+          'routine',
           car.routines.map((r) => r.id),
         ),
         db().selectFrom('autoRoutineSpecs').select(['routineId', 'lineId']).where('autoId', '=', car.id).execute(),
@@ -470,7 +461,7 @@ export const autos = {
         purchase: purchase ?? null,
         routines: car.routines.map((r) => ({
           ...r,
-          links: links.filter((l) => l.of === r.id).map(({ of: _o, ...l }) => l),
+          links: links.get(r.id) ?? [],
           specs: routineSpecs.filter((s) => s.routineId === r.id).map((s) => s.lineId),
           files: Number(files.find((f) => f.routineId === r.id)?.n ?? 0),
         })),
@@ -496,7 +487,8 @@ export const autos = {
           .orderBy('p.id', 'desc')
           .limit(100)
           .execute(),
-        // Those of its routine maintenance are above.
+        // Those of its routine maintenance are above, with theirs.
+        links: await linksOn('auto', car.id),
         tasks: await allTasksOf(ctx, 'auto', car.id, { but: 'routines' }),
         folder: ctx.access.documents === 'none' ? null : ((await findFolder({ type: 'auto', id: car.id })) ?? null),
         homeAssistant: await elevate('system', isConnected),
@@ -506,7 +498,7 @@ export const autos = {
   'autos.create': action({
     summary: 'Add a car',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -530,7 +522,7 @@ export const autos = {
   'autos.update': action({
     summary: 'Change a car, where its mileage comes from, or how far ahead its routine maintenance shows',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -566,7 +558,7 @@ export const autos = {
     summary:
       'Delete a car, with its routine maintenance, parts, specs and history. An agent needs to be allowed to change tasks too, if it has routine maintenance',
     area: 'autos',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: z.strictObject({ id, files: z.enum(['keep', 'delete']).default('keep') }),
@@ -588,7 +580,7 @@ export const autos = {
   'autos.set_photo': action({
     summary: 'Set a car’s photo, or take it away',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({
@@ -611,7 +603,7 @@ export const autos = {
   'autos.set_mileage': action({
     summary: 'Write down what a car’s odometer says',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, miles, on: date.optional().describe('Today, unless it was read on another day.') }),
@@ -627,7 +619,7 @@ export const autos = {
   'autos.delete_reading': action({
     summary: 'Delete a mileage that was wrong',
     area: 'autos',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -643,10 +635,15 @@ export const autos = {
     summary:
       'Add routine maintenance to a car: a repeating task, due every so many miles, every so long, or both, or once at a mileage',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
-    input: z.strictObject({ autoId: id, ...some(routineFields), name: routineFields.name }),
+    input: z.strictObject({
+      autoId: id,
+      ...some(routineFields),
+      name: routineFields.name,
+      links: webLinks.optional(),
+    }),
     // Before anyone is asked to approve what would then be refused.
     consent: (ctx) => {
       requireTasks(ctx);
@@ -655,10 +652,7 @@ export const autos = {
     run: async (ctx, { autoId, links, parts, specs, ...i }) => {
       requireTasks(ctx);
       const assigneeId = i.assigneeId === undefined ? ctx.memberId : i.assigneeId;
-      if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
-        throw forbidden('You can add tasks for yourself only.');
       if (i.sinceOn) await notAhead(i.sinceOn);
-      await lockRoutineCategories();
       await holdIt(autoId);
       const repeat = asRepeat({
         everyMiles: i.everyMiles ?? null,
@@ -675,12 +669,10 @@ export const autos = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      const taskId = await insertTask(
-        { title: i.name, notes: i.notes, assigneeId, categoryId: await sharedCategory() },
-        { ...repeat, routineId: row.id },
-      );
+      const taskId = await insertTask({ title: i.name, notes: i.notes, assigneeId }, { ...repeat, routineId: row.id });
       await linkTask(taskId, { type: 'auto', id: autoId });
-      await setRoutineLists(autoId, row.id, { links, parts, specs });
+      await setRoutineLists(autoId, row.id, { parts, specs });
+      await addLinks({ type: 'routine', id: row.id }, links);
       await dateRoutines(autoId);
       return { id: row.id, taskId };
     },
@@ -688,14 +680,13 @@ export const autos = {
   'autos.update_routine': action({
     summary: 'Change routine maintenance. A list that is sent replaces the whole of the one there',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(routineFields) }),
     consent: async (ctx, i) => {
       if ([i.name, i.notes, i.assigneeId].some((x) => x !== undefined)) requireTasks(ctx);
       return dropsAny(ctx, [
-        linksKept('routineId', i.id, i.links),
         ['parts', i.parts?.map(needKey), () => needKeys(i.id)],
         [
           'sizes',
@@ -707,7 +698,7 @@ export const autos = {
         ],
       ]);
     },
-    run: async (ctx, { id: routineId, links, parts, specs, name: title, notes, assigneeId, ...i }) => {
+    run: async (ctx, { id: routineId, parts, specs, name: title, notes, assigneeId, ...i }) => {
       if (i.sinceOn) await notAhead(i.sinceOn);
       const { autoId } = await holdOf('routines', routineId, 'routine maintenance');
       const was = (await carsWithRoutines([autoId]))[0]!.routines.find((r) => r.id === routineId);
@@ -725,11 +716,7 @@ export const autos = {
         task = given({ title, notes, assigneeId });
       if (moved || Object.keys(task).length) {
         requireTasks(ctx);
-        if (assigneeId !== undefined && assigneeId !== was.assigneeId) {
-          await assertMembers([assigneeId]);
-          if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
-            throw forbidden('You can keep tasks for yourself only.');
-        }
+        if (assigneeId !== undefined && assigneeId !== was.assigneeId) await assertMembers([assigneeId]);
         const set = { ...task, ...(moved ? { ...repeat, chosenOn: null, chosenFrom: null } : {}) };
         if (was.state !== 'done' || !moved) {
           const { numUpdatedRows } = await db()
@@ -756,7 +743,7 @@ export const autos = {
       if (rule.everyMiles && !was.everyMiles && !was.sinceMiles && i.sinceMiles === undefined)
         kept.sinceMiles = await milesToCountFrom(autoId, rule.everyMiles);
       if (Object.keys(kept).length) await db().updateTable('routines').set(kept).where('id', '=', routineId).execute();
-      await setRoutineLists(autoId, routineId, { links, parts, specs });
+      await setRoutineLists(autoId, routineId, { parts, specs });
       await dateRoutines(autoId);
     },
   }),
@@ -764,7 +751,7 @@ export const autos = {
     summary:
       'Delete routine maintenance, and its open task. What was done stays in the history, and its files in the car’s folder. An agent needs to be allowed to change tasks too',
     area: 'autos',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -783,7 +770,7 @@ export const autos = {
     summary:
       'Log maintenance that was done, by someone here or by a shop. Its routine maintenance starts over, its parts come off the shelf, and the tasks for it are marked done, so an agent that names some needs to be allowed to change tasks too',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(workFields), miles: workFields.miles }),
@@ -826,7 +813,7 @@ export const autos = {
     summary:
       'Correct or fill in maintenance that was logged, or that a ticked task wrote down. A list that is sent replaces the whole of the one there. An agent that changes routineIds needs to be allowed to change tasks too',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(workFields) }),
@@ -893,7 +880,7 @@ export const autos = {
     summary:
       'Delete maintenance that was logged. Its routine maintenance is due as it was before, and its parts go back on the shelf. An agent needs to be allowed to change tasks too, if it was routine maintenance',
     area: 'autos',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -915,7 +902,7 @@ export const autos = {
   'autos.create_part': action({
     summary: 'Add a part that fits a car, with where to buy it',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...some(partFields), kind: partFields.kind, name: partFields.name }),
@@ -928,7 +915,7 @@ export const autos = {
     summary:
       'Change a part, how many are on the shelf, or where to buy it. Stores that are sent replace the whole list',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...some(partFields) }),
@@ -941,7 +928,7 @@ export const autos = {
   'autos.delete_part': action({
     summary: 'Delete a part',
     area: 'autos',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -953,7 +940,7 @@ export const autos = {
   'autos.rename_part_kind': action({
     summary: 'Rename a kind of part',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, name: name() }),
@@ -965,7 +952,7 @@ export const autos = {
   'autos.delete_part_kind': action({
     summary: 'Delete a kind of part, with every part of that kind. Routine maintenance stops asking for it',
     area: 'autos',
-    need: 'all',
+
     effect: 'delete',
     mcp: 'open',
     input: byId,
@@ -980,7 +967,7 @@ export const autos = {
     summary:
       'Save a car’s sizes and specs: every card and line, in order. Send the ids of those that stay: any left out is deleted',
     area: 'autos',
-    need: 'all',
+
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ autoId: id, ...specFields }),

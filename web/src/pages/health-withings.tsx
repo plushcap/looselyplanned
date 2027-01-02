@@ -16,7 +16,7 @@ export const WITHINGS: Tracker = {
     WITHINGS_UNAVAILABLE: 'Withings didn’t answer the last time. The next read tries again.',
   },
   hint: 'A weigh-in from the last 30 days that you delete in Withings goes here too. For older ones, disconnect and connect again. If you delete all of them there, delete them here too.',
-  seenBy: 'Assistants never see it, whatever you choose here.',
+  seenBy: 'Everyone in the household sees it. Assistants never do.',
   leaves: 'To take this app off your Withings account too, remove it in the Withings app.',
   Connect: ({ text }) => <SignIn path="withings" text={text} />,
   unready: <Unready {...named} brings="weigh-ins" />,

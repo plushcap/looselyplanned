@@ -1,7 +1,7 @@
 import { SYNC_EVERY, SYNC_TIMES_MAX, type SyncSchedule } from '@lp/shared';
 import { Plus, X } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
-import { clock } from '../lib/format.ts';
+import { clock, listed } from '../lib/format.ts';
 import { Choose } from '../picker.tsx';
 import { Modal, Problem } from '../ui.tsx';
 
@@ -10,7 +10,7 @@ const every = (minutes: number): string =>
 const capital = (s: string): string => s[0]!.toUpperCase() + s.slice(1);
 /** A schedule in words, to follow "Reads": "every 6 hours, and at 7:00 am and 9:30 pm". */
 export function scheduleText({ everyMinutes, times }: SyncSchedule): string {
-  const at = times.length ? `at ${new Intl.ListFormat('en-US').format(times.map(clock))}` : '';
+  const at = times.length ? `at ${listed(times.map(clock))}` : '';
   if (everyMinutes === null) return `${at} each day`;
   return at ? `${every(everyMinutes)}, and ${at}` : every(everyMinutes);
 }

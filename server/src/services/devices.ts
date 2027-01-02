@@ -1,5 +1,5 @@
 import { syncIsDue, type SyncSchedule } from '@lp/shared';
-import { isAdult, type Ctx } from '../core/context.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { AppError, conflict, forbidden, invalid } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, today, withScope } from '../db/db.ts';
@@ -8,10 +8,9 @@ import { notify } from './notify.ts';
 
 /**
  * What every tracker a person can connect has in common: one connection a person, read by the job on the schedule they
- * choose or by Sync now, one read at a time, and who sees what it brings in. What each one is asked, and how its
+ * choose or by Sync now, and one read at a time. What each one is asked, and how its
  * answers are written, is its own (whoop.ts, hevy.ts, withings.ts).
  */
-export type DeviceVisibility = 'only_me' | 'person_and_adults' | 'adults' | 'everyone';
 export type Provider = 'whoop' | 'hevy' | 'withings';
 
 /** How long a read that failed waits at most to be tried again, however rare the schedule. */
@@ -101,26 +100,14 @@ export function deviceClient(name: string, everyMs: number) {
   };
 }
 
-/** Whether this person may bring their own health in: anyone with Health who may change it. */
+/** A person brings their own health in, never an agent. */
 export function mayConnect(ctx: Ctx, name: string): void {
   if (ctx.agent) throw forbidden(`An agent can’t connect a ${name} account.`);
-  if (ctx.access.health !== 'all' && ctx.access.health !== 'own')
-    throw forbidden('Your role doesn’t include Fitness and Healthcare.');
+  requireAccess(ctx, 'health', 'change');
 }
-/**
- * Who sees what is written, read in the writing transaction under a share lock: a change of it (which updates the row)
- * waits for the write, or the write for it, so nothing comes in under the choice it replaced. Null where the connection
- * is gone.
- */
-export async function visibilityNow(id: string): Promise<DeviceVisibility | null> {
-  const row = await db()
-    .selectFrom('healthDeviceConnections')
-    .select('visibility')
-    .where('id', '=', id)
-    .forShare()
-    .executeTakeFirst();
-  return (row?.visibility as DeviceVisibility | undefined) ?? null;
-}
+/** Whether the connection is there still, held so until what it brought in is written: ending it waits for that. */
+export const stillConnected = async (id: string): Promise<boolean> =>
+  !!(await db().selectFrom('healthDeviceConnections').select('id').where('id', '=', id).forShare().executeTakeFirst());
 
 export interface DeviceConnection {
   id: string;
@@ -134,7 +121,7 @@ interface Spec {
   provider: Provider;
   name: string;
   client: ReturnType<typeof deviceClient>;
-  /** Where its tables' rows carry the visibility of the connection. */
+  /** Where what it brings in is kept. */
   tables: readonly ('healthReadings' | 'healthWorkouts' | 'healthExercises')[];
   /** Said when the service stops taking the saved access. */
   reconnect: { body: string; link: string };
@@ -161,7 +148,6 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
       .select([
         'id',
         'status',
-        'visibility',
         'lastSyncedAt',
         'backfilledAt',
         'lastErrorCode',
@@ -186,7 +172,6 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
       connected: !!c,
       leftBehind,
       status: c?.status ?? null,
-      visibility: c?.visibility ?? 'only_me',
       lastSyncedAt: c?.lastSyncedAt ?? null,
       // Later than when it was last read, which is when that read began.
       changedAt: c?.updatedAt ?? null,
@@ -198,44 +183,6 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
       timeZone: await householdZone(),
     };
   }
-
-  /** In the system scope: gives everything it brought in for a person one visibility, an exercise its workout's. */
-  async function cover(memberId: string, visibility: DeviceVisibility): Promise<void> {
-    for (const t of tables)
-      await db()
-        .updateTable(t)
-        .set({ visibility })
-        .where('memberId', '=', memberId)
-        .where('source', '=', provider as never)
-        .execute();
-    if (tables.includes('healthWorkouts'))
-      await db()
-        .updateTable('healthWorkoutExercises')
-        .set({ visibility })
-        .where('memberId', '=', memberId)
-        .where('workoutId', 'in', (eb) =>
-          eb.selectFrom('healthWorkouts').select('id').where('memberId', '=', memberId).where('source', '=', provider),
-        )
-        .execute();
-  }
-  /** Who sees what it brings in: the person's to choose, and it applies to everything already there. */
-  const setVisibility = (ctx: Ctx, visibility: DeviceVisibility): Promise<void> =>
-    system(ctx.householdId, async () => {
-      mayConnect(ctx, name);
-      if (visibility === 'adults' && !isAdult(ctx))
-        throw invalid('“Adults only” would hide your readings from you. Choose another.');
-      const c = await db()
-        .updateTable('healthDeviceConnections')
-        .set({ visibility })
-        .where('memberId', '=', ctx.memberId)
-        .where('provider', '=', provider)
-        .returning('id')
-        .executeTakeFirst();
-      if (!c) throw notConnected();
-      await cover(ctx.memberId, visibility);
-      // Not what was chosen: the Owner reads the log, and who sees someone's health is theirs to say.
-      await audit(`${provider}.visibility`, ctx);
-    });
 
   /** When it is read by itself: every so often, at set times of the household's day, or both. */
   const setSchedule = (ctx: Ctx, s: SyncSchedule): Promise<void> =>
@@ -383,8 +330,6 @@ export function device({ provider, name, client, tables, reconnect, read }: Spec
   return {
     running,
     status,
-    setVisibility,
-    cover,
     setSchedule,
     syncNow,
     syncConnection,

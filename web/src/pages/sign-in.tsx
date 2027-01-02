@@ -14,7 +14,7 @@ import { ApiError, reauth, send, tellOtherTabs, useMe, type SignedOut } from '..
 import { saveText } from '../lib/age.ts';
 import { ago } from '../lib/format.ts';
 import { signOutHere } from '../lib/offline.ts';
-import { Avatar, Confirm, Form, FormDialog, Loading, Modal, Problem, toast, type FieldSpec } from '../ui.tsx';
+import { Confirm, Form, FormDialog, Loading, Modal, Problem, toast, type FieldSpec } from '../ui.tsx';
 
 const cancelled = (e: unknown): unknown =>
   e instanceof Error && e.name === 'NotAllowedError'
@@ -113,8 +113,7 @@ export function Gate({ session }: { session: SignedOut }) {
   const client = useQueryClient(),
     { pathname, hash } = useLocation(),
     go = useNavigate();
-  const [needsCode, setNeedsCode] = useState(false),
-    [kid, setKid] = useState<SignedOut['kids'][number] | null>(null);
+  const [needsCode, setNeedsCode] = useState(false);
   // The invitation is in the fragment, which browsers never send to a server.
   const [invitation] = useState(() => (pathname === '/join' ? hash.slice(1) : ''));
   const enter = async () => {
@@ -163,37 +162,8 @@ export function Gate({ session }: { session: SignedOut }) {
         </div>
       </Page>
     );
-  if (kid)
-    return (
-      <Page title={`Hi, ${kid.name}`} sub="Enter your PIN.">
-        <div className="card">
-          <Form
-            full
-            submit="Sign in"
-            fields={[{ name: 'pin', label: 'PIN', type: 'password', required: true, autoComplete: 'off' }]}
-            onSubmit={async (v) => {
-              await send('POST', '/sign-in/pin', { body: { memberId: kid.id, pin: v['pin'] } });
-              await enter();
-            }}
-          />
-          <button type="button" className="link" onClick={() => setKid(null)}>
-            Someone else
-          </button>
-        </div>
-      </Page>
-    );
   return (
     <Page title="Sign in" sub="Your household, loosely planned.">
-      {session.kids.length > 0 && (
-        <div className="row wrap">
-          {session.kids.map((k) => (
-            <button type="button" key={k.id} className="btn" onClick={() => setKid(k)}>
-              <Avatar {...k} />
-              {k.name}
-            </button>
-          ))}
-        </div>
-      )}
       <div className="card">
         <Go
           className="btn primary full"

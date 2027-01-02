@@ -18,6 +18,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import type { ActionInput } from '@lp/server/api';
+import { SharedLinks } from '../shared-links.tsx';
 import { DocumentBrowser } from '../documents-browser.tsx';
 import { Specs, StoreLinks } from '../kept.tsx';
 import { errorText, refresh, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
@@ -53,6 +54,7 @@ const TABS = [
   ['specs', 'Sizes and specs'],
   ['history', 'History'],
   ['documents', 'Documents'],
+  ['links', 'Links'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 /** A mileage typed in by hand is asked for again after this many days. */
@@ -594,6 +596,7 @@ function CarPage({ c, can }: { c: OneCar; can: boolean }) {
         hint="Drop receipts, inspection reports, the registration or the manual"
       />
     );
+  else if (tab === 'links') body = <SharedLinks of={{ type: 'auto', id: c.id }} links={c.links} can={can} />;
   else body = <Maintenance c={c} can={can} onGear={() => setOpen('gear')} />;
   return (
     <>

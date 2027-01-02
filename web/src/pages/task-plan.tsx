@@ -369,9 +369,6 @@ export function TaskPlan({
             onConfirm={() => make(projects[0]!.id)}
           >
             {GOES}
-            {t.private &&
-              t.workItems.length > 0 &&
-              ' Its own work items are deleted, since everyone with the project would see them.'}
           </Confirm>
         ))}
     </>

@@ -31,7 +31,7 @@ const messages = () =>
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  adult = await signedIn(await addMember(owner, 'Alex', 'adult'));
+  adult = await signedIn(await addMember(owner, 'Alex'));
   await run(owner, 'notifications.subscribe', { subscription: phone('olive') });
   await run(adult, 'notifications.subscribe', { subscription: phone('alex') });
 });
@@ -84,7 +84,7 @@ describe('notifications on a phone', () => {
     expect(sent).toHaveBeenCalledTimes(1);
   });
   it('stop as soon as the sign-in has run out', async () => {
-    const late = await signedIn(await addMember(owner, 'Lou', 'teen'));
+    const late = await signedIn(await addMember(owner, 'Lou'));
     await run(late, 'notifications.subscribe', { subscription: phone('lou') });
     const until = (expiresAt: Date) =>
       withAuth(() => db().updateTable('sessions').set({ expiresAt }).where('id', '=', late.session!.id).execute());

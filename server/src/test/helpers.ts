@@ -17,7 +17,6 @@ import { db, withAuth, withScope } from '../db/db.ts';
 import { ownerClient } from '../db/migrate.ts';
 import { agentCtx } from '../services/approvals.ts';
 import { SCOPES } from '../mcp/oauth.ts';
-import type { Role } from '@lp/shared';
 
 export const PASSWORD = 'correct horse battery staple';
 /** Empty every table and the file folders, then set up a household with its Owner. */
@@ -46,10 +45,14 @@ export async function freshHousehold(): Promise<{ owner: Ctx; token: string; csr
     owner = (await ctxForSession(token))!.ctx;
   return { owner, token, csrf: csrfToken(owner.session!.id) };
 }
-export async function addMember(owner: Ctx, name: string, role: Exclude<Role, 'owner'>): Promise<Ctx> {
+export async function addMember(owner: Ctx, name: string): Promise<Ctx> {
   // As members.create makes them: with their folder in Health.
   const { id } = await withScope({ kind: 'system', householdId: owner.householdId }, async () => {
-    const m = await db().insertInto('members').values({ name, role }).returning('id').executeTakeFirstOrThrow();
+    const m = await db()
+      .insertInto('members')
+      .values({ name, role: 'member' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
     await ensureFolder({ type: 'health', id: m.id });
     return m;
   });
@@ -75,8 +78,8 @@ export async function signedIn(who: Ctx): Promise<Ctx> {
 export const inviteToken = async (owner: Ctx, who: Ctx, replace = false): Promise<string> =>
   (await invite(owner, who.memberId, replace)).url.split('#')[1]!;
 /** Someone who joined by invitation, and signs in with their first name in small letters and PASSWORD. */
-export async function joined(owner: Ctx, name: string, role: 'adult' | 'teen') {
-  const token = await inviteToken(owner, await addMember(owner, name, role));
+export async function joined(owner: Ctx, name: string) {
+  const token = await inviteToken(owner, await addMember(owner, name));
   const session = await acceptInvite({ token, username: name.toLowerCase(), password: PASSWORD }),
     cookie = sessionCookie(session.token);
   return { who: (await ctxForSession(cookie))!.ctx, session, cookie };

@@ -43,11 +43,7 @@ const names = (r: { files: { name: string }[] }) => r.files.map((f) => f.name).t
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tam', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, teen, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Tam'), await addMember(owner, 'Kit')];
   now = (await run(owner, 'home.get')).today;
   property = (await run(owner, 'purchases.list_categories')).find((c: any) => c.kind === 'property').id;
 });
@@ -73,42 +69,6 @@ describe('a house', () => {
     for (const id of [a, b]) {
       await run(owner, 'purchases.update', { id, categoryId: null });
       expect(await get(id)).toMatchObject({ id });
-    }
-  });
-  it('is seen and changed by whoever may see and change purchases', async () => {
-    const id = await home(),
-      r = await room(id),
-      paint = (await run(adult, 'house.create_paint', { roomId: r, place: 'Walls' })).id,
-      { id: j } = await routine(id);
-    for (const who of [teen, kid]) {
-      const { level } = await as(owner, () =>
-        db()
-          .selectFrom('roleAccess')
-          .select('level')
-          .where('role', '=', who.role)
-          .where('area', '=', 'purchases')
-          .executeTakeFirstOrThrow(),
-      );
-      if (level === 'none') await refused(get(id, who), 403);
-      else expect((await get(id, who)).rooms).toHaveLength(1);
-      expect(level).not.toBe('all');
-      for (const [name, input] of [
-        ['house.create_room', { homeId: id, name: 'X' }],
-        ['house.update_paint', { id: paint, color: 'X' }],
-        ['house.create_routine', { ...FILTERS, homeId: id }],
-        ['house.log_routine', { id: j }],
-        ['house.create_supply', { homeId: id, kind: 'X', name: 'X' }],
-      ] as const)
-        await refused(run(who, name, input), 403);
-      // The policies say the same, whatever the code does.
-      for (const t of ['rooms', 'paints', 'routines'] as const) {
-        const seen = await as(who, () => db().selectFrom(t).select('id').execute());
-        expect(seen.length > 0).toBe(level !== 'none');
-        expect((await as(who, () => db().deleteFrom(t).executeTakeFirst())).numDeletedRows).toBe(0n);
-      }
-      await expect(as(who, () => db().insertInto('rooms').values({ homeId: id, name: 'Y' }).execute())).rejects.toThrow(
-        /policy/,
-      );
     }
   });
   it('is nobody’s in another household', async () => {
@@ -472,10 +432,9 @@ describe('routine maintenance', () => {
       startOn: addDays(nextDueOn, -7),
     });
   });
-  it('comes round as often as whoever may change the house says', async () => {
+  it('comes round as often as the household says', async () => {
     const id = await home(),
       j = await routine(id, { assigneeId: kid.memberId });
-    await refused(run(kid, 'tasks.update', { id: j.taskId, repeat: null }), 403);
     await run(adult, 'tasks.update', { id: j.taskId, repeat: every(30) });
     // To end it, or to open again a time that was filled in, an agent asks.
     const agent = await agentFor(owner);
@@ -487,10 +446,6 @@ describe('routine maintenance', () => {
       reason: 'Ends this routine maintenance, now or later.',
       details: expect.arrayContaining([['Repeat', 'none']]),
     });
-    // Nobody is asked for what would be refused.
-    const teens = await agentFor(teen);
-    await run(owner, 'tasks.update', { id: j.taskId, assigneeId: teen.memberId });
-    await refused(run(teens, 'tasks.update', { id: j.taskId, repeat: null }), 403);
     expect((await run(agent, 'tasks.update', { id: j.taskId, repeatTimes: 1 })).status).toBe('pending_approval');
     await run(agent, 'tasks.update', { id: j.taskId, repeat: every(60) });
     await run(agent, 'tasks.complete', { id: j.taskId });
@@ -510,7 +465,6 @@ describe('routine maintenance', () => {
     const id = await home(),
       j = await routine(id, { assigneeId: teen.memberId }),
       agent = await agentFor(owner);
-    await refused(run(await agentFor(teen), 'tasks.delete', { id: j.taskId }), 403);
     await run(owner, 'house.log_routine', { id: j.id, doneOn: on(-1), notes: 'Tight' });
     await run(owner, 'house.log_routine', { id: j.id });
     await refused(run(agent, 'tasks.reopen', { id: j.taskId }), 400);
@@ -577,12 +531,6 @@ describe('routine maintenance', () => {
     await refused(run(owner, 'autos.delete_part', { id: f }), 404);
     await refused(run(owner, 'house.log_routine', { id: oil }), 404);
     await refused(run(owner, 'house.update_routine', { id: oil, steps: 'X' }), 404);
-  });
-  it('is never in a category that hides it', async () => {
-    const id = await home(),
-      j = await routine(id),
-      { id: hidden } = await run(owner, 'categories.create', { name: 'Mine alone', visibility: 'owner' });
-    await refused(run(owner, 'tasks.update', { id: j.taskId, categoryId: hidden }), 400);
   });
 });
 
@@ -682,19 +630,11 @@ describe('files', () => {
 });
 
 describe('a person’s agent', () => {
-  it('of a Teen asks the adults, what it would drop from a list included', async () => {
-    const { id } = await run(owner, 'projects.create', { name: 'Shed', webLinks: [{ url: 'https://a.test/' }] }),
-      asked = await run(await agentFor(teen), 'projects.update', { id, webLinks: [], status: 'done' });
-    expect(asked.status).toBe('pending_approval');
-    await refused(decideApproval(teen, asked.approvalId, true), 404);
-    await decideApproval(adult, asked.approvalId, true);
-    expect(await run(owner, 'projects.get', { id })).toMatchObject({ links: [], status: 'done' });
-  });
   it('logs maintenance, asks before it drops something from a list, and needs tasks for what changes them', async () => {
     const agent = await agentFor(owner),
       id = await home(),
       f = await supply(id),
-      j = await routine(id, { supplies: [{ kind: 'Filter 16x25x1' }], links: [{ url: 'https://a.test/' }] });
+      j = await routine(id, { supplies: [{ kind: 'Filter 16x25x1' }] });
     const done = await run(agent, 'house.log_routine', { id: j.id, supplies: [{ partId: f }] });
     expect(await onHand(id, f)).toBe(2);
     const asked = await run(agent, 'house.update_done', { taskId: done.taskId, supplies: [] });
@@ -702,8 +642,7 @@ describe('a person’s agent', () => {
     expect(await onHand(id, f)).toBe(2);
     await decideApproval(owner, asked.approvalId, true);
     expect(await onHand(id, f)).toBe(3);
-    for (const more of [{ links: [] }, { supplies: [] }])
-      expect((await run(agent, 'house.update_routine', { id: j.id, ...more })).status).toBe('pending_approval');
+    expect((await run(agent, 'house.update_routine', { id: j.id, supplies: [] })).status).toBe('pending_approval');
     await run(agent, 'house.update_routine', { id: j.id, steps: 'Slide it in' });
     expect((await run(agent, 'house.delete_room', { id: await room(id) })).status).toBe('pending_approval');
     const some = await agentFor(owner, ['purchases:write']);

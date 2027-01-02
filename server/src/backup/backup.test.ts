@@ -91,7 +91,7 @@ describe('backups', () => {
   });
   it('verifies without touching the live data, then restores it and ends every sign-in', async () => {
     const key = { identities: [identity] };
-    await addMember(owner, 'Added later', 'adult');
+    await addMember(owner, 'Added later');
     await writeFile(join(config().FILES_PATH, 'later'), 'x');
     expect((await restoreBackup(backupPath(fileName), { key, verifyOnly: true })).files).toBe(1);
     expect(await names()).toEqual(['Added later', 'Olive']);

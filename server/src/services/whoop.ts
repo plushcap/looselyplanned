@@ -6,7 +6,7 @@ import { logger } from '../core/logger.ts';
 import { db, today } from '../db/db.ts';
 import { oauthDevice, type App, type Token, type Tokens } from './device-oauth.ts';
 import { BODY_WEIGHT, markerIds, saveReadings, type DeviceReading, type FedMarker } from './device-readings.ts';
-import { device, deviceClient, NeedsReconnect, system, visibilityNow, type DeviceConnection } from './devices.ts';
+import { device, deviceClient, NeedsReconnect, system, stillConnected, type DeviceConnection } from './devices.ts';
 
 /**
  * Whoop, through its official API (v2). The Owner saves one app registration for the household; each person who wears
@@ -37,7 +37,7 @@ const whoop = device({
   },
   read: (householdId, c) => readAndWrite(householdId, c),
 });
-export const { setVisibility, setSchedule, syncNow, syncDue, settled, forgetTries, halt } = whoop;
+export const { setSchedule, syncNow, syncDue, settled, forgetTries, halt } = whoop;
 
 // ── Signing in ───────────────────────────────────────────────────────────────────────
 async function tokenRequest(app: App, params: Record<string, string>): Promise<Tokens> {
@@ -470,15 +470,13 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
   await saveReadings(householdId, c, 'whoop', b.readings, WHOOP_MARKERS, markers);
   for (let i = 0; i < b.workouts.length; i += CHUNK)
     await system(householdId, async () => {
-      const visibility = await visibilityNow(c.id);
-      if (!visibility) return;
+      if (!(await stillConnected(c.id))) return;
       await db()
         .insertInto('healthWorkouts')
         .values(
           b.workouts.slice(i, i + CHUNK).map((w) => ({
             memberId: c.memberId,
             source: 'whoop' as const,
-            visibility,
             ...w,
             strain: w.strain === null ? null : String(w.strain),
             energyKcal: w.energyKcal === null ? null : String(w.energyKcal),
@@ -501,14 +499,12 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
             altitudeGainM: eb.ref('excluded.altitudeGainM'),
             zoneSeconds: eb.ref('excluded.zoneSeconds'),
             percentRecorded: eb.ref('excluded.percentRecorded'),
-            visibility: eb.ref('excluded.visibility'),
           })),
         )
         .execute();
     });
   await system(householdId, async () => {
-    const visibility = await visibilityNow(c.id);
-    if (!visibility) return;
+    if (!(await stillConnected(c.id))) return;
     // Weight has no history at Whoop, only today's: kept as a reading each day it changes.
     const m = markers.get('weight')!,
       // In pounds where the marker's unit is one they can't be turned into.
@@ -537,7 +533,6 @@ async function write(householdId: string, c: DeviceConnection, b: Batch) {
             ...kept,
             source: 'whoop',
             externalId: `body:${on}`,
-            visibility,
           })
           .onConflict((oc) => oc.columns(['memberId', 'source', 'externalId', 'biomarkerId']).doUpdateSet(kept))
           .execute();

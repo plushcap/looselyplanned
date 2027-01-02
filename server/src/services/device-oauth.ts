@@ -158,8 +158,6 @@ export function oauthDevice({ provider, name, tracker, authorize, scope, tokens,
           .insertInto('healthDeviceConnections')
           .values({ id: rowId, memberId: ctx.memberId, provider, externalUserId, ...values })
           .execute();
-        // A new connection starts private, and what an earlier one left shared would say otherwise.
-        await tracker.cover(ctx.memberId, 'only_me');
       }
       await audit(`${provider}.connected`, ctx);
       return rowId;

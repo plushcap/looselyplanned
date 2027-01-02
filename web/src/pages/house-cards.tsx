@@ -4,7 +4,8 @@ import { Check, Layers, Minus, Package, Pencil, Plus, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ItemFiles } from '../files.tsx';
-import { PartForm, Specs, Steps, StoreLinks, WebLinks, kindName, stepsOf } from '../kept.tsx';
+import { LinksCard } from '../shared-links.tsx';
+import { PartForm, Specs, Steps, StoreLinks, kindName, stepsOf } from '../kept.tsx';
 import { useAct, useAction, useDo, useMe, type SignedIn } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
 import { fullDate, money, shortDate } from '../lib/format.ts';
@@ -374,7 +375,6 @@ function KeptForm({ h, r, onClose }: { h: House; r: Routine; onClose: () => void
 /** On a task that is a house's routine maintenance: where things go, how it is done, and the times it was. */
 export function TaskHouse({ homeId, id }: { homeId: string; id: string }) {
   const me = useMe(),
-    act = useAct(),
     can = canMaintain(me),
     { data: h } = useAction('house.get', { id: homeId }),
     r = h?.routines.find((x) => x.id === id),
@@ -441,7 +441,7 @@ export function TaskHouse({ homeId, id }: { homeId: string; id: string }) {
           Routine maintenance for {h.name}
         </Link>
       </section>
-      <WebLinks links={r.links} can={can} save={(links) => act('house.update_routine', { id: r.id, links })} />
+      <LinksCard of={{ type: 'routine', id: r.id }} links={r.links} can={can} />
       {r.times.length > 0 && (
         <section className="card pad stack sm">
           <h2>Times before</h2>

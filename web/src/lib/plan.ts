@@ -27,7 +27,7 @@ export function groups(p: Project): { all: Group[]; loose: Group; under: (taskId
     ),
     here = new Set(tasks.map((t) => t.id)),
     stones = new Set(p.milestones.map((m) => m.id));
-  // One in something this person can't see still shows, on its own.
+  // One in a milestone that isn't here still shows, on its own.
   const known = (id: string | null): string | null => (id && stones.has(id) ? id : null),
     isPart = (w: WorkItem): boolean => !!w.taskId && here.has(w.taskId);
   const make = (milestone: Milestone | null): Group => {

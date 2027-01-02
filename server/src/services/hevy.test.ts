@@ -12,7 +12,6 @@ import {
   setHevyFetch,
   setHevyPause,
   setSchedule,
-  setVisibility,
   settled,
   syncDue,
   syncNow,
@@ -121,7 +120,6 @@ const whoop = (ctx: Ctx, externalId: string, from: string, to: string, on: strin
         maxHeartRate: 161,
         energyKcal: '310',
         zoneSeconds: [60, 1200, 900, 300, 60, 0],
-        visibility: 'only_me',
       })
       .returning('id')
       .executeTakeFirstOrThrow(),
@@ -135,7 +133,7 @@ const list = async (ctx: Ctx, input = {}) => (await run(ctx, 'health.list_workou
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  adult = await addMember(owner, 'Ash', 'adult');
+  adult = await addMember(owner, 'Ash');
   fake.templates = [
     {
       id: 'BENCH',
@@ -200,7 +198,6 @@ describe('connecting', () => {
       status: 'active',
       syncing: false,
       backfilled: true,
-      visibility: 'only_me',
       lastErrorCode: null,
       schedule: { everyMinutes: 60, times: [] },
     });
@@ -267,38 +264,9 @@ describe('what the tab shows', () => {
 });
 
 describe('who sees it', () => {
-  it('is the person’s alone until they share it, every part of it', async () => {
-    const [w] = await list(adult),
-      { exercises } = await run(adult, 'health.list_exercises'),
-      as = { memberId: adult.memberId };
-    const hidden = async () => {
-      expect(await list(owner, as)).toEqual([]);
-      expect((await run(owner, 'health.list_exercises', as)).exercises).toEqual([]);
-      await expect(run(owner, 'health.get_workout', { ...as, id: w.id })).rejects.toMatchObject({ status: 404 });
-      await expect(run(owner, 'health.get_exercise', { ...as, id: exercises[0].id })).rejects.toMatchObject({
-        status: 404,
-      });
-      const rows = await withScope(
-        { kind: 'member', householdId: owner.householdId, memberId: owner.memberId },
-        async () => [
-          ...(await db().selectFrom('healthWorkoutExercises').select('id').execute()),
-          ...(await db().selectFrom('healthExercises').select('id').execute()),
-        ],
-      );
-      expect(rows).toEqual([]);
-    };
-    await hidden();
-    await setVisibility(adult, 'person_and_adults');
-    expect((await run(owner, 'health.get_workout', { ...as, id: w.id })).exercises).toHaveLength(2);
-    await setVisibility(adult, 'only_me');
-    await hidden();
-  });
-  it('is open to the person’s own agent, without the key', async () => {
+  it('is open to an agent given Healthcare, without the key', async () => {
     const agent = await agentFor(adult);
     expect(await list(agent)).toHaveLength(13);
-    await expect(run(agent, 'health.list_workouts', { memberId: owner.memberId })).rejects.toMatchObject({
-      status: 403,
-    });
   });
 });
 
@@ -449,14 +417,13 @@ describe('one session from Hevy and Whoop', () => {
     ];
     await sync(adult);
     expect(await tag()).toMatchObject({ offered: false, recorded: [{ sport: 'Push day', minutes: 42 }] });
-    // Another adult who may see Hevy's part and not Whoop's isn't told the day has news either.
-    await run(adult, 'journal.set_visibility', { visibility: 'person_and_adults' });
-    await setVisibility(adult, 'person_and_adults');
+    // Nor is anyone who reads the journal once it is open told the day has news.
+    await run(adult, 'journal.set_open', { open: true });
     const theirs = (await run(owner, 'journal.get_day', { memberId: adult.memberId, date: day })).topics.flatMap(
       (t: { items: unknown[] }) => t.items,
     );
     expect(theirs.find((x: { name: string }) => x.name === 'Worked out')).toMatchObject({ offered: false });
-    await setVisibility(adult, 'only_me');
+    await run(adult, 'journal.set_open', { open: false });
   });
 });
 
@@ -567,16 +534,13 @@ describe('ending it', () => {
     await sync(adult);
     expect(fake.calls.length).toBeLessThan(5);
   });
-  it('starts private again, with what an earlier connection left shared', async () => {
-    await setVisibility(adult, 'everyone');
+  it('keeps what an earlier connection left', async () => {
     await disconnect(adult);
     fake.userId = 'hevy-user-2';
     fake.workouts = [];
     await connect(adult, KEY);
     await settled();
-    expect((await myStatus(adult)).visibility).toBe('only_me');
     expect((await list(adult)).length).toBeGreaterThan(5);
-    expect(await list(owner, { memberId: adult.memberId })).toEqual([]);
   });
   it('writes nothing for a connection that ended during the read', async () => {
     await run(adult, 'health.delete_device_data', { source: 'hevy' });

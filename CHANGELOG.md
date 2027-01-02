@@ -5,6 +5,28 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- **Everyone in the household now sees and changes everything, but journals. Before you update, have each person look
+  through what they had limited to themselves or to the adults: it opens to everyone.** That is contacts, tasks, task
+  categories, files, folders, IDs and health records. New files are open to everyone too. What entries further down say
+  about Adults, Teens, Kids and who sees what is how it was before.
+- A journal is private to its person until they open it to the household, behind the gear on its page. Every journal
+  starts private after this update, one the adults could see included. Tags marked Just me stay hidden either way.
+- Adult, Teen and Kid are gone, and so are what each role may reach, PINs and the devices approved for them. One person
+  is still the Owner, for settings, backups and who is in the household. A child who signed in with a PIN needs an
+  invitation (Settings › People and agents), and everyone now needs a passkey or an authenticator app.
+- Everyone can have an assistant. It reaches what its person sees in the areas you give it, the whole family's health
+  included if you give it Healthcare, but never another person's journal. Anything it asked before this update
+  expires, and it only asks its own person, about what it would delete. A connection an
+  assistant has now keeps the areas its person had in full, and loses the others, such as Healthcare for a Teen's: give
+  those again in Settings › MCP connections if you want it to have them. A connection of someone whose role could have
+  no assistant ends.
+- An insurance card is one of a person's IDs again, in Family and in Healthcare. Its plan, with what visits cost and the
+  numbers on the back, is entered once for everyone on it. Cards that said the same of their plan share one now. A card
+  can have an expiry date, with a reminder.
+- Medical files are ordinary files in Documents: they can be moved like others, also out of a person's Health folder,
+  which asks first, and shown on other items.
+- Notes about a contact and about someone's health work the same way, with the same form. For an assistant they are
+  now `notes_list`, `notes_save` and `notes_delete`, in place of the tools for each.
 - Upload files from a folder on a Windows computer. Copy `scripts/desktop-upload/Script` into a folder there, and what
   you put in that folder goes to the same folder in Documents, when you run it or every 15 minutes. It never changes or
   deletes a file on either side, and uses a token from Settings › MCP connections. Its README.txt has the steps.
@@ -33,6 +55,14 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 - A contact whose folder has someone else's files can't be made private until those are moved out, so nobody loses sight
   of their own files.
 - A purchase has tabs: Overview, Documents, Warranty and Links, where its videos and links now are.
+- A project has tabs too: Plan, Budget, Documents and Links. What it is linked to is now called “Goes with”.
+- Links is a tab on every project, purchase, trip and car, and on the house, for videos and pages worth keeping. One link
+  can be on several of them, and on routine maintenance: put a saved one on something else instead of typing it again,
+  and changing it changes it everywhere. Taking it off the last thing it is on deletes it. The links you had are kept,
+  and the same page with the same title is now one link.
+- An assistant adds, shares, changes and takes off links one at a time, and asks you before it changes the address of
+  one or deletes one. Requests to change a project, a purchase or routine maintenance that still wait for your approval
+  at this update expire, so the assistant has to ask again.
 - When an assistant asks for your approval, the request now says what it is about by name, everything it would change,
   each thing it would remove from a list, and why you are asked. It is read afresh each time you look, and names nothing
   you can't see yourself. If it would delete or show something else by the time you approve, nothing happens and the

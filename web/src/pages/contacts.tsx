@@ -13,7 +13,6 @@ import {
   Home,
   Link2,
   ListTodo,
-  Lock,
   Mail,
   MapPin,
   MessageSquare,
@@ -30,13 +29,13 @@ import {
 } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { CARE_ROLES, VISIT_KINDS } from '@lp/shared';
+import { CARE_ROLES, CONTACT_NOTE_TYPES, VISIT_KINDS } from '@lp/shared';
 import { CareForm, ContactForm, TYPES } from '../contact-form.tsx';
 import { DocumentBrowser } from '../documents-browser.tsx';
 import { PhotoCrop } from '../photo-crop.tsx';
 import { useAct, useAction, useActionPages, useDo, useMe } from '../lib/api.ts';
 import { findContacts, findFiles, type Choice } from '../lib/choices.ts';
-import { dueIn, inDays, ordinal, plural, shortDate } from '../lib/format.ts';
+import { dueIn, inDays, listed, ordinal, plural, shortDate } from '../lib/format.ts';
 import {
   Avatar,
   Back,
@@ -52,7 +51,6 @@ import {
   Problem,
   SearchBox,
   SectionHead,
-  Segmented,
   ShowMore,
   TYPE_NAME,
   Tile,
@@ -111,13 +109,7 @@ const METHOD_ICON: Record<string, LucideIcon> = {
   messaging: MessageSquare,
   other: Link2,
 };
-const NOTE_TYPES = [
-  ['general', 'Note'],
-  ['interaction', 'Talked'],
-  ['gift-idea', 'Gift idea'],
-  ['follow-up', 'Follow-up'],
-  ['other', 'Other'],
-] as const;
+const NOTE_TYPES = Object.entries(CONTACT_NOTE_TYPES);
 const EMPLOYMENT_TYPES = [
   ['full-time', 'Full time'],
   ['part-time', 'Part time'],
@@ -493,7 +485,7 @@ function NoteForm({ contact, note, onClose }: { contact: Contact; note?: Note; o
           label: 'Follow up on',
           type: 'date',
           half: true,
-          when: (v) => v['noteType'] === 'follow-up',
+          when: (v) => v['noteType'] === 'follow_up',
         },
         {
           name: 'status',
@@ -502,24 +494,22 @@ function NoteForm({ contact, note, onClose }: { contact: Contact; note?: Note; o
           half: true,
           options: [
             ['open', 'Still to do'],
-            ['closed', 'Done'],
+            ['resolved', 'Done'],
           ],
-          when: (v) => v['noteType'] === 'follow-up',
+          when: (v) => v['noteType'] === 'follow_up',
         },
       ]}
       initial={note ?? { noteType: 'general', notedOn: today, status: 'open' }}
       intro={
         note && (
-          <Remove
-            what="note"
-            onClick={() => void go('contacts.remove_note', { id: note.id }, 'Note removed').then(onClose)}
-          />
+          <Remove what="note" onClick={() => void go('notes.delete', { id: note.id }, 'Note removed').then(onClose)} />
         )
       }
       onSubmit={(v) =>
-        note
-          ? act('contacts.update_note', { id: note.id, ...v })
-          : act('contacts.add_note', { contactId: contact.id, ...v } as ActionInput<'contacts.add_note'>)
+        act('notes.save', {
+          ...(note ? { id: note.id } : { contactId: contact.id }),
+          ...v,
+        } as ActionInput<'notes.save'>)
       }
     />
   );
@@ -753,17 +743,13 @@ function DateForm({ contact, date, onClose }: { contact: Contact; date?: Contact
       help: 'Leave it empty for none.',
       when: (v) => !!v['notify'],
     },
-    ...(contact.visibility === 'everyone'
-      ? [
-          {
-            name: 'remindMemberIds',
-            label: 'Who to remind',
-            type: 'people',
-            help: 'Choose nobody to remind everyone who can see shared contacts. Someone who can’t see them isn’t reminded.',
-            when: (v: Values) => !!v['notify'],
-          } satisfies FieldSpec,
-        ]
-      : []),
+    {
+      name: 'remindMemberIds',
+      label: 'Who to remind',
+      type: 'people',
+      help: 'Choose nobody to remind everyone.',
+      when: (v) => !!v['notify'],
+    },
     {
       name: 'taskTitle',
       label: 'Make a task each year',
@@ -937,7 +923,7 @@ function DoctorTo({ contactId, name, isDoctor }: { contactId: string; name: stri
     { access, today } = useMe(),
     [open, setOpen] = useState<'new' | NonNullable<typeof data>['team'][number] | null>(null);
   // The people listed are those whose health they may change.
-  const mine = access.health === 'all' || access.health === 'own' ? people : [];
+  const mine = access.health === 'all' ? people : [];
   const rest = mine.filter((p) => !data?.team.some((t) => t.memberId === p.id));
   if (!data || (!isDoctor && !data.team.length && !data.visits.length)) return null;
   const doctors = (memberId: string) => `/healthcare/doctors?p=${memberId}`;
@@ -1012,7 +998,7 @@ function ContactPanel({ id }: { id: string }) {
     ) : (
       <Loading />
     );
-  const can = (c.visibility === 'everyone' ? me.access.shared_contacts === 'all' : true) && c.status !== 'merged',
+  const can = me.access.shared_contacts === 'all' && c.status !== 'merged',
     keepsLists = me.access.shared_contacts === 'all',
     close = () => setOpen(null),
     edit = (o: Open) => (can ? () => setOpen(o) : undefined),
@@ -1028,7 +1014,7 @@ function ContactPanel({ id }: { id: string }) {
     isPractice = c.kind === 'organization' && (c.provider?.kind === 'clinic' || doctors.length > 0),
     others = c.employees.filter((e) => !doctors.includes(e)),
     // A practice is Health's to know of, so only someone who may add to Health adds a doctor to one.
-    addsDoctors = can && (me.access.health === 'all' || me.access.health === 'own'),
+    addsDoctors = can && me.access.health === 'all',
     practiceJob = c.jobs.find((j) => j.id === practice?.jobId),
     jobs = c.jobs.filter((j) => j !== practiceJob),
     links = [
@@ -1236,22 +1222,6 @@ function ContactPanel({ id }: { id: string }) {
               </dd>
             </div>
           )}
-          <div>
-            <dt>Visible to</dt>
-            <dd className="row">
-              {c.visibility === 'everyone' ? (
-                <>
-                  <Users aria-hidden />
-                  Everyone
-                </>
-              ) : (
-                <>
-                  <Lock aria-hidden />
-                  Only you
-                </>
-              )}
-            </dd>
-          </div>
         </dl>
         {c.notes && (
           <>
@@ -1276,9 +1246,7 @@ function ContactPanel({ id }: { id: string }) {
                   {e.contactName}
                 </Link>
                 <span className="meta">
-                  {[e.jobTitle, e.sees?.length ? `Sees ${new Intl.ListFormat('en-US').format(e.sees)}` : '']
-                    .filter(Boolean)
-                    .join(' · ')}
+                  {[e.jobTitle, e.sees?.length ? `Sees ${listed(e.sees)}` : ''].filter(Boolean).join(' · ')}
                 </span>
               </span>
             </div>
@@ -1455,8 +1423,8 @@ function ContactPanel({ id }: { id: string }) {
               meta={[
                 shortDate(n.notedOn, me.today),
                 nameOf(NOTE_TYPES, n.noteType),
-                n.noteType === 'follow-up'
-                  ? n.status === 'closed'
+                n.noteType === 'follow_up'
+                  ? n.status === 'resolved'
                     ? 'Done'
                     : n.followUpOn
                       ? `Follow up ${dueIn(n.followUpOn, 0, me.today)}`
@@ -1588,12 +1556,6 @@ const workOf = (c: Listed) => (c.jobTitle && c.employer ? `${c.jobTitle} at ${c.
 const nextOf = (c: Listed, today: string) =>
   c.nextDate &&
   `${c.nextDate.kind === 'other' ? c.nextDate.label : (DATE_KIND_NAME[c.nextDate.kind] ?? c.nextDate.kind)} ${shortDate(c.nextDate.on, today)}`;
-const OnlyYou = () => (
-  <span className="row">
-    <Lock aria-hidden style={{ width: 14 }} />
-    Only you
-  </span>
-);
 const contactColumns = (today: string): Column<Listed>[] => [
   {
     name: 'Name',
@@ -1605,7 +1567,6 @@ const contactColumns = (today: string): Column<Listed>[] => [
           {c.displayName}
         </Link>
         {c.isFavorite && <Star aria-label="Favorite" style={{ width: 14 }} fill="currentColor" />}
-        {c.visibility === 'only_me' && <Lock aria-label="Only you" style={{ width: 14 }} />}
       </span>
     ),
   },
@@ -1621,7 +1582,6 @@ export default function Contacts() {
   const { id } = useParams(),
     me = useMe(),
     nav = useNavigate(),
-    [view, setView] = useState<'all' | 'shared' | 'private'>('all'),
     [tag, setTag] = useState(''),
     [kind, setKind] = useState<'' | 'person' | 'organization'>(''),
     [favorites, setFavorites] = useState(false),
@@ -1636,7 +1596,6 @@ export default function Contacts() {
   const { pages, error, more } = useActionPages(
       'contacts.list',
       {
-        view,
         favorites,
         doctors,
         status: archived ? 'archived' : 'active',
@@ -1650,8 +1609,8 @@ export default function Contacts() {
     data = pages?.[0],
     contacts = pages?.flatMap((p) => p.contacts) ?? [],
     soon = useAction('dates.upcoming', { days: 60 }, !wide).data?.slice(0, 3) ?? [];
-  const canAdd = me.access.shared_contacts === 'all' || me.access.private_contacts === 'own';
-  const filtered = !!(search || tag || kind || favorites || doctors || archived || view !== 'all');
+  const canAdd = me.access.shared_contacts === 'all';
+  const filtered = !!(search || tag || kind || favorites || doctors || archived);
   const head = (
     <PageHead title="Contacts" sub={data ? plural(data.total, 'contact') : ' '}>
       {canAdd && (
@@ -1661,18 +1620,6 @@ export default function Contacts() {
         </button>
       )}
     </PageHead>
-  );
-  const which = (
-    <Segmented
-      label="Which contacts"
-      value={view}
-      onChange={setView}
-      options={[
-        ['all', 'All'],
-        ['shared', 'Shared'],
-        ['private', 'Private'],
-      ]}
-    />
   );
   const kinds = (
     <select
@@ -1733,7 +1680,6 @@ export default function Contacts() {
         {head}
         <div className="row wrap tools">
           <LayoutSwitch value={layout} onChange={setLayout} />
-          {which}
           {kinds}
           {tags}
           {checks}
@@ -1768,7 +1714,6 @@ export default function Contacts() {
         </span>
       </span>
       {c.isFavorite && <Star aria-label="Favorite" fill="currentColor" />}
-      {c.visibility === 'only_me' && <Lock aria-label="Only you" />}
       {c.nextDate && c.nextDate.daysUntil <= 60 && <span className="meta">{nextOf(c, me.today)}</span>}
     </Link>
   ));
@@ -1802,7 +1747,6 @@ export default function Contacts() {
           </span>
           <span style={{ textAlign: 'right' }} className="meta">
             {c.nextDate && <span style={{ display: 'block' }}>{nextOf(c, me.today)}</span>}
-            {c.visibility === 'only_me' && <OnlyYou />}
           </span>
         </Link>
       ))}
@@ -1818,7 +1762,6 @@ export default function Contacts() {
           {wide ? (
             <>
               <div className="row wrap">
-                {which}
                 <LayoutSwitch value={layout} onChange={setLayout} />
               </div>
               <div className="row pair">
@@ -1855,16 +1798,11 @@ export default function Contacts() {
               )}
               <div className="stack">
                 <div className="row wrap">
-                  {which}
                   {kinds}
                   {tags}
                   {checks}
                 </div>
                 <SearchBox label="Search contacts" value={q} onChange={setQ} />
-                <p className="row meta">
-                  <Lock aria-hidden />
-                  Private contacts are visible only to the person who added them.
-                </p>
               </div>
             </div>
           )}

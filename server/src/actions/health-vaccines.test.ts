@@ -5,25 +5,21 @@ import type { Ctx } from '../core/context.ts';
 import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
 
 // Vaccines are recorded by name, and kept as finished courses so every other part of Health sees them.
-let owner: Ctx, adult: Ctx, teen: Ctx, kid: Ctx;
+let owner: Ctx, adult: Ctx, kid: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const flu = { vaccine: 'Influenza', organization: 'Corner Pharmacy', givenOn: '2026-01-10' };
 
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, teen, kid] = [
-    await addMember(owner, 'Ash', 'adult'),
-    await addMember(owner, 'Tee', 'teen'),
-    await addMember(owner, 'Kit', 'kid'),
-  ];
+  [adult, kid] = [await addMember(owner, 'Ash'), await addMember(owner, 'Kit')];
 });
 
 describe('a vaccine', () => {
   it('is what, where and when, and reaches the record but never what is being taken', async () => {
     await run(owner, 'health.save_vaccine', { ...flu, notes: 'Lot 42' });
     const [dose] = await run(owner, 'health.list_vaccines');
-    expect(dose).toMatchObject({ ...flu, given: true, notes: 'Lot 42', visibility: 'person_and_adults' });
+    expect(dose).toMatchObject({ ...flu, given: true, notes: 'Lot 42' });
     const record = await run(owner, 'health.vaccine_record');
     expect(record.doses).toMatchObject([
       { vaccine: 'Influenza', startedOn: '2026-01-10', provider: 'Corner Pharmacy' },
@@ -50,26 +46,18 @@ describe('a vaccine', () => {
     );
   });
 
-  it('keeps each place as a shared contact, and never links a private one', async () => {
+  it('keeps each place as a contact', async () => {
     const shared = (
       await run(owner, 'contacts.create', {
         kind: 'organization',
         displayName: 'Harbor Clinic',
-        visibility: 'everyone',
       })
     ).id;
-    await run(owner, 'contacts.create', {
-      kind: 'organization',
-      displayName: 'Quiet Clinic',
-      visibility: 'only_me',
-    });
     await run(owner, 'health.save_vaccine', { ...flu, vaccine: 'Tdap', organization: 'harbor clinic' });
-    await refused(run(owner, 'health.save_vaccine', { ...flu, organization: 'Quiet Clinic' }), 400);
     const at = (await run(owner, 'health.list_providers')).filter((p: any) => /Clinic/.test(p.name));
     expect(at.find((p: any) => p.name === 'Harbor Clinic').contactId).toBe(shared);
-    expect(at.map((p: any) => p.name)).not.toContain('Quiet Clinic');
     // A new place joins Contacts, unless the writer is an agent that may not add contacts.
-    const { contacts } = await run(owner, 'contacts.list', { view: 'shared' });
+    const { contacts } = await run(owner, 'contacts.list', {});
     expect(contacts.find((c: any) => c.displayName === 'Corner Pharmacy')).toMatchObject({
       kind: 'organization',
       tags: ['medical'],
@@ -107,24 +95,6 @@ describe('a vaccine', () => {
     expect(await find()).toBeUndefined();
   });
 
-  it('is a Teen’s to record for themselves, from the household’s list', async () => {
-    await run(teen, 'health.save_vaccine', { ...flu, organization: 'School Nurse' });
-    expect(await run(teen, 'health.list_vaccines')).toMatchObject([{ organization: 'School Nurse' }]);
-    await refused(run(teen, 'health.save_vaccine', { ...flu, vaccine: 'Something New' }));
-    await refused(run(teen, 'health.save_vaccine', { ...flu, memberId: adult.memberId }));
-    await refused(run(teen, 'health.list_vaccines', { memberId: adult.memberId }));
-    await refused(run(kid, 'health.list_vaccines'));
-  });
-
-  it('stays private when it is, and an agent reaches only its own person’s', async () => {
-    const id = (await run(adult, 'health.save_vaccine', { ...flu, givenOn: '2026-03-03', visibility: 'only_me' })).id;
-    const seen = await run(owner, 'health.list_vaccines', { memberId: adult.memberId });
-    expect(seen.map((d: any) => d.id)).not.toContain(id);
-    await refused(run(owner, 'health.save_vaccine', { id, notes: 'x' }), 404);
-    const agent = await agentFor(owner, ['health:write']);
-    await refused(run(agent, 'health.save_vaccine', { ...flu, memberId: adult.memberId }));
-  });
-
   it('shows on its visit and, as a vaccine, beside a file about it', async () => {
     const visitId = (
       await run(owner, 'health.save_visit', { visitOn: '2026-04-01', kind: 'vaccination', status: 'done' })
@@ -142,20 +112,6 @@ describe('a vaccine', () => {
     const choices = await run(owner, 'health.list_file_records');
     expect(choices.find((r: any) => r.id === id).vaccine).toBe(true);
     expect(choices.find((r: any) => r.id === visitId).vaccine).toBe(false);
-  });
-
-  it('puts no name of a private one on the household’s lists', async () => {
-    for (const vis of ['only_me', 'adults']) {
-      await refused(run(adult, 'health.save_vaccine', { ...flu, vaccine: 'Mpox', visibility: vis }), 400);
-      await refused(run(adult, 'health.save_vaccine', { ...flu, organization: 'Hidden Place', visibility: vis }), 400);
-    }
-    // Nor when it is private already, or because of its visit.
-    const id = (await run(adult, 'health.save_vaccine', { ...flu, visibility: 'only_me' })).id;
-    await refused(run(adult, 'health.save_vaccine', { id, vaccine: 'Mpox' }), 400);
-    const visitId = (await run(adult, 'health.save_visit', { visitOn: '2026-05-01', visibility: 'only_me' })).id;
-    await refused(run(adult, 'health.save_vaccine', { ...flu, vaccine: 'Mpox', visitId }), 400);
-    const { medications } = await run(owner, 'health.list_medications');
-    expect(medications.map((m: any) => m.name)).not.toContain('Mpox');
   });
 
   it('keeps the same vaccine when its name is sent back, and takes a better spelling', async () => {
@@ -200,17 +156,5 @@ describe('a vaccine', () => {
     const done = (await run(owner, 'health.save_vaccine', flu)).id;
     const { courses } = await run(owner, 'health.list_medications');
     expect(courses.find((c: any) => c.id === done)).toMatchObject({ status: 'completed', endedOn: flu.givenOn });
-  });
-
-  it('waits for the person when an agent shares a private one, and a Teen’s agent adds no place', async () => {
-    const id = (await run(adult, 'health.save_vaccine', { ...flu, visibility: 'only_me' })).id;
-    const agent = await agentFor(adult);
-    expect(await run(agent, 'health.save_vaccine', { id, visibility: 'everyone' })).toHaveProperty('approvalId');
-    const seen = await run(owner, 'health.list_vaccines', { memberId: adult.memberId });
-    expect(seen.map((d: any) => d.id)).not.toContain(id);
-    const teens = await agentFor(teen);
-    // Its person's own vaccine needs no adult; a new shared contact would.
-    expect(await run(teens, 'health.save_vaccine', flu)).toHaveProperty('id');
-    await refused(run(teens, 'health.save_vaccine', { ...flu, organization: 'Teen Pop-up' }));
   });
 });

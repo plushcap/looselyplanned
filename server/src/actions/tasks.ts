@@ -2,26 +2,11 @@ import { PRIORITIES, previewDates, repeatRule, showsFrom, type RepeatRule } from
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import {
-  action,
-  asksAll,
-  asksPerson,
-  asksToShare,
-  byId,
-  date,
-  drops,
-  given,
-  id,
-  like,
-  name,
-  page,
-  text,
-} from '../core/action.ts';
+import { action, asksAll, byId, date, drops, given, id, like, name, page, text } from '../core/action.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
 import {
-  assertShowsRoutines,
   deleteRoutine,
   holdRoutineOf,
   isCurrentTurn,
@@ -34,7 +19,6 @@ import {
   assertMembers,
   assertVisible,
   chipsFor,
-  isPrivateLink,
   linkRef,
   linkTask,
   unlinkTask,
@@ -45,16 +29,11 @@ import {
   assertNoCircle,
   circle,
   getMilestone,
-  hiddenTask,
   lockRanks,
   lockWaits,
-  mayLoseWork,
   releaseWork,
-  workGoes,
-  workLost,
   tasksOnHold,
   waitsOf,
-  lockRoutineCategories,
 } from '../services/planning.ts';
 import { DONE_SINCE, reopenTurn } from '../services/house.ts';
 import { usesParts } from '../services/parts.ts';
@@ -98,23 +77,11 @@ async function holdTask(taskId: string, hold = false) {
     of = first.routineId ? await holdRoutineOf(taskId) : null;
   return { of, t: first.routineId || hold ? await getTask(taskId, hold) : first };
 }
-export const isOwn = async (ctx: Ctx, taskId: string): Promise<boolean> => {
-  const t = await db()
-    .selectFrom('tasks')
-    .select(['createdBy', 'assigneeId'])
-    .where('id', '=', taskId)
-    .executeTakeFirst();
-  return !!t && (t.assigneeId === ctx.memberId || (t.createdBy === ctx.memberId && !t.assigneeId));
-};
-const isHidden = async (categoryId: string | undefined): Promise<boolean> =>
-  !!categoryId &&
-  (await db().selectFrom('taskCategories').select('visibility').where('id', '=', categoryId).executeTakeFirst())
-    ?.visibility === 'owner';
 /** The category a new task goes in: the one asked for, or the first. */
 export async function categoryFor(categoryId: string | undefined) {
   const category = await db()
     .selectFrom('taskCategories')
-    .select(['id', 'defaultPriority', 'visibility'])
+    .select(['id', 'defaultPriority'])
     .where('deletedAt', 'is', null)
     .$if(!!categoryId, (q) => q.where('id', '=', categoryId!))
     .orderBy('rank')
@@ -123,7 +90,6 @@ export async function categoryFor(categoryId: string | undefined) {
   if (!category) throw invalid('Choose a category.');
   return category;
 }
-const own = { ownOnly: (ctx: Ctx, i: { id: string }) => isOwn(ctx, i.id) };
 /** Whether what a time of a house's maintenance used or taught is written down, whoever may see the house. */
 const isFilledIn = async (t: Task): Promise<boolean> =>
   !!t.routineId &&
@@ -155,7 +121,7 @@ const inOrder = (startOn: string | null | undefined, dueOn: string | null | unde
 };
 /** Who gets a task that names nobody: whoever adds it, unless one of its projects says nobody. */
 export async function usualAssignee(ctx: Ctx, projectIds: string[]): Promise<string | null> {
-  if (!projectIds.length || ctx.access.tasks === 'own') return ctx.memberId;
+  if (!projectIds.length) return ctx.memberId;
   const nobody = await db()
     .selectFrom('projects')
     .select('id')
@@ -167,7 +133,7 @@ export async function usualAssignee(ctx: Ctx, projectIds: string[]): Promise<str
 /** Places after everything, in order. */
 export const endRanks = async (n: number): Promise<string[]> => {
   await lockRanks();
-  // After every task and every place in every list, the ones this person can't see included, so a new task comes last in
+  // After every task and every place in every list, the ones an agent can't see included, so a new task comes last in
   // each and never ties with a place. Only the key is used.
   const last = await elevate('system', async () => {
     const [t, r] = await Promise.all([
@@ -221,92 +187,8 @@ export async function insertTask(t: NewTask, extra: Record<string, unknown> = {}
     .executeTakeFirstOrThrow();
   return row.id;
 }
-/** Whether this person, or this client of theirs, can be given a task of their own. */
-export const mayHaveTask = (ctx: Ctx): boolean =>
-  (ctx.access.tasks === 'all' || ctx.access.tasks === 'own') &&
-  (!ctx.agent || ctx.agent.scopes.includes('tasks:write'));
-/**
- * What these tasks were made for is now for fewer people, `sees`: each is private from now on. When someone else has one
- * too, it is left to whoever of `sees` has it, with all that is on it; when only others have it, it goes. One that
- * `person`, whom it is about, made stays theirs. A finished one stays with whoever had it. `lost` when an open one went
- * or is no longer for `sees`, and `kept` is one that still is. For the system scope.
- */
-export async function takeTasks(
-  ctx: Ctx,
-  madeFor: { healthVisitId: string } | { identityDocumentId: string },
-  person: string,
-  sees: string[],
-): Promise<{ lost: boolean; kept: string | null }> {
-  const [column, of] = Object.entries(madeFor)[0] as ['healthVisitId' | 'identityDocumentId', string];
-  const held = () =>
-    db()
-      .selectFrom('tasks')
-      .select(['id', 'completedAt', 'createdBy'])
-      .where(column, '=', of)
-      .where('deletedAt', 'is', null)
-      .orderBy('id')
-      .forNoKeyUpdate()
-      .execute();
-  let lost = false,
-    kept: string | null = null;
-  // Twice: someone finishing one while the first waits for it makes the next turn.
-  await held();
-  for (const task of await held()) {
-    const went = await takeTask(ctx, task, person, sees);
-    lost ||= went;
-    if (!went && !task.completedAt) kept = task.id;
-  }
-  return { lost, kept };
-}
-async function takeTask(
-  ctx: Ctx,
-  task: { id: string; completedAt: Date | null; createdBy: string | null },
-  person: string,
-  sees: string[],
-): Promise<boolean> {
-  const taskId = task.id;
-  // Whoever is to do it, before whoever made it. Someone who has left has nothing any more.
-  const have = (
-      await db()
-        .selectFrom('tasks as t')
-        .innerJoin('members as m', (j) =>
-          j.on((eb) => eb.or([eb('m.id', '=', eb.ref('t.assigneeId')), eb('m.id', '=', eb.ref('t.createdBy'))])),
-        )
-        .select('m.id')
-        .where('t.id', '=', taskId)
-        .where('m.deletedAt', 'is', null)
-        .orderBy(sql`m.id is not distinct from t.assignee_id`, 'desc')
-        .execute()
-    ).map((m) => m.id),
-    others = have.filter((m) => !sees.includes(m)),
-    heir = have.find((m) => sees.includes(m)),
-    own = task.createdBy === person && others.includes(person),
-    // Its work items would go with it, which takes someone who can change projects.
-    keepsWork = !(await mayLoseWork(ctx, taskId)),
-    // Only others have it: they keep it where nobody else could take its place, and where an agent asks, whose deletes
-    // wait for its person. What it was for just no longer names it.
-    left =
-      !task.completedAt && (own || (!heir && others.length > 0 && (keepsWork || !!ctx.agent || !mayHaveTask(ctx)))),
-    stays = !!task.completedAt || left;
-  await db()
-    .deleteFrom('notifications')
-    .where('sourceKey', 'like', `ready:${taskId}:%`)
-    .where('memberId', 'not in', stays ? [...sees, ...others] : sees)
-    .execute();
-  // Before it is private, or its work items would count as hidden and go with it. Those of one that goes do.
-  const gone = !stays && !heir;
-  if (gone || !(await hiddenTask(taskId))) await releaseWork(taskId);
-  await db()
-    .updateTable('tasks')
-    .set({
-      private: true,
-      ...(gone ? { deletedAt: new Date() } : {}),
-      ...(!stays && heir && others.length ? { createdBy: heir, assigneeId: heir } : {}),
-    })
-    .where('id', '=', taskId)
-    .execute();
-  return gone || left;
-}
+/** Whether this person, or this client of theirs, may add a task. */
+export const mayHaveTask = (ctx: Ctx): boolean => ctx.access.tasks === 'all';
 /** What is linked to a room is linked to its house as well. */
 const isLinkedTo = ({ type, id: item }: z.infer<typeof linkRef>) =>
   sql<boolean>`t.id in (select task_id from ${sql.table(TASK_LINKS[type].table)} where ${sql.ref(TASK_LINKS[type].column)} = ${item}::uuid
@@ -552,7 +434,7 @@ export const tasks = {
       })
       .partial()
       .required({ title: true }),
-    ownOnly: (ctx, i) => !i.assigneeId || i.assigneeId === ctx.memberId,
+
     run: async (ctx, i) => {
       const milestone = i.milestoneId ? await getMilestone(i.milestoneId) : null;
       const assigneeId =
@@ -562,8 +444,6 @@ export const tasks = {
               ...(milestone ? [milestone.projectId] : []),
             ])
           : i.assigneeId;
-      if (ctx.access.tasks === 'own' && assigneeId !== ctx.memberId)
-        throw forbidden('You can add tasks for yourself only.');
       const taskId = await insertTask(
         { ...i, assigneeId },
         {
@@ -584,45 +464,18 @@ export const tasks = {
     effect: 'write',
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(fields).partial().shape }),
-    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) && (!i.assigneeId || i.assigneeId === ctx.memberId),
+
     consent: async (ctx, i) => {
       const t = await getTask(i.id),
         house = setsPace(i) && (await isOfHouse(t));
       // Before anyone is asked to approve what would then be refused.
       if (house) requireHouse(ctx, 'sets how often');
-      const hidden = !!(i.categoryId || i.assigneeId !== undefined) && (await hiddenTask(i.id)),
-        toHidden = await isHidden(i.categoryId ?? undefined),
-        sharing = hidden && asksToShare(ctx);
       const ends = i.repeat === null || !!i.repeatUntil || typeof i.repeatTimes === 'number';
-      return asksAll(
-        // One that is private besides stays hidden wherever it goes.
-        sharing && i.categoryId && !t.private && !toHidden
-          ? asksPerson(
-              'Takes this task out of the hidden category it is in, so others may see it and any work items in it.',
-            )
-          : null,
-        // Whoever a hidden task is for sees it.
-        sharing && i.assigneeId && ![t.createdBy, t.assigneeId, ctx.memberId].includes(i.assigneeId)
-          ? asksPerson('Shows this hidden task, with any work items in it, to the person it is given to.')
-          : null,
-        toHidden && !hidden
-          ? drops('Hides this task, with any work items in it, from everyone else: the category it goes to is hidden.')
-          : null,
-        hidden &&
-          (t.private || toHidden || !i.categoryId) &&
-          i.assigneeId !== undefined &&
-          t.assigneeId &&
-          ![t.createdBy, i.assigneeId].includes(t.assigneeId)
-          ? drops('Hides this task, with any work items in it, from the person who has it now.')
-          : null,
-        house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null,
-      );
+      return house && !t.completedAt && ends ? drops('Ends this routine maintenance, now or later.') : null;
     },
     run: async (ctx, { id: taskId, repeat, repeatTimes, ...i }) => {
-      if (i.categoryId) await lockRoutineCategories();
       const { of, t: was } = await holdTask(taskId),
         car = of?.autoId;
-      if (of && i.categoryId && (await isCurrentTurn(was))) await assertShowsRoutines(i.categoryId);
       if (of && i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
       const pace = setsPace({ ...i, repeat, repeatTimes });
       if (of?.homeId && pace) requireHouse(ctx, 'sets how often');
@@ -634,8 +487,6 @@ export const tasks = {
           throw invalid('This was done. Change when the next one is due.');
       }
       await assertMembers([i.assigneeId]);
-      if (ctx.access.tasks === 'own' && i.assigneeId !== undefined && i.assigneeId !== ctx.memberId)
-        throw forbidden('You can keep tasks for yourself only.');
       // When a house's shows follows from when it is due, and how often.
       if (of?.homeId && (i.startOn === null || (i.startOn === undefined && (i.dueOn || repeat !== undefined)))) {
         const dueOn = i.dueOn ?? was.dueOn;
@@ -664,12 +515,11 @@ export const tasks = {
     area: 'tasks',
     effect: 'delete',
     mcp: 'open',
-    ...own,
     consent: async (ctx, i) => {
       const t = await getTask(i.id);
       // Before anyone is asked to approve what would then be refused.
       if ((await isOfHouse(t)) && (!t.completedAt || (await isCurrentTurn(t)))) requireHouse(ctx, 'deletes it');
-      return workGoes(await workLost(ctx, i.id));
+      return null;
     },
     input: byId,
     run: async (ctx, i) => {
@@ -683,7 +533,6 @@ export const tasks = {
         await deleteRoutine(of.routineId);
         if (!t.completedAt) return;
       }
-      await workLost(ctx, i.id);
       await releaseWork(i.id);
       await db().updateTable('tasks').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },
@@ -694,7 +543,6 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
     input: byId,
     run: async (ctx, i) => {
       const { of, t } = await holdTask(i.id, true);
@@ -727,8 +575,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
-    consent: async (ctx, i) => {
+    consent: async (_ctx, i) => {
       const t = await getTask(i.id);
       if (t.completedAt && (await isOfHouse(t)) && !(await elevate('system', () => isLastTurn(t))))
         throw invalid(DONE_SINCE);
@@ -738,15 +585,12 @@ export const tasks = {
         next && (await losesNext(t, next))
           ? drops('Deletes the next task it made, which was changed since.', [next.id])
           : null,
-        next ? workGoes(await workLost(ctx, next.id)) : null,
       );
     },
     input: byId,
-    run: async (ctx, i) => {
+    run: async (_ctx, i) => {
       const { of, t } = await holdTask(i.id, true);
       if (!t.completedAt) return;
-      const next = await nextTurn(t.id);
-      if (next) await workLost(ctx, next.id);
       if (of?.autoId) await untick(t, of.autoId);
       else if (of?.homeId) await reopenTurn(of.homeId, t);
       else await reopenTask(t.id);
@@ -758,7 +602,6 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
     input: z.strictObject({
       id,
       after: id.optional(),
@@ -807,7 +650,7 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) || isPrivateLink(i.to),
+
     input: z.strictObject({ id, to: linkRef }),
     run: async (_ctx, i) => {
       await getTask(i.id);
@@ -819,14 +662,12 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ownOnly: async (ctx, i) => (await isOwn(ctx, i.id)) || isPrivateLink(i.to),
-    consent: async (ctx, i) => (i.to.type === 'project' ? workGoes(await workLost(ctx, i.id, i.to.id)) : null),
+
     input: z.strictObject({ id, to: linkRef }),
-    run: async (ctx, i) => {
+    run: async (_ctx, i) => {
       await getTask(i.id);
       if (i.to.type === 'project') {
         await assertVisible(i.to);
-        await workLost(ctx, i.id, i.to.id);
         await releaseWork(i.id, i.to.id);
       }
       if (i.to.type === 'auto' || i.to.type === 'purchase') {
@@ -843,7 +684,6 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
     input: z.strictObject({ id, projectId: id, milestoneId: id.nullable() }),
     run: async (_ctx, i) => {
       await getTask(i.id);
@@ -855,7 +695,6 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
     input: z.strictObject({ id, on: waitRef }),
     run: async (_ctx, i) => {
       await getTask(i.id);
@@ -876,7 +715,6 @@ export const tasks = {
     area: 'tasks',
     effect: 'write',
     mcp: 'open',
-    ...own,
     input: z.strictObject({ id, on: waitRef }),
     run: async (_ctx, i) => {
       await getTask(i.id);

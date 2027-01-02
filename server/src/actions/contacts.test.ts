@@ -5,17 +5,17 @@ import { runAction } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { db, withScope } from '../db/db.ts';
 import { retention } from '../services/jobs.ts';
-import { addMember, agentFor, freshHousehold } from '../test/helpers.ts';
+import { addMember, freshHousehold } from '../test/helpers.ts';
 
 // The address book: people and organizations, and what hangs off them, seen only as far as each contact is.
-let owner: Ctx, adult: Ctx, kid: Ctx;
+let owner: Ctx, adult: Ctx;
 const run = (ctx: Ctx, name: string, input: unknown = {}): Promise<any> => runAction(registry, ctx, name, input);
 const refused = (p: Promise<unknown>, status = 403) => expect(p).rejects.toMatchObject({ status });
 const typeId = async (key: string) =>
   (await run(owner, 'contacts.list_relationship_types')).find((t: { key: string }) => t.key === key).id;
 beforeAll(async () => {
   ({ owner } = await freshHousehold());
-  [adult, kid] = [await addMember(owner, 'Ash', 'adult'), await addMember(owner, 'Kit', 'kid')];
+  adult = await addMember(owner, 'Ash');
 });
 
 describe('values', () => {
@@ -39,20 +39,12 @@ describe('values', () => {
 });
 
 describe('a contact', () => {
-  it('gets a key of its own, and a private contact nobody else can see never shows in one', async () => {
-    const hidden = await run(adult, 'contacts.create', { displayName: 'Sam Lee', visibility: 'only_me' });
-    const a = await run(owner, 'contacts.create', { displayName: 'Sam Lee' });
-    const b = await run(owner, 'contacts.create', { displayName: 'Sam Lee' });
-    expect([hidden.key, a.key, b.key]).toEqual(['sam-lee', 'sam-lee', 'sam-lee-2']);
-    expect((await run(owner, 'contacts.get', { key: 'sam-lee' })).id).toBe(a.id);
-    // Its owner sees both, and is never given a key they already see.
-    expect((await run(adult, 'contacts.create', { displayName: 'Sam Lee', visibility: 'only_me' })).key).toBe(
-      'sam-lee-3',
-    );
-    await refused(run(owner, 'contacts.create', { displayName: 'Other', key: 'sam-lee-2' }), 409);
-    await refused(run(adult, 'contacts.create', { displayName: 'Other', key: 'sam-lee', visibility: 'only_me' }), 409);
-    // Sharing it meets the shared one's key, which its owner can see.
-    await refused(run(adult, 'contacts.update', { id: hidden.id, visibility: 'everyone' }), 409);
+  it('gets a key of its own', async () => {
+    const add = (more: object = {}) => run(owner, 'contacts.create', { displayName: 'Sam Lee', ...more });
+    const [a, b] = [await add(), await add()];
+    expect([a.key, b.key]).toEqual(['sam-lee', 'sam-lee-2']);
+    expect((await run(adult, 'contacts.get', { key: 'sam-lee' })).id).toBe(a.id);
+    await refused(add({ displayName: 'Other', key: 'sam-lee-2' }), 409);
   });
   it('shows a person by the name they go by, or their first name, and their last name', async () => {
     const p = await run(owner, 'contacts.create', { firstName: 'Margaret', lastName: 'Okafor', prefix: 'Dr.' });
@@ -94,15 +86,13 @@ describe('a contact', () => {
       [c.id, '843 555 0199', 'Ana@Example.com'],
     ]);
   });
-  it('takes only tags the household has, and loses one that is deleted, wherever it is', async () => {
+  it('takes only tags the household has, and loses one that is deleted', async () => {
     await refused(run(owner, 'contacts.create', { displayName: 'Tagged', tags: ['nope'] }), 400);
     await run(owner, 'contacts.save_tag', { key: 'book-club', label: 'Book club' });
     const mine = await run(adult, 'contacts.create', {
       displayName: 'Reader',
       tags: ['book-club'],
-      visibility: 'only_me',
     });
-    expect((await run(owner, 'contacts.list', { tag: 'book-club' })).total).toBe(0);
     expect((await run(adult, 'contacts.list', { tag: 'book-club' })).total).toBe(1);
     await run(owner, 'contacts.delete_tag', { key: 'book-club' });
     expect((await run(adult, 'contacts.get', { id: mine.id })).tags).toEqual([]);
@@ -136,24 +126,10 @@ describe('jobs', () => {
     // An organization people work at stays one.
     await refused(run(owner, 'contacts.update', { id: org.id, kind: 'person' }), 409);
   });
-  it('at a private organization show to nobody else', async () => {
-    const org = await run(owner, 'contacts.create', {
-      displayName: 'Quiet Clinic',
-      kind: 'organization',
-      visibility: 'only_me',
-    });
-    const person = await run(owner, 'contacts.create', { displayName: 'Dr. Vance' });
-    await run(owner, 'contacts.add_job', { contactId: person.id, organizationId: org.id, jobTitle: 'Doctor' });
-    const seen = (await run(adult, 'contacts.list', { search: 'Vance' })).contacts[0];
-    expect([seen.employer, seen.jobTitle]).toEqual([null, null]);
-    expect((await run(adult, 'contacts.get', { id: person.id })).jobs).toEqual([]);
-    await refused(run(adult, 'contacts.add_job', { contactId: person.id, organizationId: org.id }), 404);
-  });
-  it('keep an employer an organization, even for a job its changer can’t see', async () => {
+  it('keep an employer an organization', async () => {
     const org = await run(owner, 'contacts.create', { displayName: 'Dune Bakery', kind: 'organization' });
-    const baker = await run(adult, 'contacts.create', { displayName: 'Quiet Baker', visibility: 'only_me' });
+    const baker = await run(adult, 'contacts.create', { displayName: 'Quiet Baker' });
     await run(adult, 'contacts.add_job', { contactId: baker.id, organizationId: org.id, jobTitle: 'Baker' });
-    expect((await run(owner, 'contacts.get', { id: org.id })).employees).toEqual([]);
     await refused(run(owner, 'contacts.update', { id: org.id, kind: 'person' }), 409);
   });
 });
@@ -181,25 +157,6 @@ describe('relationships', () => {
       400,
     );
   });
-  it('with a private contact show only to whoever sees both', async () => {
-    const shared = await run(owner, 'contacts.create', { displayName: 'Pat' });
-    const secret = await run(owner, 'contacts.create', { displayName: 'Secret Sib', visibility: 'only_me' });
-    await run(owner, 'contacts.relate', {
-      fromContactId: shared.id,
-      toContactId: secret.id,
-      typeId: await typeId('sibling-of'),
-    });
-    expect((await run(owner, 'contacts.get', { id: shared.id })).relationships).toHaveLength(1);
-    expect((await run(adult, 'contacts.get', { id: shared.id })).relationships).toEqual([]);
-    await refused(
-      run(adult, 'contacts.relate', {
-        fromContactId: shared.id,
-        toContactId: secret.id,
-        typeId: await typeId('friend-of'),
-      }),
-      404,
-    );
-  });
 });
 
 describe('households', () => {
@@ -225,8 +182,6 @@ describe('households', () => {
     const listed = (await run(owner, 'contacts.list_households')).find((x: { id: string }) => x.id === h.id);
     expect(listed.members).toHaveLength(2);
     expect(listed.mailingAddress).toContain('Isle of Palms');
-    await refused(run(kid, 'contacts.list_households'));
-    await refused(run(kid, 'contacts.save_household', { name: 'Nope' }));
   });
 });
 
@@ -272,20 +227,6 @@ describe('merging', () => {
       keep.id,
     ]);
     await refused(run(owner, 'contacts.merge', { keepId: keep.id, mergeId: dup.id }), 409);
-  });
-  it('of a private duplicate into a shared contact asks the person first, when their agent does it', async () => {
-    const agent = await agentFor(owner);
-    const shared = await run(owner, 'contacts.create', { displayName: 'Shared Sue' });
-    const mine = await run(owner, 'contacts.create', { displayName: 'Private Sue', visibility: 'only_me' });
-    expect((await run(agent, 'contacts.merge', { keepId: shared.id, mergeId: mine.id })).status).toBe(
-      'pending_approval',
-    );
-  });
-  it('never hides a shared contact inside a private one', async () => {
-    const shared = await run(adult, 'contacts.create', { displayName: 'Pat Shore' });
-    const mine = await run(owner, 'contacts.create', { displayName: 'Pat S.', visibility: 'only_me' });
-    await refused(run(owner, 'contacts.merge', { keepId: mine.id, mergeId: shared.id }), 400);
-    expect((await run(adult, 'contacts.get', { id: shared.id })).status).toBe('active');
   });
   it('lets retention purge the kept contact once it is deleted, duplicates and all', async () => {
     const keep = await run(owner, 'contacts.create', { displayName: 'Purge Kept' });

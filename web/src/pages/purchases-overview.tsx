@@ -139,9 +139,7 @@ export function PurchaseSide({ id }: { id: string }) {
     ending = covered(others).slice(0, 6);
   return (
     <>
-      {call && (access.shared_contacts !== 'none' || access.private_contacts !== 'none') && (
-        <ContactBrief id={call} title="Who to call" />
-      )}
+      {call && access.shared_contacts !== 'none' && <ContactBrief id={call} title="Who to call" />}
       {here.length > 0 && (
         <Related title={`Same place: ${p.location}`}>
           {here.map((o) => (
