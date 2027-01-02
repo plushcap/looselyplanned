@@ -138,7 +138,7 @@ function Line({ s, on, within }: { s: Listed; on: boolean; within: string }) {
   const next = s.routines.find((r) => r.state === 'late' || r.state === 'soon');
   return (
     <Link
-      className="line tall auto-line"
+      className="line tall auto-line stuff"
       to={{ pathname: stuffPath(s.id), search: within }}
       aria-current={on ? 'true' : undefined}
     >
@@ -148,7 +148,11 @@ function Line({ s, on, within }: { s: Listed; on: boolean; within: string }) {
       <span className="grow">
         <span className="title">{s.name}</span>
         <span className="meta">
-          {[s.status !== 'in_use' && STATUS_NAME[s.status], whereText(s) || [s.make, s.model].filter(Boolean).join(' ')]
+          {[
+            s.status !== 'in_use' && STATUS_NAME[s.status], // The room first: it tells them apart, and the line is short.
+            [s.room?.name, s.place, s.home?.name].filter(Boolean).join(' · ') ||
+              [s.make, s.model].filter(Boolean).join(' '),
+          ]
             .filter(Boolean)
             .join(' · ')}
         </span>

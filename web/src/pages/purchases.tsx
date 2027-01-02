@@ -292,7 +292,8 @@ const PurchaseLine = ({ p, on, within }: { p: Listed['purchases'][number]; on: b
       <ReceiptText aria-label="No receipt" />
     )}
     <span className="title grow">{p.item}</span>
-    <span className="meta">{forWhat(p) || p.store}</span>
+    {/* The thing it bought is often called the same. */}
+    <span className="meta">{(forWhat(p) !== p.item && forWhat(p)) || p.store}</span>
     <span className="meta num">{p.priceCents === null ? '' : money(p.priceCents)}</span>
   </Link>
 );

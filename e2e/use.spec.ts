@@ -616,7 +616,7 @@ test('linking offers only what can be linked there', async ({ page }) => {
   await page.goto('/projects');
   await page.getByRole('link', { name: 'Finish the basement' }).click();
   await page.getByRole('main').getByRole('button', { name: 'Add something' }).click();
-  await expect.poll(headings).toEqual(['Trips', 'Autos', 'Rooms', 'Purchases', 'Contacts']);
+  await expect.poll(headings).toEqual(['Trips', 'Autos', 'Houses', 'Stuff', 'Rooms', 'Purchases', 'Contacts']);
 });
 test('a doctor comes from Contacts, is archived and brought back, and shows on their contact', async ({ page }) => {
   await page.goto('/healthcare/doctors');
@@ -1080,37 +1080,37 @@ test('a page’s sections are folder tabs on a computer, and a list to pick from
   await health.selectOption('Vaccines');
   await expect(page).toHaveURL(/\/healthcare\/vaccines$/);
 });
-test('the Owner keeps the purchase categories, and a home is kept with its papers', async ({ page }) => {
+test('the Owner keeps the categories, and a purchase says what it was for and keeps its receipt', async ({ page }) => {
   await page.goto('/purchases');
-  await expect(page.getByRole('heading', { name: 'Homes', level: 2 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Tools', level: 2 })).toBeVisible();
   await page.getByRole('link', { name: 'Edit categories' }).click();
   await page.getByRole('button', { name: 'Add category' }).click();
   await page.getByLabel('Name').fill('Cabins');
   await pick(page, 'Icon', 'House');
-  await page.getByLabel('What goes in it').selectOption('property');
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByRole('button', { name: 'Move Cabins up' }).click();
   await page.goto('/purchases');
   await page.getByLabel('Category', { exact: true }).selectOption('Cabins');
   await expect(page.getByText('Nothing in Cabins yet')).toBeVisible();
-  // A new purchase starts in the category being looked at, and a home isn't asked for a serial number.
+  // A new purchase starts in the category being looked at.
   await page.getByRole('button', { name: 'Add purchase' }).click();
   const form = page.getByRole('dialog');
   await expect(form.getByLabel('Category')).toHaveValue(/./);
-  await expect(form.getByLabel('Serial number')).toHaveCount(0);
-  // One typed before the category changed is kept in sight.
-  const cabins = await form.getByLabel('Category').inputValue();
-  await form.getByLabel('Category').selectOption('Tools');
-  await form.getByLabel('Serial number').fill('SN1');
-  await form.getByLabel('Category').selectOption(cabins);
-  await expect(form.getByLabel('Serial number')).toHaveValue('SN1');
-  await form.getByLabel('Serial number').fill('');
-  await form.getByLabel('Name').fill('Cabin on the ridge');
-  await form.getByLabel('Address').fill('4 Ridge Road');
+  await form.getByLabel('What was bought').fill('Cabin on the ridge');
+  // A menu while there are few, and a search past a dozen.
+  const menu = form.locator('select').and(form.getByLabel('What it was for'));
+  if (await menu.count()) await menu.selectOption({ label: 'The house on Alder Street' });
+  else await pick(page, 'What it was for', 'The house on Alder Street');
   await form.getByLabel('Price in dollars').fill('250,000');
   const files = page.waitForResponse(/documents\.list/);
   await form.getByRole('button', { name: 'Add purchase' }).click();
   await expect(page.getByRole('heading', { name: 'Cabin on the ridge' })).toBeVisible();
+  await expect(
+    page
+      .getByRole('main')
+      .getByRole('link', { name: /The house on Alder Street/ })
+      .first(),
+  ).toBeVisible();
   await page.getByRole('link', { name: 'Documents', exact: true }).last().click();
   await files;
   await page.getByLabel('What the files are').selectOption('Closing papers');
@@ -1320,7 +1320,7 @@ test('what is half typed outlives turning a tablet, and the list keeps its filte
   await page.goto('/purchases');
   await main.getByLabel('Category', { exact: true }).selectOption({ label: 'Appliances' });
   await expect(page).toHaveURL(/category=/);
-  const line = main.getByRole('region', { name: 'Purchases' }).getByRole('link', { name: /Dishwasher/ });
+  const line = main.getByRole('region', { name: 'Purchases' }).getByRole('link', { name: /Dishwasher.*Harbor Home/ });
   await line.click();
   await expect(main.getByRole('heading', { name: 'Dishwasher', level: 1 })).toBeVisible();
   await expect(page).toHaveURL(/category=/);
@@ -1329,7 +1329,7 @@ test('what is half typed outlives turning a tablet, and the list keeps its filte
   // Each form is open while the window changes from one layout to the other and back.
   for (const [path, open, field] of [
     ['/', 'Add task', 'Task'],
-    ['/purchases', 'Add purchase', 'Item'],
+    ['/purchases', 'Add purchase', 'What was bought'],
     ['/tasks', 'Add task', 'Task'],
   ] as const) {
     await page.goto(path);
@@ -1879,11 +1879,19 @@ test('on a phone, a caret opens the work items of a task', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Make it a task' })).toBeVisible();
 });
 
-test('a car: add it, give it routine maintenance, a video, a manual and a part, then log the work with its receipt', async ({
+const tabOf = (page: Page, name: string) =>
+  page
+    .getByRole('main')
+    .getByRole('tab', { name })
+    .or(page.getByRole('main').getByRole('link', { name: new RegExp(`^${name}( \\(\\d+\\))?$`) }))
+    .first()
+    .click();
+test('a car: upkeep that comes round, with its steps, video, manual and part, done with its receipt', async ({
   page,
 }) => {
   const dialog = page.getByRole('dialog'),
-    inDialog = (name: string) => dialog.getByRole('button', { name, exact: true });
+    inDialog = (name: string) => dialog.getByRole('button', { name, exact: true }),
+    tab = (name: string) => tabOf(page, name);
   await page.goto('/autos');
   await page.getByRole('button', { name: 'Add a car' }).click();
   await dialog.getByLabel('What you call it').fill('Coupe');
@@ -1893,17 +1901,24 @@ test('a car: add it, give it routine maintenance, a video, a manual and a part, 
   await expect(page.getByRole('heading', { name: 'Coupe', level: 1 })).toBeVisible();
   const at = page.url();
 
-  await page.getByRole('button', { name: 'Add routine maintenance' }).click();
-  await dialog.getByLabel('What to do').fill('Change the oil');
+  await page.getByRole('button', { name: 'Add maintenance' }).click();
+  await dialog.getByLabel('What', { exact: true }).fill('Change the oil');
+  await dialog.getByLabel('Does it repeat?').selectOption('again');
   await dialog.getByLabel('Every how many miles').fill('5000');
   await dialog.getByLabel('Last done at, in miles').fill('57500');
   await dialog.getByLabel('How to do it, a step on each line').fill('Drain it.\nFill it.');
+  await dialog.getByRole('button', { name: 'Add a part or supply it uses' }).click();
+  await pick(page, 'Part 1', 'Oil filter', true);
   await inDialog('Add').click();
-  await expect(page.getByRole('heading', { name: 'Change the oil' })).toBeVisible();
+  // It is a task, open inside the car.
+  await expect(page.getByLabel('Title')).toHaveValue('Change the oil');
   await expect(page.getByText(/500 mi left/).first()).toBeVisible();
   await expect(page.locator('.steps li')).toHaveText(['Drain it.', 'Fill it.']);
+  await expect(page.getByText('None added yet')).toBeVisible();
 
   // What isn't a page to open is refused, and the dialog says so.
+  const sub = (name: string) => page.locator('.task-open ~ * ').getByRole('tab', { name }).click();
+  await sub('Links');
   await page.getByRole('button', { name: 'Add a link' }).click();
   await dialog.getByLabel('Link', { exact: true }).fill('javascript:alert(1)');
   await inDialog('Add link').click();
@@ -1911,28 +1926,18 @@ test('a car: add it, give it routine maintenance, a video, a manual and a part, 
   await dialog.getByLabel('Link', { exact: true }).fill('youtube.com/watch?v=example');
   await dialog.getByLabel('What it is').fill('How it is done');
   await inDialog('Add link').click();
-  const video = page.getByRole('link', { name: 'How it is done' });
+  const video = page.getByRole('link', { name: /How it is done/ });
   await expect(video).toHaveAttribute('href', 'https://youtube.com/watch?v=example');
   await expect(video).toHaveAttribute('target', '_blank');
-
+  await sub('Documents');
   await page
     .getByLabel('Choose files')
+    .first()
     .setInputFiles({ name: 'manual-page.txt', mimeType: 'text/plain', buffer: Buffer.from('Oil: page 412') });
   await expect(page.getByRole('link', { name: /manual-page/ })).toBeVisible();
 
-  // Its parts: a kind it takes, then one of that kind with two stores.
-  await page
-    .locator('section', { has: page.getByRole('heading', { name: 'Parts it takes' }) })
-    .getByRole('button', { name: 'Choose' })
-    .click();
-  await dialog.getByLabel('Another kind').fill('Oil filter');
-  await inDialog('Save').click();
-  await expect(page.getByText('None added yet')).toBeVisible();
-  await page
-    .getByRole('tab', { name: 'Parts' })
-    .or(page.getByRole('link', { name: 'Parts', exact: true }))
-    .first()
-    .click();
+  // A part of that kind, with two stores.
+  await tab('Parts');
   await page.getByRole('button', { name: 'Add another Oil filter' }).click();
   await dialog.getByLabel('Brand and name').fill('Good Filter');
   await dialog.getByLabel('How many on the shelf').fill('2');
@@ -1945,23 +1950,26 @@ test('a car: add it, give it routine maintenance, a video, a manual and a part, 
   await expect(page.getByRole('link', { name: /Walmart/ })).toHaveAttribute('href', 'https://walmart.com/ip/1');
   await expect(page.getByRole('link', { name: /amazon\.com/ })).toBeVisible();
 
-  // Log it: the part it takes is filled in, and the receipt goes with it.
+  // Mark it done: the part it takes is filled in, and the receipt goes with it.
   await page.goto(at);
-  await page.getByRole('button', { name: 'Log Change the oil done' }).click();
-  await expect(dialog.getByLabel('How many: Good Filter')).toHaveValue('1');
-  await dialog.getByLabel('Who did it').selectOption({ label: 'A shop' });
-  await pick(page, 'Shop', 'Corner Garage', true);
+  await page.getByRole('button', { name: 'Mark Change the oil done' }).click();
+  await expect(dialog.getByLabel('How many: Oil filter')).toHaveValue('1');
+  await dialog.getByLabel('Mileage').fill('62000');
+  await dialog.getByLabel('Who did it').selectOption({ label: 'A company or a shop' });
+  await pick(page, 'Company', 'Corner Garage', true);
   await dialog.getByLabel('Cost in dollars').fill('64.50');
   await dialog
     .locator('input[type=file]')
     .setInputFiles({ name: 'invoice.txt', mimeType: 'text/plain', buffer: Buffer.from('64.50') });
-  await inDialog('Log it').click();
+  await inDialog('Save').click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByText(/next due at 67,000 mi/)).toBeVisible();
-  await page.goto(`${at}/history`);
+  await expect(page.getByText('At 67,000 mi')).toBeVisible();
+  const done = page.getByRole('row').filter({ hasText: 'Corner Garage' });
+  await expect(done).toContainText('$64.50');
+  await expect(done).toContainText('Used 1 of Good Filter');
+  await done.getByRole('link', { name: 'Change the oil' }).click();
+  await expect(page.getByRole('heading', { name: 'In the history' })).toBeVisible();
   await expect(page.getByText('Corner Garage')).toBeVisible();
-  await page.getByRole('link', { name: 'Change the oil', exact: true }).click();
-  await expect(page.getByRole('link', { name: /invoice/ })).toBeVisible();
   // Both are the household's documents, in the car's own folder.
   await page.goto('/documents');
   await folderNamed(page, 'Autos').click();
@@ -2005,14 +2013,14 @@ test('a car’s routine maintenance is a task: how to do it is on it, and tickin
 }) => {
   await page.goto('/autos');
   const { id } = (await act(page, 'autos.create', { name: 'Hatchback', miles: 40_000 })) as { id: string },
-    { taskId } = (await act(page, 'autos.create_routine', {
-      autoId: id,
+    { taskId } = (await act(page, 'maintenance.create_routine', {
+      assetId: id,
       name: 'Rotate the tires',
       everyMiles: 5000,
       sinceMiles: 35_200,
       steps: 'Loosen the nuts.',
     })) as { taskId: string };
-  await act(page, 'autos.create_routine', { autoId: id, name: 'Flush the brakes', everyMiles: 30_000 });
+  await act(page, 'maintenance.create_routine', { assetId: id, name: 'Flush the brakes', everyMiles: 30_000 });
   // What isn't due for months is out of the way until it is asked for.
   await page.goto('/tasks');
   await expect(page.getByRole('link', { name: 'Rotate the tires' }).first()).toBeVisible();
@@ -2024,20 +2032,19 @@ test('a car’s routine maintenance is a task: how to do it is on it, and tickin
   await expect(page.getByText('Every 5,000 mi').first()).toBeVisible();
   await expect(page.getByText('Loosen the nuts.')).toBeVisible();
   await page.getByRole('checkbox', { name: 'Mark Rotate the tires done' }).first().click();
-  const dialog = page.getByRole('dialog', { name: 'What was done' });
-  await expect(dialog.getByLabel('Rotate the tires')).toBeChecked();
+  const dialog = page.getByRole('dialog', { name: 'Rotate the tires: done' });
   await dialog.getByLabel('Mileage').fill('40100');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toBeHidden();
   await page.goto(`/autos/${id}`);
-  await expect(page.getByText('45,100 mi')).toBeVisible();
+  await expect(page.getByText('At 45,100 mi')).toBeVisible();
 
   await page.getByRole('button', { name: 'Start one' }).click();
   await page.getByRole('dialog').getByLabel('Name').fill('Rebuild the engine');
   await page.getByRole('dialog').getByRole('button', { name: 'Add project' }).click();
   await expect(page.getByRole('heading', { name: 'Rebuild the engine', level: 1 })).toBeVisible();
-  await page.getByRole('link', { name: 'Hatchback' }).click();
-  await expect(page.getByRole('link', { name: 'Rebuild the engine' })).toBeVisible();
+  await page.getByRole('main').getByRole('link', { name: 'Hatchback' }).first().click();
+  await expect(page.getByRole('link', { name: 'Rebuild the engine' }).first()).toBeVisible();
 });
 test('a house: add a room with its paint, a supply, and routine maintenance that uses it, then mark it done', async ({
   page,
@@ -2050,12 +2057,7 @@ test('a house: add a room with its paint, a supply, and routine maintenance that
   await inDialog('Add house').click();
   await expect(page.getByRole('heading', { name: 'Lake cabin', level: 1 })).toBeVisible();
   const at = page.url(),
-    tab = (name: string) =>
-      page
-        .getByRole('tab', { name })
-        .or(page.getByRole('link', { name, exact: true }))
-        .first()
-        .click();
+    tab = (name: string) => tabOf(page, name);
 
   await tab('Rooms and paint');
   await page.getByRole('button', { name: 'Add a room' }).click();
@@ -2081,35 +2083,35 @@ test('a house: add a room with its paint, a supply, and routine maintenance that
   await expect(page.locator('.count b')).toHaveText('2');
 
   await tab('Maintenance');
-  await page.getByRole('button', { name: 'Add routine maintenance' }).click();
-  await dialog.getByLabel('What to do').fill('Change the water filter');
-  await dialog.getByLabel('Repeats every').fill('30');
+  await page.getByRole('button', { name: 'Add maintenance' }).click();
+  await dialog.getByLabel('What', { exact: true }).fill('Change the water filter');
+  await dialog.getByLabel('Does it repeat?').selectOption('again');
+  await dialog.getByLabel('Every', { exact: true }).fill('30');
   await dialog.getByLabel('Counted in').selectOption('day');
   await dialog.getByLabel('Room').selectOption({ label: 'Den' });
   await dialog.getByLabel('How to do it, a step on each line').fill('Turn the water off.');
-  await dialog.getByRole('button', { name: 'Add a supply it uses' }).click();
-  await pick(page, 'Supply 1', 'Water filter');
-  await dialog.getByLabel('Supply 1, where it goes').fill('Under the sink');
+  await dialog.getByRole('button', { name: 'Add a part or supply it uses' }).click();
+  await pick(page, 'Part 1', 'Water filter');
+  await dialog.getByLabel('Part 1, where it goes').fill('Under the sink');
   await inDialog('Add').click();
+  await expect(page.getByText('Turn the water off.')).toBeVisible();
+  await page.goto(at);
   await expect(page.getByText('30 days left')).toBeVisible();
 
-  // Marked done here, then again from its task, where it says what it used once it is ticked.
+  // Marked done here, then again from its task in Tasks: each takes one off the shelf.
   await page.getByRole('button', { name: 'Mark Change the water filter done' }).click();
   await expect(dialog.getByLabel(/Under the sink/).first()).toBeChecked();
-  await expect(dialog.getByText('1 comes off the count.', { exact: false })).toBeVisible();
   await dialog.getByLabel('Notes for next time').fill('Hand tight only.');
-  await inDialog('Mark done').click();
+  await inDialog('Save').click();
   await expect(dialog).toBeHidden();
-  await page.getByRole('link', { name: 'Change the water filter' }).click();
-  await expect(page.getByRole('heading', { name: 'In the house' })).toBeVisible();
-  await expect(page.getByText('Turn the water off.')).toBeVisible();
+  const coming = page.getByRole('table').first();
+  await coming.getByRole('link', { name: 'Change the water filter' }).click();
+  await expect(page.getByRole('heading', { name: 'Times before' })).toBeVisible();
   await expect(page.getByText(/Hand tight only\./)).toBeVisible();
-  await expect(page.locator('.count b')).toHaveText('1');
   await page
     .getByRole('region', { name: 'Change the water filter' })
     .getByRole('button', { name: 'Done', exact: true })
     .click();
-  await expect(dialog.getByText('It is marked done.', { exact: false })).toBeVisible();
   await inDialog('Save').click();
   await expect(dialog).toBeHidden();
   await page.goto(`${at}/supplies`);
@@ -2118,17 +2120,99 @@ test('a house: add a room with its paint, a supply, and routine maintenance that
 
   await page.goto(`${at}/appliances`);
   await page.getByRole('button', { name: 'Add an appliance' }).click();
-  await pick(page, 'What it is', 'Garbage disposal', true);
-  await dialog.getByLabel('Room').selectOption({ label: 'Den' });
+  await dialog.getByLabel('What it is').fill('Garbage disposal');
+  await dialog.getByLabel('House and room').selectOption({ label: 'Lake cabin: Den' });
   await inDialog('Add').click();
-  await page.getByRole('link', { name: 'Garbage disposal' }).click();
-  await page.getByRole('button', { name: 'New project' }).click();
+  await page.getByRole('main').getByRole('link', { name: 'Garbage disposal' }).first().click();
+  await expect(page).toHaveURL(/\/stuff\//);
+  await tab('Maintenance');
+  await page.getByRole('button', { name: 'Start one' }).click();
   await dialog.getByLabel('Name', { exact: true }).fill('Replace the disposal');
-  await dialog.getByLabel('Status').selectOption({ label: 'Already done' });
   await inDialog('Add project').click();
-  await expect(page.getByRole('link', { name: 'Replace the disposal' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Replace the disposal', level: 1 })).toBeVisible();
   await page.goto(`${at}/projects`);
   await expect(page.getByRole('link', { name: 'Replace the disposal' })).toBeVisible();
+});
+test('stuff: a repair is a task with a purchase and a link, stays in the history, and can become a project', async ({
+  page,
+}) => {
+  const dialog = page.getByRole('dialog'),
+    inDialog = (name: string) => dialog.getByRole('button', { name, exact: true }),
+    row = (name: string) => page.getByRole('row').filter({ hasText: name }),
+    sub = (name: string) => page.locator('.task-open ~ *').getByRole('tab', { name }).click();
+  await page.goto('/stuff');
+  await page.getByRole('button', { name: 'Add stuff' }).click();
+  await dialog.getByLabel('What it is').fill('Washing machine');
+  await dialog.getByLabel('Category').selectOption({ label: 'Appliances' });
+  await dialog.getByLabel('Serial number').fill('WASH-77');
+  await inDialog('Add').click();
+  await expect(page.getByRole('heading', { name: 'Washing machine', level: 1 })).toBeVisible();
+  const at = page.url().split('?')[0]!;
+
+  await page.goto(`${at}/maintenance`);
+  await page.getByRole('button', { name: 'Add maintenance' }).click();
+  await dialog.getByLabel('What', { exact: true }).fill('Fix the drain motor');
+  await inDialog('Add').click();
+  await expect(page.getByLabel('Title')).toHaveValue('Fix the drain motor');
+  await sub('Purchases');
+  await page.getByRole('button', { name: 'Add purchase' }).click();
+  await dialog.getByLabel('What was bought').fill('Drain motor');
+  await dialog.getByLabel('Price in dollars').fill('61.25');
+  await inDialog('Add purchase').click();
+  await expect(row('Drain motor')).toContainText('$61.25');
+  await page
+    .getByRole('region', { name: 'Fix the drain motor' })
+    .getByRole('button', { name: 'Done', exact: true })
+    .click();
+  await page.goto(`${at}/maintenance`);
+  await expect(row('Fix the drain motor')).toContainText('$61.25');
+  // What it was bought for is the machine too.
+  await page.goto(`${at}/purchases`);
+  await expect(row('Drain motor')).toContainText('For Fix the drain motor');
+
+  // The history can be handed on, without its notes.
+  await page.goto(`${at}/maintenance`);
+  await page.getByRole('button', { name: 'Print history' }).click();
+  await expect(dialog.getByText('Maintenance history: Washing machine')).toBeVisible();
+  await expect(dialog.getByRole('row').filter({ hasText: 'Fix the drain motor' })).toContainText('$61.25');
+  await page.emulateMedia({ media: 'print' });
+  await expect(dialog.getByRole('button', { name: 'Print or save as PDF' })).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Washing machine', level: 1 })).toBeHidden();
+  await page.emulateMedia({ media: 'screen' });
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  // Reopened with something on it, it asks first, and is still to do again.
+  await row('Fix the drain motor').getByRole('link').first().click();
+  await page.getByRole('button', { name: 'Edit what was done' }).click();
+  await dialog.getByLabel('Notes for next time').fill('Two screws behind the plate.');
+  await inDialog('Save').click();
+  await expect(page.getByText('Two screws behind the plate.')).toBeVisible();
+  await page.getByRole('button', { name: 'Reopen' }).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Reopen' }).click();
+  await expect(dialog).toBeHidden();
+  await page.goto(`${at}/maintenance`);
+  await expect(page.getByText('Nothing done yet')).toBeVisible();
+
+  // It grew: as a project it keeps its purchase, and stays with the machine.
+  await row('Fix the drain motor').getByRole('link').first().click();
+  await page.getByRole('button', { name: 'Make it a project' }).click();
+  await dialog.getByRole('button', { name: 'Make it a project' }).click();
+  await expect(page.getByRole('heading', { name: 'Fix the drain motor', level: 1 })).toBeVisible();
+  await page.goto(`${at}/maintenance`);
+  await expect(row('Fix the drain motor')).toContainText('Project');
+
+  // Older work is a line of its own.
+  await page.getByRole('button', { name: 'Add maintenance' }).click();
+  await dialog.getByLabel('What', { exact: true }).fill('New hoses');
+  await dialog.getByLabel('Is it done already?').selectOption('done');
+  await dialog.getByLabel('Done on').fill('2020-05-01');
+  await dialog.getByLabel('Cost in dollars').fill('20');
+  await inDialog('Add').click();
+  await expect(page.getByRole('heading', { name: 'New hoses' })).toBeVisible();
+  await page.getByRole('button', { name: 'Delete from the history' }).click();
+  await dialog.getByRole('button', { name: /^Delete/ }).click();
+  await expect(page.getByText('Nothing done yet')).toBeVisible();
 });
 test('one link is on several things: put there, changed for all of them, and taken off', async ({ page }) => {
   await page.goto('/projects');

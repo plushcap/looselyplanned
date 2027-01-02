@@ -72,10 +72,12 @@ export function ComingUp({ s, of }: { s: Place; of?: string }) {
     complete = useComplete(),
     may = mayMaintain(me, s.kind),
     at = thingPath(s.kind, s.id, 'maintenance');
+  // The same part can go in several places, off one shelf.
   const buy = (r: Routine): string =>
-    r.needs
-      .filter((n) => n.onHand < n.quantity)
-      .map((n) => `buy ${n.quantity - n.onHand} ${n.kind}`)
+    [...Map.groupBy(r.needs, (n) => n.kindId).values()]
+      .map((of) => ({ kind: of[0]!.kind, short: of.reduce((sum, n) => sum + n.quantity, 0) - of[0]!.onHand }))
+      .filter((n) => n.short > 0)
+      .map((n) => `buy ${n.short} ${n.kind}`)
       .join(', ');
   const routines = s.routines
     .filter((r) => r.state !== 'done' && (!of || r.roomIds.includes(of)))
@@ -134,7 +136,7 @@ export function ComingUp({ s, of }: { s: Place; of?: string }) {
       </None>
     );
   return (
-    <Rows className="upkeep" of={['What', 'Repeats', 'Due', 'Who', ...(may ? ['~Mark done'] : [])]}>
+    <Rows of={['What', 'Repeats', 'Due', 'Who', ...(may ? ['~Mark done'] : [])]}>
       {todo.map((t) => (
         <tr key={t.id} className="go">
           <td data-label="" className="lead">
@@ -347,7 +349,7 @@ function PrintHistory({ s, onClose }: { s: Place; onClose: () => void }) {
         <section className="stack sm">
           <h3>Maintenance history: {s.name}</h3>
           <p className="meta">
-            {[s.make, s.model, s.serial && `${car ? 'VIN' : 'Serial number'} ${s.serial}`, `made ${fullDate(today)}`]
+            {[s.make, s.model, s.serial && `${car ? 'VIN' : 'Serial number'} ${s.serial}`, `Made ${fullDate(today)}`]
               .filter(Boolean)
               .join(' · ')}
           </p>
@@ -931,7 +933,7 @@ export function AddMaintenance({
     atMiles = (v: Values) => !done(v) && v['repeats'] === 'miles',
     once = (v: Values) => !done(v) && v['repeats'] === 'no';
   const fields: FieldSpec[] = [
-    { name: 'name', label: 'What', required: true, max: 200, placeholder: 'Fix the drain' },
+    { name: 'name', label: 'What', required: true, max: 200, placeholder: car ? 'Change the oil' : 'Fix the drain' },
     {
       name: 'when',
       label: 'Is it done already?',

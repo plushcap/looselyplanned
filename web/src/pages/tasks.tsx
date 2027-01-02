@@ -591,7 +591,7 @@ export function TaskPanel({
               {at >= 0
                 ? ` · rank ${at + 1} of ${order.length}`
                 : t.completedAt
-                  ? ` · done ${moment(t.completedAt)}`
+                  ? ` · done ${t.doneOn ? fullDate(t.doneOn) : moment(t.completedAt)}`
                   : ''}
             </span>
             <div className="row">

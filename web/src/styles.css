@@ -1724,6 +1724,9 @@ tr.on {
   table.adapt td[data-label='']::before {
     content: none;
   }
+  table.adapt td:empty {
+    display: none;
+  }
   table.adapt td.lead {
     text-align: left;
   }
@@ -1960,6 +1963,54 @@ dialog[open] {
 }
 dialog::backdrop {
   background: var(--scrim);
+}
+/* What is printed from a window takes the paper, over as many pages as it needs. */
+dialog:has(.printed) {
+  width: min(860px, calc(100vw - 32px));
+}
+@media print {
+  .shell:has(.printed) {
+    height: 0;
+    min-height: 0;
+    overflow: hidden;
+    visibility: hidden;
+  }
+  dialog:has(.printed) {
+    visibility: visible;
+    position: absolute;
+    inset: 0 0 auto;
+    display: block;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    overflow: visible;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  dialog:has(.printed) .dlg-head {
+    display: none;
+  }
+  dialog:has(.printed) .dlg-body {
+    padding: 0;
+    overflow: visible;
+  }
+  /* A grid or a flex box doesn't go on to the next page as it should. */
+  .printed,
+  .printed section {
+    display: block;
+  }
+  .printed :is(.card, .table-wrap) {
+    overflow: visible;
+    border: 0;
+  }
+  .printed :is(th, td) {
+    height: auto;
+    padding: 5px 8px 5px 0;
+  }
+  .printed tr {
+    break-inside: avoid;
+  }
 }
 dialog.narrow {
   width: min(440px, calc(100vw - 32px));
@@ -3856,7 +3907,10 @@ td .link {
   white-space: nowrap;
 }
 
-/* Autos */
+/* Cars, houses and stuff */
+.autos td .meta {
+  display: block;
+}
 .auto-line {
   min-height: 64px;
 }
@@ -3875,6 +3929,19 @@ td .link {
 }
 .auto-line > .grow > .meta {
   white-space: nowrap;
+}
+.auto-line.stuff > .grow {
+  flex: 1;
+  min-width: 0;
+}
+.auto-line.stuff > .grow > .meta {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.auto-line.stuff > .end {
+  flex: none;
+  max-width: 48%;
 }
 .car-thumb,
 .car-photo {
@@ -4254,10 +4321,6 @@ button.paint {
     width: 32px;
     height: 32px;
     margin-left: 14px;
-  }
-  .upkeep td:nth-child(2),
-  .upkeep td:nth-child(3) {
-    display: none;
   }
   .need-row {
     grid-template-columns: minmax(0, 1fr) 72px auto;
