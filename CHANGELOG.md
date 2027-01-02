@@ -28,6 +28,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   history, parts, sizes and warranties are the same for all three (`maintenance_*`, `parts_*`, `specs_*`, `warranties_*`),
   in place of those of `autos_*`, `house_*` and `purchases_*`, and there are `stuff_*`. What it asked before this update
   expires.
+- A file can be up to 100 MB, in place of 50. To have the new limit, use this release’s `docker-compose.yml`, and take
+  `MAX_UPLOAD_MB` out of `.env` if you set it. A file an assistant or the Windows upload script sends stays at 10 MB.
 - **Everyone in the household now sees and changes everything, but journals. Before you update, have each person look
   through what they had limited to themselves or to the adults: it opens to everyone.** That is contacts, tasks, task
   categories, files, folders, IDs and health records. New files are open to everyone too. What entries further down say

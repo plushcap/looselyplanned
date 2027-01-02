@@ -22,7 +22,7 @@ const schema = z.object({
   FILES_PATH: z.string().default('./data/files'),
   BACKUPS_PATH: z.string().default('./data/backups'),
   BACKUP_KEEP_DAYS: z.coerce.number().int().min(1).default(30),
-  MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(500).default(50),
+  MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(500).default(100),
   SESSION_DAYS: z.coerce.number().int().default(30),
   SESSION_IDLE_HOURS: z.coerce.number().int().default(72),
   /** The release this is, from the image. */
