@@ -1,5 +1,5 @@
 import type { ActionInput } from '@lp/server/api';
-import { ASSET_PATHS, mi } from '@lp/shared';
+import { ASSET_PATHS, costOf, mi } from '@lp/shared';
 import { Camera, Check, Link2, Receipt, ShieldCheck, Trash2, TriangleAlert, X, type LucideIcon } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -513,7 +513,11 @@ export function useFor() {
 export function BoughtFor({ s, can }: { s: Thing; can: boolean }) {
   const put = useFor(),
     { access } = useMe(),
-    typed = s.spentCents - s.purchases.reduce((n, p) => n + (p.priceCents ?? 0), 0);
+    typed = costOf(
+      s.history.map((h) =>
+        h.purchases.some((p) => p.priceCents !== null) ? { ...h, costCents: 0, purchases: [] } : h,
+      ),
+    );
   return (
     <Purchases
       bought={s.purchases}

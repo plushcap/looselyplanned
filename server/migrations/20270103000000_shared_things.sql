@@ -31,6 +31,10 @@ CREATE TEMP TABLE moved ON COMMIT DROP AS
       OR EXISTS (SELECT 1 FROM part_kinds x WHERE x.purchase_id = p.id) OR EXISTS (SELECT 1 FROM purchases x WHERE x.home_id = p.id))
     THEN 'house' ELSE 'stuff' END AS kind
   FROM purchases p;
+-- One in a category for property, such as a motorhome, is a car's all the same, unless it keeps what only a house does.
+DELETE FROM moved m USING autos a WHERE a.purchase_id = m.id AND m.kind = 'house' AND NOT (
+  EXISTS (SELECT 1 FROM rooms x WHERE x.home_id = m.id) OR EXISTS (SELECT 1 FROM routines x WHERE x.purchase_id = m.id)
+  OR EXISTS (SELECT 1 FROM part_kinds x WHERE x.purchase_id = m.id) OR EXISTS (SELECT 1 FROM purchases x WHERE x.home_id = m.id));
 DELETE FROM moved m USING purchases p WHERE p.id = m.id AND m.kind = 'stuff' AND (
   EXISTS (SELECT 1 FROM autos a WHERE a.purchase_id = p.id)
   OR NOT (p.home_id IS NOT NULL OR p.model <> '' OR p.serial <> '' OR p.location <> ''
@@ -97,7 +101,8 @@ CREATE TABLE asset_purchases (
 );
 CREATE INDEX asset_purchases_purchase ON asset_purchases (purchase_id);
 INSERT INTO asset_purchases (household_id, asset_id, purchase_id) SELECT household_id, id, purchase_id FROM moved;
-INSERT INTO asset_purchases (household_id, asset_id, purchase_id) SELECT household_id, id, purchase_id FROM assets WHERE purchase_id IS NOT NULL;
+INSERT INTO asset_purchases (household_id, asset_id, purchase_id) SELECT a.household_id, a.id, coalesce(m.purchase_id, a.purchase_id)
+  FROM assets a LEFT JOIN moved m ON m.id = a.purchase_id WHERE a.purchase_id IS NOT NULL;
 -- What was written on a car's purchase is the car's.
 UPDATE assets a SET model = p.model, serial = p.serial FROM purchases p WHERE p.id = a.purchase_id;
 UPDATE purchases p SET notes = concat_ws(E'\n', nullif(p.notes, ''), 'Where it is: ' || p.location)
@@ -145,6 +150,9 @@ ALTER TABLE parts RENAME COLUMN owner_id TO asset_id;
 ALTER TABLE part_stores RENAME COLUMN owner_id TO asset_id;
 ALTER TABLE spec_lines RENAME COLUMN owner_id TO asset_id;
 UPDATE spec_lines l SET asset_id = c.asset_id FROM spec_cards c WHERE c.id = l.card_id AND c.asset_id <> l.asset_id;
+-- Something that leaves a house takes its parts along, and where to buy them.
+ALTER TABLE part_stores DROP CONSTRAINT auto_part_stores_household_id_auto_id_part_id_fkey,
+  ADD FOREIGN KEY (household_id, asset_id, part_id) REFERENCES parts (household_id, asset_id, id) ON UPDATE CASCADE ON DELETE CASCADE;
 ALTER TABLE parts ADD FOREIGN KEY (household_id, asset_id, kind_id) REFERENCES part_kinds (household_id, asset_id, id) ON DELETE CASCADE;
 UPDATE parts SET appliance_id = NULL WHERE appliance_id NOT IN (SELECT id FROM assets);
 ALTER TABLE parts ADD FOREIGN KEY (household_id, appliance_id) REFERENCES assets (household_id, id) ON DELETE SET NULL (appliance_id);

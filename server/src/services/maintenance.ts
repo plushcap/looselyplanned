@@ -215,6 +215,8 @@ const isFor = (taskId: string) => sql`(a.id in (select asset_id from task_assets
 /** What is done to something in a house is of that thing, and not of the house as well. */
 const isTheHouse = (a: Pick<Asset, 'id'>, those: Pick<Asset, 'homeId'>[]): boolean =>
   those.some((x) => x.homeId === a.id);
+/** Those of what a task is for that get a line in their history. */
+const withLines = (those: For[]): For[] => those.filter((a) => a.isItsRoutine || !isTheHouse(a, those));
 /** A car, house or thing that a task is for, as what changes with the task needs it. */
 export type For = Pick<Asset, 'id' | 'kind' | 'homeId' | 'haEntity'> & {
   /** Whether the task is a turn of routine maintenance of this one. */
@@ -407,10 +409,11 @@ export const boughtFor = (taskId: string): Promise<void> =>
   });
 /**
  * A done task is a line in the history of each thing it is for, whoever finished it. Brings the lines to what the task is for
- * now: one that someone wrote on stays when it isn't any more. Hold `those` first, with `holdAssetsOf`. A house has no
+ * now: one that someone wrote on stays when it isn't any more, and one of what it was for before (`were`) that someone
+ * deleted stays deleted. Hold `those` first, with `holdAssetsOf`. A house has no
  * line for what was done to something in it, which has its own.
  */
-export const syncLines = (taskId: string, those: For[]) =>
+export const syncLines = (taskId: string, those: For[], were: For[] = []) =>
   elevate('system', async () => {
     const t = await db()
       .selectFrom('tasks as t')
@@ -420,22 +423,18 @@ export const syncLines = (taskId: string, those: For[]) =>
       .where('t.deletedAt', 'is', null)
       .executeTakeFirst();
     if (!t) return [];
-    const wanted = those.filter((a) => a.isItsRoutine || !isTheHouse(a, those)),
+    const wanted = withLines(those),
+      before = withLines(were),
       had = await linesOf(taskId),
       lines: { id: string; assetId: string; kind: AssetKind }[] = [];
     for (const l of had)
       if (!wanted.some((a) => a.id === l.assetId)) {
-        if (l.filledIn || l.others)
-          await db()
-            .updateTable('assetHistoryJobs')
-            .set({ taskId: null })
-            .where('historyId', '=', l.id)
-            .where('taskId', '=', taskId)
-            .execute();
+        if (l.filledIn || l.others) await keepLines(taskId, l.id);
         else await db().deleteFrom('assetHistory').where('id', '=', l.id).execute();
       }
     for (const a of wanted) {
       let id = had.find((l) => l.assetId === a.id)?.id;
+      if (!id && before.some((b) => b.id === a.id)) continue;
       if (!id) {
         const m = a.kind === 'auto' ? await milesOn(a, t.on) : null;
         id = (
@@ -529,16 +528,12 @@ export const correctDone = (
         .selectAll()
         .where('deletedAt', 'is', null)
         .where('completedAt', 'is not', null)
-        .$if('taskId' in of, (q) => q.where('id', '=', (of as { taskId: string }).taskId))
-        .$if('historyId' in of, (q) =>
-          q.where('id', 'in', (e) =>
-            e
-              .selectFrom('assetHistoryJobs')
-              .select('taskId')
-              .$narrowType<{ taskId: string }>()
-              .where('historyId', '=', (of as { historyId: string }).historyId)
-              .where('taskId', 'is not', null),
-          ),
+        // The others that were done with it, too: they share a line.
+        .where(
+          'taskId' in of
+            ? sql<boolean>`(id = ${of.taskId} or id in (select o.task_id from asset_history_jobs j
+                join asset_history_jobs o on o.history_id = j.history_id where j.task_id = ${of.taskId}))`
+            : sql<boolean>`id in (select task_id from asset_history_jobs where history_id = ${of.historyId})`,
         )
         .orderBy('id')
         .forNoKeyUpdate()
@@ -605,13 +600,23 @@ export const reopen = (t: Task, those: For[]): Promise<void> =>
     await reopenTask(t.id, !those.some((a) => a.isItsRoutine && a.kind === 'auto'));
     await dateAll(those);
   });
-/** A finished task is being deleted: what was done to each thing stays in its history, with what was bought for it. */
-export const keepLines = (taskId: string): Promise<void> =>
+/**
+ * A finished task is being deleted, or is no longer for what one line is of: what was done stays in the history, with what
+ * was bought for it.
+ */
+export const keepLines = (taskId: string, historyId: string | null = null): Promise<void> =>
   elevate('system', async () => {
     await sql`insert into asset_history_purchases (history_id, purchase_id)
       select j.history_id, p.purchase_id from asset_history_jobs j join task_purchases p on p.task_id = j.task_id
-      where j.task_id = ${taskId} on conflict do nothing`.execute(db());
-    await db().updateTable('assetHistoryJobs').set({ taskId: null }).where('taskId', '=', taskId).execute();
+      where j.task_id = ${taskId} and (${historyId}::uuid is null or j.history_id = ${historyId}::uuid) on conflict do nothing`.execute(
+      db(),
+    );
+    await db()
+      .updateTable('assetHistoryJobs')
+      .set({ taskId: null })
+      .where('taskId', '=', taskId)
+      .$if(!!historyId, (q) => q.where('historyId', '=', historyId!))
+      .execute();
   });
 /** The history of these, or what was done `since` a day, newest first, with what it cost. What a purchase cost is its price, whatever else it is on. */
 export async function historyOf(assetIds: string[], since: string | null = null) {

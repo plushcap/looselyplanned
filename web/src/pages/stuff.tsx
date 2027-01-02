@@ -4,7 +4,7 @@ import { Boxes, FileText, House, Pencil, Plus, ShoppingCart, Wrench } from 'luci
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { DocumentBrowser } from '../documents-browser.tsx';
-import { ToBuy } from '../kept.tsx';
+import { Specs, ToBuy } from '../kept.tsx';
 import { useAct, useAction, useMe } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
 import { fullDate, money, plural, shortDate } from '../lib/format.ts';
@@ -89,6 +89,7 @@ export function StuffForm({
           type: 'select',
           half: true,
           options: Object.entries(ASSET_STATUSES),
+          help: 'What is gone keeps its history, and its upkeep stops asking.',
         },
         ...(houses.length
           ? [
@@ -327,7 +328,7 @@ function OnePage({ s, can, within }: { s: One; can: boolean; within: string }) {
       [
         ['overview', 'Overview', 0],
         ['maintenance', 'Maintenance', todo],
-        ['parts', 'Parts', parts],
+        ['parts', 'Parts and sizes', parts],
         ...(access.purchases === 'none' ? [] : [['purchases', 'Purchases', s.purchases.length] as const]),
         ['warranty', 'Warranty', s.warranties.length],
         ...(sees ? [['documents', 'Documents', files] as const] : []),
@@ -341,7 +342,13 @@ function OnePage({ s, can, within }: { s: One; can: boolean; within: string }) {
     tab: Tab = tabs.find((t) => t.id === asked)?.id ?? 'overview';
   let body: ReactNode;
   if (tab === 'maintenance') body = <Maintenance thing={s} can={can} part={part} />;
-  else if (tab === 'parts') body = <Parts c={s} can={can} />;
+  else if (tab === 'parts')
+    body = (
+      <>
+        <Parts c={s} can={can} />
+        <Specs of={s} can={can} />
+      </>
+    );
   else if (tab === 'purchases') body = <BoughtFor s={s} can={can} />;
   else if (tab === 'warranty') body = <Warranties s={s} can={can} />;
   else if (tab === 'documents')

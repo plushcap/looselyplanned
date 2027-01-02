@@ -51,6 +51,7 @@ export const house = {
           .selectFrom('assets')
           .select(['id', 'kind'])
           .where('deletedAt', 'is', null)
+          .where('status', '!=', 'gone')
           .where((eb) => eb.or([eb('kind', '=', 'house'), eb('homeId', 'is not', null)]))
           .execute(),
         kept = await withRoutines({ ids: all.map((a) => a.id) }),

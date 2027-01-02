@@ -205,6 +205,30 @@ export async function updatePart(partId: string, { kind, stores, ...i }: Fields)
     .execute();
   await setStores(was.assetId, partId, stores);
 }
+/** Something leaves a house, and takes what the house's shelf had for it: its parts, and the kinds its maintenance needs. */
+export async function takeParts(assetId: string, homeId: string): Promise<void> {
+  const mine = sql`select id from routines where asset_id = ${assetId}`;
+  const { rows: kinds } = await sql<{
+    id: string;
+    name: string;
+  }>`select k.id, k.name from part_kinds k where k.asset_id = ${homeId} and (
+      exists (select 1 from parts p where p.kind_id = k.id and p.appliance_id = ${assetId})
+      or exists (select 1 from routine_parts n where n.kind_id = k.id and n.routine_id in (${mine}))) order by k.id`.execute(
+    db(),
+  );
+  for (const k of kinds) {
+    const { id: own } = await kindNamed({ id: assetId, homeId: null }, k.name);
+    await sql`update parts set asset_id = ${assetId}, kind_id = ${own}, appliance_id = null,
+        is_usual = is_usual and not exists (select 1 from parts u where u.kind_id = ${own} and u.is_usual)
+      where kind_id = ${k.id} and appliance_id = ${assetId}`.execute(db());
+    await sql`update routine_parts n set kind_id = ${own} where n.kind_id = ${k.id} and n.routine_id in (${mine})
+      and not exists (select 1 from routine_parts x where x.routine_id = n.routine_id and x.kind_id = ${own} and x.place = n.place)`.execute(
+      db(),
+    );
+    await sql`delete from part_kinds k where k.id = ${k.id} and not exists (select 1 from parts where kind_id = k.id)
+      and not exists (select 1 from routine_parts where kind_id = k.id)`.execute(db());
+  }
+}
 /** The parts of these kinds someone would buy: the usual first, with where to get each. */
 export async function partsOf(kindIds: string[]) {
   if (!kindIds.length) return [];

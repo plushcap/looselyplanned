@@ -29,6 +29,7 @@ import {
   specsOf,
   storeUrls,
   updatePart,
+  takeParts,
 } from '../services/parts.ts';
 import { requireTasks } from '../services/planning.ts';
 import { linksOfEach, linksOn } from '../services/web-links.ts';
@@ -140,7 +141,8 @@ export async function detailsOf(ctx: Ctx, assetId: string, kind: AssetKind) {
     those = [a.id, ...things.map((t) => t.id)],
     kept = await withRoutines({ ids: those }),
     { routines: _r, mileage, ...self } = kept.find((k) => k.id === a.id)!,
-    routines = kept.flatMap((k) => k.routines),
+    // What is gone asks nothing of the house it was in.
+    routines = kept.filter((k) => k.id === a.id || k.status !== 'gone').flatMap((k) => k.routines),
     routineIds = routines.map((r) => r.id),
     history = await historyOf(those),
     bought = await db()
@@ -286,6 +288,7 @@ export const deleteAsset = (kind: AssetKind) =>
       if (routines.length) requireTasks(ctx);
       await dropRoutines(routines);
       if (kind === 'house') {
+        for (const t of await thingsIn(i.id)) await takeParts(t.id, i.id);
         await db().updateTable('assets').set({ homeId: null, roomId: null }).where('homeId', '=', i.id).execute();
         await db().deleteFrom('rooms').where('homeId', '=', i.id).execute();
       }
@@ -423,13 +426,13 @@ const warrantyFields = {
   claimContactId: id.nullable().describe('Who to call for a claim, from Contacts.'),
 };
 type Warranty = { [K in keyof typeof warrantyFields]?: z.output<(typeof warrantyFields)[K]> | undefined };
-/** What came with a purchase came with it for this. */
-async function checkWarranty(a: Asset, i: Warranty): Promise<string | null> {
+/** What can't be is refused. A purchase it is newly said to have come with was for this. */
+async function checkWarranty(a: Asset, i: Warranty, was: string | null = null): Promise<string | null> {
   if (i.endsMiles && a.kind !== 'auto') throw invalid('Only a car’s warranty ends at a mileage.');
   if (i.claimContactId) await assertVisible({ type: 'contact', id: i.claimContactId });
   if (!i.purchaseId) return null;
   await assertVisible({ type: 'purchase', id: i.purchaseId });
-  await buyFor([a.id], [i.purchaseId]);
+  if (i.purchaseId !== was) await buyFor([a.id], [i.purchaseId]);
   return (
     await db().selectFrom('purchases').select('purchasedOn').where('id', '=', i.purchaseId).executeTakeFirstOrThrow()
   ).purchasedOn;
@@ -467,15 +470,12 @@ export const warranties = {
           .where('id', '=', warrantyId)
           .executeTakeFirstOrThrow(),
         now = { ...was, ...given(i) };
-      const from = await checkWarranty(a, { ...i, purchaseId: i.purchaseId || i.lengthMonths ? now.purchaseId : null });
-      // A new length moves the end, unless a new end came with it.
-      if (
-        i.lengthMonths &&
-        from &&
-        i.lengthMonths !== was.lengthMonths &&
-        (!i.coveredUntil || i.coveredUntil === was.coveredUntil)
-      )
-        now.coveredUntil = i.coveredUntil = addMonths(from, i.lengthMonths);
+      const from = await checkWarranty(a, { ...i, purchaseId: now.purchaseId }, was.purchaseId),
+        said = i.coveredUntil && i.coveredUntil !== was.coveredUntil,
+        counts = now.lengthMonths !== was.lengthMonths || now.purchaseId !== was.purchaseId || i.coveredUntil === null;
+      // Its end follows what it counts from, unless a new one came with it.
+      if (now.lengthMonths && from && counts && !said)
+        now.coveredUntil = i.coveredUntil = addMonths(from, now.lengthMonths);
       if (!now.coveredUntil && !now.endsMiles) throw invalid(ENDS);
       const set = given(i);
       if (Object.keys(set).length) await db().updateTable('warranties').set(set).where('id', '=', warrantyId).execute();

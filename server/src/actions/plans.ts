@@ -1,7 +1,7 @@
 import { ASSET_KINDS, addDays, daysBetween, type AssetKind, type RepeatRule } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
+import { action, byId, cents, date, drops, given, id, name, page, text } from '../core/action.ts';
 import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
@@ -12,6 +12,7 @@ import {
   lateness,
   lockRanks,
   lockWaits,
+  waitsOf,
   requireTasks,
   rollUp,
   type Roll,
@@ -153,13 +154,15 @@ const PROJECT_LINKS = {
   room: { table: 'projectRooms', column: 'roomId' },
 } as const;
 /** The rooms, or the outside, that projects work on, each with its house. */
-const projectRooms = (ids: string[]) =>
-  db()
-    .selectFrom('projectRooms as l')
-    .innerJoin('rooms as x', 'x.id', 'l.roomId')
-    .select(['l.projectId', 'x.id', 'x.name', 'x.homeId'])
-    .where('l.projectId', 'in', [...ids, sql<string>`null`])
-    .execute();
+const projectRooms = async (ids: string[]) =>
+  (
+    await db()
+      .selectFrom('projectRooms as l')
+      .innerJoin('rooms as x', 'x.id', 'l.roomId')
+      .select(['l.projectId', 'x.id', 'x.name', 'x.homeId'])
+      .where('l.projectId', 'in', [...ids, sql<string>`null`])
+      .execute()
+  ).map(({ homeId, ...r }) => ({ ...r, of: { type: 'house' as const, id: homeId } }));
 /** The cars, houses and things that projects are about. */
 const projectAssets = (ids: string[]) =>
   db()
@@ -391,6 +394,18 @@ async function mayBeProject(taskId: string): Promise<void> {
   if (t.routineId || t.repeatRule) throw invalid('This comes round again, so it stays a task.');
   if (await db().selectFrom('taskProjects').select('id').where('taskId', '=', t.id).limit(1).executeTakeFirst())
     throw invalid('This is in a project already.');
+  const waited = await db()
+    .selectFrom('taskWaits as w')
+    .innerJoin('tasks as x', 'x.id', 'w.taskId')
+    .select('w.id')
+    .where('w.onTaskId', '=', t.id)
+    .where('x.completedAt', 'is', null)
+    .where('x.deletedAt', 'is', null)
+    .limit(1)
+    .executeTakeFirst();
+  // What waits for it would go ahead, with its work still to do.
+  if (waited || (await waitsOf([t.id])).size)
+    throw invalid('This waits for something, or something waits for it. Take that off first.');
 }
 export const projects = {
   'projects.list': action({
@@ -456,7 +471,7 @@ export const projects = {
           ...assets.filter((x) => x.projectId === r.id).map((x) => ({ type: x.type, id: x.id, name: x.name })),
           ...rooms
             .filter((x) => x.projectId === r.id)
-            .map((x) => ({ type: 'room' as const, id: x.id, name: x.name, homeId: x.homeId })),
+            .map((x) => ({ type: 'room' as const, id: x.id, name: x.name, of: x.of })),
         ],
       }));
     },
@@ -561,10 +576,11 @@ export const projects = {
     consent: async (ctx, i) => {
       requireTasks(ctx);
       await mayBeProject(i.id);
-      return null;
+      return drops('Deletes the task, once a project has what it had.', [i.id]);
     },
     run: async (ctx, i) => {
       requireTasks(ctx);
+      await lockWaits();
       await mayBeProject(i.id);
       const t = await getTask(i.id, true),
         now = await today();
@@ -580,7 +596,8 @@ export const projects = {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      await setMembers('project', row.id, [t.assigneeId ?? ctx.memberId]);
+      const people = await db().selectFrom('taskPeople').select('memberId').where('taskId', '=', t.id).execute();
+      await setMembers('project', row.id, [t.assigneeId ?? ctx.memberId, ...people.map((p) => p.memberId)]);
       // Whole rows, not what this person sees of them: nothing it had may be left on a task that is gone.
       await elevate('system', async () => {
         // Houses and stuff are in the same table as cars.

@@ -517,7 +517,7 @@ describe('projects for a house', () => {
     await run(owner, 'projects.link', { id: p, to: { type: 'purchase', id: bought } });
     expect(await run(owner, 'projects.get', { id: p })).toMatchObject({
       spentCents: 18_900,
-      rooms: [{ id: r, homeId: id }],
+      rooms: [{ id: r, of: { type: 'house', id } }],
       assets: [
         { type: 'stuff', id: old },
         { type: 'house', id },

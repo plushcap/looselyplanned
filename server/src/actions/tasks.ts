@@ -697,10 +697,9 @@ export const tasks = {
     input: z.strictObject({ id, to: linkRef }),
     run: async (_ctx, i) => {
       const at = await assetOf(i.to);
-      if (at.length) await holdTask(i.id, false, at);
-      else await getTask(i.id);
+      const were = at.length ? (await holdTask(i.id, false, at)).those : (await getTask(i.id), []);
       await linkTask(i.id, i.to);
-      if (at.length) await syncLines(i.id, await holdAssetsOf(i.id));
+      if (at.length) await syncLines(i.id, await holdAssetsOf(i.id), were);
       if (at.length || i.to.type === 'purchase') await boughtFor(i.id);
     },
   }),
@@ -718,13 +717,15 @@ export const tasks = {
         await releaseWork(i.id, i.to.id);
       }
       const at = await assetOf(i.to);
+      let were: For[] = [];
       if (at.length) {
-        const { its } = await holdTask(i.id, false, at);
+        const { its, those } = await holdTask(i.id, false, at);
+        were = those;
         if (i.to.type !== 'room' && its?.id === i.to.id)
           throw invalid('This is its routine maintenance, so it stays with it.');
       }
       await unlinkTask(i.id, i.to);
-      if (at.length) await syncLines(i.id, await holdAssetsOf(i.id));
+      if (at.length) await syncLines(i.id, await holdAssetsOf(i.id), were);
     },
   }),
   'tasks.set_milestone': action({

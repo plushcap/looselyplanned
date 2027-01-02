@@ -5,6 +5,7 @@ import { db, today } from '../db/db.ts';
 import { getAsset, holdAsset, holdPlace, placeIn } from '../services/assets.ts';
 import { renameFolder } from '../services/folders.ts';
 import { forList, withRoutines } from '../services/maintenance.ts';
+import { takeParts } from '../services/parts.ts';
 import { coverOf, deleteAsset, detailsOf, setPhoto, shown, warrantiesOf } from './assets.ts';
 import { checkCategory, listCategories } from './records.ts';
 
@@ -15,7 +16,11 @@ const open = { area: 'stuff', mcp: 'open' } as const;
 const fields = {
   name: name(160).describe('What it is, such as Ice maker.'),
   categoryId: id.nullable().describe('One from purchases.list_categories, or null for none.'),
-  status: z.enum(STATUSES).describe('In use, stored away, or gone: sold, given away or broken for good.'),
+  status: z
+    .enum(STATUSES)
+    .describe(
+      'In use, stored away, or gone: sold, given away or broken for good. What is gone keeps its history, and its maintenance stops asking.',
+    ),
   homeId: id.nullable().describe('The house it is in, from house.list, if it is in one.'),
   roomId: id.nullable().describe('The room it is in. Its house follows.'),
   place: text(160).describe('Where it is when that is no house, such as Storage unit, or where in the room.'),
@@ -143,6 +148,7 @@ export const stuff = {
       if (i.categoryId !== was.categoryId) await checkCategory(i.categoryId);
       const set = { ...given(i), ...(await placeIn(was, i)) };
       if (Object.keys(set).length) await db().updateTable('assets').set(set).where('id', '=', thingId).execute();
+      if (was.homeId && set.homeId !== undefined && set.homeId !== was.homeId) await takeParts(thingId, was.homeId);
       if (i.name) await renameFolder({ type: 'stuff', id: thingId });
     },
   }),

@@ -324,7 +324,7 @@ export const maintenance = {
     input: z.strictObject({ id, ...some(routineFields) }),
     consent: async (ctx, i) => {
       mayChange(ctx, await assetWith('routines', i.id, 'routine maintenance'));
-      if ([i.name, i.notes, i.assigneeId, i.roomIds].some((x) => x !== undefined)) requireTasks(ctx);
+      if ([i.name, i.notes, i.assigneeId, i.roomIds, i.sinceOn].some((x) => x !== undefined)) requireTasks(ctx);
       return dropsAny(ctx, [
         ['parts', i.parts?.map(needKey), () => needKeys(i.id)],
         ['sizes', i.specs, () => specIds(i.id)],
@@ -384,6 +384,17 @@ export const maintenance = {
       if (rule.everyMiles && !was.everyMiles && !was.sinceMiles && i.sinceMiles === undefined)
         kept.sinceMiles = await milesToCountFrom(a.id, rule.everyMiles);
       if (Object.keys(kept).length) await db().updateTable('routines').set(kept).where('id', '=', routineId).execute();
+      // Until it is first done here, its next time counts from this day. A car's is worked out from the car.
+      if (i.sinceOn && i.sinceOn !== was.sinceOn && a.kind !== 'auto' && rule.repeat && !was.last?.historyId) {
+        requireTasks(ctx);
+        const dueOn = nextDate(rule.repeat, i.sinceOn);
+        await db()
+          .updateTable('tasks')
+          .set({ dueOn, startOn: showsFrom(rule.repeat, dueOn) })
+          .where('id', '=', was.taskId)
+          .where('completedAt', 'is', null)
+          .execute();
+      }
       await setNeeds(a, routineId, parts);
       await setSpecs(a, routineId, specs);
       await dateAll([a]);

@@ -59,8 +59,62 @@ describe('stuff', () => {
     expect((await get(id, reader)).name).toBe('Drill');
     await refused(run(reader, 'stuff.update', { id, name: 'X' }), 403);
     await refused(run(buyer, 'stuff.list'), 403);
+    // The categories are of both.
+    for (const who of [reader, buyer]) expect(await run(who, 'purchases.list_categories')).not.toEqual([]);
+    await refused(run(await agentFor(owner, ['tasks:read']), 'purchases.list_categories'), 403);
     await refused(run(buyer, 'parts.create', { assetId: id, kind: 'Bit', name: '3 mm' }), 404);
     expect(await run(await agentFor(owner), 'stuff.delete', { id })).toMatchObject({ status: 'pending_approval' });
+  });
+  it('takes what its house had for it along when it leaves, and leaves the rest', async () => {
+    const [from, to] = [
+        (await run(owner, 'house.create', { name: 'Elm' })).id,
+        (await run(owner, 'house.create', { name: 'Oak' })).id,
+      ],
+      id = await thing('Furnace', { homeId: from }),
+      url = 'https://example.com/f16',
+      stores = [{ name: 'Shop', url }];
+    await supply(id, { kind: 'Filter', name: 'F16', stores });
+    await supply(from, { kind: 'filter', name: 'Any size' });
+    await routine(id, {
+      name: 'Change the filter',
+      parts: [
+        { kind: 'Filter', quantity: 1 },
+        { kind: 'Belt', quantity: 1 },
+      ],
+    });
+    const has = async () => {
+      const s = await get(id);
+      expect(s.kinds).toMatchObject([
+        { name: 'Belt', parts: [] },
+        { name: 'Filter', parts: [{ name: 'F16', onHand: 3, stores: [{ url }] }] },
+      ]);
+      expect(s.routines[0].needs.map((n: { kindId: string }) => n.kindId).toSorted()).toEqual(
+        s.kinds.map((k: { id: string }) => k.id).toSorted(),
+      );
+    };
+    await run(owner, 'stuff.update', { id, homeId: to });
+    await has();
+    expect((await read(from, 'house')).kinds).toMatchObject([{ name: 'Filter', parts: [{ name: 'Any size' }] }]);
+    // Back in a house, its parts are still its own, and what the house has for it since goes with it as well.
+    await supply(id, { kind: 'Fuse', name: '3 A' });
+    await run(owner, 'house.delete', { id: to });
+    expect((await get(id)).kinds.map((k: { name: string }) => k.name)).toEqual(['Belt', 'Filter', 'Fuse']);
+    expect((await get(id)).homeId).toBeNull();
+  });
+  it('asks for nothing once it is gone, until it is back', async () => {
+    const home = (await run(owner, 'house.create', { name: 'Ash Lane' })).id,
+      id = await thing('Mower', { homeId: home }),
+      { taskId } = await routine(id, { name: 'Sharpen it', dueOn: on(-3) }),
+      asks = async () => [
+        (await run(owner, 'tasks.list', { view: 'everyone' })).tasks.some((t: { id: string }) => t.id === taskId),
+        (await run(owner, 'house.list')).find((h: { id: string }) => h.id === home)!.overdue,
+        (await read(home, 'house')).routines.length,
+      ];
+    expect(await asks()).toEqual([true, 1, 1]);
+    await run(owner, 'stuff.update', { id, status: 'gone' });
+    expect(await asks()).toEqual([false, 0, 0]);
+    await run(owner, 'stuff.update', { id, status: 'in_use' });
+    expect(await asks()).toEqual([true, 1, 1]);
   });
 });
 
@@ -94,6 +148,30 @@ describe('a warranty', () => {
     expect((await get(id)).warranties[0]).toMatchObject({ id: w, purchaseId: null });
     await run(owner, 'warranties.remove', { id: w });
     expect((await get(id)).warranties).toHaveLength(1);
+  });
+  it('follows what it counts from, and puts back no purchase that was taken off', async () => {
+    const id = await thing('Dishwasher'),
+      [first, second] = [await buy('Dishwasher', 700_00, { purchasedOn: on(-90) }), await buy('Plan', 90_00)],
+      { id: w } = await run(owner, 'warranties.add', {
+        assetId: id,
+        name: 'Parts',
+        purchaseId: first,
+        lengthMonths: 12,
+      }),
+      ends = async () => (await get(id)).warranties[0].coveredUntil;
+    await run(owner, 'purchases.update', { id: first, assetIds: [] });
+    await run(owner, 'warranties.update', { id: w, provider: 'Acme', purchaseId: first });
+    await run(owner, 'warranties.update', { id: w, lengthMonths: 24 });
+    expect((await get(id)).purchases).toEqual([]);
+    await run(owner, 'warranties.update', { id: w, purchaseId: second });
+    expect(await ends()).toBe(addMonths(now, 24));
+    expect((await get(id)).purchases).toMatchObject([{ id: second }]);
+    await run(owner, 'warranties.update', { id: w, coveredUntil: on(5) });
+    expect(await ends()).toBe(on(5));
+    await run(owner, 'warranties.update', { id: w, provider: 'Other' });
+    expect(await ends()).toBe(on(5));
+    await run(owner, 'warranties.update', { id: w, coveredUntil: null });
+    expect(await ends()).toBe(addMonths(now, 24));
   });
   it('of a car ends at a mileage too, whichever comes first, and only a car’s', async () => {
     const car = (await run(owner, 'autos.create', { name: 'Wagon', miles: 35_500 })).id;
@@ -181,6 +259,48 @@ describe('a history', () => {
     expect((await get(id)).history).toHaveLength(1);
     expect((await run(owner, 'tasks.get', { id: t })).completedAt).not.toBeNull();
   });
+  it('keeps what work cost when its task is no longer for it, and doesn’t bring back a line someone deleted', async () => {
+    const [a, b, c] = [await thing('Pump'), await thing('Tank'), await thing('Hose')],
+      t = await task('New seals', {
+        links: [
+          { type: 'stuff', id: a },
+          { type: 'stuff', id: b },
+        ],
+      });
+    await run(owner, 'tasks.link', { id: t, to: { type: 'purchase', id: await buy('Seals', 42_50) } });
+    const { history } = await finish(t),
+      of = (id: string) => (history as unknown as { id: string; assetId: string }[]).find((h) => h.assetId === id)!.id;
+    await fix(of(a), { notes: 'The small ones' });
+    await run(owner, 'maintenance.delete_history', { id: of(b) });
+    await run(owner, 'tasks.link', { id: t, to: { type: 'stuff', id: c } });
+    await run(owner, 'tasks.unlink', { id: t, to: { type: 'stuff', id: a } });
+    expect((await get(a)).history).toMatchObject([{ notes: 'The small ones', purchases: [{ priceCents: 42_50 }] }]);
+    expect((await get(b)).history).toEqual([]);
+    expect((await get(c)).history).toHaveLength(1);
+  });
+  it('moves all that was done together when one of them is corrected', async () => {
+    const id = await thing('Van'),
+      [oil, tires] = [
+        await task('Oil', { links: [{ type: 'stuff', id }] }),
+        await task('Tires', { links: [{ type: 'stuff', id }] }),
+      ];
+    const { id: line } = await finish(oil, { doneOn: on(-4) }),
+      { id: other } = await finish(tires, { doneOn: on(-4) });
+    // As the history of cars had them before each task had a line of its own.
+    await withScope({ kind: 'system', householdId: owner.householdId }, async () => {
+      await db().updateTable('assetHistoryJobs').set({ historyId: line }).where('historyId', '=', other).execute();
+      await db().deleteFrom('assetHistory').where('id', '=', other).execute();
+    });
+    await run(owner, 'tasks.update', { id: oil, doneOn: on(-6) });
+    expect((await get(id)).history).toMatchObject([{ doneOn: on(-6) }]);
+    for (const t of [oil, tires]) expect((await run(owner, 'tasks.get', { id: t })).doneOn).toBe(on(-6));
+  });
+  it('counts routine maintenance that was never done here from the day it is told of', async () => {
+    const id = await thing('Gutters'),
+      r = await routine(id, { name: 'Clean them', repeat: { every: 1, unit: 'year' } });
+    await run(owner, 'maintenance.update_routine', { id: r.id, sinceOn: addMonths(now, -10) });
+    expect((await get(id)).routines[0].dueOn).toBe(addMonths(addMonths(now, -10), 12));
+  });
 });
 
 describe('a task', () => {
@@ -225,7 +345,10 @@ describe('a task', () => {
         notes: 'Starts, then stalls',
         dueOn: on(60),
         assigneeId: adult.memberId,
-        links: [{ type: 'stuff', id }],
+        links: [
+          { type: 'stuff', id },
+          { type: 'person', id: teen.memberId },
+        ],
       }),
       paid = await buy('Gasket set', 120_00);
     await run(owner, 'links.add', { on: { type: 'task', id: t }, url: 'https://example.com/engine' });
@@ -233,7 +356,18 @@ describe('a task', () => {
     await run(owner, 'tasks.link', { id: t, to: { type: 'purchase', id: paid } });
     const agent = await agentFor(owner, ['projects:write']);
     await refused(run(agent, 'tasks.make_project', { id: t }), 403);
+    expect(await run(await agentFor(owner), 'tasks.make_project', { id: t })).toMatchObject({
+      status: 'pending_approval',
+    });
+    // What waits for it would go ahead.
+    const next = await task('Launch it');
+    await run(owner, 'tasks.wait_for', { id: next, on: { type: 'task', id: t } });
+    await refused(run(owner, 'tasks.make_project', { id: t }), 400);
+    await run(owner, 'tasks.stop_waiting', { id: next, on: { type: 'task', id: t } });
     const { id: p } = await run(owner, 'tasks.make_project', { id: t });
+    expect((await run(owner, 'projects.get', { id: p })).owners.map((o: { id: string }) => o.id).toSorted()).toEqual(
+      [adult.memberId, teen.memberId].toSorted(),
+    );
     expect(await run(owner, 'projects.get', { id: p })).toMatchObject({
       name: 'Rebuild the engine',
       notes: 'Starts, then stalls',

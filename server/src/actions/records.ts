@@ -3,7 +3,7 @@ import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, cents, date, given, id, name, page, text } from '../core/action.ts';
-import type { Ctx } from '../core/context.ts';
+import { requireAccess, type Ctx } from '../core/context.ts';
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { dropsFiles, findFolder, foldersOf, lockFolders, renameFolder, settleFiles } from '../services/folders.ts';
@@ -311,11 +311,13 @@ export const purchases = {
   }),
   'purchases.list_categories': action({
     summary: 'List the categories of purchases and stuff, in order',
-    area: 'purchases',
+    // Of both, so for whoever sees either.
+    area: null,
     effect: 'read',
     mcp: 'open',
     input: z.strictObject({}),
-    run: async () => {
+    run: async (ctx) => {
+      if (ctx.access.purchases === 'none') requireAccess(ctx, 'stuff', 'some');
       const counts = new Map(
         (
           await db()
