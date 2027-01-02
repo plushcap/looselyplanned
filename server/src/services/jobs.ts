@@ -25,7 +25,7 @@ import { db, today, withAuth, withScope } from '../db/db.ts';
 import { holdAssets } from './assets.ts';
 import { discard } from './files.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
-import { dateRoutines, withRoutines } from './maintenance.ts';
+import { dateRoutines, endedByMiles, withRoutines } from './maintenance.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
 import { expireRequests } from './requests.ts';
@@ -111,7 +111,7 @@ const alone = (householdId: string, what: string, fn: () => Promise<unknown>): P
  * it again, or twice at once, makes nothing twice.
  */
 export async function dailyRound(householdId: string, on?: string): Promise<void> {
-  const { now, here, dates, ids, warranties, cars } = await inSystem(householdId, async () => {
+  const { now, here, dates, ids, warranties, ended, cars } = await inSystem(householdId, async () => {
     const now = on ?? (await today());
     const here = await db().selectFrom('members').select('id').where('deletedAt', 'is', null).execute();
     return {
@@ -144,6 +144,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         .where((eb) => eb.or([eb('w.coveredUntil', 'is', null), eb('w.coveredUntil', '>=', now)]))
         .where((eb) => eb.or([eb('w.endsMiles', 'is not', null), eb('w.coveredUntil', '<=', addDays(now, 30))]))
         .execute(),
+      ended: await endedByMiles(),
       cars: await db()
         .selectFrom('assets')
         .select('id')
@@ -253,7 +254,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
       sourceKey: `warranty:${w.id}:${end}`,
     });
   for (const w of warranties)
-    if (w.coveredUntil && w.coveredUntil <= addDays(now, 30))
+    if (w.coveredUntil && w.coveredUntil <= addDays(now, 30) && !ended.includes(w.id))
       await alone(householdId, `warranty ${w.id}`, () => ending(w, w.coveredUntil!));
   for (const { id } of cars)
     await alone(householdId, `car ${id}`, async () => {

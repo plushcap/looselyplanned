@@ -431,11 +431,18 @@ async function checkWarranty(a: Asset, i: Warranty, was: string | null = null): 
   if (i.endsMiles && a.kind !== 'auto') throw invalid('Only a car’s warranty ends at a mileage.');
   if (i.claimContactId) await assertVisible({ type: 'contact', id: i.claimContactId });
   if (!i.purchaseId) return null;
-  await assertVisible({ type: 'purchase', id: i.purchaseId });
-  if (i.purchaseId !== was) await buyFor([a.id], [i.purchaseId]);
-  return (
-    await db().selectFrom('purchases').select('purchasedOn').where('id', '=', i.purchaseId).executeTakeFirstOrThrow()
-  ).purchasedOn;
+  if (i.purchaseId !== was) {
+    await assertVisible({ type: 'purchase', id: i.purchaseId });
+    await buyFor([a.id], [i.purchaseId]);
+  }
+  // One it came with already may be of an area this client wasn't given.
+  const bought = await db()
+    .selectFrom('purchases')
+    .select('purchasedOn')
+    .where('id', '=', i.purchaseId)
+    .where('deletedAt', 'is', null)
+    .executeTakeFirst();
+  return bought?.purchasedOn ?? null;
 }
 const ENDS = 'Give the date it ends, or how many months it lasts and the purchase it counts from.';
 export const warranties = {
@@ -473,6 +480,8 @@ export const warranties = {
       const from = await checkWarranty(a, { ...i, purchaseId: now.purchaseId }, was.purchaseId),
         said = i.coveredUntil && i.coveredUntil !== was.coveredUntil,
         counts = now.lengthMonths !== was.lengthMonths || now.purchaseId !== was.purchaseId || i.coveredUntil === null;
+      if (i.lengthMonths && i.lengthMonths !== was.lengthMonths && !from && i.coveredUntil === undefined)
+        throw invalid(ENDS);
       // Its end follows what it counts from, unless a new one came with it.
       if (now.lengthMonths && from && counts && !said)
         now.coveredUntil = i.coveredUntil = addMonths(from, now.lengthMonths);

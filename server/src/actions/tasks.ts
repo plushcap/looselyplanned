@@ -522,8 +522,11 @@ export const tasks = {
     },
     run: async (ctx, { id: taskId, repeat, repeatTimes, doneOn, ...i }) => {
       const open = await getTask(taskId),
-        // Only what comes round, and what is in a history, changes anything of what it is for.
-        { its, t: was } = open.routineId || open.completedAt ? await holdTask(taskId) : { its: undefined, t: open },
+        // Only what comes round, and what is in a history or is about to be, changes anything of what it is for.
+        { its, t: was } =
+          open.routineId || open.completedAt || i.title !== undefined
+            ? await holdTask(taskId)
+            : { its: undefined, t: open },
         car = its?.kind === 'auto' ? its.id : null,
         other = its && !car;
       if (its && i.dueOn === null) throw invalid('Routine maintenance is always due some day.');

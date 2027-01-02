@@ -17,6 +17,7 @@ import {
 import { assertMembers, assertVisible, linkTask, unlinkTask } from '../services/links.ts';
 import {
   correctDone,
+  countFrom,
   dateAll,
   deleteLine,
   deleteRoutine,
@@ -469,6 +470,7 @@ export const maintenance = {
           .execute();
       await setLineParts(a, row.id, parts ?? []);
       await setPurchases(a, row.id, paid);
+      if (routine && a.kind !== 'auto') await countFrom(routine, i.doneOn);
       await dateAll([a]);
       return row;
     },

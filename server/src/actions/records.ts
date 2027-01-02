@@ -1,4 +1,4 @@
-import { PURCHASE_ICONS, type AssetKind } from '@lp/shared';
+import { addMonths, PURCHASE_ICONS, type AssetKind } from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -39,6 +39,22 @@ const getPurchase = async (pid: string, hold = false) =>
   (() => {
     throw notFound('purchase');
   })();
+/** The day of a purchase was corrected: a warranty of so many months from it ends as much earlier or later, where nobody set its end. */
+const countWarranties = (purchaseId: string, was: string, now: string) =>
+  elevate('system', async () => {
+    for (const w of await db()
+      .selectFrom('warranties')
+      .select(['id', 'lengthMonths', 'coveredUntil'])
+      .where('purchaseId', '=', purchaseId)
+      .where('lengthMonths', 'is not', null)
+      .execute())
+      if (w.coveredUntil === addMonths(was, w.lengthMonths!))
+        await db()
+          .updateTable('warranties')
+          .set({ coveredUntil: addMonths(now, w.lengthMonths!) })
+          .where('id', '=', w.id)
+          .execute();
+  });
 const categoryFields = {
   name: name(40),
   icon: z.enum(PURCHASE_ICONS),
@@ -279,10 +295,12 @@ export const purchases = {
     mcp: 'open',
     input: z.strictObject({ id, ...z.strictObject(purchaseFields).partial().shape }),
     run: async (_ctx, { id: pid, assetIds, ...i }) => {
-      await getPurchase(pid, true);
+      const was = await getPurchase(pid, true);
       await checkCategory(i.categoryId);
       const set = given(i);
       if (Object.keys(set).length) await db().updateTable('purchases').set(set).where('id', '=', pid).execute();
+      if (i.purchasedOn && i.purchasedOn !== was.purchasedOn)
+        await countWarranties(pid, was.purchasedOn, i.purchasedOn);
       await setAssets(pid, assetIds);
       if (i.item || i.purchasedOn) await renameFolder({ type: 'purchase', id: pid });
     },

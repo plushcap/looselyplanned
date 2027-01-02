@@ -22,6 +22,8 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
   - a home among your purchases is a house only in House, and keeps its purchase and its papers;
   - an appliance, a tool, or any purchase that had a place, a model, a serial number, a warranty or sizes is also in
     Stuff, with all of that, and its purchase stays in Purchases. What is only money spent stays there alone;
+  - work on a car that had both a typed cost and purchases costs what was typed still: what the purchases didn't come to is
+    a purchase of its own, “the rest of the cost”. Where they came to more, they count, and the typed cost is in its notes;
   - purchase categories no longer ask whether they are for things or homes.
 - A warranty is on a house, a car or stuff, with the purchase it came with. A car’s can end at a mileage too.
 - For an assistant, House and Stuff is an area of its own. One that had Purchases has it now. Its tools for maintenance,

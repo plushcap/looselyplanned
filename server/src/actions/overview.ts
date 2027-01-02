@@ -5,7 +5,7 @@ import { action, date, like, text } from '../core/action.ts';
 import type { Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
-import { turnsOf } from '../services/maintenance.ts';
+import { endedByMiles, turnsOf } from '../services/maintenance.ts';
 import { tasksOnHold } from '../services/planning.ts';
 import { listIds } from './library.ts';
 import { trips } from './plans.ts';
@@ -35,7 +35,8 @@ export async function calendarItems(
   kinds: readonly string[] = CALENDAR_KINDS,
 ): Promise<CalendarItem[]> {
   // What is on hold waits: its open tasks, and its own target, aren't coming up.
-  const held = await tasksOnHold();
+  const held = await tasksOnHold(),
+    ended = await endedByMiles();
   const { rows } = await sql<CalendarItem>`
     with range as (select ${from}::date as a, ${to}::date as b)
     select * from (
@@ -47,7 +48,7 @@ export async function calendarItems(
             c.display_name || ' · ' || coalesce(nullif(d.label, ''), replace(d.kind, '-', ' ')) as title
           from contact_dates d join contacts c on c.id = d.contact_id, range, generate_series(extract(year from a), extract(year from b)) y where c.deleted_at is null and c.status = 'active' and d.notify) d, range where d.on_day between a and b
       union all select i.expires_on, 'expiry', m.name || ' · ' || replace(i.type, '_', ' ') || ' expires', false, 'person', i.member_id, null, null, i.member_id from identity_documents i join members m on m.id = i.member_id, range where i.deleted_at is null and i.expires_on between a and b
-      union all select w.covered_until, 'expiry', a.name || ' · ' || w.name || ' ends', false, a.kind, a.id, null, null, null from warranties w join assets a on a.id = w.asset_id, range where a.deleted_at is null and a.status <> 'gone' and w.covered_until between a and b
+      union all select w.covered_until, 'expiry', a.name || ' · ' || w.name || ' ends', false, a.kind, a.id, null, null, null from warranties w join assets a on a.id = w.asset_id, range where a.deleted_at is null and a.status <> 'gone' and w.covered_until between a and b and w.id <> all(${ended}::uuid[])
       union all select d.expires_on, 'expiry', d.name || ' expires', false, 'document', d.id, null, null, null from documents d, range where d.deleted_at is null and d.identity_document_id is null and d.expires_on between a and b
       union all select v.visit_on, 'health', m.name || ' · ' || replace(v.kind, '_', ' ') || coalesce(' with ' || p.name, ''), v.status = 'done', 'visit', v.id, v.visit_time, null, v.member_id from health_visits v join members m on m.id = v.member_id left join health_providers p on p.id = v.provider_id, range where v.deleted_at is null and v.status in ('planned', 'done') and v.visit_on between a and b
       union all select p.target_date, 'project', p.name || ' · target', p.status = 'done', 'project', p.id, null, null, null from projects p, range where p.deleted_at is null and p.status <> 'on_hold' and p.target_date between a and b
@@ -144,10 +145,11 @@ async function needsAttention(ctx: Ctx) {
             on: (i as { expiresOn: string }).expiresOn,
             daysLeft: daysBetween(now, (i as { expiresOn: string }).expiresOn),
           }));
+  const ended = await endedByMiles();
   const warranties = await db()
     .selectFrom('warranties as w')
     .innerJoin('assets as a', 'a.id', 'w.assetId')
-    .select(['a.id', 'a.kind as type', 'a.name as item', 'w.name', 'w.coveredUntil'])
+    .select(['w.id as warrantyId', 'a.id', 'a.kind as type', 'a.name as item', 'w.name', 'w.coveredUntil'])
     .$narrowType<{ type: AssetKind }>()
     .where('a.deletedAt', 'is', null)
     .where('a.status', '!=', 'gone')
@@ -164,13 +166,15 @@ async function needsAttention(ctx: Ctx) {
     .execute();
   return [
     ...ids,
-    ...warranties.map((w) => ({
-      type: w.type,
-      id: w.id,
-      title: `${w.item}: ${w.name}`,
-      on: w.coveredUntil as unknown as string,
-      daysLeft: daysBetween(now, w.coveredUntil as unknown as string),
-    })),
+    ...warranties
+      .filter((w) => !ended.includes(w.warrantyId))
+      .map((w) => ({
+        type: w.type,
+        id: w.id,
+        title: `${w.item}: ${w.name}`,
+        on: w.coveredUntil as unknown as string,
+        daysLeft: daysBetween(now, w.coveredUntil as unknown as string),
+      })),
     ...papers.map((d) => ({
       type: 'document' as const,
       id: d.id,

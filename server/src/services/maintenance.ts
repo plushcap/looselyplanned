@@ -4,6 +4,7 @@ import {
   LOOK_BACK,
   mileageOn,
   nextDate,
+  showsFrom,
   routineDue,
   shortOf,
   type AssetKind,
@@ -293,6 +294,42 @@ export const moveDue = (autoId: string, routineId: string, dueOn: string): Promi
 export const dateAll = async (those: { id: string; kind: AssetKind }[]): Promise<void> => {
   for (const a of those) if (a.kind === 'auto') await dateRoutines(a.id);
 };
+/**
+ * Work on a house or a thing was written down without its task: if nothing of that routine was done since, its next time
+ * counts from then. Hold it first. A car's is worked out from the car.
+ */
+export const countFrom = (
+  r: Pick<Routine, 'taskId' | 'repeat' | 'repeatAnchor' | 'dueOn' | 'last'>,
+  doneOn: string,
+): Promise<void> =>
+  elevate('system', async () => {
+    if (!r.repeat || !r.dueOn || (r.last?.doneOn && r.last.doneOn > doneOn)) return;
+    let dueOn = r.repeatAnchor === 'done' ? nextDate(r.repeat, doneOn) : r.dueOn;
+    // On its own days, whenever it was done: the next of them.
+    while (dueOn <= doneOn) dueOn = nextDate(r.repeat, dueOn);
+    await db()
+      .updateTable('tasks')
+      .set({ dueOn, startOn: showsFrom(r.repeat, dueOn) })
+      .where('id', '=', r.taskId)
+      .where('completedAt', 'is', null)
+      .execute();
+  });
+/** The warranties with a last day whose car has gone past the mileage they end at, so that day no longer counts. */
+export async function endedByMiles(): Promise<string[]> {
+  const both = await db()
+    .selectFrom('warranties as w')
+    .innerJoin('assets as a', 'a.id', 'w.assetId')
+    .select(['w.id', 'w.assetId', 'w.endsMiles'])
+    .where('a.deletedAt', 'is', null)
+    .where('w.endsMiles', 'is not', null)
+    .where('w.coveredUntil', '>=', await today())
+    .execute();
+  if (!both.length) return [];
+  const cars = await withRoutines({ ids: [...new Set(both.map((w) => w.assetId))] });
+  return both
+    .filter((w) => (cars.find((c) => c.id === w.assetId)?.mileage?.miles ?? 0) > w.endsMiles!)
+    .map((w) => w.id);
+}
 /** Whether a done task is the last turn of its routine: nothing was done after it. */
 const isLastTurn = async (t: Pick<Task, 'id' | 'routineId' | 'completedAt'>): Promise<boolean> =>
   !(await db()

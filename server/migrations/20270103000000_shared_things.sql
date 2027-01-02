@@ -23,20 +23,19 @@ DROP FUNCTION can_see_folder(uuid, uuid, uuid, uuid, uuid, uuid, uuid, uuid);
 -- ── Which purchases are a house or stuff ─────────────────────────────────────────────
 -- A house is one in a category for property, or that keeps what only a house does. Stuff is what has more than money to
 -- it: a place, a model, a warranty, sizes, work done on it, or a category of things one keeps. It takes the purchase's id,
--- so all that was on it stays on it, and the money goes on in a purchase of its own. A car's purchase stays the car's.
+-- so all that was on it stays on it, and the money goes on in a purchase of its own. A car's purchase stays the car's, one
+-- in a category for property, such as a motorhome's, included, unless that keeps what only a house does. What a deleted car
+-- was bought with is no car's: what is known of it would go with the car.
 CREATE TEMP TABLE moved ON COMMIT DROP AS
   SELECT p.id, p.household_id, uuidv7() AS purchase_id, CASE WHEN p.home_id IS NULL AND (
-      EXISTS (SELECT 1 FROM purchase_categories c WHERE c.id = p.category_id AND c.kind = 'property')
+      (EXISTS (SELECT 1 FROM purchase_categories c WHERE c.id = p.category_id AND c.kind = 'property')
+        AND NOT EXISTS (SELECT 1 FROM autos a WHERE a.purchase_id = p.id))
       OR EXISTS (SELECT 1 FROM rooms x WHERE x.home_id = p.id) OR EXISTS (SELECT 1 FROM routines x WHERE x.purchase_id = p.id)
       OR EXISTS (SELECT 1 FROM part_kinds x WHERE x.purchase_id = p.id) OR EXISTS (SELECT 1 FROM purchases x WHERE x.home_id = p.id))
     THEN 'house' ELSE 'stuff' END AS kind
   FROM purchases p;
--- One in a category for property, such as a motorhome, is a car's all the same, unless it keeps what only a house does.
-DELETE FROM moved m USING autos a WHERE a.purchase_id = m.id AND m.kind = 'house' AND NOT (
-  EXISTS (SELECT 1 FROM rooms x WHERE x.home_id = m.id) OR EXISTS (SELECT 1 FROM routines x WHERE x.purchase_id = m.id)
-  OR EXISTS (SELECT 1 FROM part_kinds x WHERE x.purchase_id = m.id) OR EXISTS (SELECT 1 FROM purchases x WHERE x.home_id = m.id));
 DELETE FROM moved m USING purchases p WHERE p.id = m.id AND m.kind = 'stuff' AND (
-  EXISTS (SELECT 1 FROM autos a WHERE a.purchase_id = p.id)
+  EXISTS (SELECT 1 FROM autos a WHERE a.purchase_id = p.id AND (a.deleted_at IS NULL OR p.deleted_at IS NOT NULL))
   OR NOT (p.home_id IS NOT NULL OR p.model <> '' OR p.serial <> '' OR p.location <> ''
     OR EXISTS (SELECT 1 FROM warranties x WHERE x.purchase_id = p.id)
     OR EXISTS (SELECT 1 FROM spec_cards x WHERE x.purchase_id = p.id)
@@ -105,8 +104,9 @@ INSERT INTO asset_purchases (household_id, asset_id, purchase_id) SELECT a.house
   FROM assets a LEFT JOIN moved m ON m.id = a.purchase_id WHERE a.purchase_id IS NOT NULL;
 -- What was written on a car's purchase is the car's.
 UPDATE assets a SET model = p.model, serial = p.serial FROM purchases p WHERE p.id = a.purchase_id;
-UPDATE purchases p SET notes = concat_ws(E'\n', nullif(p.notes, ''), 'Where it is: ' || p.location)
-  WHERE p.location <> '' AND p.id NOT IN (SELECT id FROM moved);
+UPDATE purchases p SET notes = concat_ws(E'\n', nullif(p.notes, ''), 'Where it is: ' || concat_ws(', ',
+    (SELECT h.name FROM assets h WHERE h.id = p.home_id), (SELECT r.name FROM rooms r WHERE r.id = p.room_id), nullif(p.location, '')))
+  WHERE (p.location <> '' OR p.home_id IS NOT NULL) AND p.id NOT IN (SELECT id FROM moved);
 
 -- ── Warranties ───────────────────────────────────────────────────────────────────────
 ALTER TABLE warranties
@@ -227,12 +227,33 @@ CREATE TABLE asset_history_purchases (
   FOREIGN KEY (household_id, purchase_id) REFERENCES purchases (household_id, id) ON DELETE CASCADE
 );
 CREATE INDEX asset_history_purchases_purchase ON asset_history_purchases (purchase_id);
+-- What a car's work cost was typed, whatever its task had bought, and is the sum of its purchases now. So where more was
+-- typed than those come to, the rest is a purchase too. Where less was, the purchases are right, and what was typed is noted.
+CREATE TEMP TABLE typed ON COMMIT DROP AS
+  SELECT h.id, uuidv7() AS purchase_id, h.cost_cents - sum(p.price_cents) AS rest, min(p.category_id::text)::uuid AS category_id
+    FROM asset_history h JOIN (SELECT DISTINCT j.history_id, l.purchase_id FROM asset_history_jobs j JOIN task_purchases l ON l.task_id = j.task_id) x
+      ON x.history_id = h.id JOIN purchases p ON p.id = x.purchase_id
+    WHERE h.cost_cents IS NOT NULL AND p.deleted_at IS NULL AND p.price_cents IS NOT NULL GROUP BY h.id;
+INSERT INTO purchases (id, household_id, item, store, purchased_on, price_cents, category_id, notes, created_by)
+  SELECT t.purchase_id, h.household_id, left(coalesce((SELECT string_agg(j.name, ', ' ORDER BY j.id) FROM asset_history_jobs j WHERE j.history_id = h.id),
+      nullif(h.other, ''), 'Work'), 130) || ': the rest of the cost', h.shop, h.done_on, t.rest, t.category_id,
+    'From the cost that was typed for this work.', h.created_by
+  FROM typed t JOIN asset_history h ON h.id = t.id WHERE t.rest > 0;
+INSERT INTO asset_history_purchases (household_id, history_id, purchase_id)
+  SELECT h.household_id, t.id, t.purchase_id FROM typed t JOIN asset_history h ON h.id = t.id WHERE t.rest > 0;
+INSERT INTO asset_purchases (household_id, asset_id, purchase_id)
+  SELECT h.household_id, h.asset_id, t.purchase_id FROM typed t JOIN asset_history h ON h.id = t.id WHERE t.rest > 0;
+UPDATE asset_history h SET notes = concat_ws(E'\n', nullif(h.notes, ''), 'Cost typed before: $' || to_char(h.cost_cents / 100.0, 'FM999999990.00'))
+  FROM typed t WHERE t.id = h.id AND t.rest < 0;
 
 -- A line for each thing a finished task was for, where it has none: in the house for what was done in one of its rooms, and
 -- not in the house as well where it was for something in it.
 CREATE TEMP TABLE lines ON COMMIT DROP AS
   WITH pairs AS (
-    SELECT l.task_id, l.asset_id FROM task_assets l UNION SELECT l.task_id, r.home_id FROM task_rooms l JOIN rooms r ON r.id = l.room_id)
+    SELECT l.task_id, l.asset_id FROM task_assets l UNION SELECT l.task_id, r.home_id FROM task_rooms l JOIN rooms r ON r.id = l.room_id
+    -- It used that house's parts, so it was done there, though it is no longer linked to it.
+    UNION SELECT x.task_id, x.owner_id FROM task_parts x JOIN assets a ON a.id = x.owner_id
+      WHERE NOT EXISTS (SELECT 1 FROM task_assets l WHERE l.task_id = x.task_id) AND NOT EXISTS (SELECT 1 FROM task_rooms l WHERE l.task_id = x.task_id))
   SELECT uuidv7() AS id, p.task_id, p.asset_id FROM pairs p JOIN tasks t ON t.id = p.task_id
     WHERE t.completed_at IS NOT NULL AND t.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM pairs o JOIN assets a ON a.id = o.asset_id WHERE o.task_id = p.task_id AND a.home_id = p.asset_id)
@@ -246,6 +267,9 @@ INSERT INTO asset_history_jobs (household_id, history_id, routine_id, name, task
 INSERT INTO asset_history_parts (household_id, history_id, part_id, name, place, quantity, taken)
   SELECT x.household_id, n.id, x.part_id, x.name, x.place, x.quantity, x.taken
     FROM task_parts x JOIN LATERAL (SELECT id FROM lines WHERE task_id = x.task_id ORDER BY id LIMIT 1) n ON true;
+-- What was noted about one that is for nothing stays with it.
+UPDATE tasks t SET notes = concat_ws(E'\n', nullif(t.notes, ''), t.done_notes)
+  WHERE t.done_notes <> '' AND NOT EXISTS (SELECT 1 FROM asset_history_jobs j WHERE j.task_id = t.id);
 DROP TABLE task_parts;
 ALTER TABLE tasks DROP COLUMN done_notes;
 

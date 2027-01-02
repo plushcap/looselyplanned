@@ -172,6 +172,13 @@ describe('a warranty', () => {
     expect(await ends()).toBe(on(5));
     await run(owner, 'warranties.update', { id: w, coveredUntil: null });
     expect(await ends()).toBe(addMonths(now, 24));
+    // The day of its purchase is put right, and a client that has no purchases can still correct the rest.
+    await run(owner, 'purchases.update', { id: second, purchasedOn: on(-40) });
+    expect(await ends()).toBe(addMonths(on(-40), 24));
+    const keeper = await agentFor(owner, ['stuff:write']);
+    await run(keeper, 'warranties.update', { id: w, planNo: '77' });
+    expect((await get(id)).warranties[0]).toMatchObject({ planNo: '77', purchaseId: second });
+    await refused(run(keeper, 'warranties.update', { id: w, lengthMonths: 36 }), 400);
   });
   it('of a car ends at a mileage too, whichever comes first, and only a car’s', async () => {
     const car = (await run(owner, 'autos.create', { name: 'Wagon', miles: 35_500 })).id;
@@ -185,6 +192,16 @@ describe('a warranty', () => {
     ]);
     await run(owner, 'autos.set_mileage', { id: car, miles: 36_010 });
     expect((await states())[0]).toEqual(['Bumper to bumper', 'ended', -10]);
+    // Its last day is still to come, and says nothing any more.
+    await cover(car, { name: 'Paint', coveredUntil: on(9), endsMiles: 36_005 });
+    await cover(car, { name: 'Rust', coveredUntil: on(9), endsMiles: 90_000 });
+    const names = (list: any[]) => list.map((x) => x.title).filter((t) => /Paint|Rust/.test(t));
+    expect(names((await run(owner, 'calendar.list', { from: now, to: on(40) })).items)).toEqual(['Wagon · Rust ends']);
+    await dailyRound(owner.householdId);
+    const told = await withScope({ kind: 'system', householdId: owner.householdId }, () =>
+      db().selectFrom('notifications').select('title').distinct().where('title', 'like', 'Wagon%').execute(),
+    );
+    expect(names(told)).toEqual([expect.stringContaining('Rust')]);
   });
   it('is in the calendar and is told of in time, but for what is gone', async () => {
     const id = await thing('Heater'),
@@ -310,7 +327,32 @@ describe('a history', () => {
     const id = await thing('Gutters'),
       r = await routine(id, { name: 'Clean them', repeat: { every: 1, unit: 'year' } });
     await run(owner, 'maintenance.update_routine', { id: r.id, sinceOn: addMonths(now, -10) });
-    expect((await get(id)).routines[0].dueOn).toBe(addMonths(addMonths(now, -10), 12));
+    const dueOn = async () => (await get(id)).routines[0].dueOn;
+    expect(await dueOn()).toBe(addMonths(addMonths(now, -10), 12));
+    // Written down without its task, its next time counts from then: but not from a time before that.
+    const did = (doneOn: string) => run(owner, 'maintenance.add_history', { assetId: id, routineId: r.id, doneOn });
+    await did(on(-3));
+    const next = await dueOn();
+    expect(next > on(300)).toBe(true);
+    await did(on(-200));
+    expect(await dueOn()).toBe(next);
+  });
+  it('keeps the line and its cost of a task that became a work item', async () => {
+    const id = await thing('Shed'),
+      project = (await run(owner, 'projects.create', { name: 'Yard' })).id,
+      t = await task('New roof', {
+        links: [
+          { type: 'stuff', id },
+          { type: 'project', id: project },
+        ],
+      }),
+      paid = await buy('Shingles', 50_00);
+    await run(owner, 'tasks.link', { id: t, to: { type: 'purchase', id: paid } });
+    await finish(t);
+    await run(owner, 'tasks.make_work_item', { id: t, projectId: project });
+    expect((await get(id)).history).toMatchObject([
+      { jobs: [{ name: 'New roof', taskId: null }], purchases: [{ id: paid }] },
+    ]);
   });
 });
 
