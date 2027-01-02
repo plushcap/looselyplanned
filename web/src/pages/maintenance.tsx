@@ -145,8 +145,8 @@ export function ComingUp({ s, of }: { s: Place; of?: string }) {
           </td>
           <td data-label="Repeats">{t.repeats ?? <span className="muted">Once</span>}</td>
           <td data-label="Due">
-            <span>
-              <span className={t.tone}>{t.due}</span>
+            <span className={t.tone}>
+              {t.due}
               <span className={`meta ${t.tone}`}>{t.left.filter(Boolean).join(' · ')}</span>
             </span>
           </td>
