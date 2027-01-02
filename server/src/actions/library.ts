@@ -88,7 +88,6 @@ function mayChange(ctx: Ctx, d: Doc): void {
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
-const ADD_A_FILE = 'Add a file to an item or a folder. An item’s folder is made for it';
 const ONE_PLACE = 'Choose a folder or an item, not both.';
 /** Files as the lists show them. ID scans show only on their ID. */
 const fileLines = () =>
@@ -311,18 +310,6 @@ async function mayAddFolder(ctx: Ctx, i: { for?: ForItem | undefined; parentId?:
   await assertRoomBelow(parentId);
   await healthFolderChange(ctx, parentId);
 }
-/** documents.upload, for a file that comes as the body of the request instead of in what the tool is sent. */
-export const uploadOfBody = (open: () => Promise<Upload>) =>
-  action({
-    summary: ADD_A_FILE,
-    area: 'documents',
-    effect: 'write',
-    mcp: 'open',
-    input: z.strictObject({ name: name(200), folderId: id.optional() }),
-    consent: async (ctx, i) => (await mayAdd(ctx, i), null),
-    prepare: open,
-    run: addDocument,
-  });
 /** Every file comes through here: the web app's upload and documents.upload alike. */
 export async function addDocument(
   ctx: Ctx,
@@ -396,6 +383,19 @@ export async function readDocument(
   }
   return openDocument(d);
 }
+
+/** documents.upload, however its file comes: in what the tool is sent, or as the body of a request. */
+const uploading = {
+  summary: 'Add a file to an item or a folder. An item’s folder is made for it',
+  area: 'documents',
+  effect: 'write',
+  mcp: 'open',
+  consent: async (ctx: Ctx, i: Adding) => (await mayAdd(ctx, i), null),
+  run: addDocument,
+} as const;
+/** For a file larger than a tool call carries. `open` reads and checks it. */
+export const uploadOfBody = (open: () => Promise<Upload>) =>
+  action({ ...uploading, input: z.strictObject({ name: name(200), folderId: id.optional() }), prepare: open });
 
 export const documents = {
   'documents.folder': action({
@@ -519,10 +519,7 @@ export const documents = {
     },
   }),
   'documents.upload': action({
-    summary: ADD_A_FILE,
-    area: 'documents',
-    effect: 'write',
-    mcp: 'open',
+    ...uploading,
     input: z
       .strictObject({
         name: name(200),
@@ -533,10 +530,7 @@ export const documents = {
         expiresOn: date.optional(),
       })
       .refine((i) => !i.folderId || !i.for, { message: ONE_PLACE }),
-
-    consent: async (ctx, i) => (await mayAdd(ctx, i), null),
     prepare: (ctx, i) => prepareUpload(ctx, Buffer.from(i.contentBase64, 'base64')),
-    run: addDocument,
   }),
   'documents.of_item': action({
     summary:

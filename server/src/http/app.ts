@@ -237,13 +237,11 @@ export function createApp(): express.Express {
         }
       };
   };
-  /** express.raw gives a Buffer; anything else (an array, a parsed object) is refused, and the bytes are copied out. */
+  /** express.raw gives a Buffer; anything else (an array, a parsed object) is refused. A view, not a copy: it is large. */
   const bodyBytes = (req: Request): Buffer => {
     const body: unknown = req.body;
     if (!Buffer.isBuffer(body) || Array.isArray(body)) throw invalid('That file is empty.');
-    // Not both kept until the answer: each is as large as the file.
-    req.body = undefined;
-    return Buffer.from(body);
+    return Buffer.from(body.buffer, body.byteOffset, body.length);
   };
   const uploads = turnsOf(3),
     downloads = turnsOf(4);
@@ -268,19 +266,14 @@ export function createApp(): express.Express {
   app.use(metadataRouter());
   const mcpPath = new URL(config().MCP_URL ?? '/mcp', config().APP_URL).pathname;
   const callsAMinute = limiter(600, 1);
-  // A tool call carries a file of 10 MB or so. A larger one comes here, as it is, under the same rules as the tool's.
   const withToken = bearer();
-  const agentAsks: RequestHandler = (req, res, next) =>
-    void withToken(req, res, (error?: unknown) => {
-      req.ctx = req.auth?.extra?.['ctx'] as Ctx | undefined;
-      next(error);
-    });
+  // A tool call carries a file of 10 MB or so. A larger one comes here, as it is, under the same rules as the tool's.
   app
     .route(`${mcpPath.replace(/\/$/, '')}/files`)
-    .all(callsAMinute, agentAsks)
+    .all(callsAMinute, withToken)
     .get((_req, res) => void res.json({ maxMb: config().MAX_UPLOAD_MB }))
     .post(
-      uploadsOf(agentAsks)((req, open) =>
+      uploadsOf(withToken)((req, open) =>
         runAction(
           { 'documents.upload': uploadOfBody(open) as unknown as Action },
           ctxOf(req),

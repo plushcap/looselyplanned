@@ -946,7 +946,7 @@ describe('tokens for MCP clients that can’t use OAuth', () => {
   it('takes a file larger than a tool call carries, under the rules of documents_upload', async () => {
     const made = await make(owner, ['documents:write']),
       headers = { authorization: `Bearer ${made.token}` },
-      half = Buffer.alloc(8_000_000, 'x');
+      half = randomBytes(8_000_000);
     expect(await (await fetch(`${base}/mcp/files`, { headers })).json()).toEqual({ maxMb: config().MAX_UPLOAD_MB });
     const folder = await run(owner, 'documents.create_folder', { name: 'Films' });
     const [status, { id }] = await sendFile(
@@ -961,6 +961,8 @@ describe('tokens for MCP clients that can’t use OAuth', () => {
       sizeBytes: 16_000_000,
     });
     expect((await run(owner, 'agents.activity'))[0]).toMatchObject({ action: 'documents.upload', outcome: 'done' });
+    const back = Buffer.from(await (await call(`/api/files/${id}`)).arrayBuffer());
+    expect(back.equals(Buffer.concat([half, half]))).toBe(true);
 
     const small: [Buffer, Buffer] = [Buffer.from('%PDF'), Buffer.from('-1.7')];
     for (const [query, want] of [

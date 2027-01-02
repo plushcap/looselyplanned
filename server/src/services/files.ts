@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { config } from '../core/config.ts';
-import { openFile, sealFile, deriveSeed } from '../core/crypto.ts';
+import { openFile, sealFileTo, deriveSeed } from '../core/crypto.ts';
 import type { Ctx } from '../core/context.ts';
 import { AppError, invalid } from '../core/errors.ts';
 import { turns } from '../core/turns.ts';
@@ -29,7 +29,13 @@ export async function store(
   if (disk.bavail * disk.bsize - plain.length < RESERVE)
     throw new AppError(507, 'DISK_FULL', 'The server is almost out of space for files. Tell the Owner.');
   onRollback(() => discard(storageKey));
-  await writeFile(path, sealFile(key, plain, storageKey), { mode: 0o600, flag: 'wx', flush: true });
+  const file = await open(path, 'wx', 0o600);
+  try {
+    await sealFileTo(file, key, plain, storageKey);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
   return { storageKey, key };
 }
 export const load = async (storageKey: string, key: Buffer): Promise<Buffer> =>
