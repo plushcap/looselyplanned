@@ -11,6 +11,7 @@ The folder
 Loosely Planned Uploads\   put files here, in the folder they belong in
    Script\                 this folder: the script, its settings and its log; never uploaded
    Projects\  Purchases\  Trips\ ...   the same folders as Documents, made at the first run
+   Taxes\  Manuals\ ...   any folder of your own: made in Documents with its first file
 
 
 First time
@@ -34,12 +35,13 @@ Where people are still Adults and Teens, the token has to be an adult's: for a T
 Each time
 ---------
 1. Put files in the folder they belong in, and leave them there.
-   - A folder you made in Documents: filed in the same folder there. A new folder inside one is made in
-     Loosely Planned too, such as Taxes\2026\W2s.
+   - A folder of your own, such as Taxes\2026\W2s: filed in the same folder in Documents. One that
+     isn't there yet is made there, once it has a file.
    - Projects\<project>, and the same for Purchases, Trips, Contacts and Autos: filed in that item's
      folder, so it shows on the item. An item has a folder here once it has a file in Loosely Planned;
      add its first one there. Folders inside an item's work too.
-   - Straight in Loosely Planned Uploads: added to Documents without a folder.
+   - Straight in Loosely Planned Uploads: added to Documents without a folder. Find them there under
+     "Not in a folder".
 2. Double-click "Upload to Loosely Planned".
 
 The window and "Upload log.txt" say what came of each new or changed file:
@@ -63,7 +65,6 @@ Another kind of file of the same name and size is taken for the same file. In th
 isn't, upload it in Documents.
 
 Left alone:
-   - a folder beside Script whose name isn't one of Documents' folders, and all that is in it
    - Health and Family: add those files in Loosely Planned itself
    - shortcuts straight in Loosely Planned Uploads, and hidden files
    - files a browser is still downloading (.crdownload, .part, .tmp), until they are finished
