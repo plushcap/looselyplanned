@@ -5,6 +5,11 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- The Windows upload script makes the folders Documents doesn't have yet. It left any folder of your own alone, with all
+  that was in it, and waited for one in Purchases and the app's other own folders. One there with an item's name goes to
+  that item, and Thumbs.db and its like are left alone. It also says where a file in no folder went, and that a preview uploaded nothing. Replace the files in
+  your Script folder but Settings.txt, then run it by hand once, also where it is on a schedule: it asks whether to
+  upload every folder.
 - **Stuff is a new page, for what you own and look after: appliances, tools, gear.** Each has a photo, its make, model
   and serial number, where it is, and whether it is in use, stored or gone. An appliance can be in a house and a room,
   and then it shows in House › Appliances too: it is the same one in both.

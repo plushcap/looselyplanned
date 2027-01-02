@@ -11,6 +11,7 @@ The folder
 Loosely Planned Uploads\   put files here, in the folder they belong in
    Script\                 this folder: the script, its settings and its log; never uploaded
    Projects\  Purchases\  Trips\ ...   the same folders as Documents, made at the first run
+   Taxes\  Manuals\ ...   any folder of your own: made in Documents with its first file
 
 
 First time
@@ -18,7 +19,7 @@ First time
 1. Make a folder named Loosely Planned Uploads somewhere it can stay, such as in Documents, and put
    this Script folder in it.
 2. In Loosely Planned, open Settings > MCP connections > Create a token. Set Documents to "See and
-   change". Give it Projects, Trips, Purchases, Autos and Shared contacts on "See" as well, for those
+   change". Give it Projects, Trips, Purchases, Autos, House and stuff, and Contacts on "See" as well, for those
    whose folders you want here: a token doesn't see the folder of an item it can't see. Leave the rest
    on "Nothing". Copy the token: it is shown once. It ends after the time you choose there, a year at
    most.
@@ -34,12 +35,14 @@ Where people are still Adults and Teens, the token has to be an adult's: for a T
 Each time
 ---------
 1. Put files in the folder they belong in, and leave them there.
-   - A folder you made in Documents: filed in the same folder there. A new folder inside one is made in
-     Loosely Planned too, such as Taxes\2026\W2s.
-   - Projects\<project>, and the same for Purchases, Trips, Contacts and Autos: filed in that item's
-     folder, so it shows on the item. An item has a folder here once it has a file in Loosely Planned;
-     add its first one there. Folders inside an item's work too.
-   - Straight in Loosely Planned Uploads: added to Documents without a folder.
+   - A folder of your own, such as Taxes\2026\W2s: filed in the same folder in Documents. One that
+     isn't there yet is made there, once it has a file.
+   - Projects\<project>, and the same for Purchases, Trips, Contacts, Autos, House
+     and Stuff: filed in that item's folder, so it shows on the item, once the item has a file in
+     Loosely Planned. The item's name alone will do. Any other folder there is made in Documents as an
+     ordinary one, which isn't tied to an item. Folders inside these work too.
+   - Straight in Loosely Planned Uploads: added to Documents without a folder. Find them there under
+     "Not in a folder".
 2. Double-click "Upload to Loosely Planned".
 
 The window and "Upload log.txt" say what came of each new or changed file:
@@ -52,8 +55,8 @@ The window and "Upload log.txt" say what came of each new or changed file:
                    you change it. "Send deleted files again" asks which to upload after all.
    Refused         it can't be taken: it is a shortcut, a damaged picture, or larger than 10 MB (the
                    app itself takes larger ones). It is tried again only once the file changes.
-   Left            it couldn't be sent now: Loosely Planned was down, the file was open, no item has
-                   that folder's name, the file is straight in Projects or another of the app's own
+   Left            it couldn't be sent now: Loosely Planned was down, the file was open, its
+                   folder was moved there, the file is straight in Projects or another of the app's own
                    folders, or Settings.txt ignores the folder it goes to there.
                    Every run tries it again; the schedule does once an hour.
 A file that hasn't changed since the last run is skipped without asking Loosely Planned about it.
@@ -63,9 +66,9 @@ Another kind of file of the same name and size is taken for the same file. In th
 isn't, upload it in Documents.
 
 Left alone:
-   - a folder beside Script whose name isn't one of Documents' folders, and all that is in it
    - Health and Family: add those files in Loosely Planned itself
    - shortcuts straight in Loosely Planned Uploads, and hidden files
+   - what Windows keeps for itself, such as Thumbs.db
    - files a browser is still downloading (.crdownload, .part, .tmp), until they are finished
 The first run in a place that already holds other files or folders shows how many files it would
 look at, and does nothing unless you answer Y.
@@ -96,5 +99,6 @@ On a schedule (off unless you turn it on)
 -----------------------------------------
 "Schedule (optional)\Turn on" uploads every 15 minutes while you are signed in to Windows, with
 no window. While nothing here has changed, it doesn't contact Loosely Planned. If it needs a new token,
-or can't follow Settings.txt, it leaves "UPLOADS STOPPED - read me.txt" in Loosely Planned Uploads.
+can't follow Settings.txt, or has to ask whether to use the folder (also after an update of the
+script), it leaves "UPLOADS STOPPED - read me.txt" in Loosely Planned Uploads.
 Turn it off before you move or delete the folder, and on again after a move.

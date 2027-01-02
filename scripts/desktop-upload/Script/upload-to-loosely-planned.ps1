@@ -49,6 +49,8 @@ $MaxDepth = 20
 $Shortcuts = '.lnk', '.url'
 # What a browser names a file it is still downloading.
 $Unfinished = '.crdownload', '.part', '.partial', '.download', '.tmp'
+# What Windows and macOS keep in a folder for themselves, which is nobody's document.
+$Clutter = 'Thumbs.db', 'ehthumbs.db', 'desktop.ini', '.DS_Store'
 
 $LogFile = Join-Path $Here 'Upload log.txt'
 $AttentionFile = Join-Path $Root 'UPLOADS STOPPED - read me.txt'
@@ -523,9 +525,24 @@ function Get-Folder($Library, $Id) {
     if ($Id) { foreach ($folder in $Library.Folders) { if ($folder.id -eq $Id) { return $folder } } }
 }
 
+# Is a folder of this name straight in $Root one of the two left out, and not one of the household's own?
+# One made for it would be a second of its name.
+function Test-Apart($Library, [string]$Name) {
+    $name = $Name.Trim()
+    "/$(ConvertTo-WindowsName $name)" -in $Library.Apart -and -not @(Find-Folder $Library $null $name).Count -and -not @(Find-Renamed $Library $null "/$name").Count
+}
+
 # The folders in $ParentId (null: at the top) that are called $Name on this computer.
 function Find-Folder($Library, $ParentId, [string]$Name) {
     $Library.Folders | Where-Object { $_.parentId -eq $ParentId -and (ConvertTo-WindowsName $_.name) -eq $Name }
+}
+
+# The folder in section $Section of the item called $Name. Loosely Planned puts a date and a word round an
+# item's name ("2026.05.01 Kitchen Project"), which nobody would type here.
+function Find-ItemFolder($Library, $Section, [string]$Name) {
+    $Library.Folders | Where-Object {
+        $_.parentId -eq $Section.id -and (Get-Field $_ 'item') -and $_.name -match '^\d{4}\.\d\d\.\d\d (.+) (Project|Trip|Contact|Purchase)$' -and (ConvertTo-WindowsName $Matches[1]) -eq $Name
+    }
 }
 
 # The folder that $Path of $Root was made for, renamed in Loosely Planned since but still in $ParentId.
@@ -564,10 +581,9 @@ function New-Folder($Library, $Folder) {
     foreach ($one in $Library.Folders) { if ($one.parentId -eq $was) { $one.parentId = $made.id } }
 }
 
-# Where a file of $Root's subfolder $Path goes: a folder, or null for none. Inside one of the library's
-# folders, a folder Loosely Planned hasn't is made, but for one straight in a section (Projects, Purchases,
-# Trips, Contacts, Autos), whose folders are each an item's: a file there waits (Later) until the folder has
-# the name of one. A section itself holds no files.
+# Where a file of $Root's subfolder $Path goes: a folder, or null for none. A folder Loosely Planned hasn't
+# is made, at the top of Documents and in a section (Projects, Purchases, Trips, Contacts, Autos, House,
+# Stuff) too, where one with the name of an item that has a folder is that item's. A section itself holds no files.
 function Resolve-Place([string]$Path) {
     $library = Get-Library
     if ($library.Resolved.ContainsKey($Path)) { return $library.Resolved[$Path] }
@@ -579,11 +595,18 @@ function Resolve-Place([string]$Path) {
         $walked = "$walked/$name"
         $parent = Get-Field $at 'id'
         $next = @(Find-Folder $library $parent $name)
-        if ($next.Count -gt 1) { Stop-As Later "Loosely Planned has more than one folder that could be '$name'" }
         if (-not $next.Count) { $next = @(Find-Renamed $library $parent $walked) }
+        if (-not $next.Count -and $at -and $at.root) { $next = @(Find-ItemFolder $library $at $name) }
+        if ($next.Count -gt 1) { Stop-As Later "Loosely Planned has more than one folder that could be '$name'" }
         if (-not $next.Count) {
-            if (-not $at) { Stop-As Later "Loosely Planned has no folder '$name'" }
-            if ($at.root) { Stop-As Later "Loosely Planned has no folder '$name' in $($at.name). An item gets one with its first file there, or make one in Documents" }
+            if (-not $at -and (Test-Apart $library $name)) { Stop-As Later "files for $name are added in Loosely Planned itself" }
+            # Moved in Loosely Planned: one made here again would split what is in it over two.
+            $moved = Get-Folder $library $library.Places[$walked]
+            if ($moved) {
+                $into = Get-Field (Get-Folder $library $moved.parentId) 'name'
+                if ($into) { $into = "into $into" } else { $into = 'to the top of Documents' }
+                Stop-As Later "the folder '$name' was moved in Loosely Planned, $into. Put the file in the folder it has here now"
+            }
             $next = @(Add-Folder $library $name $parent)
         }
         $at = $next[0]
@@ -839,6 +862,8 @@ function Send-File($File, [string]$Subfolder, $Sent, $Records, $Record) {
             if ($other) { $notes += "in the folder $($other.name)" } elseif ($in) { $notes += 'in another folder' } else { $notes += 'in no folder' }
         }
     } else {
+        # Said once, and not kept with the file: it can be moved there later.
+        if (-not $folder) { $answer.Place = 'in Documents, under "Not in a folder"' } elseif ($folder.id -like 'new *') { $answer.Place = 'in a new folder' }
         $id = "new $hash"
         if (-not $Preview) {
             New-Folder (Get-Library) $folder
@@ -876,14 +901,14 @@ function Get-RelativePath([string]$Path) { $Path.Substring($Root.Length).TrimSta
 # The files in a folder of $Root's, but for unfinished downloads and what Settings.txt ignores.
 function Get-FolderFiles($Folder) {
     Get-ChildItem -LiteralPath $Folder.FullName -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable unread |
-        Where-Object { $_.Extension -notin $Unfinished } |
+        Where-Object { $_.Extension -notin $Unfinished -and $_.Name -notin $Clutter } |
         ForEach-Object { if (Test-Ignored (Get-RelativePath $_.DirectoryName)) { $script:IgnoredCount++ } else { $_ } }
     foreach ($one in $unread) { $script:Unread += @{ Path = Get-RelativePath "$($one.TargetObject)"; Why = $one.Exception.Message } }
 }
 
 # Is there anything new, by the records alone? Asked before Loosely Planned is, so the schedule makes no
 # call while nothing here has changed. What waits for something else is asked about again: a file left
-# before, once an hour or when Settings.txt changed; a folder that wasn't one of Loosely Planned's, once a day.
+# before, once an hour or when Settings.txt changed; a folder left alone, once a day.
 function Test-Something {
     $records = Read-Records
     foreach ($item in (Get-RootItems)) {
@@ -891,7 +916,7 @@ function Test-Something {
             $record = $records["$($item.Name)\"]
             if ($record -and (ConvertTo-Instant $record.at).AddDays(1) -gt [DateTimeOffset]::UtcNow) { continue }
             $files = @(Get-FolderFiles $item)
-        } else { $files = @($item | Where-Object { $_.Extension -notin $Unfinished -and $_.Extension -notin $Shortcuts }) }
+        } else { $files = @($item | Where-Object { $_.Extension -notin $Unfinished -and $_.Name -notin $Clutter -and $_.Extension -notin $Shortcuts }) }
         foreach ($file in $files) {
             $record = $records[(Get-RelativePath $file.FullName)]
             if (-not (Test-Unchanged $record $file)) { return $true }
@@ -903,8 +928,8 @@ function Test-Something {
     $false
 }
 
-# The files to send: those straight in $Root but for shortcuts, and every file in a folder that is one of
-# Loosely Planned's. No file of another folder is sent.
+# The files to send: those straight in $Root but for shortcuts, and every file in a folder there, but for
+# the two left out.
 function Get-Files($Library) {
     $files = @()
     $script:LeftAlone = @()
@@ -912,13 +937,10 @@ function Get-Files($Library) {
     $script:IgnoredCount = 0
     foreach ($item in (Get-RootItems)) {
         if (-not $item.PSIsContainer) {
-            if ($item.Extension -in $Shortcuts) { $script:LeftAlone += $item.Name } elseif ($item.Extension -notin $Unfinished) { $files += $item }
+            if ($item.Extension -in $Shortcuts) { $script:LeftAlone += $item.Name } elseif ($item.Extension -notin $Unfinished -and $item.Name -notin $Clutter) { $files += $item }
             continue
         }
-        $name = $item.Name.Trim()
-        $its = @(Find-Folder $Library $null $name)
-        if (-not $its.Count) { $its = @(Find-Renamed $Library $null "/$name") }
-        if ($its.Count) { $files += @(Get-FolderFiles $item) }
+        if (-not (Test-Apart $Library $item.Name)) { $files += @(Get-FolderFiles $item) }
         elseif (-not (Test-Ignored $item.Name)) { $script:LeftAlone += "$($item.Name)\" }
     }
     @($files | Sort-Object FullName)
@@ -931,17 +953,18 @@ function Write-Some([string[]]$Lines) {
 
 # May this folder's documents be sent? Yes from the first run in a folder that holds nothing but the
 # script; one that holds more (the script's folder was moved to Documents, say) is asked about,
-# once, before anything there is sent.
+# once, before anything there is sent. A yes to an earlier version of this script, which sent only the
+# folders Loosely Planned had, isn't one to sending them all: those are saved without "all".
 function Confirm-Root {
     $roots = Read-Map $RootsFile
-    if ($roots.ContainsKey($Root)) { return $true }
+    if ([string]$roots[$Root] -like 'all *') { return $true }
     if (@(Get-RootItems).Count) {
-        if ($Unattended) { Stop-As Settings "It hasn't uploaded from $Root to this Loosely Planned before, and there are other things in it." }
+        if ($Unattended) { Stop-As Settings "It hasn't uploaded every folder in $Root to this Loosely Planned before, and there are other things in it." }
         $files = @(Get-Files (Get-Library))
-        Write-Host "  It hasn't uploaded from this folder to this Loosely Planned before, and there are other things in it:" -ForegroundColor Yellow
+        Write-Host "  It hasn't uploaded every folder in here to this Loosely Planned before, and there are other things in it:" -ForegroundColor Yellow
         Write-Host "    $Root"
-        Write-Host '  Every time it runs, it copies to Loosely Planned the files straight in this folder and those in the'
-        Write-Host "  folders named as Loosely Planned's are. Your files stay where they are, and it adds Loosely Planned's folders here."
+        Write-Host '  Every time it runs, it copies to Loosely Planned every file in this folder and in the folders in it,'
+        Write-Host "  and makes the folders Documents hasn't. Your files stay where they are, and it adds Loosely Planned's folders here."
         Write-Host "  Now that is $($files.Count) file(s), less those Loosely Planned has already:"
         Write-Some @($files | ForEach-Object { Get-RelativePath $_.FullName })
         Write-Host '  To see first what it would do with each, press Enter, then double-click "Preview".'
@@ -952,7 +975,7 @@ function Confirm-Root {
             return $false
         }
     }
-    $roots[$Root] = (Get-Date).ToString('yyyy-MM-dd')
+    $roots[$Root] = "all $((Get-Date).ToString('yyyy-MM-dd'))"
     Save-Json $RootsFile $roots
     $true
 }
@@ -991,11 +1014,11 @@ function Send-Files {
     $records = Read-Records
     if ($Preview) { Write-Host '  A preview: nothing is sent, and nothing is changed here or in Loosely Planned.' -ForegroundColor Cyan }
     if ($script:LeftAlone.Count) {
-        Write-Host "  Left alone, as they are shortcuts or Loosely Planned has no folder of that name it can use:" -ForegroundColor DarkGray
+        Write-Host "  Left alone, as they are shortcuts, or folders whose files are added in Loosely Planned itself:" -ForegroundColor DarkGray
         Write-Some $script:LeftAlone
     }
     if ($script:IgnoredCount) { Write-Host "  Not uploaded: $($script:IgnoredCount) file(s) in folders that Settings.txt ignores." -ForegroundColor DarkGray }
-    # Kept for Test-Something. One that is Loosely Planned's folder now is no longer left alone.
+    # Kept for Test-Something. One that isn't left alone now is forgotten.
     foreach ($path in @($records.Keys | Where-Object { $_.EndsWith('\') })) { $records.Remove($path) }
     foreach ($name in $script:LeftAlone) { if ($name.EndsWith('\')) { Set-Record $records $name $null '' '' 'Left alone' '' } }
     if ($Resend) {
@@ -1029,15 +1052,16 @@ function Send-Files {
             } else { $result = Invoke-File $file $path $sent $records $record }
             Set-Record $records $path $file $result.Hash $result.Document $result.What $result.Note
             $old = $same -and $record.result -eq $result.What -and $record.note -eq $result.Note
+            $said = (@($result['Place'], $result.Note) | Where-Object { $_ }) -join '; '
             if ($Preview) {
-                $note = $result.Note
+                $note = $said
                 if ($result.What -eq 'Already there') { $note = (@('already in Loosely Planned', $note) | Where-Object { $_ }) -join '; ' }
                 Write-Result $PreviewWords[$result.What] $path $note $Colours[$result.What]
                 $count[$result.What]++
             } elseif ($old -and $result.What -in 'Uploaded', 'Already there') { $unchanged++ }
             elseif ($old) { $asBefore += "$path  ($($result.Note))" }
             else {
-                Write-Result $result.What $path $result.Note $Colours[$result.What]
+                Write-Result $result.What $path $said $Colours[$result.What]
                 $count[$result.What]++
             }
             # Not after each: with thousands of files the whole table would be written thousands of times.
@@ -1051,6 +1075,7 @@ function Send-Files {
     $not = $count.Different + $count.Deleted + $count.Left + $count.Refused
     if ($Preview) {
         Write-Host ('  It would upload {0}, skip {1} already in Loosely Planned, and not upload {2} for the reasons above.' -f $count.Uploaded, $count['Already there'], $not)
+        Write-Host '  This was only a preview: nothing was uploaded. To upload, double-click "Upload to Loosely Planned".' -ForegroundColor Cyan
         return 0
     }
     if ($asBefore.Count) {
