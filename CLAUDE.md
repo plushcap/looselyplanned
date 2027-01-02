@@ -9,7 +9,7 @@ the security design, [docs/backups.md](./docs/backups.md) backups and restores.
 
 ## What Loosely Planned is
 
-A self-hosted organizer for one household: tasks, projects, trips, purchases and warranties,
+A self-hosted organizer for one household: tasks, projects, trips, purchases, cars, houses and other stuff,
 contacts and important dates, documents, and the family's IDs. Everyone in it
 sees and changes everything, but a person's journal until they open it. One of them is the Owner, for settings,
 backups and who is in the household. Each person can have a named AI agent that connects over MCP and can never do
@@ -34,6 +34,17 @@ These are the patterns most likely to be violated. Treat them as hard rules.
   The test "keeps app-only exactly to what the requirements list" fails when the list changes.
 - Routes in `http/app.ts` are only for what isn't an action: sign-in, security, files as bytes,
   OAuth, backups.
+
+### Cars, houses and stuff are one record
+
+- They are all `assets`, with a `kind`. What they share is written once, for all three: `maintenance.*`, `parts.*`, `specs.*`
+  and `warranties.*` take an `assetId`, and have no area of their own: `mayChange` (`services/assets.ts`) asks for that of
+  the asset's kind. Only what one kind alone has goes in `autos.ts`, `house.ts` or `stuff.ts`. The word "asset" stays in code.
+- **All maintenance is tasks.** A `routine` is what a repeating one carries from turn to turn (steps, parts, mileage).
+  Finishing a task of an asset writes its `asset_history`, following edits, and reopening takes it back. Deleting the
+  finished task leaves it: the history outlives the tasks.
+- A purchase is only money spent. What it was for is `asset_purchases`, and the cost of work is the sum of its purchases,
+  each counted once, or what was typed where it has none.
 
 ### Access: row-level security, through `db()`
 

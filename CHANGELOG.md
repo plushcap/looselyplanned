@@ -5,6 +5,29 @@ one, give its entries a heading of their own, `## X.Y.Z (YYYY-MM-DD)`, under an 
 
 ## Unreleased
 
+- **Stuff is a new page, for what you own and look after: appliances, tools, gear.** Each has a photo, its make, model
+  and serial number, where it is, and whether it is in use, stored or gone. An appliance can be in a house and a room,
+  and then it shows in House › Appliances too: it is the same one in both.
+- Houses, cars and stuff are looked after the same way, with the same tabs: Maintenance, Parts or Supplies, Purchases,
+  Warranty, Documents and Links.
+- **All maintenance is now tasks.** Add a repair, or upkeep that comes round, in the Maintenance tab, and it is in Tasks
+  too. “Log work” on a car and “Mark done” in the house are gone: finish the task, and say what it used, who did it and
+  when. Work from before you had it can be added as well.
+- What was done stays in a history below what is coming up, also when its task is deleted. Print history makes a page of
+  it for a buyer or your own files, without your notes.
+- A task has tabs: Details, Purchases, Documents and Links. What its purchases cost is what the work cost. A job that
+  grows can be made a project, which takes everything along. A finished task says when it was done, which you can change.
+- **A purchase is now only what was spent,** and can say what it was for: a house, a car, stuff, or several. Each of them
+  shows all its purchases and what they came to. After this update:
+  - a home among your purchases is a house only in House, and keeps its purchase and its papers;
+  - an appliance, a tool, or any purchase that had a place, a model, a serial number, a warranty or sizes is also in
+    Stuff, with all of that, and its purchase stays in Purchases. What is only money spent stays there alone;
+  - purchase categories no longer ask whether they are for things or homes.
+- A warranty is on a house, a car or stuff, with the purchase it came with. A car’s can end at a mileage too.
+- For an assistant, House and Stuff is an area of its own. One that had Purchases has it now. Its tools for maintenance,
+  history, parts, sizes and warranties are the same for all three (`maintenance_*`, `parts_*`, `specs_*`, `warranties_*`),
+  in place of those of `autos_*`, `house_*` and `purchases_*`, and there are `stuff_*`. What it asked before this update
+  expires.
 - **Everyone in the household now sees and changes everything, but journals. Before you update, have each person look
   through what they had limited to themselves or to the adults: it opens to everyone.** That is contacts, tasks, task
   categories, files, folders, IDs and health records. New files are open to everyone too. What entries further down say

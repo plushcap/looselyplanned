@@ -33,9 +33,3 @@ export function houseDue(
     used: Math.max(0, daysBetween(from, today) / Math.max(1, daysBetween(from, task.dueOn))),
   };
 }
-/** The most pressing first: what is late, then soon, then later, then what won't come back. */
-export const byDue = (
-  a: { state: RoutineState; daysLeft: number | null },
-  b: { state: RoutineState; daysLeft: number | null },
-): number =>
-  Number(a.state === 'done') - Number(b.state === 'done') || (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity) || 0;

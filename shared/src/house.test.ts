@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { byDue, houseDue, showsFrom } from './house.ts';
+import { houseDue, showsFrom } from './house.ts';
 
 const every = (n: number, unit: 'day' | 'month' = 'day') => ({ every: n, unit });
 
@@ -38,15 +38,5 @@ describe('a house’s routine maintenance', () => {
       daysLeft: null,
       used: 0,
     });
-  });
-  it('is in order of what presses most', () => {
-    const list = [
-      { state: 'done' as const, daysLeft: null },
-      { state: 'ok' as const, daysLeft: null },
-      { state: 'ok' as const, daysLeft: 40 },
-      { state: 'late' as const, daysLeft: -3 },
-    ];
-    expect(list.toSorted(byDue).map((x) => x.daysLeft ?? x.state)).toEqual([-3, 40, 'ok', 'done']);
-    expect(byDue(list[1]!, list[1]!)).toBe(0);
   });
 });

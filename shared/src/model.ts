@@ -71,7 +71,10 @@ export const DEFAULT_PURCHASE_CATEGORIES = [
 export const ASSET_KINDS = ['auto', 'house', 'stuff'] as const;
 export type AssetKind = (typeof ASSET_KINDS)[number];
 /** Where the page of each is. */
-export const ASSET_PATHS = { auto: '/autos', house: '/house', stuff: '/stuff' } as const satisfies Record<AssetKind, string>;
+export const ASSET_PATHS = { auto: '/autos', house: '/house', stuff: '/stuff' } as const satisfies Record<
+  AssetKind,
+  string
+>;
 /** Where a thing is now: in use, put away, or sold, given or thrown away. */
 export const ASSET_STATUSES = { in_use: 'In use', stored: 'Stored', gone: 'Gone' } as const;
 export type AssetStatus = keyof typeof ASSET_STATUSES;
