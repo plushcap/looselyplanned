@@ -92,7 +92,7 @@ export async function setup(
     await db()
       .insertInto('purchaseCategories')
       .values(
-        DEFAULT_PURCHASE_CATEGORIES.map(([name, icon, kind], i) => ({ name, icon, kind, rank: purchaseRanks[i]! })),
+        DEFAULT_PURCHASE_CATEGORIES.map(([name, icon], i) => ({ name, icon, rank: purchaseRanks[i]! })),
       )
       .execute();
     await db()
@@ -120,6 +120,8 @@ export async function setup(
       family: 'Family',
       health: 'Health',
       autos: 'Autos',
+      house: 'House',
+      stuff: 'Stuff',
     } as const;
     await db()
       .insertInto('folders')

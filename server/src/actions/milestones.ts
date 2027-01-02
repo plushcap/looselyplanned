@@ -6,7 +6,6 @@ import type { Ctx } from '../core/context.ts';
 import { conflict, invalid, notFound } from '../core/errors.ts';
 import { db, today } from '../db/db.ts';
 import { assertMembers, assertVisible } from '../services/links.ts';
-import { isWorkedOn } from '../services/house.ts';
 import {
   assertInProject,
   getMilestone,
@@ -45,8 +44,9 @@ export async function spending(projectIds: string[]) {
     select project_id, milestone_id, sum(n)::bigint as cents from (
       select project_id, milestone_id, amount_cents as n from budget_lines where project_id = any(${projectIds}::uuid[])
       union all select l.project_id, l.milestone_id, p.price_cents from project_purchases l join purchases p on p.id = l.purchase_id
-        where l.project_id = any(${projectIds}::uuid[]) and p.deleted_at is null and p.price_cents is not null
-          and not ${isWorkedOn}) x group by 1, 2`.execute(db());
+        where l.project_id = any(${projectIds}::uuid[]) and p.deleted_at is null and p.price_cents is not null) x group by 1, 2`.execute(
+    db(),
+  );
   return rows;
 }
 

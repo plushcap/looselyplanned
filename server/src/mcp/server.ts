@@ -15,7 +15,7 @@ import { registry } from '../actions/registry.ts';
 import { agentCtx } from '../services/approvals.ts';
 import { SCOPES, clientOfToken } from './oauth.ts';
 
-const INSTRUCTIONS = `Loosely Planned keeps one household's tasks, projects, trips, purchases, cars, house, contacts, documents and IDs.
+const INSTRUCTIONS = `Loosely Planned keeps one household's tasks, projects, trips, purchases, cars, houses, stuff, contacts, documents and IDs.
 You act as one person's named agent, with no more access than that person, and everything you do is logged.
 Dates are YYYY-MM-DD in the household's time zone; home_get says what today is. Money is whole cents.
 Some changes need a person's approval: the answer then has status "pending_approval". Tell the person who has to
@@ -26,13 +26,13 @@ Each time you check in, look for dates that need a message: dates_upcoming with 
 sends it.
 A project's work is in milestones (milestones_*), which are never tasks. What needs doing but isn't ready to be somebody's
 task is a work item (work_items_*): work_items_make_task turns it into one. A project on_hold has its tasks off every list.
-A car's (autos_*) routine maintenance is repeating tasks, due by miles or by date; big repairs are projects linked to it. When
-some was done, use autos_log_work, which also marks its task done and takes parts off the shelf, or tasks_complete and then
-autos_update_work to fill in the mileage and the rest: one or the other, never both. Look up sizes and steps in autos_get
-before saying what they are.
-A house (house_*) is a purchase, and so is each appliance in it. Its routine maintenance is repeating tasks: when some was done,
-use house_log_routine, or tasks_complete and then house_update_done, never both. A repair or a remodel is a project linked to
-the house, its room or its appliance. Look up paint, filter sizes and steps in house_get before saying what they are.
+Cars (autos_*), houses (house_*) and stuff (stuff_*: appliances, tools, gear) each keep their maintenance, history, parts,
+sizes and warranties. All maintenance is tasks. What comes round is routine maintenance (maintenance_create_routine), due by
+date, or by miles for a car; a repair is a task linked to it, and a big job is a project linked to it. When some was done, use
+tasks_complete: it writes a line in the history, and its answer has the line's id. Then maintenance_update_history fills in who
+did it, what was used, paid and learned. maintenance_add_history is only for older work that has no task here. Look up sizes,
+paint and steps in autos_get, house_get or stuff_get before saying what they are.
+A purchase is only money spent: give assetIds for what it was for. An appliance is stuff, in a house or not.
 Contacts are people or organizations. Record a relationship once (contacts_relate), never both directions; an employer is
 an organization contact with contacts_add_job; a tag must exist in contacts_list_tags; merge duplicates with contacts_merge.
 ID numbers, ID scans, birth places and Social Security details are never available to you. Don't ask people to paste them.

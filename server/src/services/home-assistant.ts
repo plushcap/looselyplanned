@@ -6,7 +6,8 @@ import { AppError, conflict, invalid, notFound } from '../core/errors.ts';
 import { logger } from '../core/logger.ts';
 import { db, today } from '../db/db.ts';
 import { audit } from './audit.ts';
-import { dateRoutines, holdCar, readingsOf, saveReading } from './autos.ts';
+import { holdAssets, readingsOf, saveReading } from './assets.ts';
+import { dateRoutines } from './maintenance.ts';
 import { system } from './devices.ts';
 
 /**
@@ -48,7 +49,7 @@ export const status = (householdId: string) =>
   system(householdId, async () => ({
     url: (await readConnection())?.url ?? null,
     cars: await db()
-      .selectFrom('autos')
+      .selectFrom('assets')
       .select(['id', 'name', 'haEntity', 'haCheckedAt', 'haProblem'])
       .where('deletedAt', 'is', null)
       .where('haEntity', 'is not', null)
@@ -92,7 +93,7 @@ export const remove = (ctx: Ctx): Promise<void> =>
   system(ctx.householdId, async () => {
     await db().deleteFrom('systemSettings').where('key', '=', KEY).execute();
     await db()
-      .updateTable('autos')
+      .updateTable('assets')
       .set({ haEntity: null, haCheckedAt: null, haProblem: null })
       .where('haEntity', 'is not', null)
       .execute();
@@ -187,7 +188,7 @@ export async function odometers(ctx: Ctx): Promise<Entity[]> {
 
 const carsRead = () =>
   db()
-    .selectFrom('autos')
+    .selectFrom('assets')
     .select(['id', 'haEntity', 'haCheckedAt', 'haProblem'])
     .where('deletedAt', 'is', null)
     .where('haEntity', 'is not', null);
@@ -198,7 +199,7 @@ async function keep(
   miles: number | null,
   problem: string | null,
 ): Promise<string | null> {
-  await holdCar(autoId);
+  await holdAssets([autoId]);
   // The car may have been changed, or deleted, while Home Assistant was asked.
   const still = await carsRead().where('id', '=', autoId).where('haEntity', '=', entity).executeTakeFirst();
   if (!still) return null;
@@ -223,7 +224,7 @@ async function keep(
     }
   }
   await db()
-    .updateTable('autos')
+    .updateTable('assets')
     .set({ haCheckedAt: new Date(), haProblem: problem })
     .where('id', '=', autoId)
     .execute();

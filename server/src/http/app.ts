@@ -682,9 +682,9 @@ export function createApp(): express.Express {
       return member(r, (ctx) => setCardPhoto(ctx, p.id, p.side, q.name, file));
     }),
   );
-  /** A contact's photo, or a car's, by its row's key: what the policies let this person see. */
+  /** The photo of a contact, or of a car, a house or a thing, by its row's key: what the policies let this person see. */
   const photoOf =
-    (table: 'contacts' | 'autos'): RequestHandler =>
+    (table: 'contacts' | 'assets'): RequestHandler =>
     async (req, res) => {
       const key = await member(
         req,
@@ -711,7 +711,7 @@ export function createApp(): express.Express {
       res.end(await loadPhoto(key, req.query['size'] === 'small' ? 'small' : 'large'));
     };
   api.get('/contacts/:id/photo', photoOf('contacts'));
-  api.get('/autos/:id/photo', photoOf('autos'));
+  api.get('/assets/:id/photo', photoOf('assets'));
 
   // ── Backups: the Owner's alone ───────────────────────────────────────────────────
   const b = express.Router();

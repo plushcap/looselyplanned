@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type IdType } from '@lp/shared';
+import { FILE_KINDS, ID_TYPES, addMonths, daysBetween, type AssetKind, type IdType } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { recentlyReauthenticated } from '../auth/service.ts';
@@ -27,12 +27,13 @@ import {
   lockFolders,
   placeOf,
   renameFolder,
+  type Owner,
 } from '../services/folders.ts';
 import {
   OWNER_TYPES,
   assertVisible,
   homeOf,
-  isPart,
+  hasFolder,
   linkTask,
   ownFolder,
   shownOn,
@@ -109,7 +110,7 @@ const fileLines = () =>
 /** Where else each file shows: the items it is linked to that this person sees. */
 export const linksOf = (documentIds: string[]): Promise<Map<string, Chip[]>> =>
   shownOn(
-    sql`(select document_id as what, project_id, trip_id, purchase_id, auto_id, routine_id, member_id, auto_service_id, room_id, null::uuid as contact_id
+    sql`(select document_id as what, project_id, trip_id, purchase_id, asset_id, task_id, routine_id, member_id, history_id, room_id, null::uuid as contact_id
         from document_links where document_id = any(${documentIds}::uuid[])
       union all select document_id, null, null, null, null, null, null, null, null, contact_id
         from contact_documents where document_id = any(${documentIds}::uuid[]))`,
@@ -139,7 +140,7 @@ async function seesFilesOf(ctx: Ctx, of: ForItem): Promise<void> {
   if (ctx.agent && of.type === 'person') throw forbidden('Agents can never add or open a person’s own family files.');
   await assertVisible(of);
 }
-/** The files of an item, by the folders they are in and the links that show them there. A part of a car or a house has only links. */
+/** The files of an item, by the folders they are in and the links that show them there. A task, or a part of a car, a house or other stuff, has only links. */
 async function filesOf(of: ForItem) {
   const own = ownFolder(of),
     folder = (own && (await findFolder(own))) ?? null;
@@ -223,10 +224,10 @@ async function moveDocument(ctx: Ctx, d: Doc, to: Destination): Promise<void> {
 }
 /** Folders next to each other: the ones people made in their order, then the ones the app keeps. */
 type Beside = { id: string; name: string; root: string | null; position: number | null } & Record<string, unknown>;
-const SECTIONS = ['projects', 'purchases', 'trips', 'contacts', 'autos', 'family', 'health'];
+const SECTIONS = ['projects', 'purchases', 'trips', 'contacts', 'autos', 'house', 'stuff', 'family', 'health'];
 /** A section, then what is known by its name alone, then the items whose folders start with their day. */
 const rankOf = (f: Beside): number =>
-  f.root ? 1 : f['memberId'] || f['healthMemberId'] || f['autoId'] ? 2 : isAutomatic(f) ? 3 : 0;
+  f.root ? 1 : f['memberId'] || f['healthMemberId'] || f['assetId'] ? 2 : isAutomatic(f) ? 3 : 0;
 const inOrder = (a: Beside, b: Beside): number => {
   const rank = rankOf(a);
   return (
@@ -290,12 +291,18 @@ async function mayAdd(ctx: Ctx, i: Adding): Promise<string | null> {
   if (person && ctx.agent) throw forbidden('An agent adds health files with health.upload_document.');
   return person;
 }
+/** The item whose folder holds what is added for this one. */
+async function folderFor(of: ForItem): Promise<Owner> {
+  const home = await homeOf(of);
+  if (!home) throw invalid('This task is for nothing with files of its own, so it has no folder.');
+  return home;
+}
 /** Refused where a folder can't be added. An item's own may not be made yet. */
 async function mayAddFolder(ctx: Ctx, i: { for?: ForItem | undefined; parentId?: string | undefined }) {
   await lockFolders();
   if (i.for) await seesFilesOf(ctx, i.for);
   const parentId = i.for
-    ? (await elevate('system', async () => findFolder(await homeOf(i.for!))))?.id
+    ? (await elevate('system', async () => findFolder(await folderFor(i.for!))))?.id
     : i.parentId && (await getFolder(i.parentId)).id;
   if (!parentId) return;
   if (i.parentId && (await getFolder(i.parentId)).root === 'health')
@@ -325,7 +332,9 @@ export async function addDocument(
       throw invalid('Add a photo of each side of an insurance card on the card.');
   } else requireAccess(ctx, 'documents', 'change');
   const healthPerson = i.identityDocumentId ? null : await mayAdd(ctx, i),
-    folderId = i.for ? await ensureFolder(await homeOf(i.for)) : (i.folderId ?? null);
+    // A task for nothing with a folder keeps its files in none.
+    home = i.for ? await homeOf(i.for) : null,
+    folderId = home ? await ensureFolder(home) : (i.folderId ?? null);
   if (healthPerson) {
     return addHealthDocument(
       ctx,
@@ -348,10 +357,13 @@ export async function addDocument(
     },
     file,
   );
-  if (i.for && isPart(i.for))
+  if (i.for && !hasFolder(i.for))
     await db()
       .insertInto('documentLinks')
-      .values({ documentId: made.id, [DOCUMENT_LINK_COLUMN[i.for.type]]: i.for.id })
+      .values({
+        documentId: made.id,
+        [DOCUMENT_LINK_COLUMN[i.for.type as keyof typeof DOCUMENT_LINK_COLUMN]]: i.for.id,
+      })
       .execute();
   return made;
 }
@@ -393,7 +405,8 @@ export const documents = {
           'f.purchaseId',
           'f.memberId',
           'f.healthMemberId',
-          'f.autoId',
+          'f.assetId',
+          (eb) => eb.selectFrom('assets as a').select('a.kind').whereRef('a.id', '=', 'f.assetId').as('assetKind'),
           'f.position',
           'f.createdAt',
           (eb) =>
@@ -438,7 +451,7 @@ export const documents = {
           purchaseId: folder.purchaseId,
           memberId: folder.memberId,
           healthMemberId: folder.healthMemberId,
-          autoId: folder.autoId,
+          assetId: folder.assetId,
           // Whose Health folder it is in: everything added here is that person's health file.
           healthOf: await healthPersonOf(folder.id),
         },
@@ -514,7 +527,7 @@ export const documents = {
   }),
   'documents.of_item': action({
     summary:
-      'The files of a project, trip, purchase, contact, person or car, or of a room, one piece of routine maintenance or work done on a car: those in its folder and those linked to it from elsewhere',
+      'The files of a project, task, trip, purchase, contact, person, car, house or other stuff, or of a room, one piece of routine maintenance or a line of the history: those in its folder and those linked to it from elsewhere',
     area: 'documents',
     effect: 'read',
     mcp: 'open',
@@ -544,7 +557,7 @@ export const documents = {
           ? []
           : await db()
               .selectFrom('folders')
-              .select(['id', 'parentId', 'name', 'root', 'position', ...Object.values(FOLDER_COLUMN)])
+              .select(['id', 'parentId', 'name', 'root', 'position', ...new Set(Object.values(FOLDER_COLUMN))])
               .where('deletedAt', 'is', null)
               .$if(!!of, (q) => q.where('id', 'in', of!.inside))
               .execute();
@@ -556,6 +569,15 @@ export const documents = {
         .$if(!!of, (q) => q.where(of!.shown))
         .groupBy('d.folderId')
         .execute();
+      const kinds = new Map(
+        (
+          await db()
+            .selectFrom('assets')
+            .select(['id', 'kind'])
+            .where('id', 'in', [...folders.flatMap((x) => x.assetId ?? []), sql<string>`null`])
+            .execute()
+        ).map((a) => [a.id, a.kind as AssetKind]),
+      );
       const right = new Map(counts.map((c) => [c.folderId, Number(c.n)])),
         inside = of && new Set(of.inside);
       const total = (list: [string | null, number][]) => list.reduce((n, [, c]) => n + c, 0);
@@ -576,7 +598,7 @@ export const documents = {
               parentId: f.parentId,
               name: f.name,
               root: f.root,
-              item: type ? { type, id: f[FOLDER_COLUMN[type]]! } : null,
+              item: type ? { type: (f.assetId && kinds.get(f.assetId)) || type, id: f[FOLDER_COLUMN[type]]! } : null,
               files: right.get(f.id) ?? 0,
             };
           }),
@@ -627,7 +649,7 @@ export const documents = {
   }),
   'documents.link': action({
     summary:
-      'Show a file on another project, trip, purchase, contact, person, car, room, piece of routine maintenance or work done on a car as well. It stays in its folder, and still shows there',
+      'Show a file on another project, trip, purchase, contact, person, task, car, house, room, piece of routine maintenance or line of the history as well. It stays in its folder, and still shows there',
     area: 'documents',
     effect: 'write',
     mcp: 'open',
@@ -771,7 +793,7 @@ export const documents = {
     consent: async (ctx, i) => (await mayAddFolder(ctx, i), null),
     run: async (ctx, i) => {
       await mayAddFolder(ctx, i);
-      const parentId = i.for ? await ensureFolder(await homeOf(i.for)) : (i.parentId ?? null);
+      const parentId = i.for ? await ensureFolder(await folderFor(i.for)) : (i.parentId ?? null);
       return db().insertInto('folders').values({ name: i.name, parentId }).returning('id').executeTakeFirstOrThrow();
     },
   }),
@@ -800,7 +822,7 @@ export const documents = {
         const beside = (
           await db()
             .selectFrom('folders')
-            .select(['id', 'name', 'root', 'position', ...Object.values(FOLDER_COLUMN)])
+            .select(['id', 'name', 'root', 'position', ...new Set(Object.values(FOLDER_COLUMN))])
             .where('parentId', i.parentId ? '=' : 'is', i.parentId)
             .where('deletedAt', 'is', null)
             .where('id', '!=', i.id)

@@ -1,4 +1,4 @@
-import { addDays, daysBetween, nextOccurrence, withScheme } from '@lp/shared';
+import { addDays, daysBetween, nextOccurrence, withScheme, type AssetKind } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, date, drops, given, id, like, name, page, text } from '../core/action.ts';
@@ -716,13 +716,14 @@ export const contacts = {
         .where('x.deletedAt', 'is', null)
         .where('l.contactId', '=', c.id)
         .execute();
-      const purchasesOf = await db()
+      const covers = await db()
         .selectFrom('warranties as w')
-        .innerJoin('purchases as p', 'p.id', 'w.purchaseId')
-        .select(['p.id', 'p.item as name'])
+        .innerJoin('assets as a', 'a.id', 'w.assetId')
+        .select(['a.id', 'a.kind as type', 'a.name'])
+        .$narrowType<{ type: AssetKind }>()
         .distinct()
         .where('w.claimContactId', '=', c.id)
-        .where('p.deletedAt', 'is', null)
+        .where('a.deletedAt', 'is', null)
         .execute();
       // What Health keeps about a doctor, clinic or lab, to someone with Health.
       const provider = await db()
@@ -757,7 +758,8 @@ export const contacts = {
         })),
         projects,
         trips,
-        purchases: purchasesOf,
+        /** What it is who to call for, when a warranty is claimed. */
+        covers,
         tasks: await allTasksOf(ctx, 'contact', c.id),
         folder: (await findFolder({ type: 'contact', id: c.id })) ?? null,
       };
@@ -1740,7 +1742,7 @@ async function mergeContacts(keep: Contact, loser: Contact) {
     await sql`delete from contact_dates l using contact_dates k where l.contact_id = ${from} and k.contact_id = ${to}
       and k.kind = l.kind and l.kind in ('birthday', 'anniversary', 'death')`.execute(q);
     await q.updateTable('contactDates').set({ contactId: to }).where('contactId', '=', from).execute();
-    await q.updateTable('autoServices').set({ contactId: to }).where('contactId', '=', from).execute();
+    await q.updateTable('assetHistory').set({ contactId: to }).where('contactId', '=', from).execute();
     // Relationships: none between the two, none twice.
     await q
       .deleteFrom('contactRelationships')

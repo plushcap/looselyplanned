@@ -1,4 +1,15 @@
-import { ID_TYPES, addDays, addMonths, dateIn, daysBetween, nextOccurrence, type IdType } from '@lp/shared';
+import {
+  ASSET_PATHS,
+  ID_TYPES,
+  addDays,
+  addMonths,
+  dateIn,
+  daysBetween,
+  mi,
+  nextOccurrence,
+  type AssetKind,
+  type IdType,
+} from '@lp/shared';
 import { generateKeyBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { openSealed, seal } from '../core/crypto.ts';
@@ -10,9 +21,10 @@ import { createBackup, pruneBackups } from '../backup/service.ts';
 import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
 import { copyAtStart, halt as haltS3 } from '../backup/s3.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
-import { dateRoutines, holdCar } from './autos.ts';
+import { AREA_OF, holdAssets } from './assets.ts';
 import { discard } from './files.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
+import { dateRoutines, withRoutines } from './maintenance.ts';
 import { notify } from './notify.ts';
 import { sendPushes } from './push.ts';
 import { expireRequests } from './requests.ts';
@@ -124,13 +136,20 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         .execute(),
       warranties: await db()
         .selectFrom('warranties as w')
-        .innerJoin('purchases as p', 'p.id', 'w.purchaseId')
-        .select(['w.id', 'p.id as purchaseId', 'p.item', 'w.name', 'w.coveredUntil'])
-        .where('p.deletedAt', 'is', null)
-        .where('w.coveredUntil', '>=', now)
-        .where('w.coveredUntil', '<=', addDays(now, 30))
+        .innerJoin('assets as a', 'a.id', 'w.assetId')
+        .select(['w.id', 'a.id as assetId', 'a.kind', 'a.name as of', 'w.name', 'w.coveredUntil', 'w.endsMiles'])
+        .where('a.deletedAt', 'is', null)
+        .where('a.status', '!=', 'gone')
+        .where((eb) => eb.or([eb('w.coveredUntil', 'is', null), eb('w.coveredUntil', '>=', now)]))
+        .where((eb) => eb.or([eb('w.endsMiles', 'is not', null), eb('w.coveredUntil', '<=', addDays(now, 30))]))
         .execute(),
-      cars: await db().selectFrom('autos').select('id').where('deletedAt', 'is', null).orderBy('id').execute(),
+      cars: await db()
+        .selectFrom('assets')
+        .select('id')
+        .where('kind', '=', 'auto')
+        .where('deletedAt', 'is', null)
+        .orderBy('id')
+        .execute(),
     };
   });
   for (const d of dates) {
@@ -224,20 +243,31 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
         }),
       );
   }
+  const ending = (w: (typeof warranties)[number], end: string) =>
+    notify(here, {
+      kind: 'expiry',
+      area: AREA_OF[w.kind as AssetKind],
+      title: `${w.of}: ${w.name} ends ${end}`,
+      link: `${ASSET_PATHS[w.kind as AssetKind]}/${w.assetId}/warranty`,
+      sourceKey: `warranty:${w.id}:${end}`,
+    });
   for (const w of warranties)
-    await alone(householdId, `warranty ${w.id}`, () =>
-      notify(here, {
-        kind: 'expiry',
-        area: 'purchases',
-        title: `${w.item}: ${w.name} ends ${w.coveredUntil}`,
-        link: `/purchases/${w.purchaseId}`,
-        sourceKey: `warranty:${w.id}:${w.coveredUntil}`,
-      }),
-    );
+    if (w.coveredUntil && w.coveredUntil <= addDays(now, 30))
+      await alone(householdId, `warranty ${w.id}`, () => ending(w, w.coveredUntil!));
   for (const { id } of cars)
     await alone(householdId, `car ${id}`, async () => {
-      await holdCar(id);
+      await holdAssets([id]);
       await dateRoutines(id);
+      const miles = (await withRoutines({ ids: [id] }))[0]?.mileage?.miles;
+      for (const w of warranties)
+        if (
+          w.assetId === id &&
+          w.endsMiles &&
+          miles !== undefined &&
+          miles <= w.endsMiles &&
+          miles >= w.endsMiles - 1000
+        )
+          await ending(w, `at ${mi(w.endsMiles)}`);
     });
 }
 
@@ -357,8 +387,8 @@ export async function retention(householdId: string): Promise<void> {
       .execute();
     return [...merged, ...purged].map((c) => c.photoKey);
   });
-  await andFiles('autos', async () =>
-    (await db().deleteFrom('autos').where('deletedAt', '<', old).returning('photoKey').execute()).map(
+  await andFiles('assets', async () =>
+    (await db().deleteFrom('assets').where('deletedAt', '<', old).returning('photoKey').execute()).map(
       (a) => a.photoKey,
     ),
   );

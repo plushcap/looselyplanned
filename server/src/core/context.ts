@@ -26,6 +26,7 @@ export const SCOPE_AREAS = [
   'trips',
   'purchases',
   'autos',
+  'stuff',
   'shared_contacts',
   'documents',
   'family',

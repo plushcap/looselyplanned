@@ -1,3 +1,4 @@
+import type { AssetKind } from '@lp/shared';
 import { randomUUID } from 'node:crypto';
 import { sql, type Insertable } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
@@ -8,8 +9,8 @@ import { invalid, notFound } from '../core/errors.ts';
 import type { DB } from '../db/schema.generated.ts';
 import { load, store, type Upload } from './files.ts';
 
-/** The folder of a project, trip, contact, purchase or person, made when its first file arrives. */
-export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'health' | 'auto'; id: string };
+/** What has a folder of its own, made when its first file arrives. */
+export type Owner = { type: 'project' | 'trip' | 'contact' | 'purchase' | 'person' | 'health' | AssetKind; id: string };
 export const FOLDER_COLUMN = {
   project: 'projectId',
   trip: 'tripId',
@@ -17,7 +18,9 @@ export const FOLDER_COLUMN = {
   purchase: 'purchaseId',
   person: 'memberId',
   health: 'healthMemberId',
-  auto: 'autoId',
+  auto: 'assetId',
+  house: 'assetId',
+  stuff: 'assetId',
 } as const;
 const ROOT = {
   project: 'projects',
@@ -27,6 +30,8 @@ const ROOT = {
   person: 'family',
   health: 'health',
   auto: 'autos',
+  house: 'house',
+  stuff: 'stuff',
 } as const;
 
 async function folderName(o: Owner): Promise<string> {
@@ -36,9 +41,9 @@ async function folderName(o: Owner): Promise<string> {
     (d instanceof Date ? new Intl.DateTimeFormat('en-CA', { timeZone }).format(d) : (d ?? now)).replaceAll('-', '.');
   if (o.type === 'person' || o.type === 'health')
     return (await db().selectFrom('members').select('name').where('id', '=', o.id).executeTakeFirstOrThrow()).name;
-  // Its name alone: a car is kept for years, and has no day of its own.
-  if (o.type === 'auto')
-    return (await db().selectFrom('autos').select('name').where('id', '=', o.id).executeTakeFirstOrThrow()).name;
+  // Its name alone: a car, a house or a washing machine is kept for years, and has no day of its own.
+  if (o.type === 'auto' || o.type === 'house' || o.type === 'stuff')
+    return (await db().selectFrom('assets').select('name').where('id', '=', o.id).executeTakeFirstOrThrow()).name;
   if (o.type === 'project') {
     const x = await db()
       .selectFrom('projects')
@@ -127,10 +132,13 @@ export const DOCUMENT_LINK_COLUMN = {
   trip: 'tripId',
   purchase: 'purchaseId',
   person: 'memberId',
-  auto: 'autoId',
+  auto: 'assetId',
+  house: 'assetId',
+  stuff: 'assetId',
   routine: 'routineId',
-  auto_service: 'autoServiceId',
+  history: 'historyId',
   room: 'roomId',
+  task: 'taskId',
 } as const;
 /**
  * When an item goes, its files go with it, or stay in a folder of their own. 'delete' takes only
@@ -147,11 +155,9 @@ export async function settleFiles(ctx: Ctx, o: Owner, files: 'keep' | 'delete'):
         .deleteFrom('documentLinks')
         .where(DOCUMENT_LINK_COLUMN[o.type as keyof typeof DOCUMENT_LINK_COLUMN], '=', o.id)
         .execute();
-    if (o.type === 'auto')
-      await sql`delete from document_links l where l.routine_id in (select id from routines where auto_id = ${o.id})
-        or l.auto_service_id in (select id from auto_services where auto_id = ${o.id})`.execute(db());
-    if (o.type === 'purchase')
-      await sql`delete from document_links l where l.routine_id in (select id from routines where purchase_id = ${o.id})
+    if (FOLDER_COLUMN[o.type] === 'assetId')
+      await sql`delete from document_links l where l.routine_id in (select id from routines where asset_id = ${o.id})
+        or l.history_id in (select id from asset_history where asset_id = ${o.id})
         or l.room_id in (select id from rooms where home_id = ${o.id})`.execute(db());
   });
   const { inside, linkedElsewhere } = await filesIn(o);
@@ -237,12 +243,12 @@ const filesIn = (o: Owner) =>
           }>`select d.id from documents d where d.folder_id = any(${folders}::uuid[]) and d.deleted_at is null and (
         exists (select 1 from document_links l
           left join projects p on p.id = l.project_id left join trips t on t.id = l.trip_id
-          left join routines j on j.id = l.routine_id left join auto_services v on v.id = l.auto_service_id
+          left join routines j on j.id = l.routine_id left join asset_history v on v.id = l.history_id
           left join rooms r on r.id = l.room_id left join members m on m.id = l.member_id
-          left join purchases u on u.id = coalesce(l.purchase_id, j.purchase_id, r.home_id)
-          left join autos a on a.id = coalesce(l.auto_id, j.auto_id, v.auto_id)
-          where l.document_id = d.id and coalesce(p.deleted_at, t.deleted_at, u.deleted_at, m.deleted_at, a.deleted_at) is null
-            and coalesce(p.id, t.id, u.id, m.id, a.id) is distinct from ${o.id})
+          left join purchases u on u.id = l.purchase_id left join tasks k on k.id = l.task_id
+          left join assets a on a.id = coalesce(l.asset_id, j.asset_id, v.asset_id, r.home_id)
+          where l.document_id = d.id and coalesce(p.deleted_at, t.deleted_at, u.deleted_at, m.deleted_at, a.deleted_at, k.deleted_at) is null
+            and coalesce(p.id, t.id, u.id, m.id, a.id, k.id) is distinct from ${o.id})
         or exists (select 1 from contact_documents x join contacts c on c.id = x.contact_id
           where x.document_id = d.id and c.deleted_at is null and x.contact_id is distinct from ${o.type === 'contact' ? o.id : null}::uuid))`.execute(
             db(),

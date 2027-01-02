@@ -21,17 +21,21 @@ export const NAMED: Record<string, [kind: string, ...name: string[]]> = {
   packing_items: ['packing item', 'x.name', of('trips', 'name', 'trip_id')],
   purchases: ['purchase', 'x.item'],
   purchase_categories: ['purchase category', 'x.name'],
-  warranties: ['warranty', 'x.name', of('purchases', 'item', 'purchase_id')],
-  rooms: ['room', 'x.name', of('purchases', 'item', 'home_id')],
+  warranties: ['warranty', 'x.name', of('assets', 'name', 'asset_id')],
+  rooms: ['room', 'x.name', of('assets', 'name', 'home_id')],
   paints: ['paint', 'x.brand', 'x.color', 'x.place', of('rooms', 'name', 'room_id')],
-  autos: ['car', 'x.name'],
-  auto_readings: ['mileage', 'x.miles', 'x.read_on', of('autos', 'name', 'auto_id')],
-  auto_services: ['work on a car', 'x.done_on', 'x.other', of('autos', 'name', 'auto_id')],
+  assets: [`case x.kind when 'auto' then 'car' when 'house' then 'house' else 'thing' end`, 'x.name'],
+  auto_readings: ['mileage', 'x.miles', 'x.read_on', of('assets', 'name', 'auto_id')],
+  asset_history: [
+    'line of the history',
+    'x.done_on',
+    `coalesce((select string_agg(j.name, ', ' order by j.id) from asset_history_jobs j where j.history_id = x.id), x.other)`,
+    of('assets', 'name', 'asset_id'),
+  ],
   routines: [
     'routine maintenance',
     '(select title from tasks where routine_id = x.id and deleted_at is null order by completed_at desc nulls first, id desc limit 1)',
-    of('autos', 'name', 'auto_id'),
-    of('purchases', 'item', 'purchase_id'),
+    of('assets', 'name', 'asset_id'),
   ],
   parts: ['part', 'x.name', of('part_kinds', 'name', 'kind_id')],
   part_kinds: ['kind of part', 'x.name'],
@@ -113,7 +117,7 @@ interface Name {
 const EVERY_NAME = Object.entries(NAMED)
   .map(
     ([table, [kind, ...parts]]) =>
-      `select x.id, '${kind}' as kind, concat_ws(' · ', ${parts.map((p) => `nullif((${p})::text, '')`).join(', ')}) as name from ${table} x, asked where x.id = asked.id`,
+      `select x.id, ${kind.startsWith('case ') ? kind : `'${kind}'`} as kind, concat_ws(' · ', ${parts.map((p) => `nullif((${p})::text, '')`).join(', ')}) as name from ${table} x, asked where x.id = asked.id`,
   )
   .join(' union all ');
 /** What each of these is called, of those the caller sees. */
@@ -148,12 +152,16 @@ const EVERY_TABLE = Object.keys(NAMED)
   .map((table) => `select '${table}' as name from ${table} x, asked where x.id = asked.id`)
   .join(' union ');
 /** What has a folder, or is in one. */
-const KEEPS_FILES = ['folders', 'documents', 'autos', 'contacts', 'projects', 'purchases', 'trips'];
-/** The car or the house that each of these belongs to: whatever changes one of them holds that first. */
+const KEEPS_FILES = ['folders', 'documents', 'assets', 'contacts', 'projects', 'purchases', 'trips'];
+/** The car, house or other thing that each of these belongs to: whatever changes one of them holds that first. */
 const KEEPERS = [
-  'select r.owner_id as id from routines r join tasks x on x.routine_id = r.id',
-  ...['routines', 'parts', 'part_kinds', 'spec_cards', 'spec_lines'].map((t) => `select x.owner_id from ${t} x`),
-  ...['auto_services', 'auto_readings'].map((t) => `select x.auto_id from ${t} x`),
+  'select r.asset_id as id from routines r join tasks x on x.routine_id = r.id',
+  'select l.asset_id from task_assets l join tasks x on x.id = l.task_id',
+  'select r.home_id from rooms r join task_rooms l on l.room_id = r.id join tasks x on x.id = l.task_id',
+  ...['routines', 'parts', 'part_kinds', 'spec_cards', 'spec_lines', 'warranties', 'asset_history'].map(
+    (t) => `select x.asset_id from ${t} x`,
+  ),
+  'select x.auto_id from auto_readings x',
   'select x.home_id from rooms x',
   'select r.home_id from rooms r join paints x on x.room_id = r.id',
 ]
@@ -161,8 +169,8 @@ const KEEPERS = [
   .join(' union ');
 /**
  * Keep what a call names, and what would go with it, as it is until the transaction ends. Nothing is put in a category
- * it names, or in anything it names when it `deletes`. Held in the order the actions take: the folders, the car or the
- * house, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
+ * it names, or in anything it names when it `deletes`. Held in the order the actions take: the folders, the cars,
+ * houses and things, then the rest. Someone's change can still wait for this while this waits for it: one of them is then
  * told to try again.
  */
 export async function holdNamed(input: Record<string, unknown>, gone: string[] = [], deletes = false): Promise<void> {
@@ -186,10 +194,8 @@ export async function holdNamed(input: Record<string, unknown>, gone: string[] =
       sql`select from ${sql.table(name)} where id = any(${those}::uuid[]) order by id ${whole ? sql`for update` : sql`for no key update`}`.execute(
         db(),
       );
-    for (const name of ['autos', 'purchases']) {
-      if (tables.delete(name)) await hold(name, [...ids, ...keepers], deletes);
-      else if (keepers.length) await hold(name, keepers, false);
-    }
+    if (tables.delete('assets')) await hold('assets', [...ids, ...keepers], deletes);
+    else if (keepers.length) await hold('assets', keepers, false);
     for (const name of tables) await hold(name, ids, deletes || name === 'task_categories');
   });
 }
