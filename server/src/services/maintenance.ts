@@ -518,6 +518,7 @@ export const finish = (ctx: Ctx, t: Task, those: For[], on?: string) =>
  * Hold what they are of first, then the task.
  */
 export const correctDone = (
+  ctx: Ctx,
   of: { taskId: string } | { historyId: string },
   i: { doneOn?: string | undefined; memberId?: string | null | undefined },
 ): Promise<void> =>
@@ -562,7 +563,7 @@ export const correctDone = (
       let { miles } = l;
       if (moved && l.kind === 'auto') {
         if (l.milesGuessed) miles = least((await milesOn({ id: l.assetId, haEntity: l.haEntity }, on))?.miles ?? miles);
-        else if (miles !== null) await checkMiles(l.assetId, on, miles, l.id);
+        else if (miles !== null) await checkMiles(l.assetId, on, miles, l.id, ctx.access.autos !== 'none');
       }
       await db()
         .updateTable('assetHistory')

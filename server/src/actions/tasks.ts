@@ -563,7 +563,7 @@ export const tasks = {
         await elevate('system', () =>
           db().updateTable('assetHistoryJobs').set({ name: i.title! }).where('taskId', '=', taskId).execute(),
         );
-      if (doneOn) await correctDone({ taskId }, { doneOn });
+      if (doneOn) await correctDone(ctx, { taskId }, { doneOn });
     },
   }),
   'tasks.delete': action({

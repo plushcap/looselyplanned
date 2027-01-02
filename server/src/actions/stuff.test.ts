@@ -295,6 +295,17 @@ describe('a history', () => {
     expect((await get(id)).history).toMatchObject([{ doneOn: on(-6) }]);
     for (const t of [oil, tires]) expect((await run(owner, 'tasks.get', { id: t })).doneOn).toBe(on(-6));
   });
+  it('tells an assistant without Autos no mileage when a day can’t be', async () => {
+    const id = (await run(owner, 'autos.create', { name: 'Coupe', miles: 31_234 })).id,
+      t = await task('Brakes', { links: [{ type: 'auto', id }] }),
+      { id: line } = await finish(t);
+    await fix(line, { miles: 31_300 });
+    await run(owner, 'maintenance.add_history', { assetId: id, doneOn: on(-9), other: 'Wash', miles: 31_200 });
+    await run(owner, 'maintenance.add_history', { assetId: id, doneOn: on(-5), other: 'Wax', miles: 31_210 });
+    const move = (who: Ctx) => run(who, 'tasks.update', { id: t, doneOn: on(-7) });
+    await expect(move(owner)).rejects.toThrow('31,210');
+    await expect(move(await agentFor(owner, ['tasks:write']))).rejects.toThrow('doesn’t fit that day');
+  });
   it('counts routine maintenance that was never done here from the day it is told of', async () => {
     const id = await thing('Gutters'),
       r = await routine(id, { name: 'Clean them', repeat: { every: 1, unit: 'year' } });

@@ -135,9 +135,15 @@ export const milesOn = (
   });
 /**
  * An odometer only goes up: refuse a mileage that the ones on days before and after it say is wrong. `but` is the work
- * that is being corrected.
+ * that is being corrected, and `tell` whether to say what the odometer said: only to who may see the car.
  */
-export async function checkMiles(autoId: string, on: string, miles: number, but: string | null = null): Promise<void> {
+export async function checkMiles(
+  autoId: string,
+  on: string,
+  miles: number,
+  but: string | null = null,
+  tell = true,
+): Promise<void> {
   const { rows } = await sql<Reading & { source: string }>`
     with r as (${readingsOf([autoId])})
     (select * from r where read_on < ${on} and id is distinct from ${but}::uuid order by miles desc limit 1)
@@ -147,6 +153,7 @@ export async function checkMiles(autoId: string, on: string, miles: number, but:
   for (const r of rows) {
     const before = r.readOn < on;
     if (before ? miles >= r.miles : miles <= r.miles) continue;
+    if (!tell) throw invalid('Its mileage doesn’t fit that day. Correct it in the car’s history.');
     throw invalid(
       `The odometer ${before ? 'already said' : 'said only'} ${mi(r.miles)}${before ? '' : ' later,'} on ${r.readOn}. If that one is wrong, ${
         r.source === 'work' ? 'correct it in the History' : 'delete it under Mileage and reminders'

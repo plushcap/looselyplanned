@@ -529,7 +529,7 @@ export const maintenance = {
         })
         .where('id', '=', historyId)
         .execute();
-      await correctDone({ historyId }, { doneOn: i.doneOn, memberId: now.atShop ? undefined : i.memberId });
+      await correctDone(ctx, { historyId }, { doneOn: i.doneOn, memberId: now.atShop ? undefined : i.memberId });
       if (i.miles !== undefined) {
         await checkMiles(a.id, now.doneOn, i.miles, historyId);
         await db().updateTable('assetHistory').set({ miles: i.miles }).where('id', '=', historyId).execute();
