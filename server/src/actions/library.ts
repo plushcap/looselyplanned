@@ -88,6 +88,7 @@ function mayChange(ctx: Ctx, d: Doc): void {
 const isAutomatic = (f: Record<string, unknown>): boolean =>
   !!f['root'] || Object.values(FOLDER_COLUMN).some((c) => f[c]);
 
+const ADD_A_FILE = 'Add a file to an item or a folder. An item’s folder is made for it';
 const ONE_PLACE = 'Choose a folder or an item, not both.';
 /** Files as the lists show them. ID scans show only on their ID. */
 const fileLines = () =>
@@ -310,6 +311,18 @@ async function mayAddFolder(ctx: Ctx, i: { for?: ForItem | undefined; parentId?:
   await assertRoomBelow(parentId);
   await healthFolderChange(ctx, parentId);
 }
+/** documents.upload, for a file that comes as the body of the request instead of in what the tool is sent. */
+export const uploadOfBody = (open: () => Promise<Upload>) =>
+  action({
+    summary: ADD_A_FILE,
+    area: 'documents',
+    effect: 'write',
+    mcp: 'open',
+    input: z.strictObject({ name: name(200), folderId: id.optional() }),
+    consent: async (ctx, i) => (await mayAdd(ctx, i), null),
+    prepare: open,
+    run: addDocument,
+  });
 /** Every file comes through here: the web app's upload and documents.upload alike. */
 export async function addDocument(
   ctx: Ctx,
@@ -506,7 +519,7 @@ export const documents = {
     },
   }),
   'documents.upload': action({
-    summary: 'Add a file to an item or a folder. An item’s folder is made for it',
+    summary: ADD_A_FILE,
     area: 'documents',
     effect: 'write',
     mcp: 'open',

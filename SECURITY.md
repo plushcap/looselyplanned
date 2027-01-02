@@ -70,7 +70,8 @@ the copies in the bucket. The authority that issued the certificate is thrown aw
 home network). Either way it is one connection for each client, limited to the areas a person ticks. A token is shown
 once, kept only as a keyed hash, and ends after 30, 90 or 365 days, or when it is disconnected, its person's password
 changes or they leave. Anyone who can see a connection can narrow it at once; only its own person can widen it, after
-confirming it is them, and the client follows either change on its next call. A token is never a refresh token. An agent never
+confirming it is them, and the client follows either change on its next call. A token is never a refresh token. A file too
+large for a tool call is sent beside them, to `/mcp/files`, with the same checks and log as the tool. An agent never
 sees ID numbers, scans, birth places, Social Security records or credentials: this is in the code, not a setting.
 The member number and photos of an insurance card are kept from agents the same way. A person who may see the card sees
 both without signing in again, unlike an ID's number, because a card is there to be shown at a front desk.

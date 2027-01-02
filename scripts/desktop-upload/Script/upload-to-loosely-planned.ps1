@@ -2,7 +2,8 @@
 # Projects, Purchases and so on in it) to Documents in Loosely Planned. One way only: it never moves,
 # changes or deletes a file here, nor replaces or deletes one there. README.txt says how to use it. It
 # needs nothing but the PowerShell Windows comes with (5.1), and calls only the MCP tools that a token
-# reaches (Settings > MCP connections, with Documents on "See and change").
+# reaches (Settings > MCP connections, with Documents on "See and change"), and the address beside them
+# that takes a large file.
 #
 #   Upload to Loosely Planned.cmd  runs it in a window that stays open
 #   -Preview                       says what a run would do, and sends, saves and makes nothing
@@ -39,9 +40,9 @@ if ([Net.ServicePointManager]::SecurityProtocol -ne 0) { [Net.ServicePointManage
 
 # One for each person who signs in to this computer: Windows keeps everyone's tasks in one list.
 $TaskName = "Upload to Loosely Planned ($env:USERNAME)"
-# What a tool call can carry (documents.upload takes 14,000,000 characters of base64), less than the app
-# itself does. Checked here first, so a file it would refuse isn't sent.
-$MaxBytes = 10MB
+# What a tool call can carry (documents.upload takes 14,000,000 characters of base64). A larger file is
+# sent as it is, where Loosely Planned is new enough to take it.
+$CallBytes = 10MB
 # The names of files and folders, and how deep folders go (folders.ts).
 $MaxName = 200
 $MaxDepth = 20
@@ -339,10 +340,11 @@ function Connect-LooselyPlanned($Settings) {
     if ($script:Api) { $script:Api.Dispose() }
     # Redirects aren't followed, so the token goes to the address given and nowhere else.
     $handler = New-Object Net.Http.HttpClientHandler -Property @{ AllowAutoRedirect = $false; UseCookies = $false }
-    $script:Api = New-Object Net.Http.HttpClient($handler) -Property @{ BaseAddress = [Uri]$Settings.Address; Timeout = [TimeSpan]::FromMinutes(5) }
+    $script:Api = New-Object Net.Http.HttpClient($handler) -Property @{ BaseAddress = [Uri]$Settings.Address; Timeout = [TimeSpan]::FromMinutes(15) }
     foreach ($type in 'application/json', 'text/event-stream') { $script:Api.DefaultRequestHeaders.Accept.ParseAdd($type) }
     $script:Api.DefaultRequestHeaders.Authorization = New-Object Net.Http.Headers.AuthenticationHeaderValue('Bearer', (Get-PlainText $Settings.Token))
     # Read again from the Loosely Planned this is now.
+    $script:MaxBytes = $null
     Clear-Library
 }
 
@@ -351,13 +353,32 @@ function Clear-Library {
     $script:Documents = $null
 }
 
-# One call of a tool, such as documents_tree. $Arguments is its JSON. Answers @{ Code; Body; Reason }: Code
+# The largest file Loosely Planned takes, asked once: the server's own limit, or what a tool call carries
+# where it is too old to say.
+function Get-MaxBytes {
+    if ($null -eq $script:MaxBytes) {
+        $script:MaxBytes = $CallBytes
+        try {
+            $most = Get-Field (ConvertFrom-Json ($script:Api.GetStringAsync("$($script:Api.BaseAddress)/files").GetAwaiter().GetResult())) 'maxMb'
+            if ($most) { $script:MaxBytes = $most * 1MB }
+        } catch { Write-Verbose $_.Exception.Message }
+    }
+    $script:MaxBytes
+}
+
+# One call of a tool, such as documents_tree. $Arguments is its JSON. With $Bytes it is a file sent as it
+# is, and $Arguments the query that goes with it. Answers @{ Code; Body; Reason }: Code
 # is '' when it was done, else the refusal's own. What no file can be blamed for stops the run (SignIn,
 # Unreachable), and a server error leaves the file for later.
-function Invoke-Tool([string]$Name, [string]$Arguments) {
+function Invoke-Tool([string]$Name, [string]$Arguments, [byte[]]$Bytes) {
     for ($try = 1; ; $try++) {
-        $request = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::Post, $script:Api.BaseAddress)
-        $request.Content = New-Object Net.Http.StringContent(('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"' + $Name + '","arguments":' + $Arguments + '}}'), [Text.Encoding]::UTF8, 'application/json')
+        $address = [string]$script:Api.BaseAddress
+        if ($Bytes) { $address += "/files?$Arguments" }
+        $request = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::Post, $address)
+        if ($Bytes) {
+            $request.Content = New-Object Net.Http.ByteArrayContent(, $Bytes)
+            $request.Content.Headers.ContentType = 'application/octet-stream'
+        } else { $request.Content = New-Object Net.Http.StringContent(('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"' + $Name + '","arguments":' + $Arguments + '}}'), [Text.Encoding]::UTF8, 'application/json') }
         try {
             $response = $script:Api.SendAsync($request).GetAwaiter().GetResult()
             $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -396,10 +417,12 @@ function Invoke-Tool([string]$Name, [string]$Arguments) {
                 Stop-As Later 'something in front of Loosely Planned says it is too large'
             }
             if ($status -eq 429 -or $status -in 502, 503, 504) { Stop-As Unreachable ("Loosely Planned can't answer now (status $status). $reason".Trim()) }
+            if ($Bytes -and $code -and ($status -lt 500 -or $code -eq 'DISK_FULL')) { return @{ Code = $code; Body = $message; Reason = $reason } }
             if ($status -ge 500 -or $status -in 408, 425) { Stop-As Later ("Loosely Planned had a problem (status $status). $reason".Trim()) }
             if ($status -eq 404) { Stop-As SignIn "Loosely Planned doesn't answer at $($script:Api.BaseAddress). Use the address in Settings > MCP connections." }
             Stop-As Unreachable ("something refused it (status $status). $reason".Trim())
         }
+        if ($Bytes) { return @{ Code = ''; Body = $message; Reason = '' } }
         # A tool's answer is JSON in the text of its result. A call it can't read gets an error of the protocol's own.
         $result = Get-Field $message 'result'
         $failed = Get-Field $message 'error'
@@ -433,9 +456,9 @@ $Changes = 'documents_upload', 'documents_create_folder'
 
 # A call that is refused refuses the file; but a folder that went or changed since the library was read
 # only makes it wait, and the library is read again.
-function Get-Answer([string]$Name, [string]$Arguments) {
+function Get-Answer([string]$Name, [string]$Arguments, [byte[]]$Bytes) {
     if ($Preview -and $Name -in $Changes) { throw 'A preview tried to change something in Loosely Planned.' }
-    $answer = Invoke-Tool $Name $Arguments
+    $answer = Invoke-Tool $Name $Arguments $Bytes
     switch ($answer.Code) {
         '' {
             # Nothing was done: a person who needs an adult's yes for each change would be asked for every file.
@@ -675,7 +698,12 @@ function Read-Records {
     $rows = @(ConvertFrom-Csv $text)
     # Spoiled, or saved by another program in its own way: every file is only looked at again.
     if ($rows.Count -and @($RecordFields | Where-Object { -not $rows[0].PSObject.Properties[$_] }).Count) { return $records }
-    foreach ($row in $rows) { $records[$row.path] = $row; Add-Found $row }
+    foreach ($row in $rows) {
+        # Refused by an earlier version of this script, whatever the server took: it is looked at again.
+        if ($row.result -eq 'Refused' -and $row.note -like 'larger than *') { $row.result = 'Left' }
+        $records[$row.path] = $row
+        Add-Found $row
+    }
     $records
 }
 
@@ -830,7 +858,8 @@ function Find-Earlier($File, [string]$Hash, $Folder, $Sent, $Records, $Record) {
 # Upload one file, or say why not. Answers @{ What; Note; Hash; Document }.
 function Send-File($File, [string]$Subfolder, $Sent, $Records, $Record) {
     if ($File.Extension -in $Shortcuts) { Stop-As Refused 'a shortcut, not a file' }
-    if ($File.Length -gt $MaxBytes) { Stop-As Refused "larger than $($MaxBytes / 1MB) MB; add it in Loosely Planned itself, which takes larger ones" }
+    # Later, not Refused: an update or a setting of the server can raise it.
+    if ($File.Length -gt $CallBytes -and $File.Length -gt (Get-MaxBytes)) { Stop-As Later "larger than $((Get-MaxBytes) / 1MB) MB, the most this Loosely Planned takes from here" }
     if ($File.Name.Length -gt $MaxName) { Stop-As Refused "its name is longer than $MaxName characters" }
     # What a download makes before its first byte.
     if ($File.Length -eq 0) { Stop-As Later 'it is empty' }
@@ -872,7 +901,13 @@ function Send-File($File, [string]$Subfolder, $Sent, $Records, $Record) {
             if ($folder) { $about.folderId = $folder.id }
             $head = (ConvertTo-Json -Compress -InputObject $about).TrimEnd('}')
             Save-Sent $Sent $hash "sending $([DateTimeOffset]::UtcNow.ToString('o')) $(Get-NameKey $folder $File.Name)"
-            try { $body = Get-Answer 'documents_upload' ($head + ',"contentBase64":"' + [Convert]::ToBase64String($bytes) + '"}') }
+            try {
+                if ($File.Length -gt $CallBytes) {
+                    $query = "name=$([Uri]::EscapeDataString($File.Name))"
+                    if ($folder) { $query += "&folderId=$($folder.id)" }
+                    $body = Get-Answer 'documents_upload' $query $bytes
+                } else { $body = Get-Answer 'documents_upload' ($head + ',"contentBase64":"' + [Convert]::ToBase64String($bytes) + '"}') }
+            }
             catch {
                 if ((Get-Kind $_) -eq 'Refused') { Save-Sent $Sent $hash $null }
                 throw

@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { Server } from 'node:http';
+import { request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { json } from 'node:stream/consumers';
 import { gzipSync } from 'node:zlib';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import sharp from 'sharp';
@@ -923,6 +924,79 @@ describe('tokens for MCP clients that can’t use OAuth', () => {
     expect(refreshed.status).toBe(400);
     await run(owner, 'agents.disconnect', { id: made.id });
     expect((await post(made.token)).status).toBe(401);
+  });
+  /** A file as the body, sent in two parts with `between` in between. Answers the status and what it says. */
+  const sendFile = (bearer: string, query: string, parts: [Buffer, Buffer], between?: () => Promise<unknown>) =>
+    new Promise<[number, { id?: string; code?: string }]>((done, fail) => {
+      const req = request(`${base}/mcp/files?${query}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${bearer}`,
+          'content-type': 'application/octet-stream',
+          'content-length': parts[0].length + parts[1].length,
+        },
+      });
+      req.on('error', fail);
+      req.on('response', (res) => {
+        void json(res).then((said) => done([res.statusCode!, said as { id?: string; code?: string }]), fail);
+      });
+      req.write(parts[0]);
+      void Promise.resolve(between?.()).then(() => req.end(parts[1]), fail);
+    });
+  it('takes a file larger than a tool call carries, under the rules of documents_upload', async () => {
+    const made = await make(owner, ['documents:write']),
+      headers = { authorization: `Bearer ${made.token}` },
+      half = Buffer.alloc(8_000_000, 'x');
+    expect(await (await fetch(`${base}/mcp/files`, { headers })).json()).toEqual({ maxMb: config().MAX_UPLOAD_MB });
+    const folder = await run(owner, 'documents.create_folder', { name: 'Films' });
+    const [status, { id }] = await sendFile(
+      made.token,
+      `name=${encodeURIComponent('A & b+é.mov')}&folderId=${folder.id}`,
+      [half, half],
+    );
+    expect(status).toBe(200);
+    expect((await run(owner, 'documents.list', {})).files.find((f: { id: string }) => f.id === id)).toMatchObject({
+      name: 'A & b+é.mov',
+      folderId: folder.id,
+      sizeBytes: 16_000_000,
+    });
+    expect((await run(owner, 'agents.activity'))[0]).toMatchObject({ action: 'documents.upload', outcome: 'done' });
+
+    const small: [Buffer, Buffer] = [Buffer.from('%PDF'), Buffer.from('-1.7')];
+    for (const [query, want] of [
+      ['', 400],
+      ['name=x.pdf&kind=id', 400],
+      ['name=x.pdf&folderId=nope', 400],
+      [`name=x.pdf&folderId=${crypto.randomUUID()}`, 404],
+    ] as const)
+      expect((await sendFile(made.token, query, small))[0], query).toBe(want);
+    const over = Buffer.alloc((config().MAX_UPLOAD_MB * 1024 * 1024) / 2 + 1);
+    expect(await sendFile(made.token, 'name=x.mov', [over, over])).toMatchObject([413, { code: 'FILE_TOO_LARGE' }]);
+    await run(justConfirmed(owner), 'agents.set_client_access', { id: made.id, scopes: ['documents:read'] });
+    expect(await sendFile(made.token, 'name=x.pdf', small)).toMatchObject([403, { code: 'FORBIDDEN' }]);
+    expect((await run(owner, 'agents.activity'))[0]).toMatchObject({ action: 'documents.upload', outcome: 'refused' });
+    // The web app's cookie is no way in here.
+    const cookie = { cookie: `lp_session=${sessionCookie(token)}`, 'x-csrf-token': csrf };
+    expect((await fetch(`${base}/mcp/files?name=x.pdf`, { method: 'POST', headers: cookie, body: 'x' })).status).toBe(
+      401,
+    );
+  });
+  it('keeps no file whose token ended while it was sent, and gives its turn back', async () => {
+    const made = await Promise.all([1, 2, 3].map(() => make(owner, ['documents:write'])));
+    const ended = await Promise.all(
+      made.map((m, i) =>
+        sendFile(m.token, `name=late${i}.pdf`, [Buffer.from('%PDF'), Buffer.from('-1.7')], async () => {
+          await run(owner, 'agents.disconnect', { id: m.id });
+          await new Promise((r) => setTimeout(r, 1100));
+        }),
+      ),
+    );
+    expect(ended.map(([status]) => status)).toEqual([401, 401, 401]);
+    const { files } = await run(owner, 'documents.list', {});
+    expect(files.filter((f: { name: string }) => f.name.startsWith('late'))).toEqual([]);
+    // All three turns of this person were taken.
+    const next = await make(owner, ['documents:write']);
+    expect((await sendFile(next.token, 'name=next.pdf', [Buffer.from('%PDF'), Buffer.from('-1.7')]))[0]).toBe(200);
   });
   it('lets anyone narrow a client at once, and only its own person widen it', async () => {
     const ash = justConfirmed(adult),

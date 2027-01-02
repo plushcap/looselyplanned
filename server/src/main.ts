@@ -33,7 +33,8 @@ if (resealed) logger.info({ resealed }, 'Moved files sealed to their new rows');
 const server = createApp().listen(config().PORT, () =>
   logger.info({ port: config().PORT, version: config().APP_VERSION }, 'Loosely Planned is up'),
 );
-server.requestTimeout = 300_000;
+// Time for the largest file to come in over a slow line.
+server.requestTimeout = 15 * 60_000;
 if (await needsSetup())
   logger.info('No household yet. Run the setup-code script on this server, then open the app to set it up.');
 const stopJobs = startJobs({ household: true, backups: config().SERVICE === 'all' });
