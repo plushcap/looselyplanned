@@ -287,7 +287,7 @@ describe('routine maintenance', () => {
     const id = await home(),
       j = await routine(id, { parts: [{ kind: 'Filter' }, { kind: 'filter' }] });
     expect((await routineOf(id, j.id)).needs).toMatchObject([{ kind: 'Filter', quantity: 2 }]);
-    expect((await finish(j.taskId)).history).toMatchObject([{ assetId: id, type: 'house', usesParts: true }]);
+    expect((await finish(j.taskId)).history).toMatchObject([{ assetId: id, type: 'house', asks: true }]);
   });
   it('that keeps to its days isn’t moved by the day it was done', async () => {
     const id = await home(),
@@ -491,7 +491,7 @@ describe('the history of a house', () => {
     ]);
     const { id: line } = await finish(t);
     await file('Invoice', { type: 'history', id: line });
-    expect((await get(id)).history).toMatchObject([{ id: line, files: 1, filledIn: true }]);
+    expect((await get(id)).history).toMatchObject([{ id: line, files: 1 }]);
     await run(owner, 'tasks.reopen', { id: t });
     expect((await get(id)).history).toEqual([]);
     expect(await filesOf('house', id)).toEqual(['Invoice']);

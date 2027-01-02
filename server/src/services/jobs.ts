@@ -1,4 +1,5 @@
 import {
+  ASSET_AREAS,
   ASSET_PATHS,
   ID_TYPES,
   addDays,
@@ -21,7 +22,7 @@ import { createBackup, pruneBackups } from '../backup/service.ts';
 import { copyMissing, deleteOffServer } from '../backup/onedrive.ts';
 import { copyAtStart, halt as haltS3 } from '../backup/s3.ts';
 import { db, today, withAuth, withScope } from '../db/db.ts';
-import { AREA_OF, holdAssets } from './assets.ts';
+import { holdAssets } from './assets.ts';
 import { discard } from './files.ts';
 import { halt as haltHomeAssistant, readDue as mileageDue } from './home-assistant.ts';
 import { dateRoutines, withRoutines } from './maintenance.ts';
@@ -246,7 +247,7 @@ export async function dailyRound(householdId: string, on?: string): Promise<void
   const ending = (w: (typeof warranties)[number], end: string) =>
     notify(here, {
       kind: 'expiry',
-      area: AREA_OF[w.kind as AssetKind],
+      area: ASSET_AREAS[w.kind as AssetKind],
       title: `${w.of}: ${w.name} ends ${end}`,
       link: `${ASSET_PATHS[w.kind as AssetKind]}/${w.assetId}/warranty`,
       sourceKey: `warranty:${w.id}:${end}`,

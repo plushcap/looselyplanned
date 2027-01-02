@@ -1,5 +1,5 @@
 import type { ActionOutput, Chip as Place } from '@lp/server/api';
-import { withScheme } from '@lp/shared';
+import { ASSET_AREAS, withScheme } from '@lp/shared';
 import { CirclePlay, Link2, Pencil, Plus, Share2, X } from 'lucide-react';
 import { useState } from 'react';
 import { useAct, useDo, useMe, type SignedIn } from './lib/api.ts';
@@ -18,9 +18,7 @@ const AREA = {
   project: 'projects',
   task: 'tasks',
   trip: 'trips',
-  auto: 'autos',
-  house: 'stuff',
-  stuff: 'stuff',
+  ...ASSET_AREAS,
   purchase: 'purchases',
 } as const;
 /** What a link can be put on from here. Routine maintenance has its own on its page. */

@@ -8,7 +8,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  ShoppingCart,
   Trash2,
   TriangleAlert,
   Wrench,
@@ -18,10 +17,10 @@ import { Link, useNavigate, useParams } from 'react-router';
 import type { ActionInput } from '@lp/server/api';
 import { SharedLinks } from '../shared-links.tsx';
 import { DocumentBrowser } from '../documents-browser.tsx';
-import { Specs, StoreLinks } from '../kept.tsx';
+import { Specs, ToBuy } from '../kept.tsx';
 import { errorText, refresh, send, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { carPath, milesOf, sourceText, type Car as OneCar, type CarLine } from '../lib/autos.ts';
-import { leftText, partName, tone } from '../lib/things.ts';
+import { leftText, tone } from '../lib/things.ts';
 import { changed } from '../lib/changed.ts';
 import { ago, fullDate, money, plural, shortDate } from '../lib/format.ts';
 import { useWide } from '../lib/layout.ts';
@@ -29,7 +28,6 @@ import { Block, CloseLink, Fact, Panes, Related } from '../panes.tsx';
 import { Choose } from '../picker.tsx';
 import {
   Back,
-  Confirm,
   Empty,
   Folder,
   GearButton,
@@ -45,7 +43,7 @@ import {
 } from '../ui.tsx';
 import { Maintenance } from './maintenance.tsx';
 import { Parts } from './thing-parts.tsx';
-import { BoughtFor, EditIntro, ThingHead, ThingPhoto, Warranties } from './thing-tabs.tsx';
+import { BoughtFor, DeleteThing, EditIntro, ThingHead, ThingPhoto, Warranties } from './thing-tabs.tsx';
 
 const TABS = [
   ['maintenance', 'Maintenance'],
@@ -87,10 +85,6 @@ function Overview({ cars }: { cars: CarLine[] }) {
       .toSorted((a, b) => byUrgency(a.r, b.r)),
     near = all.filter((x) => x.r.state !== 'ok'),
     later = all.filter((x) => x.r.state === 'ok').slice(0, 6),
-    // Two can want the same filter: it is bought once.
-    buy = near
-      .flatMap(({ c, r }) => r.toBuy.map((n) => ({ c, r, ...n })))
-      .filter((n, i, list) => list.findIndex((x) => x.kindId === n.kindId) === i),
     papers = cars
       .flatMap((c) => c.papers.map((p) => ({ c, ...p })))
       .toSorted((a, b) => a.expiresOn!.localeCompare(b.expiresOn!))
@@ -122,21 +116,7 @@ function Overview({ cars }: { cars: CarLine[] }) {
           {near.map(row)}
           {!near.length && <p className="muted">Nothing is due soon.</p>}
         </Block>
-        {buy.length > 0 && (
-          <Block title="Buy before you start">
-            {buy.map((n) => (
-              <div className="to-buy" key={n.kindId}>
-                <Fact
-                  icon={ShoppingCart}
-                  meta={`${n.c.name}: ${n.r.name} · ${n.onHand ? `only ${n.onHand} of ${n.quantity}` : 'none'} on the shelf`}
-                >
-                  <Link to={carPath(n.c.id, 'parts')}>{n.part ? `${n.kind}: ${partName(n.part)}` : n.kind}</Link>
-                </Fact>
-                {n.part && <StoreLinks stores={n.part.stores} />}
-              </div>
-            ))}
-          </Block>
-        )}
+        <ToBuy due={near.map(({ c, r }) => ({ of: c, r }))} />
         {later.length > 0 && <Block title="After that">{later.map(row)}</Block>}
         {papers.length > 0 && (
           <Block title="Documents that run out">
@@ -227,26 +207,14 @@ function Side({ c, papers }: { c: OneCar; papers: CarLine['papers'] }) {
 }
 function CarForm({ c, onClose }: { c?: OneCar; onClose: (id?: string) => void }) {
   const act = useAct(),
-    go = useDo(),
-    nav = useNavigate(),
-    { access } = useMe(),
     // As it was opened, whatever is loaded meanwhile.
     [was] = useState(c),
     [deleting, setDeleting] = useState(false);
   if (deleting && c)
     return (
-      <Confirm
-        title={`Delete the ${c.name}`}
-        action="Delete"
-        files={access.documents !== 'none'}
-        onClose={() => onClose()}
-        onConfirm={async (files) => {
-          await nav('/autos');
-          await go('autos.delete', { id: c.id, files }, `${c.name} deleted`);
-        }}
-      >
+      <DeleteThing s={c} name={`the ${c.name}`} onClose={onClose}>
         Its routine maintenance and the tasks for it, parts, sizes and history go with it.
-      </Confirm>
+      </DeleteThing>
     );
   return (
     <FormDialog

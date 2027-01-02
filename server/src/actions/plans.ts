@@ -6,7 +6,7 @@ import { invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import type { Ctx } from '../core/context.ts';
 import { addLinks, linksOn, webLinks } from '../services/web-links.ts';
-import { assertVisible, type LinkType } from '../services/links.ts';
+import { assertVisible, TASK_LINKS, type LinkType } from '../services/links.ts';
 import {
   assertInProject,
   lateness,
@@ -102,7 +102,7 @@ export const allTasksOf = async (
   ctx: Parameters<typeof listTasks>[0],
   type: LinkType,
   itemId: string,
-  more: { limit?: number; but?: 'routines' } = {},
+  more: { limit?: number; but?: 'routines'; open?: boolean } = {},
 ) =>
   ctx.access.tasks === 'none'
     ? []
@@ -583,10 +583,10 @@ export const projects = {
       await setMembers('project', row.id, [t.assigneeId ?? ctx.memberId]);
       // Whole rows, not what this person sees of them: nothing it had may be left on a task that is gone.
       await elevate('system', async () => {
-        for (const { table, column } of Object.values(PROJECT_LINKS).filter(
-          (l, at, all) => all.findIndex((x) => x.table === l.table) === at,
-        )) {
-          const from = sql.table(table.replace('project', 'task'));
+        // Houses and stuff are in the same table as cars.
+        const { house: _h, stuff: _s, ...each } = PROJECT_LINKS;
+        for (const [type, { table, column }] of Object.entries(each)) {
+          const from = sql.table(TASK_LINKS[type as keyof typeof each].table);
           await sql`insert into ${sql.table(table)} (project_id, ${sql.ref(column)}) select ${row.id}::uuid, ${sql.ref(column)}
             from ${from} where task_id = ${t.id} on conflict do nothing`.execute(db());
           await sql`delete from ${from} where task_id = ${t.id}`.execute(db());

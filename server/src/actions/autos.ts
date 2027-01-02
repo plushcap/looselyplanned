@@ -1,14 +1,13 @@
-import { addMonths, milesByMonth } from '@lp/shared';
+import { addMonths, costOf, milesByMonth } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, date, given, id, name, some, text } from '../core/action.ts';
 import { forbidden, invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { checkMiles, holdAsset, holdOf, readingsOf, saveReading } from '../services/assets.ts';
+import { checkMiles, holdAsset, holdOf, notAhead, readingsOf, saveReading } from '../services/assets.ts';
 import { ensureFolder, foldersOf, renameFolder } from '../services/folders.ts';
 import { ENTITY, isConnected } from '../services/home-assistant.ts';
-import { costOf, dateRoutines, historyOf, withRoutines } from '../services/maintenance.ts';
-import { partsOf } from '../services/parts.ts';
+import { dateRoutines, forList, historyOf, withRoutines } from '../services/maintenance.ts';
 import { coverage, deleteAsset, detailsOf, setPhoto, shown, warrantiesOf } from './assets.ts';
 import { miles } from './maintenance.ts';
 
@@ -39,14 +38,8 @@ export const autos = {
         ids = cars.map((c) => c.id),
         covers = await warrantiesOf(ids),
         // What is counted a year is what was done in it.
-        done = (await historyOf(ids)).filter((h) => h.doneOn >= `${now.slice(0, 4)}-01-01`),
-        parts = await partsOf([
-          ...new Set(
-            cars.flatMap((c) =>
-              c.routines.flatMap((r) => r.needs.filter((n) => n.onHand < n.quantity).map((n) => n.kindId)),
-            ),
-          ),
-        ]);
+        done = await historyOf(ids, `${now.slice(0, 4)}-01-01`),
+        routinesOf = await forList(cars);
       const papers =
         ctx.access.documents === 'none' || !ids.length
           ? []
@@ -63,13 +56,7 @@ export const autos = {
         cars: cars.map(({ routines, mileage, ...c }) => ({
           ...shown(c),
           mileage,
-          routines: routines.map(({ steps: _s, notes: _n, needs, ...r }) => ({
-            ...r,
-            // Only what there isn't enough of, and where to get it.
-            toBuy: needs
-              .filter((n) => n.onHand < n.quantity)
-              .map((n) => ({ ...n, part: parts.find((p) => p.kindId === n.kindId) ?? null })),
-          })),
+          routines: routinesOf({ routines }),
           spentCents: costOf(done.filter((h) => h.assetId === c.id)),
           timesThisYear: done.filter((h) => h.assetId === c.id).length,
           warranties: covers
@@ -170,7 +157,7 @@ export const autos = {
     run: async (_ctx, i) => {
       await holdAsset(i.id, 'auto');
       const on = i.on ?? (await today());
-      if (on > (await today())) throw invalid('Choose a day that has come.');
+      await notAhead(on);
       await checkMiles(i.id, on, i.miles);
       await saveReading(i.id, on, i.miles, 'hand');
       await dateRoutines(i.id);

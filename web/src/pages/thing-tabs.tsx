@@ -1,15 +1,15 @@
 import type { ActionInput } from '@lp/server/api';
-import { mi } from '@lp/shared';
+import { ASSET_PATHS, mi } from '@lp/shared';
 import { Camera, Check, Link2, Receipt, ShieldCheck, Trash2, TriangleAlert, X, type LucideIcon } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { AddButton, None, Rows } from '../kept.tsx';
 import { call, useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { findContacts } from '../lib/choices.ts';
 import { fullDate, money, plural } from '../lib/format.ts';
-import type { Coverage, Thing, Warranty } from '../lib/things.ts';
+import { useThings, type Coverage, type Thing, type Warranty } from '../lib/things.ts';
 import { LANDSCAPE, PhotoCrop } from '../photo-crop.tsx';
-import { Badge, FormDialog, PageHead, SectionHead } from '../ui.tsx';
+import { Badge, Confirm, FormDialog, PageHead, SectionHead } from '../ui.tsx';
 import { LinkPicker } from './tasks.tsx';
 
 // What was bought for a car, a house or other stuff, and what its warranties cover: the same tabs on all three.
@@ -279,14 +279,38 @@ export function EditIntro({ s, name, onDelete }: { s: Thing; name: string; onDel
   );
 }
 
-/** Every car, house and other thing there is, to say what a purchase was for. */
-function useThings(when: boolean): (readonly [string, string])[] {
-  const { access } = useMe(),
-    cars = useAction('autos.list', {}, when && access.autos !== 'none').data?.cars ?? [],
-    houses = useAction('house.list', {}, when && access.stuff !== 'none').data ?? [],
-    stuff = useAction('stuff.list', { status: 'all' }, when && access.stuff !== 'none').data ?? [];
-  return [...houses, ...cars, ...stuff].map((x) => [x.id, x.name] as const);
+const DELETE = { auto: 'autos.delete', house: 'house.delete', stuff: 'stuff.delete' } as const;
+/** Asks before one goes, saying what goes with it. */
+export function DeleteThing({
+  s,
+  name = s.name,
+  onClose,
+  children,
+}: {
+  s: Thing;
+  name?: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const go = useDo(),
+    nav = useNavigate(),
+    { access } = useMe();
+  return (
+    <Confirm
+      title={`Delete ${name}`}
+      action="Delete"
+      files={access.documents !== 'none'}
+      onClose={() => onClose()}
+      onConfirm={async (files) => {
+        await nav(ASSET_PATHS[s.kind]);
+        await go(DELETE[s.kind], { id: s.id, files }, `${s.name} deleted`);
+      }}
+    >
+      {children}
+    </Confirm>
+  );
 }
+
 export function PurchaseForm({
   id,
   initial,
@@ -302,7 +326,9 @@ export function PurchaseForm({
     me = useMe(),
     categories = useAction('purchases.list_categories', {}).data ?? [],
     given = initial?.['assetIds'] as string[] | undefined,
-    things = useThings(!id && !given);
+    asks = !id && !given,
+    all = useThings({ auto: asks, house: asks, stuff: asks }),
+    things = [...all.houses, ...all.cars, ...all.stuff].map((x) => [x.id, x.name] as const);
   return (
     <FormDialog
       title={id ? 'Edit purchase' : 'Add a purchase'}

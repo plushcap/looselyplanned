@@ -8,6 +8,7 @@ import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
 import { dropsFiles, findFolder, foldersOf, lockFolders, renameFolder, settleFiles } from '../services/folders.ts';
 import { addLinks, linksOn, webLinks } from '../services/web-links.ts';
+import { buyFor } from '../services/assets.ts';
 import { rankAfter } from '../services/rank.ts';
 import { allTasksOf, files } from './plans.ts';
 
@@ -69,12 +70,10 @@ async function setAssets(purchaseId: string, ids: string[] | undefined): Promise
   await sql`delete from asset_purchases where purchase_id = ${purchaseId} and asset_id <> all(${ids}::uuid[])`.execute(
     db(),
   );
-  if (there.length)
-    await db()
-      .insertInto('assetPurchases')
-      .values(there.map((a) => ({ assetId: a.id, purchaseId })))
-      .onConflict((oc) => oc.doNothing())
-      .execute();
+  await buyFor(
+    there.map((a) => a.id),
+    [purchaseId],
+  );
 }
 /**
  * Those of these purchases with a receipt on file, or closing papers, which say what a house cost as well as a receipt does.

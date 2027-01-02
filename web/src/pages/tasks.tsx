@@ -8,7 +8,7 @@ import { findContacts, findEach, findPurchases } from '../lib/choices.ts';
 import { byDue } from '../lib/days.ts';
 import { dueText, fullDate, moment, plural, shortDate } from '../lib/format.ts';
 import { useKept, useWide } from '../lib/layout.ts';
-import { mayChange } from '../lib/things.ts';
+import { mayChange, useThings } from '../lib/things.ts';
 import { CloseLink, LAYOUTS, LayoutSwitch, Panes, SortTable, type Column } from '../panes.tsx';
 import { Choose, FindWindow } from '../picker.tsx';
 import {
@@ -67,11 +67,11 @@ export function LinkPicker({
       all: true,
     }),
     trips = useAction('trips.list', {}, can('trip', access.trips !== 'none')).data ?? [],
-    cars = useAction('autos.list', {}, can('auto', access.autos !== 'none')).data?.cars ?? [],
-    houses =
-      useAction('house.list', {}, (types.includes('room') || types.includes('house')) && access.stuff !== 'none')
-        .data ?? [],
-    stuff = useAction('stuff.list', { status: 'all' }, can('stuff', access.stuff !== 'none')).data ?? [],
+    { cars, houses, stuff } = useThings({
+      auto: types.includes('auto'),
+      house: types.includes('house') || types.includes('room'),
+      stuff: types.includes('stuff'),
+    }),
     people = usePeople();
   const options = [
     ...(types.includes('person') ? people : []).map((p) => ({ id: `person:${p.id}`, name: p.name, group: 'Family' })),
@@ -88,25 +88,25 @@ export function LinkPicker({
       meta: [t.destination, t.startDate && fullDate(t.startDate)].filter(Boolean).join(' · '),
       group: 'Trips',
     })),
-    ...(can('auto', access.autos !== 'none') ? cars : []).map((c) => ({
+    ...cars.map((c) => ({
       id: `auto:${c.id}`,
       name: c.name,
       meta: c.description,
       group: 'Autos',
     })),
-    ...(can('house', access.stuff !== 'none') ? houses : []).map((h) => ({
+    ...(types.includes('house') ? houses : []).map((h) => ({
       id: `house:${h.id}`,
       name: h.name,
       meta: h.place,
       group: 'Houses',
     })),
-    ...(can('stuff', access.stuff !== 'none') ? stuff : []).map((x) => ({
+    ...stuff.map((x) => ({
       id: `stuff:${x.id}`,
       name: x.name,
       meta: [x.home?.name, x.room?.name].filter(Boolean).join(' · '),
       group: 'Stuff',
     })),
-    ...(can('room', access.stuff !== 'none') ? houses : []).flatMap((h) =>
+    ...(types.includes('room') ? houses : []).flatMap((h) =>
       h.rooms.map((r) => ({ id: `room:${r.id}`, name: r.name, meta: h.name, group: 'Rooms' })),
     ),
   ];

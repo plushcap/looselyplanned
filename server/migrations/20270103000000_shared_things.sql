@@ -134,10 +134,12 @@ BEGIN
     EXECUTE format('UPDATE %I x SET asset_id = coalesce(x.auto_id, (SELECT m.id FROM moved m WHERE m.id = x.purchase_id),
       (SELECT a.id FROM assets a WHERE a.purchase_id = x.purchase_id ORDER BY a.deleted_at IS NOT NULL, a.id LIMIT 1))', t);
     EXECUTE format('ALTER TABLE %I ALTER COLUMN asset_id SET NOT NULL, DROP COLUMN auto_id, DROP COLUMN purchase_id,
-      ADD UNIQUE (household_id, asset_id, id), ADD FOREIGN KEY (household_id, asset_id) REFERENCES assets (household_id, id) ON DELETE CASCADE', t);
+      ADD FOREIGN KEY (household_id, asset_id) REFERENCES assets (household_id, id) ON DELETE CASCADE', t);
     EXECUTE format('CREATE INDEX %I ON %I (asset_id)', t || '_asset', t);
   END LOOP;
 END $$;
+ALTER TABLE part_kinds ADD UNIQUE (household_id, asset_id, id);
+ALTER TABLE spec_cards ADD UNIQUE (household_id, asset_id, id);
 CREATE UNIQUE INDEX part_kinds_name ON part_kinds (asset_id, lower(name));
 ALTER TABLE parts RENAME COLUMN owner_id TO asset_id;
 ALTER TABLE part_stores RENAME COLUMN owner_id TO asset_id;

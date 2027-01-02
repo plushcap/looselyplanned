@@ -15,7 +15,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { DocumentBrowser } from '../documents-browser.tsx';
 import { ItemFiles } from '../files.tsx';
-import { AddButton as Add, KindButtons, PartForm, Rows, Specs, StoreLinks } from '../kept.tsx';
+import { AddButton as Add, KindButtons, None, PartForm, Rows, Specs, StoreLinks } from '../kept.tsx';
 import { useAct, useAction, useDo, useMe } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
 import { fullDate, money, shortDate } from '../lib/format.ts';
@@ -39,7 +39,7 @@ import { Back, Badge, Confirm, Empty, Folder, FormDialog, Loading, PageHead, Pro
 import { AddMaintenance, ComingUp, Maintenance } from './maintenance.tsx';
 import { ProjectForm, STATUS } from './projects.tsx';
 import { StuffForm } from './stuff.tsx';
-import { BoughtFor, EditIntro, ThingHead, ThingPhoto, Warranties } from './thing-tabs.tsx';
+import { BoughtFor, DeleteThing, EditIntro, ThingHead, ThingPhoto, Warranties } from './thing-tabs.tsx';
 
 const TABS = [
   ['maintenance', 'Maintenance'],
@@ -71,25 +71,13 @@ const HouseRow = ({ h, on }: { h: HouseLine; on: boolean }) => (
 );
 function HouseForm({ h, onClose }: { h?: House; onClose: (id?: string) => void }) {
   const act = useAct(),
-    go = useDo(),
-    nav = useNavigate(),
-    { access } = useMe(),
     [was] = useState(h),
     [deleting, setDeleting] = useState(false);
   if (deleting && h)
     return (
-      <Confirm
-        title={`Delete ${h.name}`}
-        action="Delete"
-        files={access.documents !== 'none'}
-        onClose={() => onClose()}
-        onConfirm={async (files) => {
-          await nav('/house');
-          await go('house.delete', { id: h.id, files }, `${h.name} deleted`);
-        }}
-      >
+      <DeleteThing s={h} onClose={onClose}>
         Its rooms, paint, upkeep and history go with it. Its appliances stay in Stuff, and its purchases in Purchases.
-      </Confirm>
+      </DeleteThing>
     );
   return (
     <FormDialog
@@ -162,11 +150,9 @@ function Projects({ h }: { h: House }) {
       {h.projects.length ? (
         <ProjectRows h={h} list={h.projects} />
       ) : (
-        <div className="card">
-          <Empty icon={Layers} title="No projects yet">
-            Add one for a repair or an improvement, with what was bought for it and notes for next time.
-          </Empty>
-        </div>
+        <None icon={Layers} title="No projects yet">
+          Add one for a repair or an improvement, with what was bought for it and notes for next time.
+        </None>
       )}
       {adding && (
         <ProjectForm
@@ -313,11 +299,9 @@ function Supplies({ h, can }: { h: House; can: boolean }) {
           ))}
         </Rows>
       ) : (
-        <div className="card">
-          <Empty icon={ShoppingCart} title="No supplies yet">
-            Add the filters, bulbs and parts the house takes, how many you have, and links to where you buy them.
-          </Empty>
-        </div>
+        <None icon={ShoppingCart} title="No supplies yet">
+          Add the filters, bulbs and parts the house takes, how many you have, and links to where you buy them.
+        </None>
       )}
       <Specs of={h} can={can} />
       {open && (
@@ -377,11 +361,9 @@ function Appliances({ h, can }: { h: House; can: boolean }) {
       {h.appliances.length ? (
         <ApplianceRows h={h} list={h.appliances} />
       ) : (
-        <div className="card">
-          <Empty icon={Refrigerator} title="No appliances yet">
-            Add the furnace, the dishwasher and the rest, to keep their parts, warranties and repairs with them.
-          </Empty>
-        </div>
+        <None icon={Refrigerator} title="No appliances yet">
+          Add the furnace, the dishwasher and the rest, to keep their parts, warranties and repairs with them.
+        </None>
       )}
       {adding && (
         <StuffForm
@@ -535,11 +517,9 @@ function Rooms({ h, can }: { h: House; can: boolean }) {
           })}
         </div>
       ) : (
-        <div className="card">
-          <Empty icon={DoorOpen} title="No rooms yet">
-            Add the rooms and the outside, to keep their paint colors and what is done there.
-          </Empty>
-        </div>
+        <None icon={DoorOpen} title="No rooms yet">
+          Add the rooms and the outside, to keep their paint colors and what is done there.
+        </None>
       )}
       {adding && (
         <RoomForm

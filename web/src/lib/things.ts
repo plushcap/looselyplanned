@@ -1,6 +1,6 @@
-import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { ASSET_PATHS, everyText, mi, type AssetKind, type RoutineDue } from '@lp/shared';
-import { useAction, type SignedIn } from './api.ts';
+import type { ActionOutput } from '@lp/server/api';
+import { ASSET_AREAS, ASSET_PATHS, everyText, mi, type AssetKind, type RoutineDue } from '@lp/shared';
+import { useAction, useMe, type SignedIn } from './api.ts';
 import { plural } from './format.ts';
 
 // What a car, a house and other stuff have alike. Each has pages of its own, made of the same parts.
@@ -19,8 +19,7 @@ export const thingPath = (type: AssetKind, id: string, tab = '', part = ''): str
   [ASSET_PATHS[type], id, tab, part].filter(Boolean).join('/');
 /** What the folders of its kind are in, in Documents. */
 export const ROOT: Record<AssetKind, string> = { auto: 'Autos', house: 'House', stuff: 'Stuff' };
-const AREA = { auto: 'autos', house: 'stuff', stuff: 'stuff' } as const;
-export const mayChange = ({ access }: SignedIn, type: AssetKind): boolean => access[AREA[type]] === 'all';
+export const mayChange = ({ access }: SignedIn, type: AssetKind): boolean => access[ASSET_AREAS[type]] === 'all';
 /** Whether this person may change its maintenance, which is tasks as well. */
 export const mayMaintain = (me: SignedIn, type: AssetKind): boolean =>
   mayChange(me, type) && me.access.tasks !== 'none' && me.access.tasks !== 'view';
@@ -30,6 +29,21 @@ export function useThing(type: AssetKind, id: string, when = true): Thing | unde
     house = useAction('house.get', { id }, when && type === 'house'),
     stuff = useAction('stuff.get', { id }, when && type === 'stuff');
   return { auto, house, stuff }[type].data;
+}
+
+/** Every car, house and other thing this person can see, to choose from. */
+export function useThings(of: Record<AssetKind, boolean>) {
+  const { access } = useMe(),
+    may = (type: AssetKind): boolean => of[type] && access[ASSET_AREAS[type]] !== 'none',
+    cars = useAction('autos.list', {}, may('auto')).data?.cars,
+    houses = useAction('house.list', {}, may('house')).data,
+    stuff = useAction('stuff.list', { status: 'all' }, may('stuff')).data;
+  // A query that is off still answers with what another page loaded.
+  return {
+    cars: (may('auto') && cars) || [],
+    houses: (may('house') && houses) || [],
+    stuff: (may('stuff') && stuff) || [],
+  };
 }
 
 export const partName = (p: { name: string; partNo: string }): string => `${p.name} ${p.partNo}`.trim();
@@ -59,19 +73,6 @@ export const byWhom = (h: Pick<Line, 'atShop' | 'shop' | 'memberName'>): string 
 /** What was done, in words. */
 export const whatOf = (h: Pick<Line, 'jobs' | 'other'>): string =>
   [...h.jobs.map((j) => j.name), h.other].filter(Boolean).join(', ');
-/** What it cost: the purchases that paid for it, else what was typed. */
-export function costOf(h: Pick<Line, 'purchases' | 'costCents'>): number | null {
-  const priced = h.purchases.filter((p) => p.priceCents !== null);
-  return priced.length ? priced.reduce((n, p) => n + p.priceCents!, 0) : h.costCents;
-}
-/** What several cost: a bill that covered more than one of them counts once. */
-export function costOfAll(lines: Line[]): number {
-  const paid = new Map(lines.flatMap((h) => h.purchases.map((p) => [p.id, p.priceCents ?? 0] as const)));
-  return (
-    [...paid.values()].reduce((n, c) => n + c, 0) +
-    lines.reduce((n, h) => n + (h.purchases.some((p) => p.priceCents !== null) ? 0 : (h.costCents ?? 0)), 0)
-  );
-}
 /** The history with each thing that came round together: what was done once, and the times of what was done again. */
 export function seriesOf(history: Line[]): { id: string; name: string; lines: Line[] }[] {
   const by = new Map<string, { id: string; name: string; lines: Line[] }>();
@@ -96,5 +97,3 @@ export function siteOf(url: string): string {
 /** What a saved link is called, one without a title included. */
 export const linkName = (l: { title: string; url: string }): string => l.title || siteOf(l.url);
 export const isVideo = (url: string): boolean => /^(m\.)?(youtube\.com|youtu\.be|vimeo\.com)$/.test(siteOf(url));
-/** What `maintenance.create_routine` takes. */
-export type NewRoutine = ActionInput<'maintenance.create_routine'>;

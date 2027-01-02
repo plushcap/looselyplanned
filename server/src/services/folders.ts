@@ -1,4 +1,4 @@
-import type { AssetKind } from '@lp/shared';
+import { isAsset, type AssetKind } from '@lp/shared';
 import { randomUUID } from 'node:crypto';
 import { sql, type Insertable } from 'kysely';
 import { db, elevate, today } from '../db/db.ts';
@@ -42,7 +42,7 @@ async function folderName(o: Owner): Promise<string> {
   if (o.type === 'person' || o.type === 'health')
     return (await db().selectFrom('members').select('name').where('id', '=', o.id).executeTakeFirstOrThrow()).name;
   // Its name alone: a car, a house or a washing machine is kept for years, and has no day of its own.
-  if (o.type === 'auto' || o.type === 'house' || o.type === 'stuff')
+  if (isAsset(o.type))
     return (await db().selectFrom('assets').select('name').where('id', '=', o.id).executeTakeFirstOrThrow()).name;
   if (o.type === 'project') {
     const x = await db()

@@ -1,5 +1,5 @@
 import type { ActionInput } from '@lp/server/api';
-import { ASSET_PATHS, mi, type AssetKind } from '@lp/shared';
+import { costOf, costOfLine, mi, shortOf, type AssetKind } from '@lp/shared';
 import {
   Check,
   ChevronDown,
@@ -29,8 +29,6 @@ import {
   about,
   byDate,
   byWhom,
-  costOf,
-  costOfAll,
   leftText,
   mayMaintain,
   partName,
@@ -72,11 +70,8 @@ export function ComingUp({ s, of }: { s: Place; of?: string }) {
     complete = useComplete(),
     may = mayMaintain(me, s.kind),
     at = thingPath(s.kind, s.id, 'maintenance');
-  // The same part can go in several places, off one shelf.
   const buy = (r: Routine): string =>
-    [...Map.groupBy(r.needs, (n) => n.kindId).values()]
-      .map((of) => ({ kind: of[0]!.kind, short: of.reduce((sum, n) => sum + n.quantity, 0) - of[0]!.onHand }))
-      .filter((n) => n.short > 0)
+    shortOf(r.needs)
       .map((n) => `buy ${n.short} ${n.kind}`)
       .join(', ');
   const routines = s.routines
@@ -231,8 +226,8 @@ function History({ s, at, onPrint }: { s: Place; at: string; onPrint: () => void
     year = s.history.filter((h) => h.doneOn.slice(0, 4) === today.slice(0, 4)),
     car = s.kind === 'auto';
   const cost = (lines: Line[]) => {
-    const all = costOfAll(lines);
-    return all || lines.some((h) => costOf(h) !== null) ? money(all) : <span className="muted">None</span>;
+    const all = costOf(lines);
+    return all || lines.some((h) => costOfLine(h) !== null) ? money(all) : <span className="muted">None</span>;
   };
   const row = (h: Line, under = false) => (
     <tr key={h.id} className={`go ${under ? 'under' : ''}`}>
@@ -271,7 +266,7 @@ function History({ s, at, onPrint }: { s: Place; at: string; onPrint: () => void
           <h3 className="overline">History</h3>
           <p className="meta">
             {s.history.length
-              ? `${plural(s.history.length, 'time')} · ${money(costOfAll(year))} this year · ${money(costOfAll(s.history))} in all`
+              ? `${plural(s.history.length, 'time')} · ${money(costOf(year))} this year · ${money(costOf(s.history))} in all`
               : 'Finishing a task adds it here. It stays even if the task is deleted'}
           </p>
         </div>
@@ -357,7 +352,7 @@ function PrintHistory({ s, onClose }: { s: Place; onClose: () => void }) {
             of={['Date', 'What was done', ...(car ? ['Mileage'] : []), 'By', 'Receipt', ...(costs ? ['Cost#'] : [])]}
           >
             {s.history.map((h) => {
-              const cost = costOf(h);
+              const cost = costOfLine(h);
               return (
                 <tr key={h.id}>
                   <td data-label="Date" className="no-wrap">
@@ -378,7 +373,7 @@ function PrintHistory({ s, onClose }: { s: Place; onClose: () => void }) {
               );
             })}
           </Rows>
-          {costs && <p className="strong">{money(costOfAll(s.history))} in all</p>}
+          {costs && <p className="strong">{money(costOf(s.history))} in all</p>}
         </section>
         <div className="row end no-print">
           <button type="button" className="btn primary" onClick={() => window.print()}>
@@ -482,7 +477,7 @@ const LineFacts = ({ h }: { h: Line }) => (
     </div>
     <div>
       <dt>Cost</dt>
-      <dd>{costOf(h) === null ? 'None' : money(costOf(h))}</dd>
+      <dd>{costOfLine(h) === null ? 'None' : money(costOfLine(h))}</dd>
     </div>
     {h.parts.length > 0 && (
       <div>
@@ -612,7 +607,11 @@ function LineForm({
     all = s.kinds.flatMap((k) => k.parts.map((p) => ({ ...p, kind: k.name }))),
     set = (key: string, to: Partial<UsedRow>) =>
       setRows((was) => was.map((x) => (x.key === key ? { ...x, ...to } : x))),
-    now = s.mileage && 'estimated' in s.mileage && !s.mileage.estimated ? s.mileage.miles : undefined;
+    now = s.mileage && 'estimated' in s.mileage && !s.mileage.estimated ? s.mileage.miles : undefined,
+    who = {
+      by: line.atShop ? COMPANY : (line.memberId ?? NOBODY),
+      shop: line.contactId ?? (line.shop ? NEW + line.shop : ''),
+    };
   return (
     <FormDialog
       title={ticked ? `${whatOf(line)}: done` : 'Correct what was done'}
@@ -623,8 +622,7 @@ function LineForm({
         ...line,
         // A guess is only shown: saved, it would be a reading that the real one may be refused by.
         ...(line.milesGuessed ? { miles: ticked ? now : undefined } : {}),
-        by: line.atShop ? COMPANY : (line.memberId ?? NOBODY),
-        shop: line.contactId ?? (line.shop ? NEW + line.shop : ''),
+        ...who,
       }}
       fields={[
         ...(car
@@ -743,17 +741,12 @@ function LineForm({
         const parts = rows
             .filter((x) => x.on)
             .map((x) => ({ partId: x.partId, place: x.place, quantity: Number(x.quantity) })),
-          { miles, ...rest } = changed(line, {
-            ...v,
-            ...whoFrom(by, shop),
-            // The name of a contact is the contact's: sent, it would be a second one.
-            ...(shop === line.contactId ? { shop: line.shop } : {}),
-          }) as Record<string, unknown>;
-        if ('shop' in rest || 'contactId' in rest || 'atShop' in rest || 'memberId' in rest)
-          Object.assign(rest, whoFrom(by, shop));
+          { miles, ...rest } = changed(line, v) as Record<string, unknown>,
+          same = by === who.by && (shop ?? '') === who.shop;
         await (files.length ? call : act)('maintenance.update_history', {
           id: line.id,
           ...rest,
+          ...(same ? {} : whoFrom(by, shop)),
           parts,
           ...(typeof miles === 'number' ? { miles } : {}),
         });
@@ -1374,7 +1367,7 @@ export function TaskDone({ type, assetId, id, name }: { type: AssetKind; assetId
         <div>
           <h2>In the history</h2>
           <p className="meta">
-            <Link className="inline-link" to={`${ASSET_PATHS[type]}/${assetId}/maintenance`}>
+            <Link className="inline-link" to={thingPath(type, assetId, 'maintenance')}>
               {name}
             </Link>
             {type === 'auto' && ` · ${about(h)}`}

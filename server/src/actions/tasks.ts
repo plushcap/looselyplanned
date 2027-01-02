@@ -1,4 +1,13 @@
-import { PRIORITIES, previewDates, repeatRule, showsFrom, type AssetKind, type RepeatRule } from '@lp/shared';
+import {
+  ASSET_AREAS,
+  isAsset,
+  PRIORITIES,
+  previewDates,
+  repeatRule,
+  showsFrom,
+  type AssetKind,
+  type RepeatRule,
+} from '@lp/shared';
 import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -6,12 +15,10 @@ import { action, asksAll, byId, date, drops, given, id, like, name, page, text }
 import { forbidden, invalid, notFound } from '../core/errors.ts';
 import { requireWriteScope, type Ctx } from '../core/context.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { AREA_OF } from '../services/assets.ts';
 import {
   assertMembers,
   assertVisible,
   chipsFor,
-  isAsset,
   linkRef,
   linkTask,
   unlinkTask,
@@ -45,7 +52,7 @@ import {
   tasksOnHold,
   waitsOf,
 } from '../services/planning.ts';
-import { usesParts as usesPartsOf } from '../services/parts.ts';
+import { usesParts } from '../services/parts.ts';
 import { losesNext, nextTurn } from '../services/repeats.ts';
 import { linksOn } from '../services/web-links.ts';
 
@@ -116,9 +123,9 @@ const routineOf = (taskId: string) =>
   );
 /** Routine maintenance is ended, or comes round more or less often, for whoever may change what it is for. */
 const requireKeeper = (ctx: Ctx, kind: For['kind'], does: string): void => {
-  if (ctx.access[AREA_OF[kind]] !== 'all')
+  if (ctx.access[ASSET_AREAS[kind]] !== 'all')
     throw forbidden(`This is routine maintenance. Someone who can change what it is for ${does}.`);
-  requireWriteScope(ctx, AREA_OF[kind]);
+  requireWriteScope(ctx, ASSET_AREAS[kind]);
 };
 /** The car, house or thing that a link leads to. */
 const assetOf = async (to: LinkRef): Promise<string[]> =>
@@ -227,6 +234,7 @@ export async function listTasks(
     linkedTo?: LinkRef | undefined;
     later?: boolean | undefined;
     but?: 'routines' | undefined;
+    open?: boolean | undefined;
     limit: number;
     offset: number;
   },
@@ -239,6 +247,7 @@ export async function listTasks(
   if (i.view === 'done') q = q.where('t.completedAt', 'is not', null);
   else if (!i.linkedTo)
     q = q.where('t.completedAt', 'is', null).where(sql<boolean>`t.id <> all(${await tasksOnHold()}::uuid[])`);
+  if (i.open) q = q.where('t.completedAt', 'is', null);
   if (i.view === 'mine')
     q = q.where((eb) =>
       eb.or([
@@ -367,7 +376,7 @@ export const tasks = {
         .where('id', 'in', [t.assigneeId, t.createdBy, t.completedBy].filter((x) => x !== null).concat(t.householdId))
         .execute();
       const of = t.routineId ? await routineOf(t.id) : undefined,
-        sees = of && ctx.access[AREA_OF[of.kind]] !== 'none';
+        sees = of && ctx.access[ASSET_AREAS[of.kind]] !== 'none';
       return {
         ...t,
         repeatRule: rule,
@@ -512,7 +521,9 @@ export const tasks = {
         : null;
     },
     run: async (ctx, { id: taskId, repeat, repeatTimes, doneOn, ...i }) => {
-      const { its, t: was } = await holdTask(taskId),
+      const open = await getTask(taskId),
+        // Only what comes round, and what is in a history, changes anything of what it is for.
+        { its, t: was } = open.routineId || open.completedAt ? await holdTask(taskId) : { its: undefined, t: open },
         car = its?.kind === 'auto' ? its.id : null,
         other = its && !car;
       if (its && i.dueOn === null) throw invalid('Routine maintenance is always due some day.');
@@ -593,13 +604,13 @@ export const tasks = {
       const { those, t } = await holdTask(i.id, true);
       if (t.completedAt) return { nextId: null, nextDueOn: null, history: [] };
       const { history, ...next } = await finish(ctx, t, those, i.doneOn),
-        usesParts = !!t.routineId && (await usesPartsOf(t.routineId));
+        takes = !!t.routineId && (await usesParts(t.routineId));
       return {
         ...next,
-        /** The lines it wrote, for whoever may fill them in. */
+        /** The lines it wrote, for whoever may fill them in, and whether there is more to say than who did it and when. */
         history: history
-          .filter((h) => ctx.access[AREA_OF[h.kind]] === 'all')
-          .map((h) => ({ id: h.id, assetId: h.assetId, type: h.kind, usesParts })),
+          .filter((h) => ctx.access[ASSET_AREAS[h.kind]] === 'all')
+          .map((h) => ({ id: h.id, assetId: h.assetId, type: h.kind, asks: h.kind === 'auto' || takes })),
       };
     },
   }),

@@ -1,23 +1,23 @@
 import type { ActionInput, ActionOutput } from '@lp/server/api';
-import { ASSET_STATUSES } from '@lp/shared';
+import { ASSET_STATUSES, shortOf } from '@lp/shared';
 import { Boxes, FileText, House, Pencil, Plus, ShoppingCart, Wrench } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { DocumentBrowser } from '../documents-browser.tsx';
-import { StoreLinks } from '../kept.tsx';
-import { useAct, useAction, useDo, useMe } from '../lib/api.ts';
+import { ToBuy } from '../kept.tsx';
+import { useAct, useAction, useMe } from '../lib/api.ts';
 import { changed } from '../lib/changed.ts';
 import { fullDate, money, plural, shortDate } from '../lib/format.ts';
 import { useWide } from '../lib/layout.ts';
-import { leftText, partName, thingPath, tone, whatOf } from '../lib/things.ts';
+import { leftText, thingPath, tone, whatOf } from '../lib/things.ts';
 import { Block, CloseLink, Fact, Panes, Related } from '../panes.tsx';
 import { Choose } from '../picker.tsx';
 import { SharedLinks } from '../shared-links.tsx';
-import { Back, Confirm, Empty, Folder, FormDialog, Loading, PageHead, Problem, SearchBox, useSettled } from '../ui.tsx';
+import { Back, Empty, Folder, FormDialog, Loading, PageHead, Problem, SearchBox, useSettled } from '../ui.tsx';
 import { Maintenance } from './maintenance.tsx';
 import { categoryIcon } from './purchase-categories.tsx';
 import { Parts } from './thing-parts.tsx';
-import { BoughtFor, CoverageBadge, EditIntro, ThingHead, ThingPhoto, Warranties } from './thing-tabs.tsx';
+import { BoughtFor, CoverageBadge, DeleteThing, EditIntro, ThingHead, ThingPhoto, Warranties } from './thing-tabs.tsx';
 
 type Listed = ActionOutput<'stuff.list'>[number];
 type One = ActionOutput<'stuff.get'>;
@@ -39,8 +39,6 @@ export function StuffForm({
   onClose: (id?: string) => void;
 }) {
   const act = useAct(),
-    go = useDo(),
-    nav = useNavigate(),
     { access } = useMe(),
     // As it was opened, whatever is loaded meanwhile.
     [was] = useState(s),
@@ -52,19 +50,10 @@ export function StuffForm({
   if (!houses) return null;
   if (deleting && s)
     return (
-      <Confirm
-        title={`Delete ${s.name}`}
-        action="Delete"
-        files={access.documents !== 'none'}
-        onClose={() => onClose()}
-        onConfirm={async (files) => {
-          await nav('/stuff');
-          await go('stuff.delete', { id: s.id, files }, `${s.name} deleted`);
-        }}
-      >
+      <DeleteThing s={s} onClose={onClose}>
         Its upkeep, warranties and history go with it. What was bought for it stays in Purchases. To keep the history of
         something you gave away, set it to Gone instead.
-      </Confirm>
+      </DeleteThing>
     );
   const at = (x?: { homeId: string | null; roomId?: string | null }) =>
     x?.homeId ? [x.homeId, x.roomId].filter(Boolean).join(':') : '';
@@ -174,11 +163,6 @@ function Start({ all }: { all: Listed[] }) {
       .flatMap((s) => s.routines.map((r) => ({ s, r })))
       .filter((x) => x.r.state !== 'done')
       .toSorted((a, b) => (a.r.dueOn ?? '9999').localeCompare(b.r.dueOn ?? '9999')),
-    // Two can want the same filter: it is bought once.
-    buy = due
-      .filter((x) => x.r.state !== 'ok')
-      .flatMap(({ s, r }) => r.toBuy.map((n) => ({ s, r, ...n })))
-      .filter((n, i, list) => list.findIndex((x) => x.kindId === n.kindId) === i),
     covered = all
       .filter((s) => s.coveredUntil && (s.coverage === 'covered' || s.coverage === 'ends_soon'))
       .toSorted((a, b) => a.coveredUntil!.localeCompare(b.coveredUntil!));
@@ -202,21 +186,7 @@ function Start({ all }: { all: Listed[] }) {
           ))}
           {!due.length && <p className="muted">Nothing comes round yet.</p>}
         </Block>
-        {buy.length > 0 && (
-          <Block title="Buy before you start">
-            {buy.map((n) => (
-              <div className="to-buy" key={n.kindId}>
-                <Fact
-                  icon={ShoppingCart}
-                  meta={`${n.s.name}: ${n.r.name} · ${n.onHand ? `only ${n.onHand} of ${n.quantity}` : 'none'} on the shelf`}
-                >
-                  <Link to={stuffPath(n.s.id, 'parts')}>{n.part ? `${n.kind}: ${partName(n.part)}` : n.kind}</Link>
-                </Fact>
-                {n.part && <StoreLinks stores={n.part.stores} />}
-              </div>
-            ))}
-          </Block>
-        )}
+        <ToBuy due={due.filter((x) => x.r.state !== 'ok').map(({ s, r }) => ({ of: s, r }))} />
         {covered.length > 0 && (
           <Block title="Warranties, the next to end first">
             {covered.slice(0, 8).map((s) => (
@@ -291,7 +261,7 @@ function Overview({ s }: { s: One }) {
 function Side({ s }: { s: One }) {
   const { today } = useMe(),
     due = s.routines.filter((r) => r.state !== 'done').slice(0, 4),
-    buy = due.flatMap((r) => r.needs.filter((n) => n.onHand < n.quantity)),
+    buy = shortOf(due.flatMap((r) => r.needs)),
     last = s.history.slice(0, 4);
   return (
     <>
@@ -312,7 +282,7 @@ function Side({ s }: { s: One }) {
       {buy.length > 0 && (
         <Related title="Buy soon">
           {buy.map((n) => (
-            <Fact key={n.kindId + n.place} icon={ShoppingCart} meta={`${n.onHand} on hand, uses ${n.quantity}`}>
+            <Fact key={n.kindId} icon={ShoppingCart} meta={`${n.onHand} on hand, uses ${n.quantity}`}>
               <Link to={stuffPath(s.id, 'parts')}>{n.kind}</Link>
             </Fact>
           ))}
@@ -430,9 +400,7 @@ export default function Stuff() {
     [adding, setAdding] = useState(false),
     // A place is a house, or what is in none.
     list = (data ?? []).filter((s) => !place || (place === 'none' ? !s.homeId : s.homeId === place)),
-    groups = [...new Set(list.map((s) => s.category ?? ''))].toSorted(
-      (a, b) => Number(!a) - Number(!b) || a.localeCompare(b),
-    ),
+    groups = Map.groupBy(list, (s) => s.category ?? ''),
     s = id && one.data?.id === id ? one.data : undefined,
     choose = (name: string, v: string) => {
       const next = new URLSearchParams(params);
@@ -490,17 +458,15 @@ export default function Stuff() {
           data ? (
             <>
               <div className={wide ? '' : 'card clip'}>
-                {groups.map((g) => (
+                {[...groups].map(([g, those]) => (
                   <section key={g}>
                     <div className="line-head">
                       <h2>{g || 'No category'}</h2>
-                      <span>{plural(list.filter((x) => (x.category ?? '') === g).length, 'thing')}</span>
+                      <span>{plural(those.length, 'thing')}</span>
                     </div>
-                    {list
-                      .filter((x) => (x.category ?? '') === g)
-                      .map((x) => (
-                        <Line key={x.id} s={x} on={x.id === id} within={within} />
-                      ))}
+                    {those.map((x) => (
+                      <Line key={x.id} s={x} on={x.id === id} within={within} />
+                    ))}
                   </section>
                 ))}
                 {!list.length && (

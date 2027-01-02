@@ -508,7 +508,7 @@ describe('routine maintenance as a task', () => {
       { taskId } = await routineOf(id, r),
       done = await tick(taskId);
     const [w] = await history(id);
-    expect(done.history).toEqual([{ id: w.id, assetId: id, type: 'auto', usesParts: false }]);
+    expect(done.history).toEqual([{ id: w.id, assetId: id, type: 'auto', asks: true }]);
     expect(w).toMatchObject({ doneOn: now, miles: 42_500, milesGuessed: true, jobs: [{ routineId: r }] });
     // A guess is never taken for what the odometer said.
     expect((await get(id)).mileage).toMatchObject({ read: 40_000 });

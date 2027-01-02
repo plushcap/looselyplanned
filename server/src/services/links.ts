@@ -1,4 +1,4 @@
-import { ASSET_KINDS, type AssetKind } from '@lp/shared';
+import { ASSET_KINDS, isAsset, type AssetKind } from '@lp/shared';
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import { db } from '../db/db.ts';
@@ -33,7 +33,6 @@ const TARGET = {
   stuff: 'assets',
   task: 'tasks',
 } as const;
-export const isAsset = (type: string): type is AssetKind => (ASSET_KINDS as readonly string[]).includes(type);
 /**
  * What is part of a car, a house or other stuff: a room, routine maintenance, or a line of its history. A file can be on
  * one, and is kept in the folder of the whole.

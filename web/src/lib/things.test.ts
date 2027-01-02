@@ -2,18 +2,7 @@ import type { RoutineDue } from '@lp/shared';
 import { describe, expect, it } from 'vitest';
 import { carPath, milesOf } from './autos.ts';
 import { changed } from './changed.ts';
-import {
-  about,
-  costOf,
-  costOfAll,
-  isVideo,
-  leftText,
-  rhythm,
-  seriesOf,
-  siteOf,
-  thingPath,
-  type Line,
-} from './things.ts';
+import { about, isVideo, leftText, rhythm, seriesOf, siteOf, thingPath, type Line } from './things.ts';
 
 const due = (d: Partial<RoutineDue>): RoutineDue => ({
   state: 'ok',
@@ -60,15 +49,6 @@ describe('upkeep in words', () => {
 describe('the history', () => {
   const line = (id: string, more: object): Line =>
     ({ id, jobs: [], other: '', purchases: [], costCents: null, ...more }) as unknown as Line;
-  it('counts a bill for several jobs once, and a typed cost only without one', () => {
-    const bill = { id: 'p', name: 'Plumber', priceCents: 20_000, viaTask: true },
-      a = line('a', { purchases: [bill], costCents: 500 }),
-      b = line('b', { purchases: [bill, { ...bill, id: 'q', priceCents: 1000 }] }),
-      c = line('c', { costCents: 300 }),
-      unpriced = line('d', { purchases: [{ ...bill, id: 'r', priceCents: null }], costCents: 70 });
-    expect([a, b, c, unpriced, line('e', {})].map(costOf)).toEqual([20_000, 21_000, 300, 70, null]);
-    expect(costOfAll([a, b, c, unpriced])).toBe(21_370);
-  });
   it('puts together what came round, and leaves the rest as it was done', () => {
     const job = { routineId: 'r', taskId: 't', name: 'Filter' };
     const list = [

@@ -4,11 +4,20 @@ import { z } from 'zod';
 import { action, asksAll, byId, cents, date, dropsAny, given, id, name, some, text } from '../core/action.ts';
 import { conflict, forbidden, invalid, notFound } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { assetWith, checkMiles, getAsset, holdAssets, mayChange, type Asset } from '../services/assets.ts';
+import {
+  assetWith,
+  buyFor,
+  checkMiles,
+  getAsset,
+  holdAssets,
+  mayChange,
+  notAhead,
+  type Asset,
+} from '../services/assets.ts';
 import { assertMembers, assertVisible, linkTask, unlinkTask } from '../services/links.ts';
 import {
   correctDone,
-  dateRoutines,
+  dateAll,
   deleteLine,
   deleteRoutine,
   setLineParts,
@@ -83,9 +92,6 @@ async function milesToCountFrom(carId: string, everyMiles: number | null | undef
     throw invalid('Say what the odometer says first, or the mileage this was last done at.');
   return now ?? 0;
 }
-const notAhead = async (on: string | undefined): Promise<void> => {
-  if (on && on > (await today())) throw invalid('Choose a day that has come.');
-};
 /** What only a car, or only a house, has. */
 function onlyFor(
   { kind }: Pick<Asset, 'kind'>,
@@ -199,11 +205,7 @@ async function setPurchases(a: Asset, historyId: string, list: string[] | undefi
     .insertInto('assetHistoryPurchases')
     .values(added.map((purchaseId) => ({ historyId, purchaseId })))
     .execute();
-  await db()
-    .insertInto('assetPurchases')
-    .values(added.map((purchaseId) => ({ assetId: a.id, purchaseId })))
-    .onConflict((oc) => oc.doNothing())
-    .execute();
+  await buyFor([a.id], added);
 }
 const purchaseIds = async (historyId: string): Promise<string[]> =>
   (
@@ -310,7 +312,7 @@ export const maintenance = {
       await setNeeds(a, row.id, parts);
       await setSpecs(a, row.id, specs);
       await addLinks({ type: 'routine', id: row.id }, links);
-      await dateRoutines(a.id);
+      await dateAll([a]);
       return { id: row.id, taskId };
     },
   }),
@@ -384,7 +386,7 @@ export const maintenance = {
       if (Object.keys(kept).length) await db().updateTable('routines').set(kept).where('id', '=', routineId).execute();
       await setNeeds(a, routineId, parts);
       await setSpecs(a, routineId, specs);
-      await dateRoutines(a.id);
+      await dateAll([a]);
     },
   }),
   'maintenance.delete_routine': action({
@@ -456,7 +458,7 @@ export const maintenance = {
           .execute();
       await setLineParts(a, row.id, parts ?? []);
       await setPurchases(a, row.id, paid);
-      await dateRoutines(a.id);
+      await dateAll([a]);
       return row;
     },
   }),
@@ -530,7 +532,7 @@ export const maintenance = {
         .limit(1)
         .executeTakeFirst();
       if (!named && !now.other.trim()) throw invalid('Say what was done.');
-      await dateRoutines(a.id);
+      await dateAll([a]);
     },
   }),
   'maintenance.delete_history': action({
@@ -543,7 +545,7 @@ export const maintenance = {
     run: async (ctx, i) => {
       const a = await heldWith(ctx, 'assetHistory', i.id, 'line of the history');
       await deleteLine(a, i.id);
-      await dateRoutines(a.id);
+      await dateAll([a]);
     },
   }),
 };

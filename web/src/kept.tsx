@@ -1,19 +1,14 @@
-import { withScheme, type AssetKind, type RoutineState } from '@lp/shared';
+import { withScheme, type AssetKind } from '@lp/shared';
 import {
   ArrowDown,
   ArrowUp,
   Check,
-  CirclePlay,
-  Clock,
   ExternalLink,
-  Link2,
-  Paperclip,
   Pencil,
   Plus,
   Ruler,
   ShoppingCart,
   Trash2,
-  TriangleAlert,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -21,10 +16,11 @@ import { useState, type ReactNode } from 'react';
 import { call, useAct, useAction, useDo } from './lib/api.ts';
 import { changed } from './lib/changed.ts';
 import { NEW } from './lib/choices.ts';
-import { fromCents, money, plural, toCents } from './lib/format.ts';
+import { fromCents, money, toCents } from './lib/format.ts';
 import { WHOLE, type House } from './lib/house.ts';
-import { isVideo, linkName, siteOf, type Part, type Thing } from './lib/things.ts';
-import { Fact } from './panes.tsx';
+import { partName, siteOf, thingPath, type Part, type Thing } from './lib/things.ts';
+import { Link } from 'react-router';
+import { Block, Fact } from './panes.tsx';
 import {
   Badge,
   Confirm,
@@ -72,16 +68,6 @@ export const AddButton = ({ onClick, children }: { onClick: () => void; children
     {children}
   </button>
 );
-/** How many videos and documents routine maintenance has. */
-export const Attached = ({ r }: { r: { links: unknown[]; files: number } }) =>
-  r.links.length + r.files > 0 && (
-    <span className="meta has">
-      <Paperclip aria-hidden />
-      {[r.links.length && plural(r.links.length, 'link'), r.files && plural(r.files, 'document')]
-        .filter(Boolean)
-        .join(' · ')}
-    </span>
-  );
 /** The rooms of a house, and what is in it, to choose one of. */
 export const whereFields = (h: Pick<House, 'rooms' | 'appliances'>): FieldSpec[] => [
   ...(h.rooms.length
@@ -107,22 +93,6 @@ export const whereFields = (h: Pick<House, 'rooms' | 'appliances'>): FieldSpec[]
       ]
     : []),
 ];
-/** Where a piece of routine maintenance is. */
-export const State = ({ r }: { r: { state: RoutineState } }) =>
-  r.state === 'late' ? (
-    <Badge tint="rose" icon={TriangleAlert}>
-      Overdue
-    </Badge>
-  ) : r.state === 'soon' ? (
-    <Badge tint="amber" icon={Clock}>
-      Due soon
-    </Badge>
-  ) : (
-    <Badge tint="green" icon={Check}>
-      {r.state === 'done' ? 'Done' : 'On track'}
-    </Badge>
-  );
-
 export const stepsOf = (r: { steps: string }): string[] =>
   r.steps
     .split('\n')
@@ -135,14 +105,6 @@ export const Steps = ({ steps }: { steps: string[] }) => (
       <li key={n}>{s}</li>
     ))}
   </ol>
-);
-/** Videos and pages about something. They open where they are: nothing of theirs is loaded here. */
-export const LinkFact = ({ l, end }: { l: { title: string; url: string }; end?: ReactNode }) => (
-  <Fact icon={isVideo(l.url) ? CirclePlay : Link2} meta={l.title && siteOf(l.url)} end={end}>
-    <a href={l.url} target="_blank" rel="noreferrer">
-      {linkName(l)}
-    </a>
-  </Fact>
 );
 // ── Parts ────────────────────────────────────────────────────────────────────────────
 /** The car, the house or the other thing whose parts these are. */
@@ -169,6 +131,45 @@ export const StoreLinks = ({ stores }: { stores: Part['stores'] }) =>
       ))}
     </span>
   );
+interface ToBuyOf {
+  kindId: string;
+  kind: string;
+  quantity: number;
+  onHand: number;
+  part: { name: string; partNo: string; stores: Part['stores'] } | null;
+}
+/** What isn't on the shelf for the maintenance that is `due`. Two can want the same part: it is bought once. */
+export function ToBuy({
+  due,
+}: {
+  due: { of: { id: string; kind: AssetKind; name: string }; r: { name: string; toBuy: ToBuyOf[] } }[];
+}) {
+  const buy = [
+    ...Map.groupBy(
+      due.flatMap(({ of, r }) => r.toBuy.map((n) => ({ of, r, ...n }))),
+      (n) => n.kindId,
+    ).values(),
+  ].map((l) => l[0]!);
+  return (
+    buy.length > 0 && (
+      <Block title="Buy before you start">
+        {buy.map((n) => (
+          <div className="to-buy" key={n.kindId}>
+            <Fact
+              icon={ShoppingCart}
+              meta={`${n.of.name}: ${n.r.name} · ${n.onHand ? `only ${n.onHand} of ${n.quantity}` : 'none'} on the shelf`}
+            >
+              <Link to={thingPath(n.of.kind, n.of.id, 'parts')}>
+                {n.part ? `${n.kind}: ${partName(n.part)}` : n.kind}
+              </Link>
+            </Fact>
+            {n.part && <StoreLinks stores={n.part.stores} />}
+          </div>
+        ))}
+      </Block>
+    )
+  );
+}
 /** The name of a kind that was picked, or of a new one that was typed. */
 export const kindName = (kinds: Kind[], picked: string): string =>
   picked.startsWith(NEW) ? picked.slice(NEW.length) : kinds.find((k) => k.id === picked)!.name;

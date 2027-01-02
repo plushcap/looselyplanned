@@ -1,4 +1,4 @@
-import { ASSET_KINDS, type Area } from '@lp/shared';
+import { ASSET_AREAS, ASSET_KINDS, type Area } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { id, like, text } from '../core/action.ts';
@@ -33,9 +33,7 @@ const AREA: Record<string, Area> = {
   purchase: 'purchases',
   trip: 'trips',
   task: 'tasks',
-  auto: 'autos',
-  house: 'stuff',
-  stuff: 'stuff',
+  ...ASSET_AREAS,
 };
 const TABLE = {
   project: 'projects',

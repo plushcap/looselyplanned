@@ -1,19 +1,18 @@
 import { createHash } from 'node:crypto';
-import { LOOK_BACK, mi, mileageOn, type AssetKind, type Mileage, type Reading } from '@lp/shared';
+import { ASSET_AREAS, LOOK_BACK, mi, mileageOn, type AssetKind, type Mileage, type Reading } from '@lp/shared';
 import { sql, type Selectable } from 'kysely';
 import { requireAccess, requireWriteScope, type Ctx } from '../core/context.ts';
 import { invalid, notFound } from '../core/errors.ts';
-import { db, elevate } from '../db/db.ts';
+import { db, elevate, today } from '../db/db.ts';
 import type { Assets } from '../db/schema.generated.ts';
 
 /** A car, a house, or other stuff of the household: one table, each with pages of its own. */
 export type Asset = Omit<Selectable<Assets>, 'kind'> & { kind: AssetKind };
 const CALLED: Record<AssetKind, string> = { auto: 'car', house: 'house', stuff: 'thing' };
-export const AREA_OF = { auto: 'autos', house: 'stuff', stuff: 'stuff' } as const;
 /** For an action on any of the three, whose area is known only once it is found. The policies say the same. */
 export function mayChange(ctx: Ctx, { kind }: { kind: AssetKind }): void {
-  requireAccess(ctx, AREA_OF[kind], 'change');
-  requireWriteScope(ctx, AREA_OF[kind]);
+  requireAccess(ctx, ASSET_AREAS[kind], 'change');
+  requireWriteScope(ctx, ASSET_AREAS[kind]);
 }
 
 /** Hold these while anything of them changes, so two that change one together are put in order. Always in this order. */
@@ -87,6 +86,19 @@ export async function placeIn(
   }
   return { homeId, roomId: i.roomId ?? null };
 }
+
+/** These purchases were for these. Each is money spent, and shows on all that it was for. */
+export async function buyFor(assetIds: string[], purchaseIds: string[]): Promise<void> {
+  if (assetIds.length && purchaseIds.length)
+    await db()
+      .insertInto('assetPurchases')
+      .values(assetIds.flatMap((assetId) => purchaseIds.map((purchaseId) => ({ assetId, purchaseId }))))
+      .onConflict((oc) => oc.doNothing())
+      .execute();
+}
+export const notAhead = async (on: string | undefined): Promise<void> => {
+  if (on && on > (await today())) throw invalid('Choose a day that has come.');
+};
 
 /** What a photo is called where it is shown: another photo has another name, and neither says where it is kept. */
 export const photoVersion = (key: string | null): string | null =>

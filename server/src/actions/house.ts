@@ -5,7 +5,7 @@ import { db, elevate, today } from '../db/db.ts';
 import { holdAsset, holdOf } from '../services/assets.ts';
 import { foldersOf, renameFolder } from '../services/folders.ts';
 import { withRoutines } from '../services/maintenance.ts';
-import { coverage, deleteAsset, detailsOf, filesOnRooms, setPhoto, shown, thingsIn, warrantiesOf } from './assets.ts';
+import { coverOf, deleteAsset, detailsOf, filesOnRooms, setPhoto, shown, thingsIn, warrantiesOf } from './assets.ts';
 import { photoVersion } from '../services/assets.ts';
 
 const houseFields = {
@@ -47,23 +47,23 @@ export const house = {
     effect: 'read',
     input: z.strictObject({}),
     run: async () => {
-      const homes = await withRoutines({ kind: 'house' }),
+      const all = await db()
+          .selectFrom('assets')
+          .select(['id', 'kind'])
+          .where('deletedAt', 'is', null)
+          .where((eb) => eb.or([eb('kind', '=', 'house'), eb('homeId', 'is not', null)]))
+          .execute(),
+        kept = await withRoutines({ ids: all.map((a) => a.id) }),
+        homes = kept.filter((a) => a.kind === 'house'),
         ids = orNone(homes.map((h) => h.id)),
         rooms = await db()
           .selectFrom('rooms')
           .select(['id', 'homeId', 'name', 'isOutside'])
           .where('homeId', 'in', ids)
-          .execute(),
-        things = await db()
-          .selectFrom('assets')
-          .select(['id', 'homeId'])
-          .where('homeId', 'in', ids)
-          .where('deletedAt', 'is', null)
-          .execute(),
-        inside = things.length ? await withRoutines({ ids: things.map((t) => t.id) }) : [];
+          .execute();
       return homes
         .map(({ routines, mileage: _m, ...h }) => {
-          const its = [...routines, ...inside.filter((a) => a.homeId === h.id).flatMap((a) => a.routines)];
+          const its = [...routines, ...kept.filter((a) => a.homeId === h.id).flatMap((a) => a.routines)];
           const { id: homeId, name: called, place, photo } = shown(h);
           return {
             id: homeId,
@@ -120,15 +120,11 @@ export const house = {
           files: files(r.id),
         })),
         /** What is in it, from Stuff. */
-        appliances: things.map(({ photoKey, ...t }) => {
-          const cover = covers.find((w) => w.assetId === t.id);
-          return {
-            ...t,
-            photo: photoVersion(photoKey),
-            coveredUntil: cover?.coveredUntil ?? null,
-            coverage: cover ? coverage(cover, now).coverage : ('none' as const),
-          };
-        }),
+        appliances: things.map(({ photoKey, ...t }) => ({
+          ...t,
+          photo: photoVersion(photoKey),
+          ...coverOf(covers, t.id, now),
+        })),
         projects: home.projects.map((p) => ({
           ...p,
           roomIds: inRooms.filter((l) => l.projectId === p.id).map((l) => l.roomId),

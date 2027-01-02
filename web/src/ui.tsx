@@ -1,5 +1,5 @@
 import type { ActionOutput, Chip as ChipData } from '@lp/server/api';
-import { everyText, mi, type RepeatRule } from '@lp/shared';
+import { ASSET_PATHS, everyText, mi, type RepeatRule } from '@lp/shared';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowDown,
@@ -558,9 +558,7 @@ const PATH: Record<string, string> = {
   contact: '/contacts',
   person: '/family',
   purchase: '/purchases',
-  auto: '/autos',
-  house: '/house',
-  stuff: '/stuff',
+  ...ASSET_PATHS,
   folder: '/documents',
   visit: '/healthcare/visits',
 };
@@ -1025,7 +1023,7 @@ export function useComplete() {
       return;
     }
     const r = await go('tasks.complete', { id: t.id });
-    const wrote = r?.history.find((h) => h.type === 'auto' || h.usesParts);
+    const wrote = r?.history.find((h) => h.asks);
     if (wrote) askToLog.open?.(wrote);
     if (r)
       toast(r.nextDueOn ? `Done. The next one is due ${r.nextDueOn}` : 'Done', {

@@ -5,6 +5,7 @@ import {
   mileageOn,
   nextDate,
   routineDue,
+  shortOf,
   type AssetKind,
   type Mileage,
   type Reading,
@@ -15,8 +16,8 @@ import { sql } from 'kysely';
 import type { Ctx } from '../core/context.ts';
 import { invalid } from '../core/errors.ts';
 import { db, elevate, today } from '../db/db.ts';
-import { checkMiles, holdAssets, milesOn, readingsOf, type Asset } from './assets.ts';
-import { needsOf, settleShelf } from './parts.ts';
+import { buyFor, checkMiles, holdAssets, milesOn, notAhead, readingsOf, type Asset } from './assets.ts';
+import { needsOf, partsOf, settleShelf } from './parts.ts';
 import { releaseWork } from './planning.ts';
 import { finishTask, nextTurn, reopenTask, startFor, type Task } from './repeats.ts';
 
@@ -196,7 +197,24 @@ export async function withRoutines(which: { ids: string[] } | { kind: AssetKind 
 }
 export type Kept = Awaited<ReturnType<typeof withRoutines>>[number];
 
+/** The routine maintenance of several for a list: with what to buy for it, and where, in place of how it is done. */
+export async function forList(all: Kept[]) {
+  const buy = new Map(all.flatMap((a) => a.routines.map((r) => [r.id, shortOf(r.needs)] as const))),
+    parts = await partsOf([...new Set([...buy.values()].flatMap((l) => l.map((n) => n.kindId)))]);
+  return (a: Pick<Kept, 'routines'>) =>
+    a.routines.map(({ steps: _s, notes: _n, needs: _w, ...r }) => ({
+      ...r,
+      toBuy: buy.get(r.id)!.map((n) => ({ ...n, part: parts.find((p) => p.kindId === n.kindId) ?? null })),
+    }));
+}
+
 // ── What a task is for ───────────────────────────────────────────────────────────────
+/** Whether a task is for `a`, as SQL: linked to it, or to a room of it. */
+const isFor = (taskId: string) => sql`(a.id in (select asset_id from task_assets where task_id = ${taskId})
+  or a.id in (select r.home_id from task_rooms l join rooms r on r.id = l.room_id where l.task_id = ${taskId}))`;
+/** What is done to something in a house is of that thing, and not of the house as well. */
+const isTheHouse = (a: Pick<Asset, 'id'>, those: Pick<Asset, 'homeId'>[]): boolean =>
+  those.some((x) => x.homeId === a.id);
 /** A car, house or thing that a task is for, as what changes with the task needs it. */
 export type For = Pick<Asset, 'id' | 'kind' | 'homeId' | 'haEntity'> & {
   /** Whether the task is a turn of routine maintenance of this one. */
@@ -212,12 +230,13 @@ export const holdAssetsOf = (taskId: string, and: string[] = []): Promise<For[]>
       (
         await sql<For>`select a.id, a.kind, a.home_id, a.ha_entity, coalesce(a.id = (
             select r.asset_id from routines r join tasks t on t.routine_id = r.id where t.id = ${taskId}), false) as is_its_routine
-          from assets a where a.deleted_at is null and (a.id in (select asset_id from task_assets where task_id = ${taskId})
-            or a.id in (select r.home_id from task_rooms l join rooms r on r.id = l.room_id where l.task_id = ${taskId})
+          from assets a where a.deleted_at is null and (${isFor(taskId)}
             or a.id in (select r.asset_id from routines r join tasks t on t.routine_id = r.id where t.id = ${taskId}))
           order by a.id`.execute(db())
       ).rows;
-    await holdAssets([...new Set([...(await find()).map((a) => a.id), ...and])]);
+    const ids = [...new Set([...(await find()).map((a) => a.id), ...and])];
+    if (!ids.length) return [];
+    await holdAssets(ids);
     // It may be for something else since this waited.
     return find();
   });
@@ -268,7 +287,8 @@ export const moveDue = (autoId: string, routineId: string, dueOn: string): Promi
       .execute();
     await dateRoutines(autoId);
   });
-const dateAll = async (those: { id: string; kind: AssetKind }[]): Promise<void> => {
+/** The cars of these have their dates worked out again: what isn't a car keeps its own. */
+export const dateAll = async (those: { id: string; kind: AssetKind }[]): Promise<void> => {
   for (const a of those) if (a.kind === 'auto') await dateRoutines(a.id);
 };
 /** Whether a done task is the last turn of its routine: nothing was done after it. */
@@ -374,16 +394,17 @@ export async function setLineParts(
       .execute();
 }
 /** What is bought for a task is bought for what the task is for. */
-export const boughtFor = (taskId: string): Promise<unknown> =>
-  elevate('system', () =>
-    sql`insert into asset_purchases (asset_id, purchase_id)
-      select f.id, p.purchase_id from task_purchases p, (select a.id, a.kind, a.home_id from assets a where a.deleted_at is null
-        and (a.id in (select asset_id from task_assets where task_id = ${taskId})
-          or a.id in (select r.home_id from task_rooms l join rooms r on r.id = l.room_id where l.task_id = ${taskId}))) f
-      where p.task_id = ${taskId} and not (f.kind = 'house' and exists (
-        select 1 from task_assets o join assets x on x.id = o.asset_id where o.task_id = ${taskId} and x.home_id = f.id))
-      on conflict do nothing`.execute(db()),
-  );
+export const boughtFor = (taskId: string): Promise<void> =>
+  elevate('system', async () => {
+    const bought = await db().selectFrom('taskPurchases').select('purchaseId').where('taskId', '=', taskId).execute();
+    if (!bought.length) return;
+    const { rows: those } = await sql<Pick<Asset, 'id' | 'homeId'>>`select a.id, a.home_id from assets a
+      where a.deleted_at is null and ${isFor(taskId)}`.execute(db());
+    await buyFor(
+      those.filter((a) => !isTheHouse(a, those)).map((a) => a.id),
+      bought.map((p) => p.purchaseId),
+    );
+  });
 /**
  * A done task is a line in the history of each thing it is for, whoever finished it. Brings the lines to what the task is for
  * now: one that someone wrote on stays when it isn't any more. Hold `those` first, with `holdAssetsOf`. A house has no
@@ -399,7 +420,7 @@ export const syncLines = (taskId: string, those: For[]) =>
       .where('t.deletedAt', 'is', null)
       .executeTakeFirst();
     if (!t) return [];
-    const wanted = those.filter((a) => a.isItsRoutine || !those.some((x) => x.homeId === a.id)),
+    const wanted = those.filter((a) => a.isItsRoutine || !isTheHouse(a, those)),
       had = await linesOf(taskId),
       lines: { id: string; assetId: string; kind: AssetKind }[] = [];
     for (const l of had)
@@ -448,11 +469,9 @@ const least = (miles: number | null): number | null => miles && Math.min(miles, 
  * maintenance stays between the times before and after it, and the next one counts from it, unless someone moved that.
  */
 async function moveTask(t: Task, on: string): Promise<void> {
-  const was = (
-    await db().selectFrom('tasks as t').select(doneOn.as('on')).where('t.id', '=', t.id).executeTakeFirstOrThrow()
-  ).on;
+  const was = await dayDone(t.id);
   if (on === was) return;
-  if (on > (await today())) throw invalid('Choose a day that has come.');
+  await notAhead(on);
   if (t.routineId) {
     const beside = await db()
       .selectFrom('tasks as t')
@@ -594,8 +613,8 @@ export const keepLines = (taskId: string): Promise<void> =>
       where j.task_id = ${taskId} on conflict do nothing`.execute(db());
     await db().updateTable('assetHistoryJobs').set({ taskId: null }).where('taskId', '=', taskId).execute();
   });
-/** The history of these, newest first: what was done, with what it cost. What a purchase cost is its price, whatever else it is on. */
-export async function historyOf(assetIds: string[], limit = 1000) {
+/** The history of these, or what was done `since` a day, newest first, with what it cost. What a purchase cost is its price, whatever else it is on. */
+export async function historyOf(assetIds: string[], since: string | null = null) {
   if (!assetIds.length) return [];
   const { rows } = await sql<{
     id: string;
@@ -611,11 +630,11 @@ export async function historyOf(assetIds: string[], limit = 1000) {
     costCents: number | null;
     other: string;
     notes: string;
-    filledIn: boolean;
   }>`select h.id, h.asset_id, h.done_on, h.miles, h.miles_guessed, h.at_shop, coalesce(c.display_name, h.shop) as shop, c.id as contact_id,
-      h.member_id, m.name as member_name, h.cost_cents, h.other, h.notes, ${filledIn} as filled_in
+      h.member_id, m.name as member_name, h.cost_cents, h.other, h.notes
     from asset_history h left join contacts c on c.id = h.contact_id and c.deleted_at is null left join members m on m.id = h.member_id
-    where h.asset_id = any(${assetIds}::uuid[]) order by h.done_on desc, h.id desc limit ${limit}`.execute(db());
+    where h.asset_id = any(${assetIds}::uuid[]) and (${since}::date is null or h.done_on >= ${since}::date)
+    order by h.done_on desc, h.id desc limit 1000`.execute(db());
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id),
     [jobs, parts, { rows: bought }] = await Promise.all([
@@ -647,22 +666,4 @@ export async function historyOf(assetIds: string[], limit = 1000) {
     parts: of(parts, h.id),
     purchases: of(bought, h.id),
   }));
-}
-export type HistoryLine = Awaited<ReturnType<typeof historyOf>>[number];
-/**
- * What some lines come to: each purchase once, though its bill covered several, and what was typed on those with none that
- * has a price.
- */
-export function costOf(lines: Pick<HistoryLine, 'costCents' | 'purchases'>[], but: string[] = []): number {
-  const counted = new Set(but);
-  let sum = 0;
-  for (const l of lines) {
-    const priced = l.purchases.filter((p) => p.priceCents !== null);
-    if (!priced.length) sum += l.costCents ?? 0;
-    for (const p of priced) {
-      if (!counted.has(p.id)) sum += p.priceCents!;
-      counted.add(p.id);
-    }
-  }
-  return sum;
 }

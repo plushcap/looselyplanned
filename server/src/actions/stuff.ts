@@ -4,9 +4,8 @@ import { action, byId, given, id, name, some, text } from '../core/action.ts';
 import { db, today } from '../db/db.ts';
 import { getAsset, holdAsset, holdPlace, placeIn } from '../services/assets.ts';
 import { renameFolder } from '../services/folders.ts';
-import { withRoutines } from '../services/maintenance.ts';
-import { partsOf } from '../services/parts.ts';
-import { coverage, deleteAsset, detailsOf, setPhoto, shown, warrantiesOf } from './assets.ts';
+import { forList, withRoutines } from '../services/maintenance.ts';
+import { coverOf, deleteAsset, detailsOf, setPhoto, shown, warrantiesOf } from './assets.ts';
 import { checkCategory, listCategories } from './records.ts';
 
 // Anything the household looks after that isn't a house or a car: appliances, tools, gear.
@@ -41,8 +40,6 @@ export const stuff = {
     }),
     run: async (_ctx, i) => {
       const now = await today(),
-        all = await withRoutines({ kind: 'stuff' }),
-        ids = all.map((a) => a.id),
         homes = await db()
           .selectFrom('assets')
           .select(['id', 'name'])
@@ -51,51 +48,39 @@ export const stuff = {
           .execute(),
         rooms = await db().selectFrom('rooms').select(['id', 'name']).execute(),
         categories = await listCategories(),
-        covers = await warrantiesOf(ids),
-        parts = await partsOf([
-          ...new Set(
-            all.flatMap((a) =>
-              a.routines.flatMap((r) => r.needs.filter((n) => n.onHand < n.quantity).map((n) => n.kindId)),
-            ),
-          ),
-        ]);
-      const q = i.search?.trim().toLowerCase();
-      const at = new Map(categories.map((c, n) => [c.id, n]));
-      return all
-        .map(({ routines, mileage: _m, ...a }) => {
-          const { notes: _n, serial, haEntity: _e, haCheckedAt: _c, haProblem: _p, ...s } = shown(a),
-            // The one that lasts longest says whether anything still covers it.
-            cover = covers.find((w) => w.assetId === a.id);
-          return {
-            found: {
-              ...s,
+        at = new Map(categories.map((c, n) => [c.id, n])),
+        q = i.search?.trim().toLowerCase();
+      const found = new Map(
+        (
+          await db()
+            .selectFrom('assets')
+            .select(['id', 'name', 'make', 'model', 'serial', 'place', 'homeId', 'roomId', 'categoryId'])
+            .where('kind', '=', 'stuff')
+            .where('deletedAt', 'is', null)
+            .$if(i.status === 'here', (w) => w.where('status', '!=', 'gone'))
+            .$if(i.status !== 'here' && i.status !== 'all', (w) => w.where('status', '=', i.status))
+            .$if(i.homeId !== undefined, (w) => w.where('homeId', 'is not distinct from', i.homeId!))
+            .execute()
+        ).flatMap((a) => {
+          const category = categories.find((c) => c.id === a.categoryId),
+            more = {
               home: homes.find((h) => h.id === a.homeId) ?? null,
               room: rooms.find((r) => r.id === a.roomId) ?? null,
-              category: categories.find((c) => c.id === a.categoryId)?.name ?? null,
-              icon: categories.find((c) => c.id === a.categoryId)?.icon ?? null,
-              coveredUntil: cover?.coveredUntil ?? null,
-              coverage: cover ? coverage(cover, now).coverage : ('none' as const),
-              routines: routines.map(({ steps: _s, notes: _n2, needs, ...r }) => ({
-                ...r,
-                // Only what there isn't enough of, and where to get it.
-                toBuy: needs
-                  .filter((n) => n.onHand < n.quantity)
-                  .map((n) => ({ ...n, part: parts.find((p) => p.kindId === n.kindId) ?? null })),
-              })),
-            },
-            serial,
-          };
+              category: category?.name ?? null,
+              icon: category?.icon ?? null,
+            };
+          const said = [a.name, a.make, a.model, a.serial, a.place, more.home?.name, more.room?.name, more.category];
+          return !q || said.some((v) => v?.toLowerCase().includes(q)) ? [[a.id, more] as const] : [];
+        }),
+      );
+      const all = await withRoutines({ ids: [...found.keys()] }),
+        covers = await warrantiesOf([...found.keys()]),
+        routinesOf = await forList(all);
+      return all
+        .map(({ routines, mileage: _m, ...a }) => {
+          const { notes: _n, serial: _s, haEntity: _e, haCheckedAt: _c, haProblem: _p, ...s } = shown(a);
+          return { ...s, ...found.get(a.id)!, ...coverOf(covers, a.id, now), routines: routinesOf({ routines }) };
         })
-        .filter(
-          ({ found: s, serial }) =>
-            (i.status === 'all' || (i.status === 'here' ? s.status !== 'gone' : s.status === i.status)) &&
-            (i.homeId === undefined || s.homeId === i.homeId) &&
-            (!q ||
-              [s.name, s.make, s.model, serial, s.place, s.home?.name, s.room?.name, s.category].some((v) =>
-                v?.toLowerCase().includes(q),
-              )),
-        )
-        .map((x) => x.found)
         .toSorted(
           (a, b) =>
             (at.get(a.categoryId ?? '') ?? categories.length) - (at.get(b.categoryId ?? '') ?? categories.length) ||

@@ -1,4 +1,4 @@
-import { addMonths, daysBetween, type AssetKind, type Area } from '@lp/shared';
+import { addMonths, ASSET_AREAS, costOf, daysBetween, type AssetKind } from '@lp/shared';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { action, byId, date, drops, dropsAny, given, id, name, some, text } from '../core/action.ts';
@@ -12,13 +12,13 @@ import {
   holdOf,
   mayChange,
   photoVersion,
-  AREA_OF,
+  buyFor,
   type Asset,
 } from '../services/assets.ts';
 import { cutPhoto, discard, storePhoto } from '../services/files.ts';
 import { dropsFiles, findFolder, lockFolders, settleFiles } from '../services/folders.ts';
 import { assertVisible } from '../services/links.ts';
-import { costOf, dropRoutines, historyOf, routineIdsOf, withRoutines, type Kept } from '../services/maintenance.ts';
+import { dropRoutines, historyOf, routineIdsOf, withRoutines, type Kept } from '../services/maintenance.ts';
 import {
   createPart,
   kindsOf,
@@ -97,6 +97,12 @@ export const warrantiesOf = async (assetIds: string[]) =>
         .orderBy('w.id')
         .execute()
     : [];
+
+/** What a list says of them: the one that lasts longest says whether anything still covers it. */
+export function coverOf(covers: ({ assetId: string } & Ends)[], assetId: string, now: string) {
+  const w = covers.find((x) => x.assetId === assetId);
+  return { coveredUntil: w?.coveredUntil ?? null, coverage: w ? coverage(w, now).coverage : ('none' as const) };
+}
 
 // ── All there is about one ───────────────────────────────────────────────────────────
 /** What is in a house. */
@@ -190,7 +196,7 @@ export async function detailsOf(ctx: Ctx, assetId: string, kind: AssetKind) {
   const projectIds = projects.map((p) => p.id),
     done = await progress('project', projectIds),
     spent = await spending(projectIds),
-    tasks = (await allTasksOf(ctx, kind, a.id, { but: 'routines' })).filter((t) => !t.completedAt);
+    tasks = await allTasksOf(ctx, kind, a.id, { but: 'routines', open: true });
   return {
     ...shown(self),
     mileage,
@@ -234,7 +240,7 @@ export async function detailsOf(ctx: Ctx, assetId: string, kind: AssetKind) {
 
 // ── What is the same for all three ───────────────────────────────────────────────────
 const CALLED = { auto: 'a car', house: 'a house', stuff: 'something' } as const;
-const open = (kind: AssetKind) => ({ area: AREA_OF[kind] satisfies Area, mcp: 'open' }) as const;
+const open = (kind: AssetKind) => ({ area: ASSET_AREAS[kind], mcp: 'open' }) as const;
 export const setPhoto = (kind: AssetKind) =>
   action({
     ...open(kind),
@@ -423,11 +429,7 @@ async function checkWarranty(a: Asset, i: Warranty): Promise<string | null> {
   if (i.claimContactId) await assertVisible({ type: 'contact', id: i.claimContactId });
   if (!i.purchaseId) return null;
   await assertVisible({ type: 'purchase', id: i.purchaseId });
-  await db()
-    .insertInto('assetPurchases')
-    .values({ assetId: a.id, purchaseId: i.purchaseId })
-    .onConflict((oc) => oc.doNothing())
-    .execute();
+  await buyFor([a.id], [i.purchaseId]);
   return (
     await db().selectFrom('purchases').select('purchasedOn').where('id', '=', i.purchaseId).executeTakeFirstOrThrow()
   ).purchasedOn;
