@@ -49,6 +49,8 @@ $MaxDepth = 20
 $Shortcuts = '.lnk', '.url'
 # What a browser names a file it is still downloading.
 $Unfinished = '.crdownload', '.part', '.partial', '.download', '.tmp'
+# What Windows and macOS keep in a folder for themselves, which is nobody's document.
+$Clutter = 'Thumbs.db', 'ehthumbs.db', 'desktop.ini', '.DS_Store'
 
 $LogFile = Join-Path $Here 'Upload log.txt'
 $AttentionFile = Join-Path $Root 'UPLOADS STOPPED - read me.txt'
@@ -535,6 +537,14 @@ function Find-Folder($Library, $ParentId, [string]$Name) {
     $Library.Folders | Where-Object { $_.parentId -eq $ParentId -and (ConvertTo-WindowsName $_.name) -eq $Name }
 }
 
+# The folder in section $Section of the item called $Name. Loosely Planned puts a date and a word round an
+# item's name ("2026.05.01 Kitchen Project"), which nobody would type here.
+function Find-ItemFolder($Library, $Section, [string]$Name) {
+    $Library.Folders | Where-Object {
+        $_.parentId -eq $Section.id -and (Get-Field $_ 'item') -and $_.name -match '^\d{4}\.\d\d\.\d\d (.+) (Project|Trip|Contact|Purchase)$' -and (ConvertTo-WindowsName $Matches[1]) -eq $Name
+    }
+}
+
 # The folder that $Path of $Root was made for, renamed in Loosely Planned since but still in $ParentId.
 function Find-Renamed($Library, $ParentId, [string]$Path) {
     Get-Folder $Library $Library.Places[$Path] | Where-Object { $_ -and $_.parentId -eq $ParentId }
@@ -572,9 +582,8 @@ function New-Folder($Library, $Folder) {
 }
 
 # Where a file of $Root's subfolder $Path goes: a folder, or null for none. A folder Loosely Planned hasn't
-# is made, at the top of Documents too, but for one straight in a section (Projects, Purchases,
-# Trips, Contacts, Autos, House, Stuff), whose folders are each an item's: a file there waits (Later) until the folder has
-# the name of one. A section itself holds no files.
+# is made, at the top of Documents and in a section (Projects, Purchases, Trips, Contacts, Autos, House,
+# Stuff) too, where one with the name of an item that has a folder is that item's. A section itself holds no files.
 function Resolve-Place([string]$Path) {
     $library = Get-Library
     if ($library.Resolved.ContainsKey($Path)) { return $library.Resolved[$Path] }
@@ -586,11 +595,11 @@ function Resolve-Place([string]$Path) {
         $walked = "$walked/$name"
         $parent = Get-Field $at 'id'
         $next = @(Find-Folder $library $parent $name)
-        if ($next.Count -gt 1) { Stop-As Later "Loosely Planned has more than one folder that could be '$name'" }
         if (-not $next.Count) { $next = @(Find-Renamed $library $parent $walked) }
+        if (-not $next.Count -and $at -and $at.root) { $next = @(Find-ItemFolder $library $at $name) }
+        if ($next.Count -gt 1) { Stop-As Later "Loosely Planned has more than one folder that could be '$name'" }
         if (-not $next.Count) {
             if (-not $at -and (Test-Apart $library $name)) { Stop-As Later "files for $name are added in Loosely Planned itself" }
-            if ($at -and $at.root) { Stop-As Later "Loosely Planned has no folder '$name' in $($at.name). An item gets one with its first file there, or make one in Documents" }
             # Moved in Loosely Planned: one made here again would split what is in it over two.
             $moved = Get-Folder $library $library.Places[$walked]
             if ($moved) {
@@ -892,7 +901,7 @@ function Get-RelativePath([string]$Path) { $Path.Substring($Root.Length).TrimSta
 # The files in a folder of $Root's, but for unfinished downloads and what Settings.txt ignores.
 function Get-FolderFiles($Folder) {
     Get-ChildItem -LiteralPath $Folder.FullName -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable unread |
-        Where-Object { $_.Extension -notin $Unfinished } |
+        Where-Object { $_.Extension -notin $Unfinished -and $_.Name -notin $Clutter } |
         ForEach-Object { if (Test-Ignored (Get-RelativePath $_.DirectoryName)) { $script:IgnoredCount++ } else { $_ } }
     foreach ($one in $unread) { $script:Unread += @{ Path = Get-RelativePath "$($one.TargetObject)"; Why = $one.Exception.Message } }
 }
@@ -907,7 +916,7 @@ function Test-Something {
             $record = $records["$($item.Name)\"]
             if ($record -and (ConvertTo-Instant $record.at).AddDays(1) -gt [DateTimeOffset]::UtcNow) { continue }
             $files = @(Get-FolderFiles $item)
-        } else { $files = @($item | Where-Object { $_.Extension -notin $Unfinished -and $_.Extension -notin $Shortcuts }) }
+        } else { $files = @($item | Where-Object { $_.Extension -notin $Unfinished -and $_.Name -notin $Clutter -and $_.Extension -notin $Shortcuts }) }
         foreach ($file in $files) {
             $record = $records[(Get-RelativePath $file.FullName)]
             if (-not (Test-Unchanged $record $file)) { return $true }
@@ -928,7 +937,7 @@ function Get-Files($Library) {
     $script:IgnoredCount = 0
     foreach ($item in (Get-RootItems)) {
         if (-not $item.PSIsContainer) {
-            if ($item.Extension -in $Shortcuts) { $script:LeftAlone += $item.Name } elseif ($item.Extension -notin $Unfinished) { $files += $item }
+            if ($item.Extension -in $Shortcuts) { $script:LeftAlone += $item.Name } elseif ($item.Extension -notin $Unfinished -and $item.Name -notin $Clutter) { $files += $item }
             continue
         }
         if (-not (Test-Apart $Library $item.Name)) { $files += @(Get-FolderFiles $item) }

@@ -38,8 +38,9 @@ Each time
    - A folder of your own, such as Taxes\2026\W2s: filed in the same folder in Documents. One that
      isn't there yet is made there, once it has a file.
    - Projects\<project>, and the same for Purchases, Trips, Contacts, Autos, House
-     and Stuff: filed in that item's folder, so it shows on the item. An item has a folder here once it has a file in Loosely Planned;
-     add its first one there. Folders inside an item's work too.
+     and Stuff: filed in that item's folder, so it shows on the item, once the item has a file in
+     Loosely Planned. The item's name alone will do. Any other folder there is made in Documents as an
+     ordinary one, which isn't tied to an item. Folders inside these work too.
    - Straight in Loosely Planned Uploads: added to Documents without a folder. Find them there under
      "Not in a folder".
 2. Double-click "Upload to Loosely Planned".
@@ -54,8 +55,8 @@ The window and "Upload log.txt" say what came of each new or changed file:
                    you change it. "Send deleted files again" asks which to upload after all.
    Refused         it can't be taken: it is a shortcut, a damaged picture, or larger than 10 MB (the
                    app itself takes larger ones). It is tried again only once the file changes.
-   Left            it couldn't be sent now: Loosely Planned was down, the file was open, no item has
-                   that folder's name, the file is straight in Projects or another of the app's own
+   Left            it couldn't be sent now: Loosely Planned was down, the file was open, its
+                   folder was moved there, the file is straight in Projects or another of the app's own
                    folders, or Settings.txt ignores the folder it goes to there.
                    Every run tries it again; the schedule does once an hour.
 A file that hasn't changed since the last run is skipped without asking Loosely Planned about it.
@@ -67,6 +68,7 @@ isn't, upload it in Documents.
 Left alone:
    - Health and Family: add those files in Loosely Planned itself
    - shortcuts straight in Loosely Planned Uploads, and hidden files
+   - what Windows keeps for itself, such as Thumbs.db
    - files a browser is still downloading (.crdownload, .part, .tmp), until they are finished
 The first run in a place that already holds other files or folders shows how many files it would
 look at, and does nothing unless you answer Y.
