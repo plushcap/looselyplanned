@@ -28,7 +28,7 @@ First time
    skipped or refused, and why. Nothing is sent or changed.
 4. If that is right, double-click "Upload to Loosely Planned".
 If Windows says it protected your PC, choose More info, then Run anyway: the file isn't signed.
-The token has to be an adult's: for a Teen, each upload would wait for an adult's approval.
+Where people are still Adults and Teens, the token has to be an adult's: for a Teen, each upload would wait for an adult's approval.
 
 
 Each time
@@ -77,11 +77,9 @@ Settings
    - Ignored folders: not made here, and nothing in them is uploaded. Write them from the top, with the
      name a folder has here or in Loosely Planned (_ for a / in it), such as Contacts or Taxes\W2s. One
      renamed there later is still ignored; one moved there isn't.
-   - Who sees new files: everyone in the household (as it starts), adults, or only me.
-     It changes nothing that is uploaded already. In a newer Loosely Planned everyone sees every
-     document: with adults or only me, nothing is uploaded there until you change it to everyone.
 If a line can't be followed, or an ignored folder is neither here nor in Loosely Planned, nothing is
 uploaded until you put it right.
+Everyone in the household sees what is uploaded.
 
 
 The token

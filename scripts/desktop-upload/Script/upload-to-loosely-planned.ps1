@@ -148,12 +148,6 @@ $DefaultChoices = @'
 #   Contacts
 #   Taxes\W2s
 
-[Options]
-# Who in the household sees the files this uploads: everyone, adults, or only me.
-# It changes nothing that is uploaded already. A newer Loosely Planned, where everyone sees every
-# document, takes only everyone.
-Who sees new files = everyone
-
 '@
 
 # "Taxes/W2s/" and "taxes\W2s" are one folder: /Taxes/W2s, compared without regard to case.
@@ -164,7 +158,7 @@ function ConvertTo-FolderPath([string]$Path) {
 # What Settings.txt says. A line it can't follow stops the run: a folder meant to be ignored
 # would be uploaded otherwise.
 function Read-Choices {
-    $choices = @{ Ignored = @(); Visibility = 'everyone' }
+    $choices = @{ Ignored = @() }
     $text = $DefaultChoices
     if ([IO.File]::Exists($ChoicesFile)) {
         # As UTF-8, or as an older Notepad saves it: read as the wrong one, a name with an accent matches nothing.
@@ -176,7 +170,7 @@ function Read-Choices {
     }
     else { try { Save-Text $ChoicesFile ($DefaultChoices -replace '\r?\n', "`r`n") } catch { Write-Verbose $_.Exception.Message } }
     $section = ''
-    $sections = 'Ignored folders', 'Options'
+    $sections = @('Ignored folders')
     $seen = @()
     foreach ($line in ($text -split '\r?\n')) {
         $line = $line.Trim()
@@ -184,9 +178,11 @@ function Read-Choices {
         if ($line -match '^\[(.*)\]$') {
             $section = $Matches[1].Trim()
             $seen += $section
-            if ($section -in $sections) { continue }
+            # Options is from an earlier version of this script: it had who sees new files.
+            if ($section -in $sections -or $section -eq 'Options') { continue }
         } elseif ($section -eq 'Ignored folders') { $choices.Ignored += @((ConvertTo-FolderPath $line).Split('/') | Where-Object { $_ } | ForEach-Object { "/$(ConvertTo-WindowsName $_)" }) -join ''; continue }
-        elseif ($section -eq 'Options' -and $line -match '^Who sees new files\s*=\s*(everyone|adults|only me)$') { $choices.Visibility = $Matches[1].ToLowerInvariant().Replace(' ', '_'); continue }
+        elseif ($section -eq 'Options' -and $line -match '^Who sees new files\s*=\s*everyone$') { continue }
+        elseif ($section -eq 'Options' -and $line -match '^Who sees new files\s*=') { Stop-As Settings "Everyone in the household sees what this uploads, so it can't keep to this line in Settings.txt: $line. Delete the line if everyone may see these files" }
         Stop-As Settings "Settings.txt in the Script folder has a line it can't follow: $line"
     }
     foreach ($name in $sections) { if ($name -notin $seen) { Stop-As Settings "Settings.txt in the Script folder has no line [$name]. Put it back, or delete the file: the next run makes a new one" } }
@@ -848,22 +844,12 @@ function Send-File($File, [string]$Subfolder, $Sent, $Records, $Record) {
             New-Folder (Get-Library) $folder
             # The base64 is put in by hand: base64 needs no escaping, and ConvertTo-Json is slow over megabytes.
             $about = @{ name = [string]$File.Name }
-            # Only when it limits anyone: everyone is what a file gets without it, and a newer Loosely Planned,
-            # where everyone sees every document, refuses a file that says who may.
-            $limited = $script:Choices.Visibility -ne 'everyone'
-            if ($limited) { $about.visibility = $script:Choices.Visibility }
             if ($folder) { $about.folderId = $folder.id }
             $head = (ConvertTo-Json -Compress -InputObject $about).TrimEnd('}')
             Save-Sent $Sent $hash "sending $([DateTimeOffset]::UtcNow.ToString('o')) $(Get-NameKey $folder $File.Name)"
             try { $body = Get-Answer 'documents_upload' ($head + ',"contentBase64":"' + [Convert]::ToBase64String($bytes) + '"}') }
             catch {
-                if ((Get-Kind $_) -eq 'Refused') {
-                    Save-Sent $Sent $hash $null
-                    # The setting's doing, not the file's. Never sent without it: more people would see it than were meant to.
-                    if ($limited -and $_.Exception.Message -like '*visibility*') {
-                        Stop-As Settings "This Loosely Planned shows every document to everyone in the household, so it can't keep to 'Who sees new files' in Settings.txt. The file wasn't uploaded. If everyone may see these files, change that line to: Who sees new files = everyone"
-                    }
-                }
+                if ((Get-Kind $_) -eq 'Refused') { Save-Sent $Sent $hash $null }
                 throw
             }
             $id = Get-Field $body 'id'
