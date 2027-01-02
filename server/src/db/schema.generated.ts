@@ -82,6 +82,88 @@ export interface Approvals {
   status: Generated<string>;
 }
 
+export interface AssetHistory {
+  assetId: string;
+  atShop: Generated<boolean>;
+  byTick: Generated<boolean>;
+  contactId: string | null;
+  costCents: Int8 | null;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  doneOn: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  memberId: string | null;
+  miles: number | null;
+  milesGuessed: Generated<boolean>;
+  notes: Generated<string>;
+  other: Generated<string>;
+  shop: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AssetHistoryJobs {
+  historyId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  routineId: string | null;
+  taskId: string | null;
+}
+
+export interface AssetHistoryParts {
+  historyId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  name: string;
+  partId: string | null;
+  place: Generated<string>;
+  quantity: number;
+  taken: Generated<number>;
+}
+
+export interface AssetHistoryPurchases {
+  historyId: string;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  purchaseId: string;
+}
+
+export interface AssetPurchases {
+  assetId: string;
+  createdAt: Generated<Timestamp>;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  purchaseId: string;
+}
+
+export interface Assets {
+  categoryId: string | null;
+  createdAt: Generated<Timestamp>;
+  createdBy: Generated<string | null>;
+  deletedAt: Timestamp | null;
+  description: Generated<string>;
+  haCheckedAt: Timestamp | null;
+  haEntity: string | null;
+  haProblem: string | null;
+  homeId: string | null;
+  householdId: Generated<string>;
+  id: Generated<string>;
+  kind: string;
+  make: Generated<string>;
+  model: Generated<string>;
+  name: string;
+  notes: Generated<string>;
+  photoKey: string | null;
+  place: Generated<string>;
+  remindDays: Generated<number>;
+  remindMiles: Generated<number>;
+  roomId: string | null;
+  serial: Generated<string>;
+  status: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
 export interface AuditLog {
   agentId: string | null;
   createdAt: Generated<Timestamp>;
@@ -108,73 +190,6 @@ export interface AutoReadings {
   miles: number;
   readOn: string;
   source: string;
-}
-
-export interface AutoRoutineSpecs {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  lineId: string;
-  routineId: string;
-}
-
-export interface Autos {
-  createdAt: Generated<Timestamp>;
-  createdBy: Generated<string | null>;
-  deletedAt: Timestamp | null;
-  description: Generated<string>;
-  haCheckedAt: Timestamp | null;
-  haEntity: string | null;
-  haProblem: string | null;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-  photoKey: string | null;
-  purchaseId: string | null;
-  remindDays: Generated<number>;
-  remindMiles: Generated<number>;
-  updatedAt: Generated<Timestamp>;
-}
-
-export interface AutoServiceParts {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-  partId: string | null;
-  quantity: number;
-  serviceId: string;
-  taken: Generated<number>;
-}
-
-export interface AutoServiceRoutines {
-  autoId: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-  routineId: string | null;
-  serviceId: string;
-  taskId: string | null;
-}
-
-export interface AutoServices {
-  atShop: Generated<boolean>;
-  autoId: string;
-  byTick: Generated<boolean>;
-  contactId: string | null;
-  costCents: Int8 | null;
-  createdAt: Generated<Timestamp>;
-  createdBy: Generated<string | null>;
-  doneOn: string;
-  householdId: Generated<string>;
-  id: Generated<string>;
-  memberId: string | null;
-  miles: number | null;
-  milesGuessed: Generated<boolean>;
-  notes: Generated<string>;
-  other: Generated<string>;
-  shop: Generated<string>;
-  updatedAt: Generated<Timestamp>;
 }
 
 export interface BackupRecipients {
@@ -437,11 +452,11 @@ export interface DateWishes {
 }
 
 export interface DocumentLinks {
-  autoId: string | null;
-  autoServiceId: string | null;
+  assetId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   documentId: string;
+  historyId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   medicationCourseId: string | null;
@@ -450,6 +465,7 @@ export interface DocumentLinks {
   purchaseId: string | null;
   roomId: string | null;
   routineId: string | null;
+  taskId: string | null;
   testId: string | null;
   tripId: string | null;
   visionPrescriptionId: string | null;
@@ -491,7 +507,7 @@ export interface FilesToReseal {
 }
 
 export interface Folders {
-  autoId: string | null;
+  assetId: string | null;
   contactId: string | null;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
@@ -1284,17 +1300,16 @@ export interface Paints {
 }
 
 export interface PartKinds {
-  autoId: string | null;
+  assetId: string;
   createdAt: Generated<Timestamp>;
   householdId: Generated<string>;
   id: Generated<string>;
   name: string;
-  ownerId: Generated<string>;
-  purchaseId: string | null;
 }
 
 export interface Parts {
   applianceId: string | null;
+  assetId: string;
   createdAt: Generated<Timestamp>;
   householdId: Generated<string>;
   id: Generated<string>;
@@ -1303,16 +1318,15 @@ export interface Parts {
   name: string;
   notes: Generated<string>;
   onHand: Generated<number>;
-  ownerId: string;
   partNo: Generated<string>;
   updatedAt: Generated<Timestamp>;
 }
 
 export interface PartStores {
+  assetId: string;
   householdId: Generated<string>;
   id: Generated<string>;
   name: string;
-  ownerId: string;
   partId: string;
   position: number;
   priceCents: Int8 | null;
@@ -1331,8 +1345,8 @@ export interface Passkeys {
   transports: Generated<string[]>;
 }
 
-export interface ProjectAutos {
-  autoId: string;
+export interface ProjectAssets {
+  assetId: string;
   householdId: Generated<string>;
   id: Generated<string>;
   projectId: string;
@@ -1355,7 +1369,6 @@ export interface ProjectMembers {
 export interface ProjectPurchases {
   householdId: Generated<string>;
   id: Generated<string>;
-  isAbout: Generated<boolean>;
   milestoneId: string | null;
   projectId: string;
   purchaseId: string;
@@ -1400,7 +1413,6 @@ export interface PurchaseCategories {
   householdId: Generated<string>;
   icon: Generated<string>;
   id: Generated<string>;
-  kind: Generated<string>;
   name: string;
   rank: string;
   updatedAt: Generated<Timestamp>;
@@ -1411,18 +1423,13 @@ export interface Purchases {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
-  homeId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   item: string;
-  location: Generated<string>;
-  model: Generated<string>;
   notes: Generated<string>;
   orderNo: Generated<string>;
   priceCents: Int8 | null;
   purchasedOn: string;
-  roomId: string | null;
-  serial: Generated<string>;
   store: Generated<string>;
   updatedAt: Generated<Timestamp>;
 }
@@ -1460,25 +1467,29 @@ export interface RoutineParts {
   householdId: Generated<string>;
   id: Generated<string>;
   kindId: string;
-  ownerId: string;
   place: Generated<string>;
   quantity: Generated<number>;
   routineId: string;
 }
 
 export interface Routines {
-  autoId: string | null;
+  assetId: string;
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   householdId: Generated<string>;
   id: Generated<string>;
-  ownerId: Generated<string>;
-  purchaseId: string | null;
   sinceDone: Generated<boolean>;
   sinceMiles: number | null;
   sinceOn: string;
   steps: Generated<string>;
   updatedAt: Generated<Timestamp>;
+}
+
+export interface RoutineSpecs {
+  householdId: Generated<string>;
+  id: Generated<string>;
+  lineId: string;
+  routineId: string;
 }
 
 export interface SchemaMigrations {
@@ -1501,21 +1512,19 @@ export interface Sessions {
 }
 
 export interface SpecCards {
-  autoId: string | null;
+  assetId: string;
   householdId: Generated<string>;
   id: Generated<string>;
   name: string;
-  ownerId: Generated<string>;
   position: number;
-  purchaseId: string | null;
 }
 
 export interface SpecLines {
+  assetId: string;
   cardId: string;
   householdId: Generated<string>;
   id: Generated<string>;
   name: string;
-  ownerId: string;
   position: number;
   value: Generated<string>;
 }
@@ -1526,8 +1535,8 @@ export interface SystemSettings {
   value: Json;
 }
 
-export interface TaskAutos {
-  autoId: string;
+export interface TaskAssets {
+  assetId: string;
   householdId: Generated<string>;
   id: Generated<string>;
   taskId: string;
@@ -1550,18 +1559,6 @@ export interface TaskContacts {
   contactId: string;
   householdId: Generated<string>;
   id: Generated<string>;
-  taskId: string;
-}
-
-export interface TaskParts {
-  householdId: Generated<string>;
-  id: Generated<string>;
-  name: string;
-  ownerId: string;
-  partId: string | null;
-  place: Generated<string>;
-  quantity: number;
-  taken: Generated<number>;
   taskId: string;
 }
 
@@ -1612,7 +1609,6 @@ export interface Tasks {
   createdAt: Generated<Timestamp>;
   createdBy: Generated<string | null>;
   deletedAt: Timestamp | null;
-  doneNotes: Generated<string>;
   dueMiles: number | null;
   dueOn: string | null;
   healthVisitId: string | null;
@@ -1681,26 +1677,29 @@ export interface Trips {
 }
 
 export interface Warranties {
+  assetId: string;
   claimContactId: string | null;
-  coveredUntil: string;
+  coveredUntil: string | null;
   createdAt: Generated<Timestamp>;
+  endsMiles: number | null;
   householdId: Generated<string>;
   id: Generated<string>;
   lengthMonths: number | null;
   name: string;
   planNo: Generated<string>;
   provider: Generated<string>;
-  purchaseId: string;
+  purchaseId: string | null;
 }
 
 export interface WebLinkItems {
-  autoId: string | null;
+  assetId: string | null;
   householdId: Generated<string>;
   id: Generated<string>;
   linkId: string;
   projectId: string | null;
   purchaseId: string | null;
   routineId: string | null;
+  taskId: string | null;
   tripId: string | null;
 }
 
@@ -1729,14 +1728,15 @@ export interface DB {
   agentActivity: AgentActivity;
   agents: Agents;
   approvals: Approvals;
+  assetHistory: AssetHistory;
+  assetHistoryJobs: AssetHistoryJobs;
+  assetHistoryParts: AssetHistoryParts;
+  assetHistoryPurchases: AssetHistoryPurchases;
+  assetPurchases: AssetPurchases;
+  assets: Assets;
   auditLog: AuditLog;
   authChallenges: AuthChallenges;
   autoReadings: AutoReadings;
-  autoRoutineSpecs: AutoRoutineSpecs;
-  autos: Autos;
-  autoServiceParts: AutoServiceParts;
-  autoServiceRoutines: AutoServiceRoutines;
-  autoServices: AutoServices;
   backupRecipients: BackupRecipients;
   backupRuns: BackupRuns;
   budgetLines: BudgetLines;
@@ -1806,7 +1806,7 @@ export interface DB {
   parts: Parts;
   partStores: PartStores;
   passkeys: Passkeys;
-  projectAutos: ProjectAutos;
+  projectAssets: ProjectAssets;
   projectContacts: ProjectContacts;
   projectMembers: ProjectMembers;
   projectPurchases: ProjectPurchases;
@@ -1820,15 +1820,15 @@ export interface DB {
   rooms: Rooms;
   routineParts: RoutineParts;
   routines: Routines;
+  routineSpecs: RoutineSpecs;
   schemaMigrations: SchemaMigrations;
   sessions: Sessions;
   specCards: SpecCards;
   specLines: SpecLines;
   systemSettings: SystemSettings;
-  taskAutos: TaskAutos;
+  taskAssets: TaskAssets;
   taskCategories: TaskCategories;
   taskContacts: TaskContacts;
-  taskParts: TaskParts;
   taskPeople: TaskPeople;
   taskProjects: TaskProjects;
   taskPurchases: TaskPurchases;
