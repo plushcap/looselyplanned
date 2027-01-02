@@ -523,8 +523,12 @@ function Get-Folder($Library, $Id) {
     if ($Id) { foreach ($folder in $Library.Folders) { if ($folder.id -eq $Id) { return $folder } } }
 }
 
-# Is a folder of this name straight in $Root one of the two left out? One made for it would be a second of its name.
-function Test-Apart($Library, [string]$Name) { "/$(ConvertTo-WindowsName $Name.Trim())" -in $Library.Apart }
+# Is a folder of this name straight in $Root one of the two left out, and not one of the household's own?
+# One made for it would be a second of its name.
+function Test-Apart($Library, [string]$Name) {
+    $name = $Name.Trim()
+    "/$(ConvertTo-WindowsName $name)" -in $Library.Apart -and -not @(Find-Folder $Library $null $name).Count -and -not @(Find-Renamed $Library $null "/$name").Count
+}
 
 # The folders in $ParentId (null: at the top) that are called $Name on this computer.
 function Find-Folder($Library, $ParentId, [string]$Name) {
@@ -569,7 +573,7 @@ function New-Folder($Library, $Folder) {
 
 # Where a file of $Root's subfolder $Path goes: a folder, or null for none. A folder Loosely Planned hasn't
 # is made, at the top of Documents too, but for one straight in a section (Projects, Purchases,
-# Trips, Contacts, Autos), whose folders are each an item's: a file there waits (Later) until the folder has
+# Trips, Contacts, Autos, House, Stuff), whose folders are each an item's: a file there waits (Later) until the folder has
 # the name of one. A section itself holds no files.
 function Resolve-Place([string]$Path) {
     $library = Get-Library
@@ -587,6 +591,13 @@ function Resolve-Place([string]$Path) {
         if (-not $next.Count) {
             if (-not $at -and (Test-Apart $library $name)) { Stop-As Later "files for $name are added in Loosely Planned itself" }
             if ($at -and $at.root) { Stop-As Later "Loosely Planned has no folder '$name' in $($at.name). An item gets one with its first file there, or make one in Documents" }
+            # Moved in Loosely Planned: one made here again would split what is in it over two.
+            $moved = Get-Folder $library $library.Places[$walked]
+            if ($moved) {
+                $into = Get-Field (Get-Folder $library $moved.parentId) 'name'
+                if ($into) { $into = "into $into" } else { $into = 'to the top of Documents' }
+                Stop-As Later "the folder '$name' was moved in Loosely Planned, $into. Put the file in the folder it has here now"
+            }
             $next = @(Add-Folder $library $name $parent)
         }
         $at = $next[0]
@@ -842,7 +853,8 @@ function Send-File($File, [string]$Subfolder, $Sent, $Records, $Record) {
             if ($other) { $notes += "in the folder $($other.name)" } elseif ($in) { $notes += 'in another folder' } else { $notes += 'in no folder' }
         }
     } else {
-        if (-not $folder) { $notes += 'in Documents, under "Not in a folder"' }
+        # Said once, and not kept with the file: it can be moved there later.
+        if (-not $folder) { $answer.Place = 'in Documents, under "Not in a folder"' } elseif ($folder.id -like 'new *') { $answer.Place = 'in a new folder' }
         $id = "new $hash"
         if (-not $Preview) {
             New-Folder (Get-Library) $folder
@@ -1031,15 +1043,16 @@ function Send-Files {
             } else { $result = Invoke-File $file $path $sent $records $record }
             Set-Record $records $path $file $result.Hash $result.Document $result.What $result.Note
             $old = $same -and $record.result -eq $result.What -and $record.note -eq $result.Note
+            $said = (@($result['Place'], $result.Note) | Where-Object { $_ }) -join '; '
             if ($Preview) {
-                $note = $result.Note
+                $note = $said
                 if ($result.What -eq 'Already there') { $note = (@('already in Loosely Planned', $note) | Where-Object { $_ }) -join '; ' }
                 Write-Result $PreviewWords[$result.What] $path $note $Colours[$result.What]
                 $count[$result.What]++
             } elseif ($old -and $result.What -in 'Uploaded', 'Already there') { $unchanged++ }
             elseif ($old) { $asBefore += "$path  ($($result.Note))" }
             else {
-                Write-Result $result.What $path $result.Note $Colours[$result.What]
+                Write-Result $result.What $path $said $Colours[$result.What]
                 $count[$result.What]++
             }
             # Not after each: with thousands of files the whole table would be written thousands of times.
