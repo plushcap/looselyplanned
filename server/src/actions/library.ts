@@ -112,7 +112,7 @@ export const linksOf = (documentIds: string[]): Promise<Map<string, Chip[]>> =>
   shownOn(
     sql`(select document_id as what, project_id, trip_id, purchase_id, asset_id, task_id, routine_id, member_id, history_id, room_id, null::uuid as contact_id
         from document_links where document_id = any(${documentIds}::uuid[])
-      union all select document_id, null, null, null, null, null, null, null, null, contact_id
+      union all select document_id, null, null, null, null, null, null, null, null, null, contact_id
         from contact_documents where document_id = any(${documentIds}::uuid[]))`,
     documentIds,
     OWNER_TYPES,

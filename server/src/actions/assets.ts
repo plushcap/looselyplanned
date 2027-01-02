@@ -283,6 +283,8 @@ export const deleteAsset = (kind: AssetKind) =>
         await db().updateTable('assets').set({ homeId: null, roomId: null }).where('homeId', '=', i.id).execute();
         await db().deleteFrom('rooms').where('homeId', '=', i.id).execute();
       }
+      // What was on the house's shelf for it stays there.
+      await db().updateTable('parts').set({ applianceId: null }).where('applianceId', '=', i.id).execute();
       await settleFiles(ctx, { type: kind, id: i.id }, i.files);
       await db().updateTable('assets').set({ deletedAt: new Date() }).where('id', '=', i.id).execute();
     },

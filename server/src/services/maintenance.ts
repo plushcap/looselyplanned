@@ -555,14 +555,18 @@ export const correctDone = (
     }
     await dateAll(lines.map((l) => ({ id: l.assetId, kind: l.kind })));
   });
-export const DONE_SINCE = 'This was done again since. The next one is on your list.';
+/** Routine maintenance that was done again since stays done. Asked before anyone is asked to approve it, too. */
+export async function mayReopen(t: Task): Promise<void> {
+  if (t.routineId && !(await elevate('system', () => isLastTurn(t))))
+    throw invalid('This was done again since. The next one is on your list.');
+}
 /**
  * Open a done task again. Its lines in the history go, with what was written on them, and the parts they used go back on
  * the shelf. Of a line for other work too, only this goes. Hold `those`, then the task.
  */
 export const reopen = (t: Task, those: For[]): Promise<void> =>
   elevate('system', async () => {
-    if (t.routineId && !(await isLastTurn(t))) throw invalid(DONE_SINCE);
+    await mayReopen(t);
     for (const l of await linesOf(t.id)) {
       if (l.others)
         await db().deleteFrom('assetHistoryJobs').where('historyId', '=', l.id).where('taskId', '=', t.id).execute();

@@ -29,12 +29,35 @@ const on = (n: number) => addDays(now, n);
 const car = async (more: object = {}): Promise<string> =>
   (await run(owner, 'autos.create', { name: 'Wagon', miles: 40_000, ...more })).id;
 const routine = async (autoId: string, more: object = {}): Promise<string> =>
-  (await run(owner, 'autos.create_routine', { autoId, name: 'Change the oil', everyMiles: 5000, ...more })).id;
+  (
+    await run(owner, 'maintenance.create_routine', {
+      assetId: autoId,
+      name: 'Change the oil',
+      everyMiles: 5000,
+      ...more,
+    })
+  ).id;
 const get = (id: string, who = owner) => run(who, 'autos.get', { id });
 const saveSpecs = async (autoId: string, cards: object[], who = owner) =>
-  run(who, 'autos.save_specs', { autoId, version: (await get(autoId)).specsVersion, cards });
+  run(who, 'specs.save', { assetId: autoId, version: (await get(autoId)).specsVersion, cards });
 const routineOf = async (autoId: string, id: string) =>
   (await get(autoId)).routines.find((j: { id: string }) => j.id === id);
+/** Write down older work, which has no task here. */
+const log = (assetId: string, more: object = {}, who = owner) =>
+  run(who, 'maintenance.add_history', { assetId, doneOn: now, other: 'Work', ...more });
+const fix = (id: string, more: object, who = owner) => run(who, 'maintenance.update_history', { id, ...more });
+/** Finish routine maintenance, and fill in the line it wrote. */
+const did = async (
+  autoId: string,
+  routineId: string,
+  { doneOn, ...more }: { doneOn?: string; [k: string]: unknown } = {},
+) => {
+  const { taskId } = await routineOf(autoId, routineId),
+    { history, nextId } = await run(owner, 'tasks.complete', { id: taskId, doneOn }),
+    { id } = history[0];
+  if (Object.keys(more).length) await fix(id, more);
+  return { id, taskId, nextId } as { id: string; taskId: string; nextId: string };
+};
 const file = (name: string, of: object, who = owner) =>
   run(who, 'documents.upload', { name, contentBase64: Buffer.from(`%PDF-1.4 ${name}`).toString('base64'), for: of });
 const names = (r: { files: { name: string }[] }) => r.files.map((f) => f.name).toSorted();
@@ -56,7 +79,7 @@ describe('cars', () => {
     expect(c.photo).toBeTruthy();
     expect(c.photoKey).toBeUndefined();
     const { photoKey } = await as(owner, () =>
-      db().selectFrom('autos').select('photoKey').where('id', '=', id).executeTakeFirstOrThrow(),
+      db().selectFrom('assets').select('photoKey').where('id', '=', id).executeTakeFirstOrThrow(),
     );
     expect(await sharp(await loadPhoto(photoKey!, 'large')).metadata()).toMatchObject({ width: 1440, height: 900 });
     await run(owner, 'autos.set_photo', { id, imageBase64: null });
@@ -65,7 +88,7 @@ describe('cars', () => {
   });
   it('are found by a part number or a size', async () => {
     const id = await car({ name: 'Findable' });
-    await run(owner, 'autos.create_part', { autoId: id, kind: 'Oil filter', name: 'Acme', partNo: 'ZQ-4417' });
+    await run(owner, 'parts.create', { assetId: id, kind: 'Oil filter', name: 'Acme', partNo: 'ZQ-4417' });
     expect(await run(owner, 'search.all', { search: 'zq-4417' })).toMatchObject([{ type: 'auto', id }]);
   });
 });
@@ -73,24 +96,29 @@ describe('cars', () => {
 describe('a car', () => {
   it('that starts to count by miles counts from what the car has gone, not from nothing', async () => {
     const { id } = await run(owner, 'autos.create', { name: 'Van' }),
-      { id: j } = await run(owner, 'autos.create_routine', {
-        autoId: id,
+      { id: j } = await run(owner, 'maintenance.create_routine', {
+        assetId: id,
         name: 'Wipers',
         repeat: { every: 12, unit: 'month' },
       });
-    await refused(run(owner, 'autos.update_routine', { id: j, everyMiles: 5000 }), 400);
+    await refused(run(owner, 'maintenance.update_routine', { id: j, everyMiles: 5000 }), 400);
     await run(owner, 'autos.set_mileage', { id, miles: 60_000 });
-    await run(owner, 'autos.update_routine', { id: j, everyMiles: 5000 });
+    await run(owner, 'maintenance.update_routine', { id: j, everyMiles: 5000 });
     expect(await routineOf(id, j)).toMatchObject({ dueMiles: 65_000, state: 'ok' });
   });
-  it('can still be changed once its purchase has gone', async () => {
-    const purchaseId = (await run(owner, 'purchases.create', { item: 'The wagon' })).id,
-      stale = { purchaseId },
-      id = await car(stale);
-    await run(owner, 'purchases.delete', { id: purchaseId });
-    await run(owner, 'autos.update', { id, name: 'Old wagon', ...stale });
-    expect(await get(id)).toMatchObject({ name: 'Old wagon', purchase: null });
-    await refused(run(owner, 'autos.update', { id: await car(), ...stale }), 400);
+  it('keeps what was paid for it apart, each purchase once', async () => {
+    const id = await car(),
+      buy = async (item: string, priceCents: number) =>
+        (await run(owner, 'purchases.create', { item, priceCents, assetIds: [id] })).id,
+      paid = await buy('The wagon', 18_000_00),
+      tires = await buy('Tires', 600_00);
+    // One bill for two jobs counts once, and what was only typed counts too.
+    await log(id, { other: 'Tires on', purchaseIds: [tires] });
+    await log(id, { other: 'Balanced', purchaseIds: [tires] });
+    await log(id, { other: 'Wash', costCents: 20_00 });
+    expect(await get(id)).toMatchObject({ spentCents: 18_620_00 });
+    await run(owner, 'purchases.delete', { id: paid });
+    expect(await get(id)).toMatchObject({ spentCents: 620_00, purchases: [{ id: tires }] });
   });
 });
 
@@ -119,11 +147,14 @@ describe('mileage', () => {
 describe('routine maintenance', () => {
   it('is due by miles or time, or once, and never both', async () => {
     const id = await car();
-    await refused(run(owner, 'autos.create_routine', { autoId: id, name: 'X' }), 400);
-    await refused(run(owner, 'autos.create_routine', { autoId: id, name: 'X', everyMiles: 5, onceMiles: 5 }), 400);
+    await refused(run(owner, 'maintenance.create_routine', { assetId: id, name: 'X' }), 400);
+    await refused(
+      run(owner, 'maintenance.create_routine', { assetId: id, name: 'X', everyMiles: 5, onceMiles: 5 }),
+      400,
+    );
     const j = await routine(id, { onceMiles: 50_000, everyMiles: undefined });
-    await refused(run(owner, 'autos.update_routine', { id: j, everyMiles: 5000 }), 400);
-    await run(owner, 'autos.update_routine', { id: j, everyMiles: 5000, onceMiles: null });
+    await refused(run(owner, 'maintenance.update_routine', { id: j, everyMiles: 5000 }), 400);
+    await run(owner, 'maintenance.update_routine', { id: j, everyMiles: 5000, onceMiles: null });
     expect(await routineOf(id, j)).toMatchObject({ dueMiles: 45_000, state: 'ok' });
   });
   it('keeps steps, videos, the parts it takes and the sizes to have ready', async () => {
@@ -157,20 +188,23 @@ describe('routine maintenance', () => {
     await run(owner, 'links.add', { on: { type: 'routine', id: j }, url: ' youtu.be/abc ' });
     expect((await routineOf(id, j)).links[1]).toMatchObject({ title: '', url: 'https://youtu.be/abc' });
     // A name already there is that kind, however it is typed.
-    await run(owner, 'autos.update_routine', { id: j, parts: [{ kind: 'oil FILTER' }] });
+    await run(owner, 'maintenance.update_routine', { id: j, parts: [{ kind: 'oil FILTER' }] });
     expect((await get(id)).kinds.map((k: { name: string }) => k.name)).toEqual(['Oil filter', 'Quart of oil']);
   });
   it('by miles needs a mileage to count from', async () => {
     const id = await car({ miles: undefined });
-    await refused(run(owner, 'autos.create_routine', { autoId: id, name: 'Oil', everyMiles: 5000 }), 400);
-    await run(owner, 'autos.create_routine', { autoId: id, name: 'Oil', everyMiles: 5000, sinceMiles: 60_000 });
-    await run(owner, 'autos.create_routine', { autoId: id, name: 'Wash', repeat: { every: 1, unit: 'month' } });
+    await refused(run(owner, 'maintenance.create_routine', { assetId: id, name: 'Oil', everyMiles: 5000 }), 400);
+    await run(owner, 'maintenance.create_routine', { assetId: id, name: 'Oil', everyMiles: 5000, sinceMiles: 60_000 });
+    await run(owner, 'maintenance.create_routine', { assetId: id, name: 'Wash', repeat: { every: 1, unit: 'month' } });
   });
   it('can’t use another car’s sizes', async () => {
     const [a, b] = [await car(), await car()];
     await saveSpecs(a, [{ name: 'Oil', lines: [{ name: 'Type' }] }]);
     const line = (await get(a)).specs[0].lines[0].id;
-    await refused(run(owner, 'autos.create_routine', { autoId: b, name: 'X', everyMiles: 1, specs: [line] }), 400);
+    await refused(
+      run(owner, 'maintenance.create_routine', { assetId: b, name: 'X', everyMiles: 1, specs: [line] }),
+      400,
+    );
   });
 });
 
@@ -178,48 +212,42 @@ describe('work that was done', () => {
   it('starts its routines over, and takes its parts off the shelf', async () => {
     const id = await car(),
       j = await routine(id, { sinceMiles: 34_000 }),
-      part = (await run(owner, 'autos.create_part', { autoId: id, kind: 'Oil filter', name: 'Acme', onHand: 2 })).id;
+      part = (await run(owner, 'parts.create', { assetId: id, kind: 'Oil filter', name: 'Acme', onHand: 2 })).id;
     expect(await routineOf(id, j)).toMatchObject({ state: 'late', milesLeft: -1000 });
-    const w = await run(owner, 'autos.log_work', {
-      autoId: id,
-      miles: 40_050,
-      routineIds: [j],
-      parts: [{ partId: part, quantity: 3 }],
-      costCents: 2797,
-    });
-    expect(w.next).toEqual([{ id: j, name: 'Change the oil', dueMiles: 45_050, dueOn: null }]);
+    const w = await did(id, j, { miles: 40_050, parts: [{ partId: part, quantity: 3 }], costCents: 2797 });
+    expect(await routineOf(id, j)).toMatchObject({ dueMiles: 45_050, dueOn: null });
     let c = await get(id);
     expect(c.mileage.miles).toBe(40_050);
     expect(c.kinds[0].parts[0].onHand).toBe(0);
     expect(c.history).toMatchObject([
-      { memberName: 'Olive', costCents: 2797, routines: [{ id: j }], parts: [{ id: part, name: 'Acme', quantity: 3 }] },
+      {
+        memberName: 'Olive',
+        costCents: 2797,
+        jobs: [{ routineId: j }],
+        parts: [{ partId: part, name: 'Acme', quantity: 3 }],
+      },
     ]);
     // One fewer used: what comes back is counted from what was there.
-    await run(owner, 'autos.update_work', { id: w.id, parts: [{ partId: part, quantity: 1 }], miles: 40_010 });
+    await run(owner, 'maintenance.update_history', { id: w.id, parts: [{ partId: part, quantity: 1 }], miles: 40_010 });
     c = await get(id);
     expect(c.kinds[0].parts[0].onHand).toBe(1);
     expect(c.mileage.miles).toBe(40_010);
     // The history says what was done after the routine and the part are gone.
-    await run(owner, 'autos.delete_part', { id: part });
-    await run(owner, 'autos.delete_routine', { id: j });
+    await run(owner, 'parts.delete', { id: part });
+    await run(owner, 'maintenance.delete_routine', { id: j });
     expect((await get(id)).history[0]).toMatchObject({
-      routines: [{ id: null, name: 'Change the oil' }],
-      parts: [{ id: null, name: 'Acme' }],
+      jobs: [{ routineId: null, name: 'Change the oil' }],
+      parts: [{ partId: null, name: 'Acme' }],
     });
   });
   it('taken back puts everything as it was', async () => {
     const id = await car();
     await run(owner, 'autos.set_mileage', { id, miles: 39_000, on: on(-20) });
     const j = await routine(id, { sinceMiles: 38_000 }),
-      part = (await run(owner, 'autos.create_part', { autoId: id, kind: 'Filter', name: 'Acme', onHand: 1 })).id;
-    const w = await run(owner, 'autos.log_work', {
-      autoId: id,
-      miles: 39_500,
-      doneOn: on(-10),
-      routineIds: [j],
-      parts: [{ partId: part }],
-    });
-    await run(owner, 'autos.delete_work', { id: w.id });
+      part = (await run(owner, 'parts.create', { assetId: id, kind: 'Filter', name: 'Acme', onHand: 1 })).id;
+    const w = await did(id, j, { doneOn: on(-10), miles: 39_500, parts: [{ partId: part }] });
+    expect(await routineOf(id, j)).toMatchObject({ dueMiles: 44_500 });
+    await run(owner, 'tasks.reopen', { id: w.taskId });
     const c = await get(id);
     expect(c.history).toEqual([]);
     expect(c.readings.map((r: { miles: number }) => r.miles)).toEqual([40_000, 39_000]);
@@ -229,9 +257,8 @@ describe('work that was done', () => {
   it('by a shop names it, from Contacts or not', async () => {
     const id = await car(),
       shop = (await run(owner, 'contacts.create', { displayName: 'Lakeside Garage', kind: 'organization' })).id;
-    const log = (more: object) => run(owner, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Brakes', ...more });
-    await log({ contactId: shop });
-    await log({ shop: 'A place in Ohio' });
+    await log(id, { contactId: shop });
+    await log(id, { shop: 'A place in Ohio' });
     expect((await get(id)).history).toMatchObject([
       { atShop: true, shop: 'A place in Ohio', contactId: null, memberName: null },
       { atShop: true, shop: 'Lakeside Garage', contactId: shop },
@@ -249,43 +276,34 @@ describe('work that was done', () => {
     const id = await car(),
       shop = (await run(owner, 'contacts.create', { displayName: 'Midtown Motors', kind: 'organization' })).id,
       gone = await addMember(owner, 'Lee');
-    const w = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Brakes', contactId: shop }),
-      mine = await run(owner, 'autos.log_work', {
-        autoId: id,
-        miles: 40_000,
-        other: 'Wax',
-        atShop: false,
-        memberId: gone.memberId,
-      });
-    await run(owner, 'autos.update_work', { id: w.id, shop: 'Joe’s' });
+    const w = await log(id, { contactId: shop }),
+      mine = await log(id, { other: 'Wax', atShop: false, memberId: gone.memberId });
+    await run(owner, 'maintenance.update_history', { id: w.id, shop: 'Joe’s' });
     await system(() =>
       db().updateTable('members').set({ deletedAt: new Date() }).where('id', '=', gone.memberId).execute(),
     );
-    await run(owner, 'autos.update_work', { id: mine.id, memberId: gone.memberId, notes: 'Two coats' });
+    await run(owner, 'maintenance.update_history', { id: mine.id, memberId: gone.memberId, notes: 'Two coats' });
     const { history } = await get(id);
     expect(history.find((h: any) => h.id === w.id)).toMatchObject({ shop: 'Joe’s', contactId: null });
     expect(history.find((h: any) => h.id === mine.id)).toMatchObject({ notes: 'Two coats' });
   });
   it('needs something done, on a day that has come', async () => {
     const id = await car();
-    await refused(run(owner, 'autos.log_work', { autoId: id, miles: 40_000 }), 400);
-    await refused(run(owner, 'autos.log_work', { autoId: id, miles: 40_000, other: 'X', doneOn: on(1) }), 400);
-    const w = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, other: 'X' });
-    await refused(run(owner, 'autos.update_work', { id: w.id, other: '' }), 400);
+    await refused(log(id, { other: '' }), 400);
+    await refused(log(id, { doneOn: on(1) }), 400);
+    const w = await log(id);
+    await refused(run(owner, 'maintenance.update_history', { id: w.id, other: '' }), 400);
   });
 });
 
 describe('work that is corrected', () => {
-  const log = (autoId: string, more: object = {}, who = owner) =>
-    run(who, 'autos.log_work', { autoId, miles: 40_000, other: 'Work', ...more });
-  const fix = (id: string, more: object, who = owner) => run(who, 'autos.update_work', { id, ...more });
   const reads = async (id: string) => (await get(id)).mileage?.read;
   it('takes a list alone, and leaves the shelf as it is for what didn’t change', async () => {
     const id = await car(),
-      part = (await run(owner, 'autos.create_part', { autoId: id, kind: 'Filter', name: 'Acme' })).id,
+      part = (await run(owner, 'parts.create', { assetId: id, kind: 'Filter', name: 'Acme' })).id,
       shelf = async () => (await get(id)).kinds[0].parts[0].onHand,
       w = await log(id, { parts: [{ partId: part, quantity: 3 }] });
-    await run(owner, 'autos.update_part', { id: part, onHand: 5 });
+    await run(owner, 'parts.update', { id: part, onHand: 5 });
     await fix(w.id, { parts: [{ partId: part, quantity: 3 }], notes: 'Fine' });
     expect(await shelf()).toBe(5);
     await fix(w.id, { parts: [{ partId: part, quantity: 4 }] });
@@ -298,30 +316,30 @@ describe('work that is corrected', () => {
   });
   it('gives back only what it took', async () => {
     const id = await car(),
-      part = (await run(owner, 'autos.create_part', { autoId: id, kind: 'Filter', name: 'Acme', onHand: 2 })).id,
+      part = (await run(owner, 'parts.create', { assetId: id, kind: 'Filter', name: 'Acme', onHand: 2 })).id,
       shelf = async () => (await get(id)).kinds[0].parts[0].onHand,
       w = await log(id, { parts: [{ partId: part, quantity: 3 }] });
     expect(await shelf()).toBe(0);
     await fix(w.id, { parts: [{ partId: part, quantity: 1 }] });
     expect(await shelf()).toBe(1);
-    await run(owner, 'autos.delete_work', { id: w.id });
+    await run(owner, 'maintenance.delete_history', { id: w.id });
     expect(await shelf()).toBe(2);
   });
   it('never takes a mileage it didn’t bring', async () => {
     const id = await car({ miles: undefined });
     await run(owner, 'autos.set_mileage', { id, miles: 39_000, on: on(-10) });
     await run(owner, 'autos.set_mileage', { id, miles: 40_000 });
-    const same = await log(id),
+    const same = await log(id, { miles: 40_000 }),
       later = await log(id, { miles: 40_010 });
     expect(await reads(id)).toBe(40_010);
     await fix(later.id, { doneOn: on(-5), miles: 39_500 });
     expect(await reads(id)).toBe(40_000);
-    await run(owner, 'autos.delete_work', { id: later.id });
-    await run(owner, 'autos.delete_work', { id: same.id });
+    await run(owner, 'maintenance.delete_history', { id: later.id });
+    await run(owner, 'maintenance.delete_history', { id: same.id });
     expect(await reads(id)).toBe(40_000);
     await log(id, { miles: 40_050 });
     const second = await log(id, { miles: 40_100 });
-    await run(owner, 'autos.delete_work', { id: second.id });
+    await run(owner, 'maintenance.delete_history', { id: second.id });
     expect(await reads(id)).toBe(40_050);
   });
   it('is held to the work around it, but not to itself', async () => {
@@ -337,7 +355,9 @@ describe('two people at once', () => {
     const id = await car(),
       j = await routine(id);
     await Promise.all(
-      [1, 2, 3].map((quantity) => run(owner, 'autos.update_routine', { id: j, parts: [{ kind: 'Filter', quantity }] })),
+      [1, 2, 3].map((quantity) =>
+        run(owner, 'maintenance.update_routine', { id: j, parts: [{ kind: 'Filter', quantity }] }),
+      ),
     );
     expect((await routineOf(id, j)).needs).toHaveLength(1);
     const done = await Promise.allSettled([
@@ -383,7 +403,7 @@ describe('sizes and specs', () => {
     const id = await car(),
       { specsVersion: version } = await get(id);
     await saveSpecs(id, [{ name: 'Battery', lines: [{ name: 'Group', value: '35' }] }], adult);
-    await refused(run(owner, 'autos.save_specs', { autoId: id, version, cards: [{ name: 'Oil', lines: [] }] }), 409);
+    await refused(run(owner, 'specs.save', { assetId: id, version, cards: [{ name: 'Oil', lines: [] }] }), 409);
     expect((await get(id)).specs).toMatchObject([{ name: 'Battery' }]);
   });
 });
@@ -392,7 +412,7 @@ describe('parts', () => {
   it('of one kind stand in for each other, with one usual and many stores', async () => {
     const id = await car();
     const add = (name: string, more: object = {}) =>
-      run(owner, 'autos.create_part', { autoId: id, kind: 'Oil filter', name, ...more });
+      run(owner, 'parts.create', { assetId: id, kind: 'Oil filter', name, ...more });
     const a = await add('A', {
       stores: [
         { name: 'Walmart', url: 'https://www.walmart.com/ip/1', priceCents: 797 },
@@ -407,7 +427,7 @@ describe('parts', () => {
       ['A', false],
       ['B', false],
     ]);
-    await run(owner, 'autos.update_part', { id: a.id, isUsual: true, partNo: '7' });
+    await run(owner, 'parts.update', { id: a.id, isUsual: true, partNo: '7' });
     [kind] = (await get(id)).kinds;
     expect(kind.parts[0]).toMatchObject({
       name: 'A',
@@ -422,10 +442,10 @@ describe('parts', () => {
     await routine(id, { sinceMiles: 34_000, parts: [{ kind: 'Oil filter' }] });
     const listed = async () => (await run(owner, 'autos.list')).cars.find((c: any) => c.id === id).routines[0];
     expect((await listed()).toBuy).toEqual([]);
-    await run(owner, 'autos.update_part', { id: b.id, onHand: 0 });
+    await run(owner, 'parts.update', { id: b.id, onHand: 0 });
     expect((await listed()).toBuy).toMatchObject([{ kind: 'Oil filter', part: { name: 'A' } }]);
-    await run(owner, 'autos.rename_part_kind', { id: kind.id, name: 'Filter' });
-    await run(owner, 'autos.delete_part_kind', { id: kind.id });
+    await run(owner, 'parts.rename_kind', { id: kind.id, name: 'Filter' });
+    await run(owner, 'parts.delete_kind', { id: kind.id });
     expect((await get(id)).kinds).toEqual([]);
   });
 });
@@ -436,9 +456,9 @@ describe('routine maintenance as a task', () => {
       await as(owner, () =>
         db()
           .selectFrom('tasks as t')
-          .innerJoin('taskAutos as l', 'l.taskId', 't.id')
+          .innerJoin('taskAssets as l', 'l.taskId', 't.id')
           .select(['t.id', 't.title', 't.dueOn', 't.startOn', 't.dueMiles', 't.repeatMiles', 't.completedAt'])
-          .where('l.autoId', '=', autoId)
+          .where('l.assetId', '=', autoId)
           .where('t.completedAt', 'is', null)
           .where('t.deletedAt', 'is', null)
           .orderBy('t.id')
@@ -470,12 +490,12 @@ describe('routine maintenance as a task', () => {
       { items } = await run(owner, 'calendar.list', { from: now, to: on(40) });
     expect(dueOn).toBeTruthy();
     expect(items.map((x: any) => x.title)).toContain('Brake fluid · Wagon');
-    await run(owner, 'autos.delete_routine', { id: dated });
+    await run(owner, 'maintenance.delete_routine', { id: dated });
     // The car's page has it once, as maintenance.
     expect((await get(id)).tasks).toEqual([]);
     const { taskId } = await routineOf(id, soon);
     expect(await run(owner, 'tasks.get', { id: taskId })).toMatchObject({
-      routine: { id: soon, autoId: id, autoName: 'Wagon' },
+      maintenance: { id: soon, type: 'auto', assetId: id, name: 'Wagon' },
       links: [{ type: 'auto', id }],
       nextDates: [],
     });
@@ -488,17 +508,17 @@ describe('routine maintenance as a task', () => {
       { taskId } = await routineOf(id, r),
       done = await tick(taskId);
     const [w] = await history(id);
-    expect(done).toMatchObject({ work: { autoId: id, serviceId: w.id } });
-    expect(w).toMatchObject({ doneOn: now, miles: 42_500, milesGuessed: true, routines: [{ id: r }] });
+    expect(done.history).toEqual([{ id: w.id, assetId: id, type: 'auto', usesParts: false }]);
+    expect(w).toMatchObject({ doneOn: now, miles: 42_500, milesGuessed: true, jobs: [{ routineId: r }] });
     // A guess is never taken for what the odometer said.
     expect((await get(id)).mileage).toMatchObject({ read: 40_000 });
     expect((await get(id)).readings.map((x: any) => x.miles)).toEqual([40_000, 30_000]);
     expect(await openOf(id)).toMatchObject([{ id: done.nextId, dueMiles: 47_500 }]);
     // Ticked again, nothing more is done.
-    expect(await tick(taskId)).toEqual({ nextId: null, nextDueOn: null, work: null, house: null });
+    expect(await tick(taskId)).toEqual({ nextId: null, nextDueOn: null, history: [] });
     expect(await history(id)).toHaveLength(1);
     // Whoever did it says what the odometer said, and the next turn counts from there.
-    await run(owner, 'autos.update_work', { id: w.id, miles: 41_000 });
+    await run(owner, 'maintenance.update_history', { id: w.id, miles: 41_000 });
     expect((await history(id))[0]).toMatchObject({ miles: 41_000, milesGuessed: false });
     expect(await openOf(id)).toMatchObject([{ dueMiles: 46_000 }]);
   });
@@ -508,7 +528,7 @@ describe('routine maintenance as a task', () => {
     await tick((await routineOf(id, r)).taskId);
     expect((await history(id))[0]).toMatchObject({ miles: 40_000, milesGuessed: false });
   });
-  it('opened again takes back its history, unless someone filled it in or did it again', async () => {
+  it('opened again takes back its history, what someone filled in included, unless it was done again', async () => {
     const id = await car(),
       r = await routine(id, { sinceMiles: 34_000 }),
       { taskId } = await routineOf(id, r);
@@ -517,13 +537,13 @@ describe('routine maintenance as a task', () => {
     await run(owner, 'tasks.reopen', { id: taskId });
     expect(await history(id)).toEqual([]);
     expect(await openOf(id)).toMatchObject([{ id: taskId, dueMiles: 39_000 }]);
-    const { work, nextId } = await tick(taskId);
-    await run(owner, 'autos.update_work', { id: work.serviceId, costCents: 2500 });
-    await refused(run(owner, 'tasks.reopen', { id: taskId }), 400);
-    await run(owner, 'autos.update_work', { id: work.serviceId, costCents: null });
-    // Someone corrected it, so it is theirs, though nothing they wrote is left in it.
-    await refused(run(owner, 'tasks.reopen', { id: taskId }), 400);
-    await tick(nextId);
+    const w = await did(id, r, { costCents: 2500 });
+    // The page says so before it is opened again.
+    expect(await run(owner, 'tasks.get', { id: taskId })).toMatchObject({ history: [{ id: w.id }], filledIn: true });
+    await run(owner, 'tasks.reopen', { id: taskId });
+    expect(await history(id)).toEqual([]);
+    const again = await did(id, r);
+    await tick(again.nextId);
     await refused(run(owner, 'tasks.reopen', { id: taskId }), 400);
     expect(await openOf(id)).toHaveLength(1);
   });
@@ -541,28 +561,33 @@ describe('routine maintenance as a task', () => {
     await run(owner, 'tasks.update', { id: second.nextId, title: 'Oil and filter', notes: 'Ramps are in the shed' });
     expect(await routineOf(id, r)).toMatchObject({ name: 'Oil and filter', notes: 'Ramps are in the shed' });
   });
-  it('is done when the work is logged, and open again when that is taken back', async () => {
+  it('counts from older work that is written down, and from what is left when that goes', async () => {
     const id = await car();
     await run(owner, 'autos.set_mileage', { id, miles: 20_000, on: on(-400) });
     const r = await routine(id, { sinceMiles: 20_000 }),
       { taskId } = await routineOf(id, r);
     // History from long ago only moves what it counts from.
-    expect(
-      await run(owner, 'autos.log_work', { autoId: id, miles: 25_000, doneOn: on(-200), routineIds: [r] }),
-    ).toMatchObject({ tasksDone: 0 });
+    const old = await log(id, { miles: 25_000, doneOn: on(-200), routineId: r, other: undefined });
     expect(await openOf(id)).toMatchObject([{ id: taskId, dueMiles: 30_000 }]);
-    const w = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] });
-    expect(w).toMatchObject({ tasksDone: 1, next: [{ dueMiles: 45_000 }] });
-    expect((await openOf(id)).map((t) => t.id)).not.toContain(taskId);
-    // A correction that keeps it leaves its task done; one that drops it opens that again.
-    await run(owner, 'autos.update_work', { id: w.id, routineIds: [r], notes: 'Easy' });
-    expect((await openOf(id))[0]!.id).not.toBe(taskId);
-    await run(owner, 'autos.update_work', { id: w.id, routineIds: [], other: 'Washed it' });
-    expect(await openOf(id)).toMatchObject([{ id: taskId, dueMiles: 30_000 }]);
-    await run(owner, 'autos.update_work', { id: w.id, routineIds: [r] });
-    expect((await openOf(id))[0]!.id).not.toBe(taskId);
-    await run(owner, 'autos.delete_work', { id: w.id });
-    expect(await openOf(id)).toMatchObject([{ id: taskId, dueMiles: 30_000 }]);
+    const w = await did(id, r, { miles: 40_000 });
+    expect(await openOf(id)).toMatchObject([{ id: w.nextId, dueMiles: 45_000 }]);
+    // Its line gone, the task stays done: what is left in the history says what the next counts from.
+    await run(owner, 'maintenance.delete_history', { id: w.id });
+    expect(await openOf(id)).toMatchObject([{ id: w.nextId, dueMiles: 30_000 }]);
+    await run(owner, 'maintenance.delete_history', { id: old.id });
+    expect(await openOf(id)).toMatchObject([{ id: w.nextId, dueMiles: 25_000 }]);
+  });
+  it('tells its task when its line is corrected, and the other way', async () => {
+    const id = await car(),
+      r = await routine(id),
+      w = await did(id, r);
+    await fix(w.id, { doneOn: on(-3), memberId: adult.memberId });
+    expect(await run(owner, 'tasks.get', { id: w.taskId })).toMatchObject({
+      history: [{ id: w.id, doneOn: on(-3) }],
+      completedBy: adult.memberId,
+    });
+    await run(owner, 'tasks.update', { id: w.taskId, doneOn: on(-2) });
+    expect(await history(id)).toMatchObject([{ doneOn: on(-2), memberName: 'Ash' }]);
   });
   it('once, is done for good, and another rule brings it back as another task', async () => {
     const id = await car(),
@@ -571,7 +596,7 @@ describe('routine maintenance as a task', () => {
     expect(await tick(taskId)).toMatchObject({ nextId: null });
     expect(await routineOf(id, r)).toMatchObject({ state: 'done' });
     expect(await openOf(id)).toEqual([]);
-    await run(owner, 'autos.update_routine', { id: r, onceMiles: 60_000 });
+    await run(owner, 'maintenance.update_routine', { id: r, onceMiles: 60_000 });
     const [again] = await openOf(id);
     expect(again).toMatchObject({ dueMiles: 60_000 });
     expect(again!.id).not.toBe(taskId);
@@ -610,9 +635,9 @@ describe('routine maintenance as a task', () => {
       { taskId, dueOn } = await routineOf(id, r);
     await run(owner, 'tasks.update', { id: taskId, dueOn: on(100) });
     expect(await routineOf(id, r)).toMatchObject({ dueOn: on(100), repeat });
-    await run(owner, 'autos.update_routine', { id: r, steps: 'Lift the arm', repeat });
+    await run(owner, 'maintenance.update_routine', { id: r, steps: 'Lift the arm', repeat });
     expect(await routineOf(id, r)).toMatchObject({ dueOn: on(100) });
-    await run(owner, 'autos.update_routine', { id: r, sinceOn: on(-1) });
+    await run(owner, 'maintenance.update_routine', { id: r, sinceOn: on(-1) });
     expect((await routineOf(id, r)).dueOn).not.toBe(on(100));
     expect(dueOn).not.toBe(on(100));
   });
@@ -623,7 +648,7 @@ describe('routine maintenance as a task', () => {
     await tick((await routineOf(id, r)).taskId);
     expect((await history(id))[0]).toMatchObject({ miles: null, milesGuessed: true });
     await run(owner, 'autos.set_mileage', { id, miles: 60_000 });
-    await run(owner, 'autos.update_routine', { id: r, everyMiles: 5000 });
+    await run(owner, 'maintenance.update_routine', { id: r, everyMiles: 5000 });
     expect(await routineOf(id, r)).toMatchObject({ dueMiles: 65_000, state: 'ok' });
   });
   it('keeps the day someone chose when what it counts from is mistaken for a while', async () => {
@@ -631,18 +656,18 @@ describe('routine maintenance as a task', () => {
       r = await routine(id, { name: 'Wash', everyMiles: undefined, repeat: { every: 30, unit: 'day' } }),
       { taskId } = await routineOf(id, r);
     await run(owner, 'tasks.update', { id: taskId, dueOn: on(45) });
-    await run(owner, 'autos.update_routine', { id: r, sinceOn: on(-100) });
+    await run(owner, 'maintenance.update_routine', { id: r, sinceOn: on(-100) });
     expect(await openOf(id)).toMatchObject([{ dueOn: on(-70) }]);
-    await run(owner, 'autos.update_routine', { id: r, sinceOn: now });
+    await run(owner, 'maintenance.update_routine', { id: r, sinceOn: now });
     expect(await openOf(id)).toMatchObject([{ dueOn: on(45) }]);
-    await refused(run(owner, 'autos.update_routine', { id: r, sinceOn: '9999-12-31' }), 400);
+    await refused(run(owner, 'maintenance.update_routine', { id: r, sinceOn: '9999-12-31' }), 400);
   });
   it('goes when the task it is at is deleted, and never back to one long done', async () => {
     const id = await car(),
       r = await routine(id),
       first = (await routineOf(id, r)).taskId,
       { nextId } = await tick(first);
-    await run(owner, 'autos.update_routine', { id: r, everyMiles: null, onceMiles: 56_000 });
+    await run(owner, 'maintenance.update_routine', { id: r, everyMiles: null, onceMiles: 56_000 });
     await tick(nextId);
     expect(await run(owner, 'tasks.get', { id: first })).toMatchObject({ currentTurn: false });
     expect(await run(owner, 'tasks.get', { id: nextId })).toMatchObject({ currentTurn: true });
@@ -655,14 +680,14 @@ describe('routine maintenance as a task', () => {
   it('stays as it was last set when a turn is opened again', async () => {
     const id = await car(),
       r = await routine(id),
-      w = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] }),
+      w = await did(id, r),
       set = { name: 'Oil and filter', notes: 'Ramps', everyMiles: 7500, assigneeId: adult.memberId };
-    await run(owner, 'autos.update_routine', { id: r, ...set });
-    await run(owner, 'autos.delete_work', { id: w.id });
+    await run(owner, 'maintenance.update_routine', { id: r, ...set });
+    await run(owner, 'tasks.reopen', { id: w.taskId });
     expect(await routineOf(id, r)).toMatchObject({ ...set, dueMiles: 47_500 });
     const { taskId } = await routineOf(id, r);
     await tick(taskId);
-    await run(owner, 'autos.update_routine', { id: r, everyMiles: null, repeat: year });
+    await run(owner, 'maintenance.update_routine', { id: r, everyMiles: null, repeat: year });
     await run(teen, 'tasks.reopen', { id: taskId });
     expect(await routineOf(id, r)).toMatchObject({ everyMiles: null, repeat: year, taskId });
   });
@@ -681,7 +706,7 @@ describe('routine maintenance as a task', () => {
         { taskId } = await routineOf(id, r),
         { nextId } = await tick(taskId);
       await Promise.allSettled([
-        run(owner, 'autos.delete_routine', { id: r }),
+        run(owner, 'maintenance.delete_routine', { id: r }),
         run(owner, 'tasks.update', { id: taskId, dueOn: on(400) }),
         run(owner, 'tasks.update', { id: nextId, title: 'Late' }),
       ]);
@@ -695,7 +720,7 @@ describe('routine maintenance as a task', () => {
       { taskId } = await routineOf(id, r);
     await run(owner, 'tasks.update', { id: taskId, dueOn: on(45) });
     await tick(taskId);
-    await run(owner, 'autos.update_routine', { id: r, repeat: { every: 100, unit: 'day' } });
+    await run(owner, 'maintenance.update_routine', { id: r, repeat: { every: 100, unit: 'day' } });
     await run(owner, 'tasks.reopen', { id: taskId });
     expect(await openOf(id)).toMatchObject([{ id: taskId, dueOn: on(100) }]);
   });
@@ -706,43 +731,29 @@ describe('routine maintenance as a task', () => {
         { taskId } = await routineOf(id, r);
       await tick(taskId);
       const [gone] = await Promise.allSettled([
-        run(owner, 'autos.delete_routine', { id: r }),
+        run(owner, 'maintenance.delete_routine', { id: r }),
         run(owner, 'tasks.reopen', { id: taskId }),
       ]);
       expect(gone.status).toBe('fulfilled');
       const t = await run(owner, 'tasks.get', { id: taskId }).catch(() => null);
-      // Opened first, it was taken back and then deleted. Deleted first, it is an ordinary task with its history.
-      if (t) expect(await history(id)).toHaveLength(1);
-      else expect(await history(id)).toHaveLength(0);
+      // Opened first, it was taken back and then deleted. Deleted first, it is an ordinary task, opened again or not.
+      expect(await history(id)).toHaveLength(t?.completedAt ? 1 : 0);
     }
   });
   it('isn’t finished by an agent that may not change tasks', async () => {
     const id = await car(),
       r = await routine(id),
       agent = await agentFor(owner, ['autos:write', 'tasks:read']);
-    await refused(run(agent, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] }), 403);
-    await run(agent, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Washed it' });
+    await log(id, { other: 'Washed it' }, agent);
     // Told at once, not once its person has approved it.
-    await refused(run(agent, 'autos.delete_routine', { id: r }), 403);
+    await refused(run(agent, 'maintenance.delete_routine', { id: r }), 403);
     await refused(run(agent, 'autos.delete', { id }), 403);
-    await refused(run(agent, 'autos.update_routine', { id: r, name: 'X', parts: [] }), 403);
-    const { id: work } = await run(agent, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Vacuumed' });
-    await run(agent, 'autos.update_work', { id: work, routineIds: [], notes: 'Twice' });
-    await refused(run(agent, 'autos.update_work', { id: work, routineIds: [r] }), 403);
-    const { id: done } = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] });
-    await run(agent, 'autos.update_work', { id: done, routineIds: [r], notes: 'As it was' });
-    await refused(run(agent, 'autos.update_work', { id: done, routineIds: [], other: 'X' }), 403);
-    await refused(run(agent, 'autos.delete_work', { id: done }), 403);
+    await refused(run(agent, 'maintenance.update_routine', { id: r, name: 'X', parts: [] }), 403);
+    const { id: done, taskId } = await did(id, r);
+    await fix(done, { notes: 'As it was' }, agent);
+    await refused(fix(done, { doneOn: on(-1) }, agent), 403);
+    await refused(run(agent, 'tasks.reopen', { id: taskId }), 403);
     expect(await openOf(id)).toHaveLength(1);
-    // What the work covers can change while the agent waits for the car.
-    for (let n = 0; n < 6; n++) {
-      const { id: w } = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, other: 'Waxed' });
-      await Promise.allSettled([
-        run(owner, 'autos.update_work', { id: w, routineIds: [r] }),
-        run(agent, 'autos.update_work', { id: w, routineIds: [], notes: 'Late' }),
-      ]);
-      expect((await history(id)).find((h: any) => h.id === w).routines).toMatchObject([{ id: r }]);
-    }
   });
   it('that is passed keeps the day it was first late, whatever the nightly round does', async () => {
     const id = await car(),
@@ -777,12 +788,12 @@ describe('routine maintenance as a task', () => {
     const id = await car(),
       r = await routine(id),
       other = await routine(id, { name: 'Wipers' }),
-      { nextId } = await tick((await routineOf(id, r)).taskId);
+      { taskId } = await routineOf(id, r),
+      { nextId } = await tick(taskId);
     await run(owner, 'tasks.delete', { id: nextId });
     expect((await get(id)).routines.map((x: any) => x.id)).toEqual([other]);
-    expect((await get(id)).tasks).toMatchObject([{ title: 'Change the oil' }]);
     // What was done is an ordinary task now, with nothing left of the car's miles.
-    const [done] = (await get(id)).tasks;
+    const done = { id: taskId };
     await run(owner, 'tasks.reopen', { id: done.id });
     await run(owner, 'tasks.update', { id: done.id, dueOn: on(5) });
     expect(await run(owner, 'tasks.get', { id: done.id })).toMatchObject({
@@ -792,7 +803,7 @@ describe('routine maintenance as a task', () => {
       repeatRule: null,
     });
     await run(owner, 'tasks.complete', { id: done.id });
-    expect(await history(id)).toMatchObject([{ routines: [{ id: null, name: 'Change the oil' }] }]);
+    expect(await history(id)).toMatchObject([{ jobs: [{ routineId: null, name: 'Change the oil' }] }]);
     await run(owner, 'autos.delete', { id });
     expect(await openOf(id)).toEqual([]);
   });
@@ -803,7 +814,7 @@ describe('routine maintenance as a task', () => {
     await Promise.all([
       tick(taskId),
       tick(taskId, adult),
-      run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [r] }),
+      log(id, { routineId: r, other: undefined }),
       run(owner, 'autos.set_mileage', { id, miles: 40_000 }),
     ]);
     expect(await openOf(id)).toHaveLength(1);
@@ -811,7 +822,11 @@ describe('routine maintenance as a task', () => {
   it('needs a person who may add tasks', async () => {
     const id = await car();
     await refused(
-      run(await agentFor(owner, ['autos:write']), 'autos.create_routine', { autoId: id, name: 'X', everyMiles: 9 }),
+      run(await agentFor(owner, ['autos:write']), 'maintenance.create_routine', {
+        assetId: id,
+        name: 'X',
+        everyMiles: 9,
+      }),
       403,
     );
   });
@@ -825,16 +840,18 @@ describe('a car’s projects', () => {
     await run(owner, 'projects.link', { id: project, to });
     await run(owner, 'projects.link', { id: project, to });
     expect((await get(id)).projects).toMatchObject([{ id: project, name: 'Rebuild the engine' }]);
-    expect((await run(owner, 'projects.get', { id: project })).autos).toEqual([{ id, name: 'Projected' }]);
+    expect((await run(owner, 'projects.get', { id: project })).assets).toEqual([
+      { id, type: 'auto', name: 'Projected' },
+    ]);
     const inList = (await run(owner, 'projects.list', { status: 'all' })).find((p: any) => p.id === project);
     expect(inList.links).toContainEqual({ type: 'auto', id, name: 'Projected' });
     await run(owner, 'projects.unlink', { id: project, to });
     expect((await get(id)).projects).toEqual([]);
     await run(owner, 'projects.link', { id: project, to });
     const second = (await run(owner, 'projects.create', { name: 'New tires', links: [to] })).id;
-    expect((await run(owner, 'projects.get', { id: second })).autos).toMatchObject([{ id }]);
+    expect((await run(owner, 'projects.get', { id: second })).assets).toMatchObject([{ id }]);
     await run(owner, 'autos.delete', { id });
-    expect((await run(owner, 'projects.get', { id: project })).autos).toEqual([]);
+    expect((await run(owner, 'projects.get', { id: project })).assets).toEqual([]);
   });
 });
 
@@ -842,26 +859,26 @@ describe('its files', () => {
   it('are in Documents, in the car’s folder, and show on the routine or the work they were added to', async () => {
     const id = await car({ name: 'Filed' }),
       j = await routine(id),
-      w = await run(owner, 'autos.log_work', { autoId: id, miles: 40_000, routineIds: [j] });
+      w = await did(id, j);
     await file('Manual', { type: 'auto', id });
     const how = await file('How to', { type: 'routine', id: j });
-    await file('Invoice', { type: 'auto_service', id: w.id });
+    await file('Invoice', { type: 'history', id: w.id });
     const of = (type: string, x: string) => run(owner, 'documents.of_item', { for: { type, id: x } });
     expect(names(await of('auto', id))).toEqual(['How to', 'Invoice', 'Manual']);
     expect(names(await of('routine', j))).toEqual(['How to']);
-    expect(names(await of('auto_service', w.id))).toEqual(['Invoice']);
+    expect(names(await of('history', w.id))).toEqual(['Invoice']);
     const c = await get(id);
     expect(c).toMatchObject({ folder: { name: 'Filed' }, routines: [{ files: 1 }], history: [{ files: 1 }] });
     const folder = await run(owner, 'documents.folder', { id: c.folder.id });
     expect(folder.path.map((p: any) => p.name)).toEqual(['Autos']);
     expect(folder.files.find((f: any) => f.id === how.id).links).toEqual([
-      { type: 'routine', id: j, name: 'Filed · Change the oil', autoId: id },
+      { type: 'routine', id: j, name: 'Filed · Change the oil', of: { type: 'auto', id } },
     ]);
     // Taken off the routine it stays in the folder; put on again, and the routine deleted, it still does.
     await run(owner, 'documents.unlink', { id: how.id, from: { type: 'routine', id: j } });
     expect(names(await of('routine', j))).toEqual([]);
     await run(owner, 'documents.link', { id: how.id, to: { type: 'routine', id: j } });
-    await run(owner, 'autos.delete_routine', { id: j });
+    await run(owner, 'maintenance.delete_routine', { id: j });
     expect(names(await of('auto', id))).toEqual(['How to', 'Invoice', 'Manual']);
     await run(owner, 'autos.update', { id, name: 'Renamed' });
     expect((await get(id)).folder.name).toBe('Renamed');
@@ -902,10 +919,10 @@ describe('its files', () => {
     );
     expect(left.map((d) => d.id)).toEqual([shared.id]);
     await refused(get(id), 404);
-    await refused(run(owner, 'autos.update_routine', { id: j, name: 'X' }), 404);
+    await refused(run(owner, 'maintenance.update_routine', { id: j, name: 'X' }), 404);
     await system(() =>
       db()
-        .updateTable('autos')
+        .updateTable('assets')
         .set({ deletedAt: new Date(Date.now() - 31 * 86_400_000) })
         .where('id', '=', id)
         .execute(),
@@ -920,12 +937,13 @@ describe('a person’s agent', () => {
     const agent = await agentFor(owner),
       id = await car(),
       j = await routine(id, { parts: [{ kind: 'Oil filter' }] });
-    await run(agent, 'autos.log_work', { autoId: id, miles: 40_010, routineIds: [j] });
-    await run(agent, 'autos.update_routine', {
+    const { history } = await run(agent, 'tasks.complete', { id: (await routineOf(id, j)).taskId });
+    await fix(history[0].id, { miles: 40_010 }, agent);
+    await run(agent, 'maintenance.update_routine', {
       id: j,
       parts: [{ kind: 'Oil filter' }, { kind: 'Quart of oil' }],
     });
-    const asked = await run(agent, 'autos.update_routine', { id: j, parts: [] });
+    const asked = await run(agent, 'maintenance.update_routine', { id: j, parts: [] });
     expect(asked.status).toBe('pending_approval');
     expect((await routineOf(id, j)).needs).toHaveLength(2);
     await decideApproval(owner, asked.approvalId, true);
@@ -934,13 +952,13 @@ describe('a person’s agent', () => {
     expect((await saveSpecs(id, [], agent)).status).toBe('pending_approval');
     // Two stores at one address are still two.
     const store = { name: 'Shop', url: 'https://example.com/a' },
-      { id: twice } = await run(owner, 'autos.create_part', {
-        autoId: id,
+      { id: twice } = await run(owner, 'parts.create', {
+        assetId: id,
         kind: 'Bulb',
         name: 'H7',
         stores: [store, store],
       });
-    expect((await run(agent, 'autos.update_part', { id: twice, stores: [store] })).status).toBe('pending_approval');
+    expect((await run(agent, 'parts.update', { id: twice, stores: [store] })).status).toBe('pending_approval');
     await refused(run(agent, 'autos.update', { id, haEntity: 'sensor.x' }), 403);
     await refused(run(await agentFor(owner, ['tasks:write']), 'autos.list'), 403);
     const reader = await agentFor(owner, ['autos:read']);
@@ -1083,9 +1101,9 @@ describe('Home Assistant', () => {
     };
     const checked = (minutes: number, haProblem: string | null) =>
       system(async () => {
-        await db().updateTable('autos').set({ haCheckedAt: new Date() }).where('haEntity', 'is not', null).execute();
+        await db().updateTable('assets').set({ haCheckedAt: new Date() }).where('haEntity', 'is not', null).execute();
         await db()
-          .updateTable('autos')
+          .updateTable('assets')
           .set({ haCheckedAt: new Date(Date.now() - minutes * 60_000), haProblem })
           .where('id', '=', id)
           .execute();

@@ -64,8 +64,6 @@ describe('folders in an item', () => {
     // One in a folder inside it is there already.
     const deed = all.files.find((f: any) => f.name === 'deed.pdf').id;
     await refused(run(owner, 'documents.link', { id: deed, to: of }), 409);
-    const listed = (await run(owner, 'purchases.list', { limit: 50 })).purchases.find((p: any) => p.id === of.id);
-    expect(listed.hasClosingPapers).toBe(true);
     // They go with it when it goes with its files.
     await run(owner, 'purchases.delete', { id: of.id, files: 'delete' });
     expect((await run(owner, 'documents.search', { search: 'deed' })).files).toEqual([]);

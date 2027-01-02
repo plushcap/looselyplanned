@@ -28,6 +28,7 @@ import {
   keepLines,
   linesLost,
   moveDue,
+  mayReopen,
   reopen,
   syncLines,
   type For,
@@ -605,6 +606,7 @@ export const tasks = {
     consent: async (_ctx, i) => {
       const t = await getTask(i.id);
       if (!t.completedAt) return null;
+      await mayReopen(t);
       const next = await nextTurn(t.id),
         lost = await linesLost(t.id);
       return asksAll(
